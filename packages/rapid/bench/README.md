@@ -5,7 +5,7 @@ Two complementary views. **Same-runtime pairings only** (Deno vs Deno, etc.).
 ## 1. In-process baseline — rAPId's own framework CPU
 
 `../transports/HTTPTransport.bench.ts` drives the FULL rAPId pipeline
-(`HTTPTransport.__handle`: route → context → onion → serialize) and a bare
+(`HTTPTransport.handle`: route → context → onion → serialize) and a bare
 compat `WebServer._processRequest` cycle through the identical path, **no
 socket** — so the number is per-request CPU, not RTT. This is rAPId's baseline,
 not a peer comparison; run it directly:
@@ -16,8 +16,8 @@ bun  run                        packages/rapid/transports/HTTPTransport.bench.ts
 node --import tsx               packages/rapid/transports/HTTPTransport.bench.ts
 ```
 
-Measured (full pipeline, per request): **Bun ~2.2µs, Deno ~11.2µs, Node
-~21.2µs** — Node is object-construction-bound (undici `Request`/`Response`).
+Measured (full pipeline, `GET /users/:id`, per request): **Bun ~1.5µs, Node
+~2.9µs, Deno ~3.4µs** (`GET /`: ~1.3µs / ~2.4µs / ~2.9µs).
 
 ## 2. Socket comparison — rAPId vs oak / express / fastify
 
@@ -69,14 +69,15 @@ _italic_ = non-native, compat-shim):
 
 | Runtime |      rAPId |      oak |  express |    fastify |
 | ------- | ---------: | -------: | -------: | ---------: |
-| Deno    | **57,974** |   55,772 | _36,026_ |   _52,830_ |
-| Bun     | **71,672** | _58,596_ |   56,452 |     66,344 |
-| Node    |     37,982 | _31,393_ |   39,380 | **57,590** |
+| Deno    | **63,858** |   58,811 | _38,174_ |   _57,783_ |
+| Bun     |     73,973 | _62,132_ |   59,923 | **74,917** |
+| Node    |     45,662 | _31,606_ |   47,557 | **71,378** |
 
-- **rAPId is the fastest framework on Deno and Bun.**
-- **Node** is rAPId's weak lane: ≈ express, ahead of oak, behind **fastify**
+- **rAPId is the fastest framework on Deno**, and within ~1% of fastify on Bun
+  (ahead of express and oak).
+- **Node** is rAPId's weak lane: near express, ahead of oak, behind **fastify**
   (which runs on raw `node:http` — the honest ceiling for a Fetch-contract
-  framework). The gap is the undici `Response` construction tax.
+  framework). The gap is the undici `Request`/`Response` construction tax.
 - Each framework peaks on its home runtime; treat the _italic_ cells (oak off
   Deno, express/fastify off Node) as shim reads, not the framework's ceiling.
 

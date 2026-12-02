@@ -3,7 +3,7 @@
  * framework on top), same two routes, IN-PROCESS. Both are driven
  * through the IDENTICAL `WebServer._processRequest` cycle — the bare
  * side hands it a trivial hand-routed handler; the rAPId side hands it
- * the framework pipeline (`HTTPTransport.__handle`: route → context →
+ * the framework pipeline (`HTTPTransport.handle`: route → context →
  * middleware onion → finalize → serialize). The gap between the two is
  * exactly what rAPId's framework layer costs over the transport it runs
  * on, and answers "where are we slower than bare compat, and why".
