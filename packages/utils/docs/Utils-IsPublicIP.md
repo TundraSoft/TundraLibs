@@ -10,10 +10,11 @@ The `isPublicIP` utility determines whether an IP address is publicly routable o
   documentation (TEST-NET-1/2/3), RFC 2544 benchmarking, RFC 5771
   multicast, and RFC 1112 reserved/broadcast — see the full table
   below
-- **IPv6**: Unique Local (`fc00::/7`), Link-local (`fe80::/10`),
-  Multicast (`ff00::/8`), Loopback (`::1`), Unspecified (`::`)
-- **IPv4-mapped IPv6** (`::ffff:a.b.c.d`): unwrapped and judged by the
-  embedded IPv4 address's own range, not treated as a bare IPv6 address
+- **IPv6**: only global unicast (`2000::/3`) can be public, minus the
+  non-global blocks of the IANA IPv6 Special-Purpose Address Registry
+- **IPv4-embedding IPv6**: IPv4-mapped (`::ffff:a.b.c.d`), NAT64
+  (`64:ff9b::a.b.c.d`) and 6to4 (`2002:AABB:CCDD::`) addresses are judged
+  by the embedded IPv4 address, in hex or dotted form
 
 This is essential for:
 
@@ -57,15 +58,21 @@ not illustrative):
 | `224.0.0.0/4`     | Multicast (RFC 5771)                                 |
 | `240.0.0.0/4`     | Reserved, incl. broadcast 255.255.255.255 (RFC 1112) |
 
-**Reserved IPv6 Ranges Checked:**
+**IPv6 Rules** (from the IANA IPv6 Special-Purpose Address Registry):
 
-- `fc00::/7` - Unique Local Addresses (RFC 4193)
-- `fe80::/10` - Link-local addresses (RFC 4291)
-- `ff00::/8` - Multicast (RFC 4291)
-- `::1` - Loopback address (exact match, not a range)
-- `::` - Unspecified address (exact match, not a range)
-- `::ffff:a.b.c.d` (IPv4-mapped) - judged by the embedded IPv4
-  address's own reserved-range membership, not by any IPv6 range
+- Judged by the embedded IPv4 address: IPv4-mapped `::ffff:0:0/96`
+  (RFC 4291) and NAT64 `64:ff9b::/96` (RFC 6052) use the low 32 bits;
+  6to4 `2002::/16` (RFC 3056) uses bits 16–47.
+- Not public: everything else outside global unicast `2000::/3` —
+  `::`, `::1`, IPv4-compatible `::a.b.c.d`, IPv4-translated
+  `::ffff:0:a.b.c.d`, `64:ff9b:1::/48`, `100::/64`, `5f00::/16`,
+  `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8`, unallocated space.
+- Not public inside `2000::/3`: `2001::/23` IETF protocol assignments
+  (Teredo `2001::/32`, benchmarking `2001:2::/48`, ORCHID `2001:10::/28`,
+  ...) and documentation `2001:db8::/32` / `3fff::/20`.
+- Public: the rest of `2000::/3`, including the registry's globally
+  reachable entries inside `2001::/23`: `2001:1::1`–`2001:1::3`,
+  `2001:3::/32`, `2001:4:112::/48`, `2001:20::/28`, `2001:30::/28`.
 
 ## Usage Examples
 
@@ -101,10 +108,14 @@ isPublicIP('fc00::1'); // false - Unique local
 isPublicIP('ff02::1'); // false - Multicast
 isPublicIP('::1'); // false - Loopback
 isPublicIP('::'); // false - Unspecified
+isPublicIP('2001:db8::1'); // false - Documentation
 
-// IPv4-mapped IPv6 — judged by the embedded IPv4 address, not as IPv6
-isPublicIP('::ffff:192.168.1.1'); // false - embedded IPv4 is RFC 1918 private
-isPublicIP('::ffff:8.8.8.8'); // true - embedded IPv4 is public
+// IPv4-embedding IPv6 — judged by the embedded IPv4 address
+isPublicIP('::ffff:192.168.1.1'); // false - IPv4-mapped RFC 1918 private
+isPublicIP('::ffff:8.8.8.8'); // true - IPv4-mapped public
+isPublicIP('64:ff9b::a9fe:a9fe'); // false - NAT64 of 169.254.169.254
+isPublicIP('2002:7f00:1::'); // false - 6to4 of 127.0.0.1
+isPublicIP('2002:808:808::1'); // true - 6to4 of 8.8.8.8
 ```
 
 ### Security Validation
@@ -348,12 +359,12 @@ function selectGateway(clientIP: string, config: RoutingConfig): string {
 
 const routing: RoutingConfig = {
   publicIPv4Gateway: '203.0.113.1',
-  publicIPv6Gateway: '2001:db8::1',
+  publicIPv6Gateway: '2606:4700:4700::1111',
   privateGateway: '10.0.0.1',
 };
 
 selectGateway('8.8.8.8', routing); // '203.0.113.1'
-selectGateway('2001:4860::8888', routing); // '2001:db8::1'
+selectGateway('2001:4860::8888', routing); // '2606:4700:4700::1111'
 selectGateway('192.168.1.1', routing); // '10.0.0.1'
 ```
 
@@ -415,41 +426,23 @@ return !isReserved; // Public iff none matched
 
 ### IPv6 Detection Algorithm
 
-Expands to the canonical 8-group form, rejects the two exact special
-addresses, unwraps an IPv4-mapped address to its embedded IPv4
-address, then compares the 128-bit binary encoding against each
-reserved range's binary prefix (**not** string/hex prefix matching):
+Expands to the canonical 8-group form, parses the groups as 16-bit
+numbers, and applies the IPv6 rules above with integer comparisons
+(no string prefix matching, so ranges that split mid-nibble such as
+`fc00::/7` or `fe80::/10` are exact):
 
 ```typescript ignore
-const expanded = expandIPv6(ip); // canonical 8-group form
-
-if (expanded === '0:0:0:0:0:0:0:1') return false; // ::1 loopback
-if (expanded === '0:0:0:0:0:0:0:0') return false; // :: unspecified
-
-const binary = ipv6ToBinary(expanded); // 128-char '0'/'1' string
-
-// IPv4-mapped (::ffff:a.b.c.d): 80 zero bits + 16 one bits + embedded IPv4.
-// If present, the embedded IPv4's own reserved-range membership decides —
-// nothing IPv6-specific applies to it.
-const mappedIPv4 = extractIPv4Mapped(binary);
-if (mappedIPv4 !== null) return !isReservedIPv4(mappedIPv4);
-
-// fc00::/7, fe80::/10, ff00::/8 as precomputed binary prefixes.
-return !ipv6BinaryRanges.some((prefix) => binary.startsWith(prefix));
+const groups = expandIPv6(ip).split(':').map((g) => Number.parseInt(g, 16));
+// IPv4-mapped / NAT64: !isReservedIPv4(low 32 bits)
+// (groups[0] & 0xe000) !== 0x2000 → not public
+// 2002::/16: !isReservedIPv4(groups[1], groups[2])
+// 3fff::/20, 2001:db8::/32, 2001::/23 minus carve-outs → not public
 ```
-
-> An earlier revision of this doc described the IPv6 path as string
-> prefix matching on the hex form (e.g. `startsWith('fe8')`). That was
-> never accurate for the shipped implementation, which expands to
-> binary first — a hex-prefix check would also miss a range boundary
-> that doesn't land on a hex nibble (`fe80::/10` splits mid-nibble).
 
 ## Performance
 
-Benched on Apple M2 Max / Deno 2.9.5, mixed IPv4/IPv6 input
-(`packages/utils/isPublicIP.bench.ts`): **~3.5 µs** average per call.
-
-- **Total Time**: Typically 15-40μs per call
+Benched on Apple M2 Max / Deno 2.9.8, mixed IPv4/IPv6 input
+(`packages/utils/isPublicIP.bench.ts`): **~2.9 µs** average per call.
 
 For high-performance scenarios:
 

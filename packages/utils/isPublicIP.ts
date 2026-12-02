@@ -2,8 +2,9 @@
  * @fileoverview Public IP address detection for IPv4 and IPv6.
  *
  * This module determines whether an IP address is publicly routable or belongs
- * to private, local, or reserved address ranges. It supports both IPv4 (RFC 1918)
- * and IPv6 (RFC 4193, RFC 4291) address spaces.
+ * to private, local, or reserved address ranges. IPv4 is checked against the
+ * reserved ranges below; IPv6 against the IANA IPv6 Special-Purpose Address
+ * Registry, with IPv4-embedding prefixes judged by the embedded address.
  *
  * @module
  *
@@ -21,7 +22,6 @@ import {
   expandIPv6,
   IPV4_REGEX,
   IPV6_REGEX,
-  ipv6ToBinary,
   isIPv4InRange,
   isValidIPv4,
   isValidIPv6Structure,
@@ -47,16 +47,6 @@ const ipv4Ranges: IPRange[] = [
   ['240.0.0.0', 4], // Reserved; also covers broadcast 255.255.255.255 (RFC 1112)
 ];
 
-// Unique local, link-local, and multicast address ranges for IPv6.
-// Stored as the network's binary prefix (network address truncated to the CIDR
-// length) so membership can be tested with a binary-prefix comparison rather
-// than fragile string matching. This correctly covers the whole /7, /10, /8.
-const ipv6BinaryRanges: string[] = [
-  ipv6ToBinary('fc00::').substring(0, 7), // Unique local address (RFC 4193)
-  ipv6ToBinary('fe80::').substring(0, 10), // Link-local address (RFC 4291)
-  ipv6ToBinary('ff00::').substring(0, 8), // Multicast (RFC 4291)
-];
-
 /**
  * Returns true when an IPv4 address falls inside one of the reserved
  * (private/local) IPv4 ranges, i.e. it is NOT publicly routable.
@@ -64,28 +54,67 @@ const ipv6BinaryRanges: string[] = [
 const isReservedIPv4 = (ip: string): boolean =>
   ipv4Ranges.some(([range, cidr]) => isIPv4InRange(ip, range, cidr));
 
-/**
- * Detects an IPv4-mapped IPv6 address (::ffff:a.b.c.d / RFC 4291 2.5.5.2) from
- * its 128-bit binary form and, if present, returns the embedded IPv4 address;
- * otherwise returns null.
- *
- * The mapped form is identified by the 80 leading zero bits followed by the
- * 16-bit `ffff` marker; the final 32 bits are the embedded IPv4 octets.
- */
-const extractIPv4Mapped = (binary: string): string | null => {
-  // First 80 bits zero, next 16 bits all ones (ffff) => IPv4-mapped.
-  if (binary.substring(0, 80) !== '0'.repeat(80)) return null;
-  if (binary.substring(80, 96) !== '1'.repeat(16)) return null;
+/** Formats two 16-bit IPv6 groups as the dotted IPv4 address they embed. */
+const groupsToIPv4 = (hi: number, lo: number): string =>
+  `${hi >>> 8}.${hi & 0xff}.${lo >>> 8}.${lo & 0xff}`;
 
-  const octets: number[] = [];
-  for (let i = 96; i < 128; i += 8) {
-    octets.push(Number.parseInt(binary.substring(i, i + 8), 2));
+/**
+ * Judges an IPv6 address, given as its eight 16-bit groups, against the IANA
+ * IPv6 Special-Purpose Address Registry. Only global unicast (`2000::/3`) and
+ * the NAT64 well-known prefix can be public; prefixes that embed an IPv4
+ * address are judged by that address.
+ */
+const isPublicIPv6 = (groups: number[]): boolean => {
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+
+  // IPv4-mapped ::ffff:0:0/96 (RFC 4291) and NAT64 64:ff9b::/96 (RFC 6052)
+  // carry an IPv4 address in the low 32 bits; that address decides.
+  if (
+    ((g0 | g1 | g2 | g3 | g4) === 0 && g5 === 0xffff) ||
+    (g0 === 0x64 && g1 === 0xff9b && (g2 | g3 | g4 | g5) === 0)
+  ) {
+    return !isReservedIPv4(groupsToIPv4(g6, g7));
   }
-  return octets.join('.');
+
+  // Outside 2000::/3 nothing is globally reachable: ::/128, ::1, the
+  // IPv4-compatible and IPv4-translated forms, 64:ff9b:1::/48, 100::/64,
+  // 5f00::/16, fc00::/7, fe80::/10, fec0::/10, ff00::/8 and unallocated space.
+  if ((g0 & 0xe000) !== 0x2000) return false;
+
+  // 6to4 2002::/16 (RFC 3056): the IPv4 address sits in bits 16-47.
+  if (g0 === 0x2002) return !isReservedIPv4(groupsToIPv4(g1, g2));
+  // Documentation 3fff::/20 (RFC 9637).
+  if (g0 === 0x3fff) return g1 >= 0x1000;
+  if (g0 !== 0x2001) return true;
+  // Documentation 2001:db8::/32 (RFC 3849).
+  if (g1 === 0x0db8) return false;
+  if (g1 >= 0x0200) return true;
+
+  // 2001::/23 IETF protocol assignments (Teredo, benchmarking, ORCHID, ...)
+  // are not public, except the registry's globally reachable entries.
+  return (g1 === 1 && (g2 | g3 | g4 | g5 | g6) === 0 && g7 >= 1 && g7 <= 3) || // 2001:1::1-3 anycast
+    g1 === 3 || // 2001:3::/32 AMT
+    (g1 === 4 && g2 === 0x112) || // 2001:4:112::/48 AS112-v6
+    (g1 & 0xffe0) === 0x20; // 2001:20::/28 ORCHIDv2 + 2001:30::/28 DETs
 };
 
 /**
  * Checks if an IP address is public (not in private, local, or reserved ranges)
+ *
+ * IPv6 is public only inside global unicast `2000::/3`, minus the registry's
+ * non-global blocks (`2001::/23` bar its globally reachable entries,
+ * `2001:db8::/32`, `3fff::/20`). IPv4-mapped (`::ffff:0:0/96`), NAT64
+ * (`64:ff9b::/96`) and 6to4 (`2002::/16`) addresses are judged by the IPv4
+ * address they embed, in hex or dotted form.
  *
  * @param ip - IP address to check (IPv4 or IPv6)
  * @returns true if the IP is public, false otherwise
@@ -95,6 +124,7 @@ const extractIPv4Mapped = (binary: string): string | null => {
  * isPublicIP('192.168.1.1') // false (private network)
  * isPublicIP('2001:4860:4860::8888') // true (Google DNS)
  * isPublicIP('fe80::1') // false (link-local)
+ * isPublicIP('64:ff9b::127.0.0.1') // false (NAT64 of loopback)
  */
 export const isPublicIP = (ip: string): boolean => {
   if (!ip || typeof ip !== 'string') return false;
@@ -116,24 +146,8 @@ export const isPublicIP = (ip: string): boolean => {
     const expandedIP = expandIPv6(ip);
     if (!expandedIP) return false;
 
-    // Loopback (::1 / 0:0:0:0:0:0:0:1) and the unspecified address (::) are
-    // never publicly routable.
-    if (expandedIP === '0:0:0:0:0:0:0:1') return false; // loopback (RFC 4291)
-    if (expandedIP === '0:0:0:0:0:0:0:0') return false; // unspecified (::)
-
-    const binary = ipv6ToBinary(expandedIP);
-
-    // IPv4-mapped IPv6 (::ffff:a.b.c.d) carries an embedded IPv4 address; its
-    // public/private status is governed entirely by the IPv4 ranges.
-    const mappedIPv4 = extractIPv4Mapped(binary);
-    if (mappedIPv4 !== null) {
-      return !isReservedIPv4(mappedIPv4);
-    }
-
-    // Test fc00::/7 (unique local) and fe80::/10 (link-local) using a
-    // binary-prefix comparison, mirroring how isInSubnet performs membership.
-    return !ipv6BinaryRanges.some((prefix) =>
-      binary.substring(0, prefix.length) === prefix
+    return isPublicIPv6(
+      expandedIP.split(':').map((group) => Number.parseInt(group, 16)),
     );
   }
 
