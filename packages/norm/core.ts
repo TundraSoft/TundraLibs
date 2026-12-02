@@ -22,7 +22,13 @@
  */
 
 // ─── Runtime ─────────────────────────────────────────────────────────
-export { type DatabaseConfig, Norm, type NormConfig, NormDb } from './Norm.ts';
+export {
+  type DatabaseConfig,
+  type DatabaseUrlOptions,
+  Norm,
+  type NormConfig,
+  NormDb,
+} from './Norm.ts';
 export type { NormCacheConfig } from './cache.ts';
 export {
   type NormDialect,
