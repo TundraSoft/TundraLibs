@@ -32,7 +32,8 @@ export type AccessHost = {
  *   assembled by hand); RAPID_AUTH_UNAVAILABLE (503) when this invocation's
  *   `authenticate` failed; RAPID_UNAUTHENTICATED (401) when the binding
  *   refuses an anonymous caller; RAPID_ACCESS_DENIED (403) when it refuses
- *   an identified one.
+ *   an identified one. Both refusals carry `details: { access }` and
+ *   `debug: { action }`.
  */
 export async function enforceAccess(
   ctx: RapidAccessContext,
@@ -62,7 +63,8 @@ export async function enforceAccess(
   binding.onDenied?.(ctx, access);
   throw new RapidError(
     ctx.auth === undefined ? 'RAPID_UNAUTHENTICATED' : 'RAPID_ACCESS_DENIED',
-    { details: { action, access } },
+    // The action is the route pattern — server-side, never a 4xx's public `details`.
+    { details: { access }, debug: { action } },
   );
 }
 

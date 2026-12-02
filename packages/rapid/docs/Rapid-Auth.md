@@ -78,7 +78,9 @@ What rapid does with it, in chain order:
    per-user rate limit reads it.
 4. **`authorize(ctx, access)`** runs when the action declares `access`.
    `false` is a 401 for an anonymous caller and a 403 for an identified
-   one; `onDenied` observes both. The string reaches `authorize` as
+   one; `onDenied` observes both. The refusal's `details` carry the
+   `access` string; the route pattern is in `debug.action`, which a
+   PRODUCTION response never renders. The string reaches `authorize` as
    written — any-of, tenants, system identities are the binding's grammar.
 5. The action's own middleware and handler run.
 6. **`finish(ctx)`** runs after a chain that completed — the hook a scheme
