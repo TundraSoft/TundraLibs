@@ -11,6 +11,7 @@ import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { AbstractEngine, Cacher } from '@tundralibs/cacher';
 import type { CacheValue } from '@tundralibs/cacher';
+import { MemCacher, RedisCacher } from '@tundralibs/cacher/engines';
 import type {
   EngineQueryResult,
   EngineTransactionOptions,
@@ -776,6 +777,41 @@ describe('norm read cache', () => {
       );
     });
   });
+});
+
+describe('norm read cache on Redis and Memcached', () => {
+  for (
+    const [engine, Engine] of [
+      ['REDIS', RedisCacher],
+      ['MEMCACHED', MemCacher],
+    ] as const
+  ) {
+    it(`${engine}: a hit renews the entity TTL in the read itself`, async () => {
+      const reads: unknown[] = [];
+      const store = new Map<string, unknown>();
+      const proto = Engine.prototype as unknown as Record<string, unknown>;
+      const { get, set } = proto;
+      proto.get = (key: string, opt?: unknown) => {
+        reads.push(opt);
+        return Promise.resolve(store.get(key));
+      };
+      proto.set = (key: string, value: unknown) =>
+        Promise.resolve(void store.set(key, value));
+      try {
+        const { db, exec } = setup({ Users }, {
+          engine,
+          options: { host: 'cache.test' },
+        });
+        exec.selectRows = [{ id: 1, name: 'a' }];
+        await db.repo('Users').find();
+        await db.repo('Users').find();
+        asserts.assertEquals(exec.selects(), 1, 'second read must hit');
+        asserts.assertEquals(reads, [{ expiry: 300 }, { expiry: 300 }]);
+      } finally {
+        Object.assign(proto, { get, set });
+      }
+    });
+  }
 });
 
 describe('norm read cache on Workers KV', () => {

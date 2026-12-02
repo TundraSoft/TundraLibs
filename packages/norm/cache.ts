@@ -54,6 +54,15 @@ const MAX_TTL_SECONDS = 2592000;
  * means rewriting the value. */
 const FIXED_TTL_ENGINES: ReadonlySet<string> = new Set(['WORKERS_KV']);
 
+/** Engines where a windowed hit renews its TTL in the read itself (Redis
+ * `GETEX`, Memcached `gat`): one round trip instead of a read and then a
+ * TTL update. The renewal is the entity TTL, which the entry's own window
+ * would have applied. Other engines keep that window renewal. */
+const RENEW_ON_READ_ENGINES: ReadonlySet<string> = new Set([
+  'REDIS',
+  'MEMCACHED',
+]);
+
 /**
  * Enable read caching on a `Norm`. Passed as `cache` to the
  * constructor; the `Norm`'s `name` roots the namespace (explicit on an
@@ -274,7 +283,13 @@ export class QueryCache {
    */
   public async get<T>(entityKey: string, key: string): Promise<T | undefined> {
     try {
-      const raw = await this.__engineFor(entityKey).get<unknown>(key);
+      const ttl = this.__plan.ttlSeconds.get(entityKey);
+      const raw = await this.__engineFor(entityKey).get<unknown>(
+        key,
+        ttl !== undefined && RENEW_ON_READ_ENGINES.has(this.engineName)
+          ? { expiry: ttl }
+          : {},
+      );
       return raw === undefined ? undefined : (decodeFromCache(raw) as T);
     } catch (e) {
       this.__warn(
