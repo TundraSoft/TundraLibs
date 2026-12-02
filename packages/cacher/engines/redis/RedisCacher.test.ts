@@ -1,5 +1,12 @@
 import * as asserts from '@std/asserts';
-import { afterAll, beforeAll, describe, it } from '@tundralibs/compat/test';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  it,
+} from '@tundralibs/compat/test';
+import type { RedisEngine } from '@tundralibs/drivers/redis';
 import { RedisCacher, type RedisCacherOptions } from './mod.ts';
 import { CacherEngineError } from '../../errors/mod.ts';
 import { envArgs, getFreePort } from '@tundralibs/utils';
@@ -361,6 +368,34 @@ describe('cacher.engines.redis', () => {
 
           asserts.assertEquals(exists, true);
           asserts.assertEquals(notExists, false);
+        });
+
+        it('instances with the same connection share one live engine until the last finalize', async () => {
+          // A pool of its own keeps this engine apart from the suite's `redis`.
+          const options: RedisCacherOptions = {
+            host: env.get('REDIS_HOST') || 'localhost',
+            port: Number.parseInt(env.get('REDIS_PORT') || '6379'),
+            username: env.get('REDIS_USERNAME'),
+            password: env.get('REDIS_PASSWORD'),
+            db: Number.parseInt(env.get('REDIS_DB') || '0'),
+            pool: { min: 1, max: 3 },
+          };
+          const a = new RedisCacher('redis-share-a', options);
+          const b = new RedisCacher('redis-share-b', options);
+          await a.set('k', 'a');
+          await b.set('k', 'b');
+          // deno-lint-ignore no-explicit-any
+          const engine: RedisEngine = (a as any)._client;
+          // deno-lint-ignore no-explicit-any
+          asserts.assertStrictEquals((b as any)._client, engine);
+
+          await a.clear();
+          await a.finalize();
+          asserts.assertEquals(await b.get('k'), 'b');
+          asserts.assertEquals(engine.status, 'READY');
+          await b.clear();
+          await b.finalize();
+          asserts.assertEquals(engine.status, 'CLOSED');
         });
 
         it('should delete a key', async () => {
@@ -987,6 +1022,152 @@ describe('cacher.engines.redis (offline, mocked client)', () => {
         // 'appworker:*' must NOT be matched by 'app:*' (the ':' boundary).
         asserts.assertEquals(store.get('appworker:job'), 'keep-me');
       },
+    );
+  });
+});
+
+/** Driver stand-in that records what the shared-client registry does with it. */
+class CountingRedis extends FakeRedis {
+  connects = 0;
+  disconnects = 0;
+  override connect(): Promise<void> {
+    this.connects++;
+    return this.failConnect
+      ? Promise.reject(new Error('connect ECONNREFUSED'))
+      : Promise.resolve();
+  }
+  override disconnect(): Promise<void> {
+    this.disconnects++;
+    return Promise.resolve();
+  }
+  constructor(
+    store: Map<string, string>,
+    private readonly failConnect: boolean,
+  ) {
+    super(store);
+  }
+}
+
+/** Builds a {@link CountingRedis} per `_createClient()` call, on one store. */
+class CountingRedisCacher extends RedisCacher {
+  static created: CountingRedis[] = [];
+  static store = new Map<string, string>();
+  static failConnect = false;
+  protected override _createClient(): RedisEngine {
+    const client = new CountingRedis(
+      CountingRedisCacher.store,
+      CountingRedisCacher.failConnect,
+    );
+    CountingRedisCacher.created.push(client);
+    return client as unknown as RedisEngine;
+  }
+}
+
+describe('cacher.engines.redis (shared client)', () => {
+  // Each test dials its own host so no test joins another's engine.
+  const counting = (name: string, options: Partial<RedisCacherOptions>) =>
+    new CountingRedisCacher(name, { host: 'shared.test', ...options });
+
+  beforeEach(() => {
+    CountingRedisCacher.created = [];
+    CountingRedisCacher.store.clear();
+    CountingRedisCacher.failConnect = false;
+  });
+
+  it('instances with the same connection share one engine; data stays namespaced', async () => {
+    const a = counting('a', { host: 'same.test' });
+    const b = counting('b', { host: 'same.test' });
+    await a.set('k', 'from-a');
+    await b.set('k', 'from-b');
+
+    asserts.assertEquals(CountingRedisCacher.created.length, 1);
+    asserts.assertEquals(await a.get('k'), 'from-a');
+    asserts.assertEquals(await b.get('k'), 'from-b');
+    await a.finalize();
+    await b.finalize();
+  });
+
+  it('a different host, db or pool gets its own engine', async () => {
+    const base = counting('base', { host: 'diff.test' });
+    const others = [
+      counting('host', { host: 'diff2.test' }),
+      counting('db', { host: 'diff.test', db: 1 }),
+      counting('pool', { host: 'diff.test', pool: { max: 2 } }),
+    ];
+    for (const c of [base, ...others]) await c.init();
+
+    asserts.assertEquals(CountingRedisCacher.created.length, 4);
+    for (const c of [base, ...others]) await c.finalize();
+  });
+
+  it('finalizing one instance keeps the engine; the last finalize disconnects it', async () => {
+    const a = counting('a', { host: 'refs.test' });
+    const b = counting('b', { host: 'refs.test' });
+    await a.init();
+    await b.init();
+    const engine = CountingRedisCacher.created[0]!;
+
+    await a.finalize();
+    asserts.assertEquals(engine.disconnects, 0);
+    await b.set('k', 'still-works');
+    asserts.assertEquals(await b.get('k'), 'still-works');
+
+    await b.finalize();
+    asserts.assertEquals(engine.disconnects, 1);
+    // A later init opens a fresh engine rather than reusing the closed one.
+    await a.init();
+    asserts.assertEquals(CountingRedisCacher.created.length, 2);
+    await a.finalize();
+  });
+
+  it('concurrent first operations open one engine with one connect', async () => {
+    const a = counting('a', { host: 'race.test' });
+    const b = counting('b', { host: 'race.test' });
+    await Promise.all([a.get('x'), a.get('y'), b.get('x'), b.init()]);
+
+    asserts.assertEquals(CountingRedisCacher.created.length, 1);
+    asserts.assertEquals(CountingRedisCacher.created[0]!.connects, 1);
+    await a.finalize();
+    await b.finalize();
+    asserts.assertEquals(CountingRedisCacher.created[0]!.disconnects, 1);
+  });
+
+  it('a failed connect is not cached: the next init connects again', async () => {
+    CountingRedisCacher.failConnect = true;
+    const a = counting('a', { host: 'fail.test' });
+    const b = counting('b', { host: 'fail.test' });
+    const failures = await Promise.allSettled([a.init(), b.init()]);
+    asserts.assertEquals(failures.map((f) => f.status), [
+      'rejected',
+      'rejected',
+    ]);
+    asserts.assertEquals(
+      ((failures[0] as PromiseRejectedResult).reason as CacherEngineError).code,
+      'CONNECTION_FAILED',
+    );
+
+    CountingRedisCacher.failConnect = false;
+    await a.set('k', 'recovered');
+    asserts.assertEquals(await b.get('k'), undefined);
+    asserts.assertEquals(CountingRedisCacher.created.length, 2);
+    await a.finalize();
+    await b.finalize();
+  });
+
+  it('forwards pool to the driver, defaulting to { min: 1, max: 20 }', () => {
+    // deno-lint-ignore no-explicit-any
+    const poolOf = (c: RedisCacher): any =>
+      // deno-lint-ignore no-explicit-any
+      (c as any)._createClient()._getOption('pool');
+    const given = { min: 2, max: 5, idleTimeoutSeconds: 30 };
+
+    asserts.assertEquals(
+      poolOf(new RedisCacher('p', { host: 'localhost', pool: given })),
+      given,
+    );
+    asserts.assertEquals(
+      poolOf(new RedisCacher('p', { host: 'localhost' })),
+      { min: 1, max: 20 },
     );
   });
 });

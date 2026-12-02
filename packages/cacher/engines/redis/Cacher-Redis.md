@@ -75,6 +75,9 @@ type RedisCacherOptions = CacherOptions & {
    */
   ssl?: boolean | EngineSSLOptions;
 
+  /** Driver connection pool. Default: { min: 1, max: 20 } (Workers: one connection). */
+  pool?: EnginePoolOptions;
+
   /** Default TTL in seconds. 0 = no expiry. Default: 300. */
   defaultExpiry?: number;
 };
@@ -259,6 +262,10 @@ try {
 ## Notes
 
 - The connection is lazy — `init()` is called automatically on the first operation.
+- Instances whose connection options (`pool` included) are identical share one
+  driver engine per process; it closes when the last of them is finalized.
+  Keys stay namespaced per instance. On Cloudflare Workers, where a socket
+  cannot outlive its request, nothing is shared.
 - Keys are namespaced as `{name}:{key}` internally.
 - Values are JSON-serialized on write and deserialized on read.
 - Sliding expiry uses Redis `EXPIRE` to reset the TTL on each `get()`.

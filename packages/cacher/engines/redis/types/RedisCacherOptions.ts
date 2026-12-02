@@ -1,4 +1,4 @@
-import type { EngineSSLOptions } from '@tundralibs/drivers';
+import type { EnginePoolOptions, EngineSSLOptions } from '@tundralibs/drivers';
 import type { CacherOptions } from '../../../types/mod.ts';
 
 /**
@@ -47,4 +47,12 @@ export type RedisCacherOptions = CacherOptions & {
    * control. Forwarded verbatim to the underlying `RedisEngine`.
    */
   ssl?: boolean | EngineSSLOptions;
+
+  /**
+   * Connection pool of the underlying `RedisEngine`, forwarded verbatim.
+   * Defaults to `{ min: 1, max: 20 }`; on Cloudflare Workers it defaults to
+   * drivers' single connection. Instances whose connection options (pool
+   * included) are identical share one engine.
+   */
+  pool?: EnginePoolOptions;
 };
