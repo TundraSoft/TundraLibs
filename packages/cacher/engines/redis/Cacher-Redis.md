@@ -268,7 +268,10 @@ try {
   cannot outlive its request, nothing is shared.
 - Keys are namespaced as `{name}:{key}` internally.
 - Values are JSON-serialized on write and deserialized on read.
-- Sliding expiry uses Redis `EXPIRE` to reset the TTL on each `get()`.
+- Sliding expiry uses Redis `EXPIRE` to reset the TTL on each `get()`, a
+  second round trip. `get(key, { expiry })` reads and renews in one `GETEX`
+  (Redis 6.2+ / Valkey); a server without `GETEX` is detected on the first
+  such call and gets `GET` + `EXPIRE` from then on.
 - `username` and `password` must both be provided or both absent; providing only one throws `CacherEngineError('CONFIG_MISSING', ...)`.
 - `clear()` walks `{name}:*` (glob-escaping the namespace first) with
   `SCAN ... COUNT 500` and `DEL`s each batch as it arrives. SCAN still steps

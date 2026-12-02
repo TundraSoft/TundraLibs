@@ -1,7 +1,8 @@
 /**
- * `add` (set-if-absent) and `increment` — one contract, every engine that
- * can do them atomically: memory always; Redis and Memcached when a server
- * is configured (as their own suites gate). Workers KV must refuse both.
+ * `add` (set-if-absent), `increment` and the renewing `get(key, { expiry })`
+ * — one contract, every engine that can do them atomically: memory always;
+ * Redis and Memcached when a server is configured (as their own suites
+ * gate). Workers KV must refuse all three.
  */
 
 import * as asserts from '@std/asserts';
@@ -139,6 +140,23 @@ for (const [name, open] of engines) {
         }
       });
 
+      it('get with expiry: renews a found key in place of its own TTL', async () => {
+        const fixed = key('renew-fixed');
+        await cache.set(fixed, 'v', { expiry: 2 });
+        asserts.assertEquals(await cache.get(fixed, { expiry: 5 }), 'v');
+        // The window entry would live 10s; the read's 1s replaces that.
+        const windowed = key('renew-window');
+        await cache.set(windowed, 'w', { expiry: 10, window: true });
+        asserts.assertEquals(await cache.get(windowed, { expiry: 1 }), 'w');
+        await sleep(2600);
+        asserts.assertEquals(await cache.get(fixed), 'v');
+        asserts.assertEquals(await cache.has(windowed), false);
+        asserts.assertEquals(
+          await cache.get(key('renew-missing'), { expiry: 5 }),
+          undefined,
+        );
+      });
+
       if (name !== 'MEMORY') {
         it('finalize', async () => {
           await cache.finalize();
@@ -148,8 +166,8 @@ for (const [name, open] of engines) {
   });
 }
 
-describe('cacher.engines WORKERS_KV: add / increment', () => {
-  it('refuses both: KV cannot do them atomically', async () => {
+describe('cacher.engines WORKERS_KV: add / increment / renewing get', () => {
+  it('refuses all three: KV cannot do them atomically', async () => {
     const writes: string[] = [];
     const cache = new WorkersKVCacher('atomic', {
       binding: {
@@ -161,7 +179,13 @@ describe('cacher.engines WORKERS_KV: add / increment', () => {
         delete: () => Promise.resolve(),
       },
     });
-    for (const call of [() => cache.add('k', 1), () => cache.increment('k')]) {
+    for (
+      const call of [
+        () => cache.add('k', 1),
+        () => cache.increment('k'),
+        () => cache.get('k', { expiry: 60 }),
+      ]
+    ) {
       const err = await asserts.assertRejects(call, CacherEngineError);
       asserts.assertEquals(err.code, 'OPERATION_NOT_SUPPORTED');
     }

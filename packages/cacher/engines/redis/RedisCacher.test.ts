@@ -7,6 +7,7 @@ import {
   it,
 } from '@tundralibs/compat/test';
 import type { RedisEngine } from '@tundralibs/drivers/redis';
+import { EngineError } from '@tundralibs/drivers/errors';
 import { RedisCacher, type RedisCacherOptions } from './mod.ts';
 import { CacherEngineError } from '../../errors/mod.ts';
 import { envArgs, getFreePort } from '@tundralibs/utils';
@@ -1083,6 +1084,77 @@ describe('cacher.engines.redis (offline, mocked client)', () => {
         asserts.assertEquals(store.size, 600);
       },
     );
+  });
+});
+
+describe('cacher.engines.redis renewing get (offline)', () => {
+  /** A client that logs each command and answers GETEX with `getex`. */
+  const renewing = (getex: () => Promise<string | null>) => {
+    const calls: string[] = [];
+    const cache = new RedisCacher('renew', { host: 'localhost' });
+    // deno-lint-ignore no-explicit-any
+    (cache as any)._client = {
+      getex: (key: string, opts: { ex?: number }) => {
+        calls.push(`GETEX ${key} EX ${opts.ex}`);
+        return getex();
+      },
+      get: (key: string) => {
+        calls.push(`GET ${key}`);
+        return Promise.resolve('{"data":"1","expiry":0,"window":false}');
+      },
+      expire: (key: string, ex: number) => {
+        calls.push(`EXPIRE ${key} ${ex}`);
+        return Promise.resolve(1);
+      },
+    };
+    return { cache, calls };
+  };
+  const unknownCommand = () =>
+    Promise.reject(
+      new EngineError('OPERATION_FAILED', {
+        instanceId: 'RedisEngine::renew',
+        operation: 'GETEX',
+        reason: "ERR unknown command 'GETEX', with args beginning with: ",
+      }),
+    );
+
+  it('reads and renews with one GETEX, whole seconds rounded up', async () => {
+    const { cache, calls } = renewing(() =>
+      Promise.resolve('{"data":"7","expiry":0,"window":false}')
+    );
+    asserts.assertEquals(await cache.get('k', { expiry: 2.5 }), 7);
+    asserts.assertEquals(calls, ['GETEX renew:k EX 3']);
+  });
+
+  it('falls back to GET + EXPIRE once GETEX is unknown, and stops trying it', async () => {
+    const { cache, calls } = renewing(unknownCommand);
+    asserts.assertEquals(await cache.get('k', { expiry: 5 }), 1);
+    asserts.assertEquals(await cache.get('k', { expiry: 5 }), 1);
+    asserts.assertEquals(calls, [
+      'GETEX renew:k EX 5',
+      'GET renew:k',
+      'EXPIRE renew:k 5',
+      'GET renew:k',
+      'EXPIRE renew:k 5',
+    ]);
+  });
+
+  it('any other GETEX failure is OPERATION_FAILED, with no fallback', async () => {
+    const { cache, calls } = renewing(() =>
+      Promise.reject(
+        new EngineError('OPERATION_FAILED', {
+          instanceId: 'RedisEngine::renew',
+          operation: 'GETEX',
+          reason: 'OOM command not allowed',
+        }),
+      )
+    );
+    const err = await asserts.assertRejects(
+      () => cache.get('k', { expiry: 5 }),
+      CacherEngineError,
+    );
+    asserts.assertEquals(err.code, 'OPERATION_FAILED');
+    asserts.assertEquals(calls, ['GETEX renew:k EX 5']);
   });
 });
 

@@ -1,6 +1,7 @@
 import * as asserts from '@std/asserts';
 import { beforeEach, describe, it } from '@tundralibs/compat/test';
 import type { MemcachedEngine } from '@tundralibs/drivers/memcached';
+import { EngineError } from '@tundralibs/drivers/errors';
 import { MemCacher, type MemCacherOptions } from './mod.ts';
 import { CacherEngineError } from '../../errors/mod.ts';
 import { envArgs } from '@tundralibs/utils';
@@ -860,6 +861,80 @@ describe('cacher.engines.memcached (offline, mocked client)', () => {
         asserts.assertEquals(readerClient.touchCalls[0]!.key, 'sess:v1:s');
       },
     );
+  });
+
+  describe('renewing get', () => {
+    const unknownCommand = () =>
+      Promise.reject(
+        new EngineError('OPERATION_FAILED', {
+          instanceId: 'MemcachedEngine::renew',
+          operation: 'gat',
+          reason: 'ERROR',
+        }),
+      );
+    /** A cacher whose client answers `gat` with `gat`, logging each call. */
+    const renewing = async (gat: () => Promise<string | null>) => {
+      const store = new Map<string, string>();
+      const { cacher, client } = mockCacher('renew', store);
+      await cacher.set('k', 1, { expiry: 0 });
+      const calls: string[] = [];
+      Object.assign(client, {
+        gat: (key: string, ttl: number) => {
+          calls.push(`gat ${ttl} ${key}`);
+          return gat();
+        },
+      });
+      const get = client.get.bind(client);
+      client.get = (key: string) => {
+        if (key === 'renew:v1:k') calls.push(`get ${key}`);
+        return get(key);
+      };
+      const touch = client.touch.bind(client);
+      client.touch = (key: string, ttl?: number) => {
+        calls.push(`touch ${key} ${ttl}`);
+        return touch(key, ttl);
+      };
+      return { cacher, calls };
+    };
+
+    it('reads and renews with one gat', async () => {
+      const { cacher, calls } = await renewing(() =>
+        Promise.resolve('{"data":"7","expiry":0,"window":false}')
+      );
+      asserts.assertEquals(await cacher.get('k', { expiry: 30 }), 7);
+      asserts.assertEquals(calls, ['gat 30 renew:v1:k']);
+    });
+
+    it('falls back to get + touch once gat is unknown, and stops trying it', async () => {
+      const { cacher, calls } = await renewing(unknownCommand);
+      asserts.assertEquals(await cacher.get('k', { expiry: 30 }), 1);
+      asserts.assertEquals(await cacher.get('k', { expiry: 30 }), 1);
+      asserts.assertEquals(calls, [
+        'gat 30 renew:v1:k',
+        'get renew:v1:k',
+        'touch renew:v1:k 30',
+        'get renew:v1:k',
+        'touch renew:v1:k 30',
+      ]);
+    });
+
+    it('any other gat failure is OPERATION_FAILED, with no fallback', async () => {
+      const { cacher, calls } = await renewing(() =>
+        Promise.reject(
+          new EngineError('OPERATION_FAILED', {
+            instanceId: 'MemcachedEngine::renew',
+            operation: 'gat',
+            reason: 'SERVER_ERROR out of memory',
+          }),
+        )
+      );
+      const err = await asserts.assertRejects(
+        () => cacher.get('k', { expiry: 30 }),
+        CacherEngineError,
+      );
+      asserts.assertEquals(err.code, 'OPERATION_FAILED');
+      asserts.assertEquals(calls, ['gat 30 renew:v1:k']);
+    });
   });
 
   describe('memcached-safe key contract (regression)', () => {

@@ -424,6 +424,27 @@ describe('cacher.AbstractEngine', () => {
       const retrieved = await engine.get('key1');
       asserts.assertEquals(retrieved, originalValue);
     });
+
+    it('rejects a renewing expiry that is not above 0 and at most 30 days', async () => {
+      const engine = new TestEngine('test', {});
+      for (const expiry of [0, -1, 2592001, Number.NaN]) {
+        const err = await asserts.assertRejects(
+          () => engine.get('key1', { expiry }),
+          CacherEngineError,
+        );
+        asserts.assertEquals(err.code, 'OPERATION_INVALID_PARAMS');
+      }
+    });
+
+    it('refuses a renewing read on an engine that does not implement one', async () => {
+      const engine = new TestEngine('test', {});
+      await engine.set('key1', 'value1');
+      const err = await asserts.assertRejects(
+        () => engine.get('key1', { expiry: 60 }),
+        CacherEngineError,
+      );
+      asserts.assertEquals(err.code, 'OPERATION_NOT_SUPPORTED');
+    });
   });
 
   describe('has operation', () => {

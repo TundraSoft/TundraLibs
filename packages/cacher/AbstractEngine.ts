@@ -381,9 +381,19 @@ export abstract class AbstractEngine<
   /**
    * Retrieves a value from the cache.
    *
+   * With `opt.expiry`, the read also sets the key's remaining lifetime to
+   * that many seconds, in the same round trip where the engine can (Redis
+   * `GETEX`, Memcached `gat`). This replaces the entry's own `window`
+   * renewal, which costs a second round trip on Redis and Memcached.
+   *
    * @template T - The expected type of the cached value
    * @param key - The key of the value to retrieve
+   * @param opt - `expiry`: seconds to renew a found key for, above 0 and at
+   *   most 2592000 (30 days)
    * @returns A promise that resolves to the cached value, or undefined if not found or expired
+   * @throws {@link CacherEngineError} `OPERATION_INVALID_PARAMS` for a bad
+   *   `expiry`; `OPERATION_NOT_SUPPORTED` for `expiry` on an engine that
+   *   cannot renew a TTL (Workers KV); `OPERATION_FAILED` if the engine fails
    * @example
    * ```ts
    * import { MemoryCacher } from '@tundralibs/cacher/engines';
@@ -400,11 +410,32 @@ export abstract class AbstractEngine<
    * if (user) {
    *   // Use the user object
    * }
+   *
+   * // Read and keep the key for another 10 minutes
+   * const session = await cacher.get<User>('session:1', { expiry: 600 });
    * ```
    */
-  public async get<T>(key: string): Promise<T | undefined> {
+  public async get<T>(
+    key: string,
+    opt: { expiry?: number } = {},
+  ): Promise<T | undefined> {
     await this.init();
-    const res = await this._get(this._normalizeKey(key));
+    let res: CacheValue | undefined;
+    if (opt.expiry === undefined) {
+      res = await this._get(this._normalizeKey(key));
+    } else {
+      if (opt.expiry === 0 || !this._validateExpiry(opt.expiry)) {
+        throw new CacherEngineError('OPERATION_INVALID_PARAMS', {
+          name: this.name,
+          engine: this.Engine,
+          operation: 'GET',
+          key: key,
+          reason:
+            'expiry must be a number above 0 and at most 2592000 (30 days)',
+        });
+      }
+      res = await this._getAndTouch(this._normalizeKey(key), opt.expiry);
+    }
     if (res === undefined) {
       return undefined;
     } else {
@@ -634,6 +665,24 @@ export abstract class AbstractEngine<
     _expiry: number,
   ): number | Promise<number> {
     throw this._unsupported('INCREMENT', key);
+  }
+
+  /**
+   * Read the entry at `key` and set its remaining lifetime to `expiry`
+   * seconds, in place of its own `window` renewal. Engines that cannot set
+   * a TTL without rewriting the value keep this default, which throws.
+   *
+   * @param key - The normalized key
+   * @param _expiry - Seconds, above 0
+   * @returns The entry, or `undefined` if not found
+   * @throws {@link CacherEngineError} `OPERATION_NOT_SUPPORTED`
+   * @protected
+   */
+  protected _getAndTouch(
+    key: string,
+    _expiry: number,
+  ): Promise<CacheValue | undefined> | (CacheValue | undefined) {
+    throw this._unsupported('GET', key);
   }
 
   /**
