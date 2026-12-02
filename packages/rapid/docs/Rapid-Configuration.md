@@ -190,7 +190,9 @@ Traversal (`..`, encoded or not) and symlinks escaping the root are refused;
 weak ETags with 304s, `Last-Modified`, single byte ranges with `If-Range`,
 streamed bodies. **There is no dotfile rule** — do not put a `.env` under a
 served root. On Cloudflare Workers there is no filesystem: every mount
-declines silently (404).
+declines silently (404). A file response carries no `csrf()` cookie, so a
+CDN can cache it. A catch-all route (`/:path:-*`) shadows the mounts under its
+prefix, since routes win: give it a prefix that leaves the mounts out.
 
 ### `server.paging`
 

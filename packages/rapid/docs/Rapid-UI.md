@@ -383,7 +383,10 @@ reply instead.
 Static serving is CONFIG — `server.static`, URL prefix → directory,
 served framework-side on ROUTE MISS (before the 404): routes always win
 a collision, `secureHeaders`/`cors`/`compress`/logging always apply,
-and there is no middleware to mount or position:
+and there is no middleware to mount or position. A file response carries
+no `csrf()` cookie, so a CDN can cache it; a catch-all route
+(`/:path:-*`) shadows the mounts under its prefix, so keep mount
+prefixes out of it:
 
 ```yaml
 server:

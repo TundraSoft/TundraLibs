@@ -388,7 +388,10 @@ Every option, default, unit and pitfall is in the
 middleware — `server.static` maps URL prefixes to directories, served
 framework-side on route miss (routes always win; `secureHeaders`/`cors`/
 logging always apply; traversal/symlink-guarded, weak-ETag 304s, byte
-ranges, and `immutable` fingerprinted URLs included). `idempotency({ scope })`
+ranges, and `immutable` fingerprinted URLs included). A file response
+carries no `csrf()` cookie, so a CDN can cache it; a catch-all route shadows
+the mounts under its prefix, so keep mount prefixes out of it.
+`idempotency({ scope })`
 makes client retries safe: a request bearing an `idempotency-key` header
 executes once — a retry replays the first attempt's stored reply
 (`idempotency-replayed: true`), a concurrent duplicate is a 409, and

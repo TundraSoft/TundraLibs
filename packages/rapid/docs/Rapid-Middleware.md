@@ -386,7 +386,9 @@ view gets the token XORed under a fresh random pad on every response
 (`<hex pad>~<hex masked>`), so a compressed page never carries the same
 secret bytes twice (the BREACH defence); `csrf()` unmasks a header or field
 value before verifying, and the bare cookie value the swap runtime echoes
-stays valid.
+stays valid. A response answered by a `server.static` file carries no token
+cookie, since a CDN will not cache a response that sets one; the next routed
+page issues it.
 
 **Pitfalls.** Registered inside `session()`, the re-issue lands one response
 late: the first state-changing request after a login is rejected once. The

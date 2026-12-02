@@ -18,7 +18,13 @@ export {
 export { buildExporter } from './buildExporter.ts';
 export { buildState, type StateMode } from './buildState.ts';
 export { isSwap, type SwapOptions } from './isSwap.ts';
-export { CSRF_TOKEN, mark, markOf, SESSION_ISSUED } from './requestMarks.ts';
+export {
+  CSRF_TOKEN,
+  mark,
+  markOf,
+  SESSION_ISSUED,
+  STATIC_SERVED,
+} from './requestMarks.ts';
 export { isTemplate, normalizeRouteTemplate } from './routeTemplate.ts';
 export { compose } from './compose.ts';
 export { maskToken, unmaskToken } from './csrfMask.ts';

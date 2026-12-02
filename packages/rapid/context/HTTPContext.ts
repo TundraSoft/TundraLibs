@@ -870,6 +870,17 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
   }
 
   /**
+   * Unqueue the pending `Set-Cookie`s of `name` that carry exactly
+   * `value` — a writer withdrawing its own cookie, while another write of
+   * the same name stays. @internal
+   */
+  public _dropReplyCookie(name: string, value: string): void {
+    this.__replyCookies = this.__replyCookies?.filter((c) =>
+      c.name !== name || c.value !== value
+    );
+  }
+
+  /**
    * Read a cookie set with `{ signed: true }`: verifies the HMAC against the
    * app `secret` and returns the bare value, or `undefined` when the cookie
    * is missing, unsigned, or forged. Tamper-evident by construction — a
