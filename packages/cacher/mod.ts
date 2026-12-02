@@ -47,6 +47,7 @@ export type {
 export type { CacherEngineErrorCode, CacherErrorMeta } from './errors/mod.ts';
 export type {
   CacherOptions,
+  CacherURLOptions,
   CacheValue,
   CacheValueOptions,
   EngineConstructor,
