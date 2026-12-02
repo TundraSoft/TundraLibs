@@ -450,6 +450,16 @@ export class SQLiteTranslator extends AbstractTranslator {
   }
 
   /**
+   * A table in FROM is referenced by its physical, schema-prefixed name.
+   */
+  protected override _unaliasedTableRef(
+    table: string,
+    schema?: string,
+  ): string {
+    return this._qualifiedTable(table, schema);
+  }
+
+  /**
    * Covers rename-column, add-column, drop-column and rename-table only.
    *
    * @throws {@link DialectUnsupportedError} `ALTER COLUMN` when
