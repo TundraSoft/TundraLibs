@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.5.0](https://github.com/TundraSoft/TundraLibs/compare/cacher-v1.4.0...cacher-v1.5.0) (2026-12-02)
+
+
+### Features
+
+* **cacher:** connect and command timeouts for Redis and Memcached ([#1042](https://github.com/TundraSoft/TundraLibs/issues/1042)) ([889c419](https://github.com/TundraSoft/TundraLibs/commit/889c419d3ef64c602967a6d9694719ced36a3778)), closes [#996](https://github.com/TundraSoft/TundraLibs/issues/996)
+* **cacher:** create a cache with a name, a URL and options ([#1045](https://github.com/TundraSoft/TundraLibs/issues/1045)) ([9559f4e](https://github.com/TundraSoft/TundraLibs/commit/9559f4ea1f43c0fceefe1d66e6388241c094288f))
+* **cacher:** deleteIfEquals for safe lock release ([#1041](https://github.com/TundraSoft/TundraLibs/issues/1041)) ([1c338f6](https://github.com/TundraSoft/TundraLibs/commit/1c338f6d74288805f5c5219b82610257cd760e42)), closes [#997](https://github.com/TundraSoft/TundraLibs/issues/997)
+* **cacher:** share one pooled client per Redis or Memcached connection ([#1034](https://github.com/TundraSoft/TundraLibs/issues/1034)) ([c2b7fcf](https://github.com/TundraSoft/TundraLibs/commit/c2b7fcf611c0c370598fe819bb0a3ef2da84c21c))
+
+
+### Performance
+
+* **cacher:** clear a Redis namespace with SCAN instead of KEYS ([#1032](https://github.com/TundraSoft/TundraLibs/issues/1032)) ([6588296](https://github.com/TundraSoft/TundraLibs/commit/6588296601bcdb7ecf603be50023632ed56845c5))
+* **cacher:** one round trip for a read that renews its expiry ([#1039](https://github.com/TundraSoft/TundraLibs/issues/1039)) ([874057e](https://github.com/TundraSoft/TundraLibs/commit/874057ed8cd384130454646587ab5704506a6e79)), closes [#1026](https://github.com/TundraSoft/TundraLibs/issues/1026)
+
 ## [1.4.0](https://github.com/TundraSoft/TundraLibs/compare/cacher-v1.3.0...cacher-v1.4.0) (2026-10-22)
 
 

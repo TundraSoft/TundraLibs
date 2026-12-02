@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.16.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.15.0...rapid-v0.16.0) (2026-12-02)
+
+
+### Features
+
+* **rapid:** programmatic initialize accepts an inline config ([#1024](https://github.com/TundraSoft/TundraLibs/issues/1024)) ([734e426](https://github.com/TundraSoft/TundraLibs/commit/734e4264bbf5cfe48d1e5a66905be2e939f66301)), closes [#1016](https://github.com/TundraSoft/TundraLibs/issues/1016)
+* **rapid:** routes declare their success status and media type; bearerAuth only when a route names it ([#1043](https://github.com/TundraSoft/TundraLibs/issues/1043)) ([15c4804](https://github.com/TundraSoft/TundraLibs/commit/15c480409c4f3856a517c9f515c0acaca1128c65))
+
+
+### Bug Fixes
+
+* **rapid:** access refusals keep the route pattern in debug, not details ([#1035](https://github.com/TundraSoft/TundraLibs/issues/1035)) ([ee6b1d7](https://github.com/TundraSoft/TundraLibs/commit/ee6b1d7de54798b7816faa4bfbbaa9b1c8d6fa54))
+* **rapid:** compress leaves a no-transform response uncompressed ([#1037](https://github.com/TundraSoft/TundraLibs/issues/1037)) ([48ea0b0](https://github.com/TundraSoft/TundraLibs/commit/48ea0b037aa71378c39c0afd8bd2f6d540f3b6de))
+* **rapid:** csrf re-binds its token when pactAuth sets or clears its cookie ([#1025](https://github.com/TundraSoft/TundraLibs/issues/1025)) ([8b631ec](https://github.com/TundraSoft/TundraLibs/commit/8b631ecb5769d52456adc9f803ffe42bd04f01bf)), closes [#1010](https://github.com/TundraSoft/TundraLibs/issues/1010)
+* **rapid:** csrf sets no cookie on a static file response ([#1038](https://github.com/TundraSoft/TundraLibs/issues/1038)) ([95d78ab](https://github.com/TundraSoft/TundraLibs/commit/95d78ab2716a2c838f0571f24109875037b17594)), closes [#1018](https://github.com/TundraSoft/TundraLibs/issues/1018)
+
+
+### Performance
+
+* **rapid:** reduce per-request allocations across HTTPTransport, HTTPContext, compose, and Meter ([#1020](https://github.com/TundraSoft/TundraLibs/issues/1020)) ([03c04c0](https://github.com/TundraSoft/TundraLibs/commit/03c04c044231f22e4edf84975e21bea180a9174c))
+
+
+### Documentation
+
+* **rapid:** declare guardian doc peer and install notes ([#1008](https://github.com/TundraSoft/TundraLibs/issues/1008)) ([7fa8e8c](https://github.com/TundraSoft/TundraLibs/commit/7fa8e8c636d293ce54b7832a699769e10574e463))
+* **rapid:** idempotency keys are scoped per route ([#1044](https://github.com/TundraSoft/TundraLibs/issues/1044)) ([3b3bf08](https://github.com/TundraSoft/TundraLibs/commit/3b3bf085694faa590ee295114da94cccc1731289))
+* **rapid:** secureHeaders referrer policy and Origin checks ([#1036](https://github.com/TundraSoft/TundraLibs/issues/1036)) ([737c4a9](https://github.com/TundraSoft/TundraLibs/commit/737c4a9368bf5ea5d84a04d0428e86abcf82509f))
+
 ## [0.15.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.14.0...rapid-v0.15.0) (2026-11-16)
 
 

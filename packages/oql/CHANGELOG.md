@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.1](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.6.0...oql-v1.6.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **oql:** $exists qualifies the outer table with its schema ([#1029](https://github.com/TundraSoft/TundraLibs/issues/1029)) ([7db68e9](https://github.com/TundraSoft/TundraLibs/commit/7db68e9f9a5f3c0b402c74c18ff1dfd7e3ea14a3))
+
 ## [1.6.0](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.5.0...oql-v1.6.0) (2026-11-16)
 
 

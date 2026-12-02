@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.10.0](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.9.0...drivers-v1.10.0) (2026-12-02)
+
+
+### Features
+
+* **drivers:** connect timeout for TCP engines and a command deadline for Redis and Memcached ([#1031](https://github.com/TundraSoft/TundraLibs/issues/1031)) ([c0314af](https://github.com/TundraSoft/TundraLibs/commit/c0314aff38b59e440c242bceb7293294b2a2680a))
+* **drivers:** Redis eval, getex and unlink; Memcached compare-and-delete and gat ([#1033](https://github.com/TundraSoft/TundraLibs/issues/1033)) ([1ab9338](https://github.com/TundraSoft/TundraLibs/commit/1ab9338ca91b93cdf1dc6ba52556dfb8cb8da395))
+
 ## [1.9.0](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.8.0...drivers-v1.9.0) (2026-11-16)
 
 

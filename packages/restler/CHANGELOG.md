@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/TundraSoft/TundraLibs/compare/restler-v1.3.2...restler-v1.4.0) (2026-12-02)
+
+
+### Features
+
+* **restler:** accept a fetch implementation in the options ([#1027](https://github.com/TundraSoft/TundraLibs/issues/1027)) ([77fe490](https://github.com/TundraSoft/TundraLibs/commit/77fe49051a93c9991a2e8977d7d23ba27cdecb97)), closes [#1006](https://github.com/TundraSoft/TundraLibs/issues/1006)
+
 ## [1.3.2](https://github.com/TundraSoft/TundraLibs/compare/restler-v1.3.1...restler-v1.3.2) (2026-10-19)
 
 

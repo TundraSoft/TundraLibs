@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.1](https://github.com/TundraSoft/TundraLibs/compare/utils-v1.8.0...utils-v1.8.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **utils:** isPublicIP rejects special-purpose and IPv4-embedding IPv6 ranges ([#1023](https://github.com/TundraSoft/TundraLibs/issues/1023)) ([fb6b9aa](https://github.com/TundraSoft/TundraLibs/commit/fb6b9aa0ad32ecb5f9167668bd3274cd94bceb37)), closes [#1005](https://github.com/TundraSoft/TundraLibs/issues/1005)
+
 ## [1.8.0](https://github.com/TundraSoft/TundraLibs/compare/utils-v1.7.0...utils-v1.8.0) (2026-11-16)
 
 
