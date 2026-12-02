@@ -49,7 +49,11 @@ export type SecureHeadersOptions = {
   /**
    * `referrer-policy` value — one policy token, or a comma-separated
    * fallback list of them (the browser uses the last one it knows) — or
-   * `false` to omit.
+   * `false` to omit. Under `'no-referrer'` browsers send `Origin: null`
+   * on same-origin form POSTs: `csrf()` does not read `Origin`, but an
+   * app or proxy that checks it should set `'same-origin'`, which still
+   * sends nothing to other origins. Stamped on redirects too, where it
+   * sets the referrer the browser sends to the redirect target.
    * @default 'no-referrer'
    */
   referrerPolicy?: string | false;
