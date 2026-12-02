@@ -41,6 +41,7 @@ import type { EventOptionKeys } from '@tundralibs/utils';
 import { validateTLS } from '@tundralibs/compat/common';
 import { MariaTranslator } from '@tundralibs/oql/translator';
 import { SQLEngine } from '../../SQLEngine.ts';
+import { CONNECT_TIMEOUT_MS } from '../../deadline.ts';
 import { EngineError, type EngineErrorCode } from '../../errors/mod.ts';
 import type {
   EngineQuery,
@@ -202,6 +203,9 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
    * `program_name` joins the connect attributes the connector already sends
    * on every handshake, so the server shows it in
    * `performance_schema.session_connect_attrs`.
+   *
+   * `connectTimeout` bounds the connector's dial, TLS, handshake and
+   * `initSql` together, as `connectTimeoutMs` promises.
    */
   private __buildMariaConfig(): Record<string, unknown> {
     return {
@@ -211,6 +215,7 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
       user: this._getOption('username'),
       password: this._getOption('password'),
       ssl: this.__buildMariaSsl(),
+      connectTimeout: this._getOption('connectTimeoutMs') ?? CONNECT_TIMEOUT_MS,
       connectAttributes: {
         program_name: this._getOption('applicationName') ?? this.Name,
       },

@@ -3,6 +3,7 @@ import { describe, it } from '@tundralibs/compat/test';
 import { envArgs } from '@tundralibs/utils';
 import { MariaEngine } from './Engine.ts';
 import { liveAvailable } from '../../tests/liveAvailable.ts';
+import { fakeServer, within } from '../../tests/fakeServer.ts';
 import { EngineError } from '../../errors/mod.ts';
 import type { EngineQuery } from '../../types/mod.ts';
 
@@ -1277,4 +1278,43 @@ describe({
       }
     });
   },
+});
+
+describe('drivers.MariaEngine connectTimeoutMs (no DB)', () => {
+  it('fails CONNECTION_FAILED at connectTimeoutMs when the server never sends its greeting', async () => {
+    const server = await fakeServer();
+    const engine = new MariaEngine('maria-silent', {
+      host: '127.0.0.1',
+      port: server.port,
+      database: 'app',
+      username: 'app',
+      // Under the connector's own 1000 ms default, so only a passed-through
+      // value can fail this fast.
+      connectTimeoutMs: 100,
+    });
+    try {
+      const start = Date.now();
+      const error = await asserts.assertRejects(
+        () => within(2000, engine.connect()),
+        EngineError,
+      );
+      asserts.assertEquals(error.code, 'CONNECTION_FAILED');
+      asserts.assert(Date.now() - start < 900, `${Date.now() - start}ms`);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+
+  it('hands the connector a 10 s connectTimeout by default', () => {
+    const engine = new MariaEngine('maria-default-timeout', {
+      host: '127.0.0.1',
+      database: 'app',
+      username: 'app',
+    });
+    const config = (engine as unknown as {
+      __buildMariaConfig(): Record<string, unknown>;
+    }).__buildMariaConfig();
+    asserts.assertEquals(config.connectTimeout, 10_000);
+  });
 });

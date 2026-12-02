@@ -55,6 +55,7 @@ import {
 } from './poolLifecycle.ts';
 import type {
   EngineCapabilities,
+  EngineConnectOptions,
   EngineEvents,
   EngineOptions,
   EnginePoolStats,
@@ -435,7 +436,12 @@ export abstract class ConnectionEngine<
     // `key` itself: `keyof O` is an unresolved type parameter here, so it
     // offers no literals to complete or narrow against, while this concrete
     // union does. Purely a type-level narrowing — erased at runtime.
-    const optionKey = key as keyof EngineOptions;
+    // `connectTimeoutMs` (the TCP engines) and `commandTimeoutMs` (Redis,
+    // Memcached) are checked here once rather than in each engine.
+    const optionKey = key as
+      | keyof EngineOptions
+      | keyof EngineConnectOptions
+      | 'commandTimeoutMs';
     switch (optionKey) {
       case 'idGenerator':
         if (
@@ -516,6 +522,19 @@ export abstract class ConnectionEngine<
             option: optionKey,
             reason:
               'maxIdle needs the driver socket pool, and this driver has none (it is fetch-based or its client pools internally)',
+          });
+        }
+        break;
+      case 'connectTimeoutMs':
+      case 'commandTimeoutMs':
+        if (value === undefined) break;
+        if (
+          typeof value !== 'number' || !Number.isFinite(value) || value < 0
+        ) {
+          throw new EngineError('INVALID_CONFIG_VALUE', {
+            instanceId: this.instanceId,
+            option: optionKey,
+            reason: 'must be a non-negative number (milliseconds; 0 disables)',
           });
         }
         break;

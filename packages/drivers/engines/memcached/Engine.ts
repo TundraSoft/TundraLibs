@@ -33,10 +33,15 @@
  * ```
  */
 
-import type { ClientTLSOptions } from '@tundralibs/compat/net';
-import { connect, type Connection } from '@tundralibs/compat/net';
+import type { ClientTLSOptions, Connection } from '@tundralibs/compat/net';
 import type { EventOptionKeys } from '@tundralibs/utils';
 import { BaseEngine } from '../../BaseEngine.ts';
+import {
+  CONNECT_TIMEOUT_MS,
+  dial,
+  withConnectTimeout,
+  withDeadline,
+} from '../../deadline.ts';
 import { EngineError } from '../../errors/mod.ts';
 import type {
   EngineCapabilities,
@@ -174,11 +179,24 @@ export class MemcachedEngine extends BaseEngine<
    * Standard memcached doesn't natively speak TLS; the relevant cases
    * are `--enable-tls` builds and managed offerings (e.g. AWS
    * ElastiCache for Memcached).
+   *
+   * The whole attempt, fallback included, runs within `connectTimeoutMs`.
+   *
+   * @throws {EngineError} `CONNECTION_FAILED` when `connectTimeoutMs` passes.
    */
-  protected async _createResource(): Promise<Connection> {
+  protected _createResource(): Promise<Connection> {
+    return withConnectTimeout(
+      this.instanceId,
+      this._getOption('connectTimeoutMs') ?? CONNECT_TIMEOUT_MS,
+      (signal) => this.__open(signal),
+    );
+  }
+
+  /** {@link _createResource} without the deadline; `signal` carries it. */
+  private async __open(signal: AbortSignal | undefined): Promise<Connection> {
     const host = this._getOption('host')!;
     if (host.endsWith('.sock')) {
-      return await connect({ path: host });
+      return await dial({ path: host }, signal);
     }
 
     const port = this._getOption('port')!;
@@ -187,11 +205,11 @@ export class MemcachedEngine extends BaseEngine<
 
     let conn: Connection;
     try {
-      conn = await connect({
+      conn = await dial({
         hostname: host,
         port,
         ...(ssl ? { tls: this.__buildTlsOptions(ssl) } : {}),
-      });
+      }, signal);
     } catch (e) {
       if (!ssl || enforceTls) throw e;
       const reason = e instanceof Error ? e.message : String(e);
@@ -200,7 +218,7 @@ export class MemcachedEngine extends BaseEngine<
         this.instanceId,
         `WARNING: TLS connect failed (${reason}); falling back to plaintext per ssl.enforce=false`,
       );
-      conn = await connect({ hostname: host, port });
+      conn = await dial({ hostname: host, port }, signal);
     }
 
     // Lazy-handshake probe: send `version` and read the reply. On
@@ -221,7 +239,7 @@ export class MemcachedEngine extends BaseEngine<
             this.instanceId,
             `WARNING: TLS handshake failed during probe (${reason}); falling back to plaintext per ssl.enforce=false`,
           );
-          conn = await connect({ hostname: host, port });
+          conn = await dial({ hostname: host, port }, signal);
         } else {
           throw e;
         }
@@ -367,11 +385,13 @@ export class MemcachedEngine extends BaseEngine<
     const conn = await this._acquire();
     try {
       for (let i = 0; i < unique.length; i += MULTI_GET_KEYS) {
-        const slice = unique.slice(i, i + MULTI_GET_KEYS);
-        const hits = await this.__readValues(
+        const command = `get ${
+          unique.slice(i, i + MULTI_GET_KEYS).join(' ')
+        }\r\n`;
+        const hits = await this.__timed(
           conn,
-          `get ${slice.join(' ')}\r\n`,
-          false,
+          command,
+          this.__readValues(conn, command, false),
         );
         for (const [key, hit] of hits) out.set(key, hit.value);
       }
@@ -894,6 +914,34 @@ export class MemcachedEngine extends BaseEngine<
   }
 
   /**
+   * Bound one command's round trip by `commandTimeoutMs`. Past it the
+   * connection is poisoned and closed — a reply arriving later would
+   * otherwise be read as the next command's — and the command fails with
+   * `QUERY_TIMEOUT`.
+   */
+  private __timed<T>(
+    conn: Connection,
+    command: string,
+    exchange: Promise<T>,
+  ): Promise<T> {
+    const timeoutMs = this._getOption('commandTimeoutMs');
+    return withDeadline(timeoutMs, exchange, () => {
+      this.__poison(conn);
+      this._destroyResource(conn);
+      return new EngineError('QUERY_TIMEOUT', {
+        instanceId: this.instanceId,
+        operation: command.split(' ')[0]!,
+        timeoutMs,
+      });
+    });
+  }
+
+  /** {@link __exchange} within `commandTimeoutMs`. */
+  private __request(conn: Connection, command: string): Promise<string> {
+    return this.__timed(conn, command, this.__exchange(conn, command));
+  }
+
+  /**
    * Send `command` over `conn` and read the complete server response.
    *
    * The response is collected line-by-line until either:
@@ -901,7 +949,7 @@ export class MemcachedEngine extends BaseEngine<
    * - an error line is seen (`ERROR`, `CLIENT_ERROR`, `SERVER_ERROR`),
    * - or the response exceeds `maxBufferSize`.
    */
-  private async __request(
+  private async __exchange(
     conn: Connection,
     command: string,
   ): Promise<string> {
@@ -1005,7 +1053,11 @@ export class MemcachedEngine extends BaseEngine<
     command: string,
     withCas: boolean,
   ): Promise<{ value: string; cas?: string } | null> {
-    const hits = await this.__readValues(conn, command, withCas);
+    const hits = await this.__timed(
+      conn,
+      command,
+      this.__readValues(conn, command, withCas),
+    );
     return hits.values().next().value ?? null;
   }
 

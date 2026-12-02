@@ -4,6 +4,7 @@ import { listen } from '@tundralibs/compat/net';
 import { envArgs, getFreePort } from '@tundralibs/utils';
 import { PostgresEngine } from './Engine.ts';
 import { liveAvailable } from '../../tests/liveAvailable.ts';
+import { fakeServer, until, within } from '../../tests/fakeServer.ts';
 import { PgServerError } from './PgServerError.ts';
 import { EngineError } from '../../errors/mod.ts';
 import type { EngineQuery } from '../../types/mod.ts';
@@ -1379,4 +1380,53 @@ describe({
       }
     });
   },
+});
+
+describe('drivers.PostgresEngine connectTimeoutMs (no DB)', () => {
+  it('fails CONNECTION_FAILED when the server never answers the startup, closes the socket, and frees the pool slot', async () => {
+    const server = await fakeServer();
+    const engine = new PostgresEngine('pg-silent', {
+      host: '127.0.0.1',
+      port: server.port,
+      database: 'app',
+      username: 'app',
+      connectTimeoutMs: 100,
+      pool: { min: 0, max: 1 },
+    });
+    const acquire = () =>
+      (engine as unknown as { _acquire(): Promise<unknown> })._acquire();
+    try {
+      await engine.connect();
+      // A second attempt reaching the server proves the first freed its slot
+      // in a pool of one.
+      for (const attempt of [1, 2]) {
+        const error = await asserts.assertRejects(
+          () => within(2000, acquire()),
+          EngineError,
+        );
+        asserts.assertEquals(error.code, 'CONNECTION_FAILED');
+        asserts.assertEquals(error.context.timeoutMs, 100);
+        asserts.assertEquals(server.accepted(), attempt);
+      }
+      await until(() => server.hungUp() === 2);
+      asserts.assertEquals(engine.poolStats.total, 0);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+
+  it('rejects a negative connectTimeoutMs', () => {
+    const error = asserts.assertThrows(
+      () =>
+        new PostgresEngine('pg-bad-timeout', {
+          host: '127.0.0.1',
+          database: 'app',
+          username: 'app',
+          connectTimeoutMs: -1,
+        }),
+      EngineError,
+    );
+    asserts.assertEquals(error.code, 'INVALID_CONFIG_VALUE');
+  });
 });

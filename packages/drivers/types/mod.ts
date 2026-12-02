@@ -5,6 +5,7 @@
  */
 
 export type { EngineCapabilities } from './EngineCapabilities.ts';
+export type { EngineConnectOptions } from './EngineConnectOptions.ts';
 export type { EngineEvents } from './EngineEvents.ts';
 export type { EngineNetworkOptions } from './EngineNetworkOptions.ts';
 export type { EngineOptions } from './EngineOptions.ts';

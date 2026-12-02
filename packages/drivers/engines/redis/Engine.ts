@@ -29,10 +29,14 @@
  * ```
  */
 
-import type { ClientTLSOptions } from '@tundralibs/compat/net';
-import { connect } from '@tundralibs/compat/net';
+import type { ClientTLSOptions, Connection } from '@tundralibs/compat/net';
 import type { EventOptionKeys } from '@tundralibs/utils';
 import { BaseEngine } from '../../BaseEngine.ts';
+import {
+  CONNECT_TIMEOUT_MS,
+  dial,
+  withConnectTimeout,
+} from '../../deadline.ts';
 import { EngineError } from '../../errors/mod.ts';
 import type {
   EngineCapabilities,
@@ -126,22 +130,44 @@ export class RedisEngine
    *   sync at connect time or lazy on the first command on Deno) →
    *   fall back to a fresh plain-TCP connection. The downgrade emits
    *   a `notice` so it isn't silently invisible.
+   *
+   * The whole attempt, fallback included, runs within `connectTimeoutMs`.
+   *
+   * @throws {EngineError} `CONNECTION_FAILED` when `connectTimeoutMs` passes.
    */
-  protected async _createResource(): Promise<RedisConnection> {
+  protected _createResource(): Promise<RedisConnection> {
+    return withConnectTimeout(
+      this.instanceId,
+      this._getOption('connectTimeoutMs') ?? CONNECT_TIMEOUT_MS,
+      (signal) => this.__open(signal),
+    );
+  }
+
+  /** {@link _createResource} without the deadline; `signal` carries it. */
+  private async __open(
+    signal: AbortSignal | undefined,
+  ): Promise<RedisConnection> {
     const hostname = this._getOption('host');
     const port = this._getOption('port')!;
     const ssl = this._getOption('ssl');
     const enforceTls = _resolveEnforceTls(ssl);
-    const bufferBytes = this._getOption('maxBufferSize')! * 1024 * 1024;
+    const wrap = (tcp: Connection) =>
+      new RedisConnection(
+        tcp,
+        this._getOption('maxBufferSize')! * 1024 * 1024,
+        this.instanceId,
+        this._getOption('commandTimeoutMs'),
+      );
 
     let conn: RedisConnection;
     try {
-      const tcp = await connect({
-        hostname,
-        port,
-        ...(ssl ? { tls: this.__buildTlsOptions(ssl) } : {}),
-      });
-      conn = new RedisConnection(tcp, bufferBytes, this.instanceId);
+      conn = wrap(
+        await dial({
+          hostname,
+          port,
+          ...(ssl ? { tls: this.__buildTlsOptions(ssl) } : {}),
+        }, signal),
+      );
     } catch (e) {
       if (!ssl || enforceTls) throw e;
       const reason = e instanceof Error ? e.message : String(e);
@@ -150,8 +176,7 @@ export class RedisEngine
         this.instanceId,
         `WARNING: TLS connect failed (${reason}); falling back to plaintext per ssl.enforce=false`,
       );
-      const tcp = await connect({ hostname, port });
-      conn = new RedisConnection(tcp, bufferBytes, this.instanceId);
+      conn = wrap(await dial({ hostname, port }, signal));
     }
 
     try {
@@ -174,8 +199,7 @@ export class RedisEngine
           this.instanceId,
           `WARNING: TLS handshake failed during auth (${reason}); falling back to plaintext per ssl.enforce=false`,
         );
-        const tcp = await connect({ hostname, port });
-        const plain = new RedisConnection(tcp, bufferBytes, this.instanceId);
+        const plain = wrap(await dial({ hostname, port }, signal));
         try {
           await this.__handshake(plain);
           return plain;

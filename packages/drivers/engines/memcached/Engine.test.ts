@@ -4,6 +4,7 @@ import type { Connection } from '@tundralibs/compat';
 import { envArgs } from '@tundralibs/utils';
 import { MemcachedEngine } from './Engine.ts';
 import { liveAvailable } from '../../tests/liveAvailable.ts';
+import { fakeServer, until, within } from '../../tests/fakeServer.ts';
 import { EngineError } from '../../errors/mod.ts';
 
 // Wave-note: emission/option accessors are protected now — tests reach
@@ -1349,5 +1350,128 @@ describe('drivers.MemcachedEngine - getMany (offline)', () => {
     asserts.assertEquals(err.code, 'INVALID_CONFIG_VALUE');
     asserts.assertEquals(commands, []);
     await engine.disconnect();
+  });
+});
+
+describe('drivers.MemcachedEngine - connect and command deadlines (offline)', () => {
+  const enc = new TextEncoder();
+
+  /**
+   * Answers a command on key `slow` only after 300 ms, any other at once:
+   * `get` with the value `v`, `delete` with NOT_FOUND.
+   */
+  const memcachedServer = () =>
+    fakeServer(async (conn) => {
+      let buf = '';
+      const decoder = new TextDecoder();
+      for (;;) {
+        const chunk = await conn.read();
+        if (chunk === null) return;
+        const lines = (buf + decoder.decode(chunk)).split('\r\n');
+        buf = lines.pop()!;
+        for (const line of lines) {
+          const [verb, key] = line.split(' ');
+          const reply = verb === 'get'
+            ? `VALUE ${key} 0 ${key === 'slow' ? 4 : 1}\r\n` +
+              `${key === 'slow' ? 'LATE' : 'v'}\r\nEND\r\n`
+            : key === 'slow'
+            ? 'DELETED\r\n'
+            : 'NOT_FOUND\r\n';
+          if (key !== 'slow') await conn.write(enc.encode(reply));
+          else {
+            setTimeout(() => {
+              conn.write(enc.encode(reply)).catch(() => {});
+            }, 300);
+          }
+        }
+      }
+    });
+
+  it('fails CONNECTION_FAILED when the TLS handshake never completes, and frees the pool slot', async () => {
+    const server = await fakeServer();
+    const engine = new MemcachedEngine('mc-silent', {
+      host: '127.0.0.1',
+      port: server.port,
+      ssl: true,
+      connectTimeoutMs: 100,
+      pool: { min: 0, max: 1 },
+    });
+    try {
+      for (const attempt of [1, 2]) {
+        const error = await asserts.assertRejects(
+          () => within(2000, engine.get('k')),
+          EngineError,
+        );
+        asserts.assertEquals(error.code, 'CONNECTION_FAILED');
+        asserts.assertEquals(server.accepted(), attempt);
+      }
+      // No hung-up check: Deno's TLS dial takes no signal, so the socket
+      // stays open until the server closes it.
+      asserts.assertEquals(engine.poolStats.total, 0);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+
+  const commands: Array<{
+    name: string;
+    slow: (e: MemcachedEngine) => Promise<unknown>;
+    fast: (e: MemcachedEngine) => Promise<unknown>;
+    expected: unknown;
+  }> = [
+    {
+      name: 'get',
+      slow: (e) => e.get('slow'),
+      fast: (e) => e.get('fast'),
+      expected: 'v',
+    },
+    {
+      name: 'delete',
+      slow: (e) => e.delete('slow'),
+      fast: (e) => e.delete('fast'),
+      expected: false,
+    },
+  ];
+  for (const { name, slow, fast, expected } of commands) {
+    it(`commandTimeoutMs fails a stalled ${name} with QUERY_TIMEOUT and serves the next on a fresh connection`, async () => {
+      const server = await memcachedServer();
+      const engine = new MemcachedEngine('mc-stall', {
+        host: '127.0.0.1',
+        port: server.port,
+        commandTimeoutMs: 100,
+        pool: { min: 0, max: 1 },
+      });
+      try {
+        const error = await asserts.assertRejects(
+          () => within(2000, slow(engine)),
+          EngineError,
+        );
+        asserts.assertEquals(error.code, 'QUERY_TIMEOUT');
+        asserts.assertEquals(error.context.timeoutMs, 100);
+        // Past the moment the late reply is sent: on the old socket it would
+        // be read as this command's reply.
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        asserts.assertEquals(await fast(engine), expected);
+        asserts.assertEquals(server.accepted(), 2);
+      } finally {
+        await engine.disconnect();
+        server.close();
+      }
+    });
+  }
+
+  it('waits for a slow reply when commandTimeoutMs is unset', async () => {
+    const server = await memcachedServer();
+    const engine = new MemcachedEngine('mc-patient', {
+      host: '127.0.0.1',
+      port: server.port,
+    });
+    try {
+      asserts.assertEquals(await engine.get('slow'), 'LATE');
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
   });
 });

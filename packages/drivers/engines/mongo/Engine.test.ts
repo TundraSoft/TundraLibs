@@ -384,6 +384,23 @@ describe('drivers.MongoEngine.__clientOptions', () => {
     );
   });
 
+  it('passes connectTimeoutMs as connectTimeoutMS, 10 s by default, and lets driverOptions win', () => {
+    const timeout = (options: MongoEngineOptions): unknown =>
+      (new MongoEngine('app-mongo', options) as unknown as {
+        __clientOptions(): Record<string, unknown>;
+      }).__clientOptions().connectTimeoutMS;
+    asserts.assertEquals(timeout({ host: 'db' }), 10_000);
+    asserts.assertEquals(timeout({ host: 'db', connectTimeoutMs: 2500 }), 2500);
+    asserts.assertEquals(
+      timeout({
+        host: 'db',
+        connectTimeoutMs: 2500,
+        driverOptions: { connectTimeoutMS: 0 },
+      }),
+      0,
+    );
+  });
+
   it('leaves an appName in the uri alone, and lets driverOptions.appName win', () => {
     asserts.assertEquals(
       appName({ uri: 'mongodb://db/app?retryWrites=true&APPNAME=from-uri' }),

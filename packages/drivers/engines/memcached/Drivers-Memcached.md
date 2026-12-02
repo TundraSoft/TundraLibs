@@ -87,11 +87,13 @@ await cache.disconnect();
 `MemcachedEngineOptions` extends `EngineOptions`. The fields specific to this
 driver are:
 
-| Option          | Type     | Default | Description                                                                                                                               |
-| --------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `host`          | `string` | —       | **Required.** Hostname for TCP, or a path ending in `.sock` for Unix socket transport.                                                    |
-| `port`          | `number` | `11211` | TCP port. Ignored when `host` is a `.sock` path.                                                                                          |
-| `maxBufferSize` | `number` | `2`     | Maximum response buffer size in megabytes. A response exceeding this throws `OPERATION_FAILED` and the connection is dropped (see below). |
+| Option             | Type     | Default | Description                                                                                                                                                                                                                                                                                       |
+| ------------------ | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`             | `string` | —       | **Required.** Hostname for TCP, or a path ending in `.sock` for Unix socket transport.                                                                                                                                                                                                            |
+| `port`             | `number` | `11211` | TCP port. Ignored when `host` is a `.sock` path.                                                                                                                                                                                                                                                  |
+| `connectTimeoutMs` | `number` | `10000` | Milliseconds to open one connection: TCP dial, TLS, and the protocol handshake and login together. Past it the attempt fails with `CONNECTION_FAILED` and its pool slot is freed. `0` waits indefinitely. Over plain TCP the dial is the whole attempt; with `ssl`, the TLS handshake counts too. |
+| `commandTimeoutMs` | `number` | —       | Milliseconds a command may wait for its reply. Past it the command fails with `QUERY_TIMEOUT` and the connection is closed and destroyed, so a late reply is never read as the next command's. Unset or `0`: no deadline.                                                                         |
+| `maxBufferSize`    | `number` | `2`     | Maximum response buffer size in megabytes. A response exceeding this throws `OPERATION_FAILED` and the connection is dropped (see below).                                                                                                                                                         |
 
 The constructor throws `EngineError` (`MISSING_CONFIG_VALUE`, meta
 `{ option: "host" }`) when `host` is not provided.
