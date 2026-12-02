@@ -1,8 +1,17 @@
-import { MemcachedEngine } from '@tundralibs/drivers/memcached';
+import {
+  MemcachedEngine,
+  type MemcachedEngineOptions,
+} from '@tundralibs/drivers/memcached';
 import { AbstractEngine } from '../../AbstractEngine.ts';
 import type { CacheValue } from '../../types/mod.ts';
 import { CacherEngineError } from '../../errors/mod.ts';
 import type { MemCacherOptions } from './types/mod.ts';
+import {
+  acquireSharedClient,
+  DEFAULT_SHARED_POOL,
+  releaseSharedClient,
+  SHARE_CLIENTS,
+} from '../sharedClient.ts';
 
 /**
  * Suffix of the per-namespace version counter key. The full key is
@@ -102,6 +111,12 @@ export class MemCacher extends AbstractEngine<MemCacherOptions> {
    */
   protected _client: MemcachedEngine | undefined = undefined;
 
+  /** Registry key of the shared `_client`; `undefined` when it is not shared. */
+  private __clientKey: string | undefined;
+
+  /** The in-flight `init()`, so concurrent first operations open once. */
+  private __opening: Promise<void> | undefined;
+
   /**
    * In-instance cache of this namespace's current version counter. Read from
    * the server on first use (absent → treated as `1`) and then re-read at most
@@ -156,42 +171,19 @@ export class MemCacher extends AbstractEngine<MemCacherOptions> {
 
   /**
    * Initializes the Memcached connection.
-   * Performs a test operation to verify connectivity.
+   * Performs a test operation to verify connectivity. Instances with
+   * identical connection options share one engine (except on Cloudflare
+   * Workers); it disconnects when the last of them is finalized.
    *
    * @throws {@link MemCacherConnectError} if connection fails
    * @override
    */
   public override async init(): Promise<void> {
-    if (this._client === undefined) {
-      try {
-        this._client = this._createClient();
-        // Connectivity probe: namespaced (so it never clobbers a real
-        // '__test__' key in the shared server) and given a 1s TTL so it
-        // cleans itself up instead of persisting forever. The name segment is
-        // wire-encoded so a name with whitespace/control chars (legal on
-        // Memory/Redis) does not make the probe itself a protocol-illegal key.
-        await this._client.set(
-          `${await this.__wireName()}:__cacher_probe__`,
-          'ok',
-          1,
-        );
-      } catch (e) {
-        // Discard the client so a later operation's `init()` re-runs the
-        // connectivity probe instead of trusting a half-open client. Without
-        // this reset the failed client stays installed, `init()` becomes a
-        // permanent no-op, and every subsequent operation surfaces
-        // OPERATION_FAILED (a data-path error) rather than CONNECTION_FAILED —
-        // misclassifying an ongoing outage. Mirrors RedisCacher.init().
-        this._client = undefined;
-        throw new CacherEngineError('CONNECTION_FAILED', {
-          name: this.name,
-          engine: this.Engine,
-          host: this._getOption('host'),
-          port: this._getOption('port'),
-          reason: (e as Error).message,
-        }, e as Error);
-      }
-    }
+    if (this._client !== undefined) return;
+    this.__opening ??= this.__open().finally(() => {
+      this.__opening = undefined;
+    });
+    await this.__opening;
   }
 
   /**
@@ -203,25 +195,23 @@ export class MemCacher extends AbstractEngine<MemCacherOptions> {
    * @protected
    */
   protected _createClient(): MemcachedEngine {
-    const ssl = this._getOption('ssl');
-    return new MemcachedEngine(this.name, {
-      host: this._getOption('host'),
-      port: this._getOption('port'),
-      maxBufferSize: this._getOption('maxBufferSize')! * 1024 * 1024,
-      ...(ssl === undefined ? {} : { ssl }),
-    });
+    return new MemcachedEngine(this.name, this.__engineOptions());
   }
 
   /**
-   * Finalizes the Memcached connection, releasing resources.
+   * Finalizes the Memcached connection: releases this instance's share of the
+   * engine, disconnecting it if no other instance uses it.
    *
-   * @returns A promise that resolves when the connection has been closed
    * @override
    */
   public override finalize(): void {
-    if (this._client !== undefined) {
-      this._client.disconnect();
-      this._client = undefined;
+    const client = this._client;
+    const key = this.__clientKey;
+    this._client = undefined;
+    this.__clientKey = undefined;
+    if (client !== undefined) {
+      if (key === undefined) client.disconnect();
+      else releaseSharedClient(this.constructor, key);
     }
     // Drop the cached version so a later re-init() re-reads it from the
     // server rather than trusting a possibly-stale in-memory counter.
@@ -730,4 +720,63 @@ export class MemCacher extends AbstractEngine<MemCacherOptions> {
     return super._processOption(key as any, value);
   }
   //#endregion Protected methods
+
+  //#region Private methods
+
+  /** Options forwarded to the driver engine; also the sharing identity. */
+  private __engineOptions(): MemcachedEngineOptions {
+    const ssl = this._getOption('ssl');
+    const pool = this._getOption('pool') ??
+      (SHARE_CLIENTS ? DEFAULT_SHARED_POOL : undefined);
+    return {
+      host: this._getOption('host'),
+      port: this._getOption('port'),
+      maxBufferSize: this._getOption('maxBufferSize')! * 1024 * 1024,
+      ...(ssl === undefined ? {} : { ssl }),
+      ...(pool === undefined ? {} : { pool }),
+    };
+  }
+
+  /**
+   * Takes the client (shared or own) and runs the connectivity probe,
+   * mapping failure to `CONNECTION_FAILED`.
+   */
+  private async __open(): Promise<void> {
+    const key = SHARE_CLIENTS
+      ? JSON.stringify(this.__engineOptions())
+      : undefined;
+    let client: MemcachedEngine | undefined;
+    try {
+      client = key === undefined
+        ? this._createClient()
+        : await acquireSharedClient(this.constructor, key, () =>
+          Promise.resolve(this._createClient()));
+      // Connectivity probe: namespaced (so it never clobbers a real
+      // '__test__' key in the shared server) and given a 1s TTL so it
+      // cleans itself up instead of persisting forever. The name segment is
+      // wire-encoded so a name with whitespace/control chars (legal on
+      // Memory/Redis) does not make the probe itself a protocol-illegal key.
+      await client.set(`${await this.__wireName()}:__cacher_probe__`, 'ok', 1);
+      this._client = client;
+      this.__clientKey = key;
+    } catch (e) {
+      // Keep no client, so a later operation's `init()` re-runs the probe
+      // and an ongoing outage keeps surfacing as CONNECTION_FAILED rather
+      // than as OPERATION_FAILED from a half-open client. A shared
+      // reference is released, so a dead engine leaves the registry; a
+      // failing disconnect must not mask the connection error.
+      if (client !== undefined && key !== undefined) {
+        await releaseSharedClient(this.constructor, key).catch(() => {});
+      }
+      throw new CacherEngineError('CONNECTION_FAILED', {
+        name: this.name,
+        engine: this.Engine,
+        host: this._getOption('host'),
+        port: this._getOption('port'),
+        reason: (e as Error).message,
+      }, e as Error);
+    }
+  }
+
+  //#endregion Private methods
 }

@@ -1,5 +1,5 @@
 import * as asserts from '@std/asserts';
-import { describe, it } from '@tundralibs/compat/test';
+import { beforeEach, describe, it } from '@tundralibs/compat/test';
 import type { MemcachedEngine } from '@tundralibs/drivers/memcached';
 import { MemCacher, type MemCacherOptions } from './mod.ts';
 import { CacherEngineError } from '../../errors/mod.ts';
@@ -1066,6 +1066,107 @@ describe('cacher.engines.memcached (offline, mocked client)', () => {
           'CONNECTION_FAILED',
         );
       },
+    );
+  });
+});
+
+/** Driver stand-in that counts disconnects and can fail every probe. */
+class CountingMemcached extends FakeMemcached {
+  disconnects = 0;
+  constructor(store: Map<string, string>, private readonly down: boolean) {
+    super(store);
+  }
+  override set(key: string, value: string, ttl?: number): Promise<boolean> {
+    return this.down
+      ? Promise.reject(new Error('connect ECONNREFUSED'))
+      : super.set(key, value, ttl);
+  }
+  override disconnect(): void {
+    this.disconnects++;
+  }
+}
+
+/** Builds a {@link CountingMemcached} per `_createClient()` call, on one store. */
+class CountingMemCacher extends MemCacher {
+  static created: CountingMemcached[] = [];
+  static store = new Map<string, string>();
+  static down = false;
+  protected override _createClient(): MemcachedEngine {
+    const client = new CountingMemcached(
+      CountingMemCacher.store,
+      CountingMemCacher.down,
+    );
+    CountingMemCacher.created.push(client);
+    return client as unknown as MemcachedEngine;
+  }
+}
+
+describe('cacher.engines.memcached (shared client)', () => {
+  // Each test dials its own host so no test joins another's engine.
+  const counting = (name: string, options: Partial<MemCacherOptions>) =>
+    new CountingMemCacher(name, { host: 'shared.test', ...options });
+
+  beforeEach(() => {
+    CountingMemCacher.created = [];
+    CountingMemCacher.store.clear();
+    CountingMemCacher.down = false;
+  });
+
+  it('instances with the same connection share one engine until the last finalize', async () => {
+    const a = counting('a', { host: 'same.test' });
+    const b = counting('b', { host: 'same.test' });
+    await a.set('k', 'from-a');
+    await b.set('k', 'from-b');
+    asserts.assertEquals(CountingMemCacher.created.length, 1);
+    const engine = CountingMemCacher.created[0]!;
+
+    a.finalize();
+    asserts.assertEquals(engine.disconnects, 0);
+    asserts.assertEquals(await b.get('k'), 'from-b');
+    b.finalize(); // sync, like before: the disconnect itself is not awaited
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    asserts.assertEquals(engine.disconnects, 1);
+  });
+
+  it('a different port or pool gets its own engine', async () => {
+    const all = [
+      counting('base', { host: 'diff.test' }),
+      counting('port', { host: 'diff.test', port: 11212 }),
+      counting('pool', { host: 'diff.test', pool: { max: 2 } }),
+    ];
+    for (const c of all) await c.init();
+    asserts.assertEquals(CountingMemCacher.created.length, 3);
+    for (const c of all) c.finalize();
+  });
+
+  it('a failed probe releases the shared engine, so a retry builds a fresh one', async () => {
+    CountingMemCacher.down = true;
+    const a = counting('a', { host: 'fail.test' });
+    const err = await asserts.assertRejects(() => a.init(), CacherEngineError);
+    asserts.assertEquals((err as CacherEngineError).code, 'CONNECTION_FAILED');
+    asserts.assertEquals(CountingMemCacher.created[0]!.disconnects, 1);
+
+    CountingMemCacher.down = false;
+    await a.set('k', 'recovered');
+    asserts.assertEquals(CountingMemCacher.created.length, 2);
+    asserts.assertEquals(await a.get('k'), 'recovered');
+    a.finalize();
+  });
+
+  it('forwards pool to the driver, defaulting to { min: 1, max: 20 }', () => {
+    // deno-lint-ignore no-explicit-any
+    const poolOf = (c: MemCacher): any =>
+      // deno-lint-ignore no-explicit-any
+      (c as any)._createClient()._getOption('pool');
+    const given = { min: 2, max: 5, idleTimeoutSeconds: 30 };
+
+    asserts.assertEquals(
+      poolOf(new MemCacher('p', { host: 'localhost', pool: given })),
+      given,
+    );
+    asserts.assertEquals(
+      poolOf(new MemCacher('p', { host: 'localhost' })),
+      { min: 1, max: 20 },
     );
   });
 });

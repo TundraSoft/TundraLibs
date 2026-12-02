@@ -1,8 +1,17 @@
-import { RedisEngine } from '@tundralibs/drivers/redis';
+import {
+  RedisEngine,
+  type RedisEngineOptions,
+} from '@tundralibs/drivers/redis';
 import { AbstractEngine } from '../../AbstractEngine.ts';
 import type { CacheValue } from '../../types/mod.ts';
 import { CacherEngineError } from '../../errors/mod.ts';
 import type { RedisCacherOptions } from './types/mod.ts';
+import {
+  acquireSharedClient,
+  DEFAULT_SHARED_POOL,
+  releaseSharedClient,
+  SHARE_CLIENTS,
+} from '../sharedClient.ts';
 
 /** `SCAN` COUNT hint per `clear()` batch: keys examined (and deleted) per round trip. */
 const CLEAR_SCAN_COUNT = 500;
@@ -42,6 +51,12 @@ export class RedisCacher extends AbstractEngine<RedisCacherOptions> {
    */
   protected _client: RedisEngine | undefined = undefined;
 
+  /** Registry key of the shared `_client`; `undefined` when it is not shared. */
+  private __clientKey: string | undefined;
+
+  /** The in-flight `init()`, so concurrent first operations open once. */
+  private __opening: Promise<void> | undefined;
+
   /**
    * Creates a new Redis cacher instance.
    *
@@ -73,52 +88,38 @@ export class RedisCacher extends AbstractEngine<RedisCacherOptions> {
   }
 
   /**
-   * Initializes the underlying `RedisEngine` connection.
+   * Initializes the underlying `RedisEngine` connection. Instances with
+   * identical connection options share one engine (except on Cloudflare
+   * Workers); it disconnects when the last of them is finalized.
    *
    * @throws {@link CacherEngineError} `CONNECTION_FAILED` on failure.
    * @override
    */
   public override async init(): Promise<void> {
     if (this._client !== undefined) return;
-    try {
-      const ssl = this._getOption('ssl');
-      const db = this._getOption('db');
-      this._client = new RedisEngine(this.name, {
-        host: this._getOption('host'),
-        port: this._getOption('port'),
-        username: this._getOption('username'),
-        password: this._getOption('password'),
-        // Omitted when unset: the driver defaults to database 0 but
-        // rejects an explicit `undefined`.
-        ...(db === undefined ? {} : { database: db }),
-        ...(ssl === undefined ? {} : { ssl }),
-      });
-      await this._client.connect();
-    } catch (e) {
-      this._client = undefined;
-      throw new CacherEngineError('CONNECTION_FAILED', {
-        name: this.name,
-        engine: this.Engine,
-        host: this._getOption('host'),
-        port: this._getOption('port'),
-        username: this._getOption('username'),
-        db: this._getOption('db'),
-        reason: (e as Error).message,
-      }, e as Error);
-    }
+    this.__opening ??= this.__open().finally(() => {
+      this.__opening = undefined;
+    });
+    await this.__opening;
   }
 
   /**
-   * Finalizes the connection.
+   * Finalizes the connection: releases this instance's share of the engine,
+   * disconnecting it if no other instance uses it.
    *
-   * @returns A promise that resolves when the connection has been closed.
+   * @returns A promise that resolves when the connection has been released.
    * @override
    */
   public override async finalize(): Promise<void> {
-    if (this._client !== undefined) {
-      await this._client.disconnect();
-      this._client = undefined;
-    }
+    // Let an in-flight init() land first, or its reference would leak.
+    await this.__opening?.catch(() => {});
+    const client = this._client;
+    const key = this.__clientKey;
+    this._client = undefined;
+    this.__clientKey = undefined;
+    if (client === undefined) return;
+    if (key === undefined) await client.disconnect();
+    else await releaseSharedClient(this.constructor, key);
   }
 
   //#region Abstract method implementations
@@ -400,6 +401,17 @@ export class RedisCacher extends AbstractEngine<RedisCacherOptions> {
   //#region Protected methods
 
   /**
+   * Constructs the underlying driver engine. Extracted so tests can replace
+   * it without opening a socket.
+   *
+   * @returns An unconnected {@link RedisEngine}.
+   * @protected
+   */
+  protected _createClient(): RedisEngine {
+    return new RedisEngine(this.name, this.__engineOptions());
+  }
+
+  /**
    * Validates and normalises Redis-specific options.
    *
    * Defaults `port` to 6379, trims `username`/`password` (an all-whitespace
@@ -482,4 +494,59 @@ export class RedisCacher extends AbstractEngine<RedisCacherOptions> {
   }
 
   //#endregion Protected methods
+
+  //#region Private methods
+
+  /** Options forwarded to the driver engine; also the sharing identity. */
+  private __engineOptions(): RedisEngineOptions {
+    const ssl = this._getOption('ssl');
+    const db = this._getOption('db');
+    const pool = this._getOption('pool') ??
+      (SHARE_CLIENTS ? DEFAULT_SHARED_POOL : undefined);
+    return {
+      host: this._getOption('host'),
+      port: this._getOption('port'),
+      username: this._getOption('username'),
+      password: this._getOption('password'),
+      // Omitted when unset: the driver defaults to database 0 but
+      // rejects an explicit `undefined`.
+      ...(db === undefined ? {} : { database: db }),
+      ...(ssl === undefined ? {} : { ssl }),
+      ...(pool === undefined ? {} : { pool }),
+    };
+  }
+
+  /** Connects (or joins the shared engine), mapping failure to `CONNECTION_FAILED`. */
+  private async __open(): Promise<void> {
+    const connect = async () => {
+      const client = this._createClient();
+      await client.connect();
+      return client;
+    };
+    try {
+      if (SHARE_CLIENTS) {
+        const key = JSON.stringify(this.__engineOptions());
+        this._client = await acquireSharedClient(
+          this.constructor,
+          key,
+          connect,
+        );
+        this.__clientKey = key;
+      } else {
+        this._client = await connect();
+      }
+    } catch (e) {
+      throw new CacherEngineError('CONNECTION_FAILED', {
+        name: this.name,
+        engine: this.Engine,
+        host: this._getOption('host'),
+        port: this._getOption('port'),
+        username: this._getOption('username'),
+        db: this._getOption('db'),
+        reason: (e as Error).message,
+      }, e as Error);
+    }
+  }
+
+  //#endregion Private methods
 }

@@ -73,6 +73,9 @@ type MemCacherOptions = CacherOptions & {
    */
   ssl?: boolean | EngineSSLOptions;
 
+  /** Driver connection pool. Default: { min: 1, max: 20 } (Workers: one connection). */
+  pool?: EnginePoolOptions;
+
   /** Default TTL in seconds. 0 = no expiry. Default: 300. */
   defaultExpiry?: number;
 };
@@ -245,6 +248,10 @@ try {
 ## Notes
 
 - The connection is lazy — `init()` is called automatically on the first operation.
+- Instances whose connection options (`pool` included) are identical share one
+  driver engine per process; it closes when the last of them is finalized.
+  Keys stay namespaced per instance. On Cloudflare Workers, where a socket
+  cannot outlive its request, nothing is shared.
 - Keys are namespaced and version-scoped as `{name}:v{version}:{key}` internally. Because the Memcached text protocol forbids whitespace/control characters in keys and caps a whole key at 250 bytes, **both** the `{name}` prefix and the `{key}` user portion are transparently percent-encoded, with a SHA-256 fallback whose trigger differs between the two. The `{name}` prefix is replaced by a fixed 64-char SHA-256 digest once its percent-encoded form exceeds **160 bytes** — a deliberately lower cap than 250 that reserves budget for the `:v{version}:` prefix and the user key's own 64-byte SHA-256 fallback, so a long name is hashed well before it alone would approach 250. The `{key}` user portion is percent-encoded and only SHA-256-hashed if the resulting whole wire key would still overflow the **250-byte** limit. The same encoding is applied to the internal probe key (`{name}:__cacher_probe__`) and version-counter key (`{name}:__ns_version__`). Any name or key accepted by the Memory/Redis engines therefore also works here — you never have to pre-sanitise names or keys for Memcached. (The one universal rule, enforced on every engine, is that an instance **name** may not contain `:`, the reserved namespace separator.)
 - Values are JSON-serialized on write and deserialized on read.
 - `defaultExpiry: 0` (or `set(..., { expiry: 0 })`) means **never expire** — the entry persists until it is deleted, cleared, or evicted by the server.
