@@ -91,6 +91,39 @@ describe('rapid.access: the binding identifies, access strings gate', () => {
     ]);
   });
 
+  it('a refusal keeps the route pattern in debug: PRODUCTION sends only the access string', async () => {
+    const body = async (res: Response) => {
+      const { requestId: _, ...rest } = await res.json();
+      return rest;
+    };
+    const debugs: unknown[] = [];
+    const app = await Application.initialize({ name: 'acc1b', ...QUIET });
+    app.auth(binding);
+    app.onError((error) => {
+      debugs.push(error.context.debug);
+    });
+    app.get('/orgs/:org:/posts', { access: 'Posts:EDIT' }, () => ({
+      content: 'edit',
+    }));
+    asserts.assertEquals(await body(await get(app, '/orgs/acme/posts')), {
+      code: 'RAPID_UNAUTHENTICATED',
+      message: 'Authentication required',
+      details: { access: 'Posts:EDIT' },
+    });
+    asserts.assertEquals(
+      await body(await get(app, '/orgs/acme/posts', { 'x-user': 'member' })),
+      {
+        code: 'RAPID_ACCESS_DENIED',
+        message: 'Access denied',
+        details: { access: 'Posts:EDIT' },
+      },
+    );
+    asserts.assertEquals(debugs, [
+      { action: 'GET /orgs/:org:/posts' },
+      { action: 'GET /orgs/:org:/posts' },
+    ]);
+  });
+
   it('a route may name several clauses — any one the caller holds passes', async () => {
     const app = await Application.initialize({ name: 'acc2', ...QUIET });
     app.auth(binding);
