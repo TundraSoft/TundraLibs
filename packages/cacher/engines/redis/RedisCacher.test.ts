@@ -308,6 +308,33 @@ describe('cacher.engines.redis', () => {
           }
         });
 
+        it('clear() empties a namespace larger than one SCAN batch and nothing else', async () => {
+          const sibling = new RedisCacher('redis-test-sibling', {
+            host: env.get('REDIS_HOST') || 'localhost',
+            port: Number.parseInt(env.get('REDIS_PORT') || '6379'),
+            username: env.get('REDIS_USERNAME'),
+            password: env.get('REDIS_PASSWORD'),
+            db: Number.parseInt(env.get('REDIS_DB') || '0'),
+          });
+          try {
+            const entries = Array.from(
+              { length: 1200 },
+              (_, i) => [`bulk:${i}`, i] as const,
+            );
+            await redis.setMany(entries);
+            await sibling.set('bulk:0', 'keep');
+
+            await redis.clear();
+
+            const left = await redis.getMany(entries.map(([k]) => k));
+            asserts.assertEquals(left.size, 0);
+            asserts.assertEquals(await sibling.get('bulk:0'), 'keep');
+          } finally {
+            await sibling.clear();
+            await sibling.finalize();
+          }
+        });
+
         it('should set and get string data', async () => {
           const key = 'test-string';
           const value = 'test-value';
@@ -688,14 +715,14 @@ describe('cacher.engines.redis', () => {
       );
     });
 
-    it('should throw OPERATION_FAILED with operation=CLEAR when _client.keys rejects', async () => {
+    it('should throw OPERATION_FAILED with operation=CLEAR when _client.scan rejects', async () => {
       const cache = new RedisCacher('op-fail-clear', {
         host: 'localhost',
         port: 6379,
       });
       // deno-lint-ignore no-explicit-any
       (cache as any)._client = {
-        keys: () => Promise.reject(new Error('simulated keys failure')),
+        scan: () => Promise.reject(new Error('simulated scan failure')),
         disconnect: () => Promise.resolve(),
       };
       await asserts.assertRejects(
@@ -881,10 +908,14 @@ function redisGlobMatch(pattern: string, str: string): boolean {
 /**
  * Minimal in-memory stand-in for `RedisEngine`, backing every cacher that
  * shares it with one `Map` so sibling namespaces can be exercised against a
- * single simulated server. `keys(pattern)` uses {@link redisGlobMatch} to
- * faithfully reproduce server-side glob semantics.
+ * single simulated server. `scan()` uses {@link redisGlobMatch} to
+ * faithfully reproduce server-side glob semantics, and reproduces SCAN's
+ * documented quirks: it examines `count` keys per call (so a batch may be
+ * empty while the cursor is not '0') and re-returns the previous call's last
+ * key (so a key can be returned twice).
  */
 class FakeRedis {
+  private scanOrder: string[] = [];
   constructor(private readonly store: Map<string, string>) {}
   connect(): Promise<void> {
     return Promise.resolve();
@@ -904,10 +935,19 @@ class FakeRedis {
     for (const k of keys) if (this.store.delete(k)) n++;
     return Promise.resolve(n);
   }
-  keys(pattern: string): Promise<string[]> {
-    return Promise.resolve(
-      [...this.store.keys()].filter((k) => redisGlobMatch(pattern, k)),
-    );
+  scan(
+    cursor: string,
+    opts: { match?: string; count?: number },
+  ): Promise<{ cursor: string; keys: string[] }> {
+    // Like a real cursor, positions survive deletes made mid-iteration.
+    if (cursor === '0') this.scanOrder = [...this.store.keys()];
+    const from = Number(cursor);
+    const to = from + (opts.count ?? 10);
+    const window = this.scanOrder.slice(Math.max(0, from - 1), to);
+    return Promise.resolve({
+      cursor: to >= this.scanOrder.length ? '0' : String(to),
+      keys: window.filter((k) => redisGlobMatch(opts.match ?? '*', k)),
+    });
   }
 }
 
@@ -986,6 +1026,26 @@ describe('cacher.engines.redis (offline, mocked client)', () => {
         asserts.assertEquals(await app.get('user:2'), undefined);
         // 'appworker:*' must NOT be matched by 'app:*' (the ':' boundary).
         asserts.assertEquals(store.get('appworker:job'), 'keep-me');
+      },
+    );
+
+    it(
+      'clear() follows the SCAN cursor across batches, empty ones included',
+      async () => {
+        const store = new Map<string, string>();
+        // 600 foreign keys first: the first SCAN batch (COUNT 500) matches
+        // nothing yet returns a non-zero cursor.
+        for (let i = 0; i < 600; i++) store.set(`other:${i}`, 'keep');
+        const big = injectRedis('big', store);
+        for (let i = 0; i < 1200; i++) store.set(`big:${i}`, 'x');
+
+        await big.clear();
+
+        asserts.assertEquals(
+          [...store.keys()].filter((k) => k.startsWith('big:')),
+          [],
+        );
+        asserts.assertEquals(store.size, 600);
       },
     );
   });

@@ -4,6 +4,9 @@ import type { CacheValue } from '../../types/mod.ts';
 import { CacherEngineError } from '../../errors/mod.ts';
 import type { RedisCacherOptions } from './types/mod.ts';
 
+/** `SCAN` COUNT hint per `clear()` batch: keys examined (and deleted) per round trip. */
+const CLEAR_SCAN_COUNT = 500;
+
 /**
  * Redis-based cacher implementation, backed by `RedisEngine` from
  * `@tundralibs/drivers`.
@@ -340,23 +343,31 @@ export class RedisCacher extends AbstractEngine<RedisCacherOptions> {
   /**
    * Clears all keys belonging to this cacher's namespace.
    *
-   * Uses `KEYS` + a single bulk `DEL` — fine for development / small key
-   * counts. For production-grade clearing of large namespaces, switch to
-   * `SCAN` + `DEL` in batches.
+   * Walks the namespace with `SCAN ... MATCH {name}:* COUNT 500` and `DEL`s
+   * each batch as it arrives, so Redis is never blocked by a whole-keyspace
+   * `KEYS`. A key written during the walk may survive it; SCAN only promises
+   * keys present for the whole iteration.
    */
   protected async _clear(): Promise<void> {
     try {
       // Escape Redis glob metacharacters in the namespace before building the
-      // KEYS pattern. Without this, a name containing `*?[]\` is interpreted as
-      // a glob: e.g. a cacher named `user[1]` would run `KEYS user[1]:*`, whose
+      // MATCH pattern. Without this, a name containing `*?[]\` is interpreted
+      // as a glob: e.g. a cacher named `user[1]` would match `user[1]:*`, whose
       // `[1]` is a character class — it matches a *different* namespace's
       // `user1:*` keys (deleting them) and never its own literal `user[1]:*`
       // keys (leaving them behind). Escaping makes the prefix match literally.
       const pattern = `${this.name.replace(/[\\*?[\]^]/g, '\\$&')}:*`;
-      const keys = await this._client!.keys(pattern);
-      if (keys.length > 0) {
-        await this._client!.del(...keys);
-      }
+      // SCAN may return a key twice (DEL of a gone key is a no-op) or an
+      // empty batch with a non-zero cursor; only cursor '0' ends the walk.
+      let cursor = '0';
+      do {
+        const page = await this._client!.scan(cursor, {
+          match: pattern,
+          count: CLEAR_SCAN_COUNT,
+        });
+        cursor = page.cursor;
+        if (page.keys.length > 0) await this._client!.del(...page.keys);
+      } while (cursor !== '0');
     } catch (e) {
       throw new CacherEngineError('OPERATION_FAILED', {
         name: this.name,

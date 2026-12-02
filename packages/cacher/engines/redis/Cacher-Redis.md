@@ -263,14 +263,11 @@ try {
 - Values are JSON-serialized on write and deserialized on read.
 - Sliding expiry uses Redis `EXPIRE` to reset the TTL on each `get()`.
 - `username` and `password` must both be provided or both absent; providing only one throws `CacherEngineError('CONFIG_MISSING', ...)`.
-- `clear()` runs `KEYS {name}:*` (glob-escaping the namespace first) then one
-  bulk `DEL` of everything it finds. `KEYS` is O(N) over the whole keyspace
-  and blocks Redis's single-threaded event loop while it runs — fine for
-  development or a namespace with a small number of keys, but a namespace
-  with many thousands of keys on a shared production server can stall other
-  clients for the duration of the scan. There is no `SCAN`-based option
-  today; if that matters, clear via a separate `SCAN` + batched `DEL` outside
-  this cacher, or keep namespaces small enough that `KEYS` is cheap.
+- `clear()` walks `{name}:*` (glob-escaping the namespace first) with
+  `SCAN ... COUNT 500` and `DEL`s each batch as it arrives. SCAN still steps
+  through the whole keyspace, but in many short round trips instead of the
+  one long block a `KEYS` would hold. A key written while the walk is running
+  may survive it.
 
 ---
 
