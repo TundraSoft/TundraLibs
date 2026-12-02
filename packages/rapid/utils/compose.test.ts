@@ -100,6 +100,44 @@ describe('rapid.compose', () => {
     });
     asserts.assert(ran);
   });
+
+  it('runs synchronously without allocating a Promise when middlewares and handler are synchronous', () => {
+    const order: string[] = [];
+    const run = compose<Ctx, Ctx>([
+      (_c, next) => {
+        order.push('a-in');
+        const out = next();
+        order.push('a-out');
+        return out;
+      },
+      (_c, next) => {
+        order.push('b-in');
+        const out = next();
+        order.push('b-out');
+        return out;
+      },
+    ]);
+    const result = run({}, () => {
+      order.push('handler');
+    });
+    asserts.assertStrictEquals(result, undefined);
+    asserts.assertEquals(order, ['a-in', 'b-in', 'handler', 'b-out', 'a-out']);
+  });
+
+  it('next() always returns a Promise even when the downstream handler is synchronous', async () => {
+    let sawPromise = false;
+    const run = compose<Ctx, Ctx>([
+      async (_c, next) => {
+        const work = next() as Promise<void>;
+        sawPromise = typeof work?.then === 'function' &&
+          typeof work?.catch === 'function';
+        work.catch(() => {});
+        await work;
+      },
+    ]);
+    await run({}, () => {});
+    asserts.assertStrictEquals(sawPromise, true);
+  });
 });
 
 describe('rapid.compose — abandoned next()', () => {

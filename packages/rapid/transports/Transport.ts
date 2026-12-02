@@ -1,5 +1,6 @@
 import { ambient } from '@tundralibs/ambient';
 import { SpanKind } from '@tundralibs/tracer';
+import { SyslogSeverities } from '@tundralibs/utils';
 import type { Application } from '../Application.ts';
 import type { Context } from '../context/mod.ts';
 import { RapidError } from '../errors/mod.ts';
@@ -78,11 +79,13 @@ export abstract class Transport<
    */
   protected _invoke<C extends Context<S, unknown>, R = void>(
     ctx: C,
-    chain: (ctx: C, next: () => void | Promise<void>) => void | Promise<void>,
+    chain:
+      | ((ctx: C, next: () => void | Promise<void>) => void | Promise<void>)
+      | undefined,
     dispatch: () => void | Promise<void>,
     parent?: unknown,
     attributes?: Record<string, string | number | boolean>,
-    finalize?: () => R | Promise<R>,
+    finalize?: (ctx: C, started: number) => R | Promise<R>,
     /** The arrival clock — HTTP passes its own so `ms` matches `headers.responseTime`. */
     started?: number,
   ): R | Promise<R> {
@@ -100,13 +103,6 @@ export abstract class Transport<
     }
     const transport = ctx.type;
     const start = meter.begin(transport, started);
-    const close = (): void =>
-      meter.end({
-        transport,
-        action: this.__identity(ctx),
-        status: ctx.status,
-        start,
-      });
     let result: R | Promise<R>;
     try {
       result = this.__runInvoke<C, R>(
@@ -122,7 +118,7 @@ export abstract class Transport<
       // A synchronous throw from `__runInvoke` (e.g. a logging handler in
       // `disclose` that itself throws) must still close the in-flight
       // gauge — `begin()` already incremented it.
-      close();
+      meter.endValues(transport, this.__identity(ctx), ctx.status, start);
       throw error;
     }
     if (
@@ -130,16 +126,16 @@ export abstract class Transport<
     ) {
       return (result as Promise<R>).then(
         (r) => {
-          close();
+          meter.endValues(transport, this.__identity(ctx), ctx.status, start);
           return r;
         },
         (e) => {
-          close();
+          meter.endValues(transport, this.__identity(ctx), ctx.status, start);
           throw e;
         },
       );
     }
-    close();
+    meter.endValues(transport, this.__identity(ctx), ctx.status, start);
     return result;
   }
 
@@ -177,56 +173,192 @@ export abstract class Transport<
       : undefined;
     if (http !== undefined) {
       const path = http.path;
-      if (
-        policy.skipExact.has(path) ||
-        policy.skipPrefixes.some((p) => path.startsWith(p))
-      ) return;
+      if (policy.skipExact.size > 0 && policy.skipExact.has(path)) return;
+      const prefixes = policy.skipPrefixes;
+      for (let i = 0; i < prefixes.length; i++) {
+        if (path.startsWith(prefixes[i]!)) return;
+      }
     }
-    const response = sent instanceof Response ? sent : undefined;
-    const status = response?.status ?? ctx.status;
+    const status = sent instanceof Response ? sent.status : ctx.status;
     const ms = Math.round(performance.now() - started);
+    const slow = policy.slowMs !== undefined && ms > policy.slowMs;
+    const level = status >= 500
+      ? SyslogSeverities.ERROR
+      : (status >= 400 && !(status === 404 && http?.matched === false)) || slow
+      ? SyslogSeverities.WARNING
+      : SyslogSeverities.INFO;
+    const log = this._app.log;
+    if (level > log.level) return;
+
     const line: Record<string, unknown> = {
       type: ctx.type,
       action: ctx.action,
       status,
       ms,
-      ...(thrown !== undefined ? { code: thrown.code } : {}),
-      ...(http !== undefined
-        ? { matched: http.matched, surface: http.surface }
-        : {}),
-      ...(ctx.type === 'JOB'
-        ? { drift: (ctx as unknown as JOBContext<S>).drift }
-        : {}),
-      ...(policy.client && http !== undefined
-        ? {
-          remoteAddress: http.remoteAddress,
-          userAgent: http.headers.get('user-agent'),
-          referer: http.headers.get('referer'),
-        }
-        : {}),
     };
-    const slow = policy.slowMs !== undefined && ms > policy.slowMs;
+    if (thrown !== undefined) line['code'] = thrown.code;
+    if (http !== undefined) {
+      line['matched'] = http.matched;
+      line['surface'] = http.surface;
+      if (policy.client) {
+        line['remoteAddress'] = http.remoteAddress;
+        line['userAgent'] = http.headers.get('user-agent');
+        line['referer'] = http.headers.get('referer');
+      }
+    } else if (ctx.type === 'JOB') {
+      line['drift'] = (ctx as unknown as JOBContext<S>).drift;
+    }
     if (slow) line['slow'] = true;
     // The message is the whole story on a plain console (`GET /users 200
     // 12ms`); structured handlers (logfmt, JSON) get the fields too.
     const message = `${
       http !== undefined ? '' : `${ctx.type} `
     }${ctx.action} ${status} ${ms}ms${slow ? ' slow' : ''}`;
-    const log = this._app.log;
-    if (status >= 500) log.error(message, line);
-    else if (status >= 400 && !(status === 404 && http?.matched === false)) {
-      log.warn(message, line);
-    } else if (slow) log.warn(message, line);
+    if (level === SyslogSeverities.ERROR) log.error(message, line);
+    else if (level === SyslogSeverities.WARNING) log.warn(message, line);
     else log.info(message, line);
+  }
+
+  /**
+   * Turn any throw from the onion into the disclosure override — legal
+   * right up to respond(); echo headers survive. Synchronous (no await),
+   * so it runs on both the sync and async paths without allocating a
+   * per-request closure on the happy path.
+   */
+  private __disclose<C extends Context<S, unknown>>(
+    ctx: C,
+    error: unknown,
+  ): RapidError {
+    const err = RapidError.from(error);
+    this._app.meter?.error(err.code, ctx.type);
+    // A 5xx is the server's bug report: error level, stack, debug
+    // context. A 4xx is the CLIENT's error — the access line records
+    // it at warn; here it is a debug breadcrumb with no stack, so a
+    // scanner's 404s cannot flood the error log (or make the server
+    // capture a stack per probe).
+    if (err.status >= 500) {
+      this._app.log.error(err.message, {
+        code: err.code,
+        requestId: ctx.requestId,
+        stack: err.stack,
+        ...err.context.debug,
+      });
+    } else {
+      this._app.log.debug(err.message, {
+        code: err.code,
+        requestId: ctx.requestId,
+      });
+    }
+    // The payload carries `requestId` so it appears in the BODY
+    // too, consistent with the 404 shape (the header always has it).
+    try {
+      // app.onError may override the envelope. It runs in THIS ambient
+      // scope (its logs correlate). A hook that throws never breaks
+      // disclosure — it's logged and the default envelope is used.
+      let override: RapidContextResponse | void = undefined;
+      try {
+        override = this._app.errorHook?.(
+          err,
+          ctx as unknown as RapidContext<S>,
+        );
+      } catch (hookError) {
+        this._app.log.error(
+          'app.onError handler threw — using the default disclosure',
+          {
+            requestId: ctx.requestId,
+            error: hookError instanceof Error
+              ? hookError.message
+              : String(hookError),
+          },
+        );
+      }
+      if (override !== undefined && override !== null) {
+        ctx.response = override;
+      } else {
+        const payload = err.payload(this._app.mode);
+        const content = typeof payload === 'object' && payload !== null
+          ? { ...payload, requestId: ctx.requestId }
+          : payload;
+        // HTML error page/fragment when `app.ui({ errorTemplate })`
+        // is set AND the representation resolves to HTML for this
+        // request — same disclosure payload, themed; the JSON
+        // envelope otherwise (and always off-HTTP). Isolated like
+        // the errorHook above: a throwing errorTemplate/layout/
+        // view projection must never break disclosure — logged,
+        // and the JSON envelope goes out instead (the outer catch
+        // would otherwise swallow it into an empty 204).
+        let htmlError: RapidContextResponse | undefined;
+        if (
+          ctx.type === 'HTTP' && typeof content === 'object' &&
+          content !== null
+        ) {
+          try {
+            htmlError = representError(
+              err.status,
+              content as Record<string, unknown>,
+              ctx as unknown as HTTPContext<S>,
+              this._app.mode,
+            );
+          } catch (templateError) {
+            this._app.log.error(
+              'errorTemplate render failed — using the JSON envelope',
+              {
+                requestId: ctx.requestId,
+                error: templateError instanceof Error
+                  ? templateError.message
+                  : String(templateError),
+              },
+            );
+          }
+        }
+        // The envelope replaces whatever body was committed — its
+        // representation headers (a file's type, compress's
+        // encoding, a range, an etag) describe bytes that are gone.
+        if (ctx.type === 'HTTP') {
+          const http = ctx as unknown as HTTPContext<S>;
+          for (const name of REPLACED_BODY_HEADERS) {
+            http.deleteHeader(name);
+          }
+        }
+        ctx.response = htmlError ?? { status: err.status, content };
+      }
+    } catch {
+      // The context was already finalized (a middleware called
+      // respond() early), or the override was malformed. The committed
+      // response stands; the failure is already logged above.
+    }
+    return err;
+  }
+
+  /** Run optional finalization and emit the access log line. */
+  private __finish<C extends Context<S, unknown>, R>(
+    ctx: C,
+    started: number,
+    thrown: RapidError | undefined,
+    finalize?: (ctx: C, started: number) => R | Promise<R>,
+  ): R | Promise<R> {
+    const out = finalize !== undefined
+      ? finalize(ctx, started)
+      : (undefined as R);
+    if (isThenable(out)) {
+      return (out as Promise<R>).then((sent) => {
+        this.__access(ctx, started, sent, thrown);
+        return sent;
+      });
+    }
+    this.__access(ctx, started, out, thrown);
+    return out;
   }
 
   private __runInvoke<C extends Context<S, unknown>, R = void>(
     ctx: C,
-    chain: (ctx: C, next: () => void | Promise<void>) => void | Promise<void>,
+    chain:
+      | ((ctx: C, next: () => void | Promise<void>) => void | Promise<void>)
+      | undefined,
     dispatch: () => void | Promise<void>,
     parent?: unknown,
     attributes?: Record<string, string | number | boolean>,
-    finalize?: () => R | Promise<R>,
+    finalize?: (ctx: C, started: number) => R | Promise<R>,
     started: number = performance.now(),
   ): R | Promise<R> {
     return ambient.run(
@@ -235,128 +367,13 @@ export abstract class Transport<
         // Pin the app container so a handler's inject() — even after an
         // await — resolves against THIS app, not the global Doctor.
         attachContainer(this._app.container);
-        // Turn any throw from the onion into the disclosure override —
-        // legal right up to respond(); echo headers survive. Synchronous
-        // (no await), so it runs on both the sync and async paths.
-        let thrown: RapidError | undefined;
-        const disclose = (error: unknown): void => {
-          const err = RapidError.from(error);
-          thrown = err;
-          this._app.meter?.error(err.code, ctx.type);
-          // A 5xx is the server's bug report: error level, stack, debug
-          // context. A 4xx is the CLIENT's error — the access line records
-          // it at warn; here it is a debug breadcrumb with no stack, so a
-          // scanner's 404s cannot flood the error log (or make the server
-          // capture a stack per probe).
-          if (err.status >= 500) {
-            this._app.log.error(err.message, {
-              code: err.code,
-              requestId: ctx.requestId,
-              stack: err.stack,
-              ...err.context.debug,
-            });
-          } else {
-            this._app.log.debug(err.message, {
-              code: err.code,
-              requestId: ctx.requestId,
-            });
-          }
-          // The payload carries `requestId` so it appears in the BODY
-          // too, consistent with the 404 shape (the header always has it).
-          try {
-            // app.onError may override the envelope. It runs in THIS ambient
-            // scope (its logs correlate). A hook that throws never breaks
-            // disclosure — it's logged and the default envelope is used.
-            let override: RapidContextResponse | void = undefined;
-            try {
-              override = this._app.errorHook?.(
-                err,
-                ctx as unknown as RapidContext<S>,
-              );
-            } catch (hookError) {
-              this._app.log.error(
-                'app.onError handler threw — using the default disclosure',
-                {
-                  requestId: ctx.requestId,
-                  error: hookError instanceof Error
-                    ? hookError.message
-                    : String(hookError),
-                },
-              );
-            }
-            if (override !== undefined && override !== null) {
-              ctx.response = override;
-            } else {
-              const payload = err.payload(this._app.mode);
-              const content = typeof payload === 'object' && payload !== null
-                ? { ...payload, requestId: ctx.requestId }
-                : payload;
-              // HTML error page/fragment when `app.ui({ errorTemplate })`
-              // is set AND the representation resolves to HTML for this
-              // request — same disclosure payload, themed; the JSON
-              // envelope otherwise (and always off-HTTP). Isolated like
-              // the errorHook above: a throwing errorTemplate/layout/
-              // view projection must never break disclosure — logged,
-              // and the JSON envelope goes out instead (the outer catch
-              // would otherwise swallow it into an empty 204).
-              let htmlError: RapidContextResponse | undefined;
-              if (
-                ctx.type === 'HTTP' && typeof content === 'object' &&
-                content !== null
-              ) {
-                try {
-                  htmlError = representError(
-                    err.status,
-                    content as Record<string, unknown>,
-                    ctx as unknown as HTTPContext<S>,
-                    this._app.mode,
-                  );
-                } catch (templateError) {
-                  this._app.log.error(
-                    'errorTemplate render failed — using the JSON envelope',
-                    {
-                      requestId: ctx.requestId,
-                      error: templateError instanceof Error
-                        ? templateError.message
-                        : String(templateError),
-                    },
-                  );
-                }
-              }
-              // The envelope replaces whatever body was committed — its
-              // representation headers (a file's type, compress's
-              // encoding, a range, an etag) describe bytes that are gone.
-              if (ctx.type === 'HTTP') {
-                const http = ctx as unknown as HTTPContext<S>;
-                for (const name of REPLACED_BODY_HEADERS) {
-                  http.deleteHeader(name);
-                }
-              }
-              ctx.response = htmlError ?? { status: err.status, content };
-            }
-          } catch {
-            // The context was already finalized (a middleware called
-            // respond() early), or the override was malformed. The committed
-            // response stands; the failure is already logged above.
-          }
-        };
-        const finish = (): R | Promise<R> => {
-          const out = finalize !== undefined ? finalize() : (undefined as R);
-          if (isThenable(out)) {
-            return (out as Promise<R>).then((sent) => {
-              this.__access(ctx, started, sent, thrown);
-              return sent;
-            });
-          }
-          this.__access(ctx, started, out, thrown);
-          return out;
-        };
 
         const tracer = this._app.tracer;
         if (tracer !== undefined) {
           // Tracing is not the hot path — keep it fully async (the span
           // wraps ONLY the onion; finalize runs after, still in scope).
           return (async () => {
+            let thrown: RapidError | undefined;
             try {
               await tracer.startActiveSpan(this.__identity(ctx), {
                 kind: this._spanKind,
@@ -366,12 +383,12 @@ export abstract class Transport<
                 // A named span alone is thin — stamp the low-cardinality
                 // request attributes the recipes expect.
                 if (attributes !== undefined) span.setAttributes(attributes);
-                await chain(ctx, dispatch);
+                await (chain !== undefined ? chain(ctx, dispatch) : dispatch());
               });
             } catch (error) {
-              disclose(error);
+              thrown = this.__disclose(ctx, error);
             }
-            return await finish();
+            return await this.__finish(ctx, started, thrown, finalize);
           })();
         }
 
@@ -379,21 +396,25 @@ export abstract class Transport<
         // handler) actually returns a promise. A bare sync handler with
         // no middleware finalizes without allocating a single request
         // promise — the whole point of R1.
+        let thrown: RapidError | undefined;
         try {
-          const ran = chain(ctx, dispatch);
+          const ran = chain !== undefined ? chain(ctx, dispatch) : dispatch();
           if (
             ran !== undefined &&
             typeof (ran as Promise<void>).then === 'function'
           ) {
-            return (ran as Promise<void>).then(finish, (error) => {
-              disclose(error);
-              return finish();
-            });
+            return (ran as Promise<void>).then(
+              () => this.__finish(ctx, started, undefined, finalize),
+              (error) => {
+                const err = this.__disclose(ctx, error);
+                return this.__finish(ctx, started, err, finalize);
+              },
+            );
           }
         } catch (error) {
-          disclose(error);
+          thrown = this.__disclose(ctx, error);
         }
-        return finish();
+        return this.__finish(ctx, started, thrown, finalize);
       },
     );
   }

@@ -10,6 +10,8 @@ import { Application } from '../Application.ts';
 import { compress } from '../middlewares/mod.ts';
 import { makeTempDir, removeDir, writeFile } from '@tundralibs/compat/file';
 import { buildOpenApi } from '../utils/buildOpenApi.ts';
+import { fastPathname } from './HTTPTransport.ts';
+import { HTTPContext } from '../context/mod.ts';
 
 const make = (mode: 'DEVELOPMENT' | 'PRODUCTION') =>
   Application.initialize({
@@ -863,5 +865,79 @@ describe("rapid.http — a disclosure envelope replaces the committed body's fra
     } finally {
       await app.stop();
     }
+  });
+});
+
+describe('rapid.HTTPTransport fastPathname', () => {
+  it('matches new URL(url).pathname across clean, query, dot-segment, encoded, and non-ASCII URLs', () => {
+    const cases = [
+      'http://localhost/',
+      'http://localhost',
+      'http://localhost?a=1',
+      'http://localhost#frag',
+      'http://localhost:4001/users/42',
+      'http://localhost:4001/users/42?status=active&page=2#top',
+      'https://api.example.com/v1/items/file.json',
+      'http://localhost/a/../b',
+      'http://localhost/a/./b',
+      'http://localhost/a/..',
+      'http://localhost/a/.',
+      'http://localhost/../a',
+      'http://localhost/a/%2e%2e/b',
+      'http://localhost/a/%2E/b',
+      'http://localhost/users/a%20b',
+      'http://localhost/a\\b',
+      'http://localhost\\foo',
+      'http://localhost/café',
+      'http://localhost/a b',
+    ];
+    for (const url of cases) {
+      asserts.assertStrictEquals(
+        fastPathname(url),
+        new URL(url).pathname,
+        `mismatch for ${url}`,
+      );
+    }
+  });
+});
+
+describe('rapid.HTTPContext lazy outbound headers', () => {
+  it('handles case-insensitive set/delete, promotion on appendHeader, prototype-key safety, and responseHeaders isolation', async () => {
+    const app = await make('PRODUCTION');
+    const ctx = new HTTPContext(app, {
+      request: new Request('http://app/items'),
+      remoteAddress: '127.0.0.1',
+      path: '/items',
+      matched: true,
+    });
+    // Prototype keys never leak through _outboundHeader and __proto__ never pollutes Object.prototype.
+    asserts.assertStrictEquals(ctx._outboundHeader('toString'), null);
+    asserts.assertStrictEquals(ctx._outboundHeader('constructor'), null);
+
+    // Case-insensitive overwrite + delete on the fast raw-object path.
+    ctx.setHeader('X-Custom', 'one');
+    ctx.setHeader('x-custom', 'two');
+    asserts.assertStrictEquals(ctx._outboundHeader('X-CUSTOM'), 'two');
+    ctx.setHeader('X-Temp', 'gone');
+    ctx.deleteHeader('x-temp');
+    asserts.assertStrictEquals(ctx._outboundHeader('x-temp'), null);
+
+    // Mutating responseHeaders copy must not affect the live context.
+    const snapshot = ctx.responseHeaders;
+    snapshot.set('x-custom', 'mutated');
+    asserts.assertStrictEquals(ctx._outboundHeader('x-custom'), 'two');
+
+    // Promoting via appendHeader preserves previously set raw headers.
+    ctx.appendHeader('set-cookie', 'a=1');
+    ctx.appendHeader('set-cookie', 'b=2');
+    asserts.assertStrictEquals(ctx._outboundHeader('x-custom'), 'two');
+
+    ctx.response = { content: { ok: true } };
+    const res = ctx.respond();
+    asserts.assertEquals(res.headers.get('x-custom'), 'two');
+    asserts.assertEquals(res.headers.get('x-temp'), null);
+    asserts.assertEquals(res.headers.get('content-type'), 'application/json');
+    asserts.assertEquals(res.headers.getSetCookie(), ['a=1', 'b=2']);
+    await app.stop();
   });
 });

@@ -58,6 +58,8 @@ const LATENCY_BUCKETS_MS = [
 const JOB_BUCKETS_MS = [10, 50, 100, 500, 1000, 5000, 15000, 60000, 300000];
 /** Scheduler drift, milliseconds. */
 const DRIFT_BUCKETS_MS = [1, 10, 100, 1000, 5000, 60000];
+/** Pre-allocated HTTP status classes (`0xx`–`5xx`). */
+const STATUS_CLASSES = ['0xx', '1xx', '2xx', '3xx', '4xx', '5xx'] as const;
 
 /**
  * The `action` label for a context: the route / command / job pattern,
@@ -200,6 +202,52 @@ export class Meter {
     }
   }
 
+  private readonly __transportLabels = new Map<string, { transport: string }>();
+  private readonly __actionLabels = new Map<
+    string,
+    { transport: string; action: string }
+  >();
+  private readonly __requestLabels = new Map<
+    string,
+    { transport: string; action: string; status: string }
+  >();
+
+  private __transportLabel(transport: string): { transport: string } {
+    let label = this.__transportLabels.get(transport);
+    if (label === undefined) {
+      label = { transport };
+      this.__transportLabels.set(transport, label);
+    }
+    return label;
+  }
+
+  private __actionLabel(
+    transport: string,
+    action: string,
+  ): { transport: string; action: string } {
+    const key = `${transport}\0${action}`;
+    let label = this.__actionLabels.get(key);
+    if (label === undefined) {
+      label = { transport, action };
+      this.__actionLabels.set(key, label);
+    }
+    return label;
+  }
+
+  private __requestLabel(
+    transport: string,
+    action: string,
+    statusClass: string,
+  ): { transport: string; action: string; status: string } {
+    const key = `${transport}\0${action}\0${statusClass}`;
+    let label = this.__requestLabels.get(key);
+    if (label === undefined) {
+      label = { transport, action, status: statusClass };
+      this.__requestLabels.set(key, label);
+    }
+    return label;
+  }
+
   /**
    * Mark an invocation started; returns the clock {@link end} measures
    * from. Pass the transport's own arrival stamp (`performance.now()`
@@ -207,19 +255,35 @@ export class Meter {
    * line agree.
    */
   public begin(transport: string, started?: number): number {
-    this.__inflight?.inc({ transport });
+    this.__inflight?.inc(this.__transportLabel(transport));
     return started ?? performance.now();
   }
 
   /** Record a finished invocation. */
   public end(sample: MeterSample): void {
+    this.endValues(
+      sample.transport,
+      sample.action,
+      sample.status,
+      sample.start,
+    );
+  }
+
+  /** Allocation-free form of {@link end} used by `Transport._invoke`. @internal */
+  public endValues(
+    transport: string,
+    action: string,
+    status: number,
+    start: number,
+  ): void {
     if (this.__requests === undefined) return;
-    const { transport, action, status, start } = sample;
-    this.__inflight!.dec({ transport });
-    const statusClass = `${Math.floor(status / 100)}xx`;
-    this.__requests.inc({ transport, action, status: statusClass });
-    this.__latency!.observe(performance.now() - start, { transport, action });
-    if (status >= 500) this.__errors!.inc({ transport, action });
+    this.__inflight!.dec(this.__transportLabel(transport));
+    const bucket = Math.floor(status / 100);
+    const statusClass = STATUS_CLASSES[bucket] ?? `${bucket}xx`;
+    this.__requests.inc(this.__requestLabel(transport, action, statusClass));
+    const actionLabel = this.__actionLabel(transport, action);
+    this.__latency!.observe(performance.now() - start, actionLabel);
+    if (status >= 500) this.__errors!.inc(actionLabel);
   }
 
   /** Record a disclosed error by its registered code. */
