@@ -400,6 +400,18 @@ describe({
         await engine.disconnect();
       });
 
+      it('gat returns the value and sets the new TTL', async () => {
+        const engine = new MemcachedEngine('touch-gat', TEST_CONFIG);
+        await engine.connect();
+        const key = k('gat');
+        await engine.set(key, 'read-and-touched', 60);
+        asserts.assertEquals(await engine.gat(key, 1), 'read-and-touched');
+        await new Promise((r) => setTimeout(r, 2500));
+        asserts.assertEquals(await engine.get(key), null);
+        asserts.assertEquals(await engine.gat(k('gat-missing'), 60), null);
+        await engine.disconnect();
+      });
+
       it('should return false for a missing key', async () => {
         const engine = new MemcachedEngine('touch-2', TEST_CONFIG);
         await engine.connect();
@@ -521,6 +533,36 @@ describe({
           await engine.delete(k('delete-missing')),
           false,
         );
+        await engine.disconnect();
+      });
+    });
+
+    describe('deleteIfCas', () => {
+      it('deletes only while the CAS token still matches', async () => {
+        const engine = new MemcachedEngine('del-cas-1', TEST_CONFIG);
+        await engine.connect();
+        const key = k('delete-if-cas');
+        await engine.set(key, 'v1', 60);
+        const stale = (await engine.gets(key))!.cas;
+        await engine.set(key, 'v2', 60);
+        asserts.assertEquals(await engine.deleteIfCas(key, stale), false);
+        asserts.assertEquals(await engine.get(key), 'v2');
+        const current = (await engine.gets(key))!.cas;
+        asserts.assertEquals(await engine.deleteIfCas(key, current), true);
+        asserts.assertEquals(await engine.get(key), null);
+        await engine.disconnect();
+      });
+
+      it('returns false for a missing key, and the connection stays in step', async () => {
+        const engine = new MemcachedEngine('del-cas-2', TEST_CONFIG);
+        await engine.connect();
+        asserts.assertEquals(
+          await engine.deleteIfCas(k('delete-if-cas-missing'), '1'),
+          false,
+        );
+        // A classic command on the same pooled connection reads its own reply.
+        asserts.assertEquals(engine.poolStats.total, 1);
+        asserts.assert((await engine.version()).length > 0);
         await engine.disconnect();
       });
     });
@@ -740,7 +782,9 @@ describe('drivers.MemcachedEngine - key validation', () => {
     ['append', (key) => engine.append(key, 'v')],
     ['prepend', (key) => engine.prepend(key, 'v')],
     ['touch', (key) => engine.touch(key, 30)],
+    ['gat', (key) => engine.gat(key, 30)],
     ['delete', (key) => engine.delete(key)],
+    ['deleteIfCas', (key) => engine.deleteIfCas(key, '1')],
     ['incr', (key) => engine.incr(key, 1)],
     ['decr', (key) => engine.decr(key, 1)],
   ];
@@ -828,6 +872,14 @@ describe('drivers.MemcachedEngine - CAS token validation', () => {
     );
   });
 
+  it('should reject a CRLF command-injection casToken on deleteIfCas()', async () => {
+    await asserts.assertRejects(
+      () => engine.deleteIfCas('safe-key', INJECTION_TOKEN),
+      EngineError,
+      'is invalid',
+    );
+  });
+
   // A CAS token is a server-minted 64-bit counter, so anything that isn't a
   // bare run of digits is either an attack or a caller bug.
   const badTokens: Array<[string, string]> = [
@@ -883,7 +935,11 @@ class RecordingConn implements Connection {
       : new TextDecoder().decode(data);
     this.writes.push(text);
     const verb = text.split(' ', 1)[0];
-    const reply = verb === 'touch' ? 'TOUCHED\r\n' : 'STORED\r\n';
+    const reply = verb === 'touch'
+      ? 'TOUCHED\r\n'
+      : verb === 'gat'
+      ? 'END\r\n'
+      : 'STORED\r\n';
     this.__replies.push(new TextEncoder().encode(reply));
     return Promise.resolve(text.length);
   }
@@ -960,6 +1016,18 @@ describe('drivers.MemcachedEngine - exptime mapping (offline)', () => {
     await engine.touch('k', 0);
     // `touch <key> <exptime>` — exptime is the 3rd token.
     asserts.assertStrictEquals(lastExptime(engine, 2), '0');
+    await engine.disconnect();
+  });
+
+  it('gat: ttl 0 maps to exptime 0, a negative ttl clamps to 1', async () => {
+    const engine = new RecordingMemcachedEngine('exp-gat', {
+      host: 'localhost',
+    });
+    // `gat <exptime> <key>` — exptime is the 2nd token.
+    await engine.gat('k', 0);
+    asserts.assertStrictEquals(lastExptime(engine, 1), '0');
+    await engine.gat('k', -3);
+    asserts.assertStrictEquals(lastExptime(engine, 1), '1');
     await engine.disconnect();
   });
 

@@ -12,7 +12,8 @@
 import type { Connection } from '@tundralibs/compat/net';
 import { withDeadline } from '../../deadline.ts';
 import { EngineError } from '../../errors/mod.ts';
-import { encodeCommand, parseReply, type RespValue } from './resp.ts';
+import { encodeCommand, parseReply } from './resp.ts';
+import type { RespValue } from './types/mod.ts';
 
 /**
  * Wrapper around a single TCP connection that handles RESP framing.
