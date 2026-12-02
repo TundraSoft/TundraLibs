@@ -13,6 +13,8 @@ import {
   removeDir,
   writeTextFile,
 } from '@tundralibs/compat/file';
+import { loadConfig } from '@tundralibs/utils';
+import { configFromUrl } from '../../configFromUrl.ts';
 import { initCommand } from './init.ts';
 
 const withTempDir = async (
@@ -42,12 +44,21 @@ describe('norm.cli init', () => {
       asserts.assert(await pathExists(`${dir}/models/mod.ts`));
 
       const normYaml = await readTextFile(`${dir}/configs/Norm.yaml`);
-      asserts.assertStringIncludes(normYaml, 'dialect: sqlite');
-      asserts.assertStringIncludes(normYaml, 'NORM_DB:');
+      // The scaffolded name and URL agree with what new Norm(name, url)
+      // accepts: a sqlite URL must end in the instance name.
+      const config = await loadConfig({ path: `${dir}/configs` });
+      asserts.assertEquals(
+        configFromUrl(
+          config.get('norm.NORM_DB.name'),
+          config.get('norm.NORM_DB.url'),
+          config.get('norm.NORM_DB.options', {}),
+        ).database,
+        { dialect: 'sqlite', path: './data' },
+      );
 
       const db = await readTextFile(`${dir}/db.ts`);
       asserts.assertStringIncludes(db, 'loadConfig({ path: configDir');
-      asserts.assertStringIncludes(db, "config.get('norm.NORM_DB')");
+      asserts.assertStringIncludes(db, "config.get('norm.NORM_DB.url')");
       // db.ts is dialect-agnostic — never mentions a specific dialect.
       asserts.assert(!db.includes('postgres'));
 

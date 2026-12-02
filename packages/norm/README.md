@@ -145,9 +145,11 @@ deno run -A jsr:@tundralibs/norm/cli init
 | `ping [dir]`        | Open the connection described by `configs/Norm.yaml` and report success/failure (exit 0/1) — a connectivity smoke test, not a query.                                      |
 
 `init` has no dialect or runtime prompt: `Entity`/`Schema` never touch a
-dialect, so it lives as DATA in `configs/Norm.yaml` (every dialect norm
-supports is shown there — common network fields once, each dialect's own
-delta after) instead, and both `deno.json` and `package.json` are always
+dialect, so it lives as DATA in `configs/Norm.yaml` instead: a `NORM_DB`
+block of `name`, `url` and `options`, which the scaffolded `db.ts` passes to
+`new Norm(name, url, options)`. It defaults to `sqlite://./data/app`, and
+every scheme norm reads is listed there. `ping` also reads the bare dialect
+config of projects scaffolded before 1.14.0. Both `deno.json` and `package.json` are always
 written (every package in this monorepo ships both). It operates on the
 current directory rather than creating a subfolder: run it inside an
 existing project to add a `models/` schema layer (and `configs/Norm.yaml` +
