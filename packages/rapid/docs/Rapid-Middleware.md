@@ -247,6 +247,22 @@ and breaks sign-in **popup** flows — use `'same-origin-allow-popups'` there.
 origins need `'same-site'` or `'cross-origin'`. `Permissions-Policy` has no
 sensible universal default, so it is off until you write one.
 
+**`Origin` on form posts.** Under the `'no-referrer'` default, browsers send
+`Origin: null` on same-origin form POSTs (Fetch standard, "append a request
+`Origin` header"). `csrf()` checks a token, not `Origin`, so it is unaffected;
+an app or proxy that checks `Origin` rejects those posts and should set
+`'same-origin'`, which still sends no referrer to other origins:
+
+```ts
+import { secureHeaders } from '@tundralibs/rapid/middlewares';
+
+const hardening = secureHeaders({ referrerPolicy: 'same-origin' });
+```
+
+The headers are stamped on redirects too, and rapid keeps `Referrer-Policy`
+there on purpose: on a 3xx it decides the referrer the browser sends to the
+redirect target.
+
 ## cors
 
 Cross-Origin Resource Sharing. HTTP only. Headers are stamped before `next()`
