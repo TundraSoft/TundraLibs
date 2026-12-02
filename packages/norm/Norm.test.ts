@@ -6,7 +6,7 @@
 
 import { afterAll, beforeAll, describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
-import { makeTempDir, removeDir } from '@tundralibs/compat/file';
+import { isFile, makeTempDir, removeDir } from '@tundralibs/compat/file';
 import type {
   EngineQueryResult,
   EngineTransactionOptions,
@@ -206,6 +206,23 @@ describe('norm.Norm (config + lifecycle + tx edges)', () => {
       new Norm({ database: { dialect: 'sqlite', path: dir } }).name,
       /^norm-\d+$/,
     );
+  });
+
+  it('URL form: builds the engine from the URL, named by the first argument', async () => {
+    const norm = new Norm('Shop', `sqlite://${dir}/shop`, {
+      database: { busyTimeoutMs: 5 },
+    });
+    asserts.assertEquals(norm.name, 'Shop');
+    await norm.connect();
+    await norm.use(Schema('S', { Users })).raw('SELECT 1');
+    await norm.disconnect();
+    // The engine stores main.db in `<parent>/<name lowercased>`.
+    asserts.assertEquals(await isFile(`${dir}/shop/main.db`), true);
+    const err = asserts.assertThrows(
+      () => new Norm('app', 'sqlite://:memory:', { name: 'other' } as never),
+      NormError,
+    );
+    asserts.assertEquals(err.code, 'INVALID_ENGINE_CONFIG');
   });
 
   it('cache: an external engine requires an explicit name; use() stamps cache errors', () => {
@@ -418,4 +435,33 @@ describe('norm.Norm (config + lifecycle + tx edges)', () => {
     const digest = await db.hash('x');
     asserts.assertMatch(digest, /^[0-9a-f]{64}$/);
   });
+});
+
+describe({
+  name: 'norm.Norm - URL form before any engine is registered',
+  // Only a fresh process has a registry no test file has filled; Bun and
+  // Node share one across files, and their `eval` lacks the import map.
+  bun: false,
+  node: false,
+  fn: () => {
+    it('an unregistered dialect gives the same error as the config form', async () => {
+      const core = new URL('./core.ts', import.meta.url).href;
+      const script = `import { Norm } from '${core}';
+        const fail = (f) => { try { f(); } catch (e) { return e.code + ' ' + e.message; } };
+        console.log(JSON.stringify([
+          fail(() => new Norm({ database: { dialect: 'd1', accountId: 'a', databaseId: 'b', apiToken: 't' } })),
+          fail(() => new Norm('app', 'd1://a/b', { database: { apiToken: 't' } })),
+        ]));`;
+      const { stdout, code } = await new Deno.Command(Deno.execPath(), {
+        args: ['eval', script],
+        cwd: new URL('.', import.meta.url).pathname,
+        stdout: 'piped',
+        stderr: 'piped',
+      }).output();
+      asserts.assertEquals(code, 0);
+      const [config, url] = JSON.parse(new TextDecoder().decode(stdout));
+      asserts.assertStringIncludes(config, 'ENGINE_NOT_REGISTERED');
+      asserts.assertEquals(url, config);
+    });
+  },
 });

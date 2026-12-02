@@ -50,6 +50,7 @@ import type { SQLiteEngineOptions } from '@tundralibs/drivers/sqlite';
 import type { TursoEngineOptions } from '@tundralibs/drivers/turso';
 import { type EventOptionKeys, Options } from '@tundralibs/utils';
 import { resolveEngineFactory } from './engines/mod.ts';
+import { configFromUrl } from './configFromUrl.ts';
 import {
   type AnyDefinition,
   type ComposedSchema,
@@ -118,6 +119,34 @@ export type DatabaseConfig =
   | ({ dialect: 'neon' } & NeonHttpEngineOptions)
   | ({ dialect: 'turso' } & TursoEngineOptions)
   | ({ dialect: 'd1' } & D1EngineOptions);
+
+/**
+ * `options.database` for `new Norm(name, url, options)`: the engine options
+ * a URL cannot carry, such as `pool`, `ssl` certificates, timeouts and
+ * tokens. The dialect and every identity field come from the URL.
+ *
+ * @since 1.14.0
+ */
+export type DatabaseUrlOptions = DatabaseConfig extends infer C
+  ? C extends unknown ? Omit<
+      C,
+      | 'dialect'
+      | 'host'
+      | 'port'
+      | 'username'
+      | 'password'
+      | 'database'
+      | 'uri'
+      | 'replicaSet'
+      | 'authSource'
+      | 'connectionString'
+      | 'url'
+      | 'accountId'
+      | 'databaseId'
+      | 'path'
+    >
+  : never
+  : never;
 
 /** Constructor options. Norm builds its engine from a `database` config. */
 export type NormConfig = {
@@ -243,6 +272,42 @@ export class Norm extends Options<NormConfig, NormEvents> {
   };
 
   /**
+   * Connects by URL: the scheme picks the dialect (`postgres://`,
+   * `postgresql://`, `mysql://`, `mariadb://`, `neon://`, `libsql://`,
+   * `mongodb://`, `mongodb+srv://`, `d1://`, `sqlite://`) and the URL
+   * carries the identity — host, port, credentials and database. The
+   * dialect's engine must be registered, as with the config form.
+   *
+   * @example
+   * ```ts ignore
+   * const norm = new Norm('app', env.DATABASE_URL, {
+   *   secret: env.SECRET,
+   *   database: { pool: { max: 20 } },
+   * });
+   * ```
+   *
+   * @param name - The instance name ({@link NormConfig.name}). A
+   *   `sqlite://<parent>/<name>` URL must end in it.
+   * @param url - The connection URL. Credentials are percent-decoded.
+   * @param options - The rest of {@link NormConfig} without `name`;
+   *   `database` takes only what a URL cannot carry
+   *   ({@link DatabaseUrlOptions}).
+   * @throws {NormError} `INVALID_ENGINE_CONFIG` when `options` repeats or
+   *   contradicts the URL, or the URL has a part or query parameter its
+   *   scheme does not use. The error names the field, never its value.
+   * @since 1.14.0
+   */
+  public constructor(
+    name: string,
+    url: string,
+    options?:
+      & Omit<NormConfig, 'name' | 'database'>
+      & { database?: DatabaseUrlOptions }
+      & NormEventHandlers,
+  );
+  // The config overload stays LAST: `ConstructorParameters<typeof Norm>`
+  // reads the last signature, so consumer types built on it keep working.
+  /**
    * Resolves the engine and captures the crypto configuration; no
    * connection is opened until {@link Norm.connect}.
    *
@@ -250,9 +315,19 @@ export class Norm extends Options<NormConfig, NormEvents> {
    *   an optional instance `name`, the encryption `secret` and optional
    *   `algorithm` / `crypto` overrides, plus inline `_on<event>` handlers. The secret, database
    *   config, and crypto callbacks are not stored in the options bag.
+   * @deprecated Use `new Norm(name, url, options)`. This form keeps working
+   *   unchanged and is removed in norm's next major.
    */
-  public constructor(cfg: NormConfig & NormEventHandlers) {
+  public constructor(cfg: NormConfig & NormEventHandlers);
+  public constructor(
+    cfgOrName: (NormConfig & NormEventHandlers) | string,
+    url?: string,
+    options?: Record<string, unknown>,
+  ) {
     super();
+    const cfg: NormConfig & NormEventHandlers = typeof cfgOrName === 'string'
+      ? configFromUrl(cfgOrName, url!, options)
+      : cfgOrName;
     // Sensitive / reference-critical values (secret, database
     // credentials, crypto callbacks) stay OUT of the options bag:
     // getOptions() must never leak them.

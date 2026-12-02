@@ -229,6 +229,42 @@ never imported throws `ENGINE_NOT_REGISTERED` at construction and names
 the import to add. The registry behind this is documented in
 [`engines/registry.ts`](https://github.com/TundraSoft/TundraLibs/blob/main/packages/norm/engines/registry.ts).
 
+## Connecting with a URL
+
+`new Norm(name, url, options)` takes the connection as one URL. The
+scheme picks the dialect, the URL carries the identity, and
+`options.database` adds only what a URL cannot carry: pool, TLS
+certificates, timeouts, and tokens. The dialect's engine must be
+registered, as above. The `new Norm({ database })` form keeps working
+unchanged but is deprecated and goes in norm's next major.
+
+```typescript
+import { Norm } from '@tundralibs/norm';
+
+declare const env: Record<string, string>;
+
+const norm = new Norm('app', env.DATABASE_URL, {
+  secret: env.SECRET,
+  database: { pool: { max: 20 } },
+});
+```
+
+| Scheme                                          | Dialect    | The URL carries                                                                                |
+| ----------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------- |
+| `postgres://`, `postgresql://`                  | `postgres` | host, port, username, password, database; `?sslmode=disable` is no TLS, any other value TLS on |
+| `mysql://`, `mariadb://`                        | `maria`    | host, port, username, password, database                                                       |
+| `neon://user:pass@host/db`                      | `neon`     | host, username, password, database                                                             |
+| `libsql://host`                                 | `turso`    | the URL, as `url`                                                                              |
+| `mongodb://`, `mongodb+srv://`                  | `mongo`    | the whole URL, as `uri`, its query included; the path names the database                       |
+| `d1://<accountId>/<databaseId>`                 | `d1`       | accountId, databaseId                                                                          |
+| `sqlite://<parent>/<name>`, `sqlite://:memory:` | `sqlite`   | `path`, the parent folder; the last segment must be the instance name                          |
+
+Credentials are percent-decoded. If `options.database` repeats anything
+the URL carries, `dialect` included, or sets `ssl` next to `sslmode`, or
+if `options` has `name`, the constructor throws `INVALID_ENGINE_CONFIG`
+naming the field, never its value. So does a query parameter, path,
+port, or credential the scheme does not use.
+
 ## Quick Start
 
 ```typescript
