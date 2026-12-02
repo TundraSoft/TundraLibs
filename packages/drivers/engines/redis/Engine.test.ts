@@ -3,11 +3,11 @@ import { describe, it } from '@tundralibs/compat/test';
 import { envArgs } from '@tundralibs/utils';
 import { RedisEngine } from './Engine.ts';
 import { liveAvailable } from '../../tests/liveAvailable.ts';
-import { fakeServer, until, within } from '../../tests/fakeServer.ts';
 import { RespError, type RespValue } from './resp.ts';
 import { RedisConnection } from './RedisConnection.ts';
 import { EngineError } from '../../errors/mod.ts';
 import type { Connection } from '@tundralibs/compat';
+import { fakeServer, until, within } from '../../tests/fakeServer.ts';
 
 // Wave-note: emission/option accessors are protected now — tests reach
 // them through deliberate casts.
