@@ -14,10 +14,10 @@ runs on Deno, Bun, and Node.
   servers
 - Logical database selection (`SELECT N`)
 - Strings: `get` / `set` (with `EX`/`PX`/`NX`/`XX`/`KEEPTTL`) /
-  `mset` / `mget` / `incr` / `incrBy` / `decr` / `decrBy` / `append` /
-  `strlen`
-- Keys: `del` / `exists` / `expire` / `pexpire` / `ttl` / `persist` /
-  `type` / `rename` / `keys` / `scan`
+  `getex` (with `EX`/`PX`; Redis 6.2+ / Valkey 7+) / `mset` / `mget` /
+  `incr` / `incrBy` / `decr` / `decrBy` / `append` / `strlen`
+- Keys: `del` / `unlink` (Redis 4+) / `exists` / `expire` / `pexpire` /
+  `ttl` / `persist` / `type` / `rename` / `keys` / `scan`
 - Hashes: `hset` / `hget` / `hmget` / `hgetAll` / `hdel` / `hexists` /
   `hlen` / `hkeys` / `hvals` / `hincrBy`
 - Lists: `lpush` / `rpush` / `lpop` / `rpop` / `lrange` / `llen`
@@ -25,6 +25,7 @@ runs on Deno, Bun, and Node.
 - Sorted sets: `zadd` / `zrem` / `zrange` / `zscore` / `zcard`
 - Server / pub-sub: `info` / `select` / `flushDb` / `flushAll` /
   `dbsize` / `echo` / `publish`
+- Scripting: `eval` (see [Scripting](#scripting))
 - Transactions: `multi` (see [Transactions](#transactions))
 - TLS / SSL support
 - Pool integration — each pooled resource is a `RedisConnection`
@@ -57,6 +58,10 @@ await redis.disconnect();
   receive buffer (each pool resource is one of these).
 - `RedisEngineOptions` (type) — the constructor options shape (see
   [Configuration](#configuration)).
+- `RespValue` (type) — a parsed reply, as `eval` and `multi` return it:
+  branch on `kind` (`'integer'`, `'bulk'`, `'array'`, …) and read `value`.
+- `RespError` — the error carried by a `RespValue` of kind `'error'`, with
+  the reply's first token on `prefix`.
 
 ## Configuration
 
@@ -109,6 +114,35 @@ server rejects it — out of range for its `databases` setting (16 by default),
 or cluster mode, which refuses `SELECT` outright — `select()` throws
 `OPERATION_FAILED` and the engine stays on the database it was already using;
 subsequent commands are unaffected.
+
+## Scripting
+
+`eval(script, keys, args)` runs a Lua script on the server in one round trip
+(`EVAL`). The script runs atomically, so a read-then-write on a key cannot
+interleave with another client.
+
+- **Signature:** `eval(script: string, keys?: readonly string[], args?: ReadonlyArray<string | number>): Promise<RespValue>`
+- **Parameters:** `keys` become the script's `KEYS`, `args` its `ARGV`.
+- **Returns:** the script's reply as a `RespValue`, unconverted.
+- **Throws:** `OPERATION_FAILED` when the script fails or Redis returns an
+  error reply.
+
+The script text is sent on every call; `EVALSHA` is not used.
+
+```typescript
+import { RedisEngine } from '@tundralibs/drivers/redis';
+
+const redis = new RedisEngine('cache', { host: 'localhost', port: 6379 });
+
+// Delete the key only while it still holds the value this caller wrote.
+const reply = await redis.eval(
+  "if redis.call('GET', KEYS[1]) == ARGV[1] " +
+    "then return redis.call('DEL', KEYS[1]) else return 0 end",
+  ['lock:report'],
+  ['owner-42'],
+);
+const deleted = reply.kind === 'integer' && reply.value === 1;
+```
 
 ## Transactions
 

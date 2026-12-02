@@ -7,9 +7,9 @@
  * dependencies (uses `@tundralibs/compat/net` for the TCP transport).
  *
  * Supported commands:
- * - **Retrieval**: `get`, `gets` (with CAS token)
+ * - **Retrieval**: `get`, `gets` (with CAS token), `gat` (get and touch)
  * - **Storage**: `set`, `add`, `replace`, `cas`, `append`, `prepend`
- * - **Mutation**: `delete`, `incr`, `decr`, `touch`
+ * - **Mutation**: `delete`, `deleteIfCas`, `incr`, `decr`, `touch`
  * - **Admin**: `flush` (with optional delay), `stats`, `version`
  *
  * Both TCP (`host` + `port`) and Unix sockets (`host` ending in `.sock`) are
@@ -74,8 +74,9 @@ const MEMCACHED_DEFAULTS: Partial<MemcachedEngineOptions> = {
  * + a destroy-on-poison release), so a poisoned socket is never re-served. A
  * complete server-error reply keeps the connection.
  *
- * Supported commands: `get`, `set`, `add`, `replace`, `append`, `prepend`,
- * `delete`, `incr`, `decr`, `flush`, `stats`, `version`.
+ * Supported commands: `get`, `gets`, `gat`, `getMany`, `set`, `add`,
+ * `replace`, `cas`, `append`, `prepend`, `touch`, `delete`, `deleteIfCas`,
+ * `incr`, `decr`, `flush`, `stats`, `version`.
  *
  * @example
  * ```typescript
@@ -120,6 +121,10 @@ export class MemcachedEngine extends BaseEngine<
     'DELETED',
     'OK',
     'TOUCHED',
+    // Meta-protocol replies (`md`): deleted, not found, CAS mismatch.
+    'HD',
+    'NF',
+    'EX',
   ]);
 
   /** Slow-command threshold in ms, resolved from `slowQueryThreshold`
@@ -346,6 +351,34 @@ export class MemcachedEngine extends BaseEngine<
   }
 
   /**
+   * Retrieve the value stored at `key` and set its expiry in the same round
+   * trip — Memcached's `gat` (get and touch), server 1.5.3 or later.
+   *
+   * @param ttl - New time-to-live in seconds, mapped as in {@link touch}:
+   *   `0` means **never expire**; negative/invalid values clamp to 1 second.
+   * @returns The stored value, or `null` if the key is missing / expired.
+   * @throws {@link EngineError} `INVALID_CONFIG_VALUE` if `key` is not
+   *   protocol-safe, or `OPERATION_FAILED` on an error, malformed or
+   *   oversized reply (a server older than 1.5.3 replies `ERROR`).
+   */
+  public async gat(key: string, ttl: number): Promise<string | null> {
+    this.__validateKey(key);
+    await this.connect();
+    const exptime = this.__exptime(ttl);
+    const conn = await this._acquire();
+    try {
+      const hit = await this.__readValue(
+        conn,
+        `gat ${exptime} ${key}\r\n`,
+        false,
+      );
+      return hit ? hit.value : null;
+    } finally {
+      await this.__release(conn);
+    }
+  }
+
+  /**
    * Retrieve many keys in one round trip per 100 keys (Memcached's
    * multi-key `get`).
    *
@@ -549,6 +582,41 @@ export class MemcachedEngine extends BaseEngine<
       throw new EngineError('OPERATION_FAILED', {
         instanceId: this.instanceId,
         operation: 'delete',
+        reason: response,
+      });
+    } finally {
+      await this.__release(conn);
+    }
+  }
+
+  /**
+   * Delete `key` only if its CAS token still matches `casToken` — the delete
+   * counterpart of {@link cas}, in one round trip. Read the token with
+   * {@link gets}.
+   *
+   * Sent as the meta-protocol delete `md <key> C<casToken>`, which shares the
+   * connection with the classic commands. Needs memcached 1.6.10 or later,
+   * where the meta protocol left experimental status and its replies took
+   * their final form.
+   *
+   * @returns `true` if the key was deleted; `false` if it changed since the
+   *   token was read (`EX`) or no longer exists (`NF`).
+   * @throws {@link EngineError} `INVALID_CONFIG_VALUE` if `key` or `casToken`
+   *   is not protocol-safe, or `OPERATION_FAILED` on any other reply — an
+   *   older server's included.
+   */
+  public async deleteIfCas(key: string, casToken: string): Promise<boolean> {
+    this.__validateKey(key);
+    this.__validateCasToken(casToken);
+    await this.connect();
+    const conn = await this._acquire();
+    try {
+      const response = await this.__request(conn, `md ${key} C${casToken}\r\n`);
+      if (response === 'HD') return true;
+      if (response === 'EX' || response === 'NF') return false;
+      throw new EngineError('OPERATION_FAILED', {
+        instanceId: this.instanceId,
+        operation: 'deleteIfCas',
         reason: response,
       });
     } finally {

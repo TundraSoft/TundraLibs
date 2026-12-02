@@ -25,9 +25,11 @@ Memcached driver speaking the text protocol over plain TCP or Unix sockets.
 | Feature                                          | Bun | Deno | Node.js |
 | ------------------------------------------------ | --- | ---- | ------- |
 | `get` / `gets` (with CAS token)                  | ✅  | ✅   | ✅      |
+| `gat` (get and touch; memcached 1.5.3+)          | ✅  | ✅   | ✅      |
 | `set` / `add` / `replace` / `cas`                | ✅  | ✅   | ✅      |
 | `append` / `prepend`                             | ✅  | ✅   | ✅      |
 | `delete`                                         | ✅  | ✅   | ✅      |
+| `deleteIfCas` (CAS-guarded; memcached 1.6.10+)   | ✅  | ✅   | ✅      |
 | `incr` / `decr`                                  | ✅  | ✅   | ✅      |
 | `touch` (extend TTL without re-sending value)    | ✅  | ✅   | ✅      |
 | `flush` (with optional delay)                    | ✅  | ✅   | ✅      |
@@ -195,6 +197,19 @@ if (result) {
 }
 ```
 
+#### `gat(key: string, ttl: number): Promise<string | null>`
+
+Retrieve the value at `key` and set its expiry in the same round trip
+(memcached's `gat`, server 1.5.3 or later).
+
+**Parameters:**
+
+- `key` - Cache key.
+- `ttl` - New time-to-live in seconds. `0` means never expire; a negative
+  value clamps to 1 second.
+
+**Returns:** The stored value, or `null` if the key is missing / expired.
+
 ### Storage
 
 #### `set(key: string, value: string, ttl?: number): Promise<boolean>`
@@ -268,6 +283,32 @@ Prepend `value` to the existing value at `key`. The key must already exist.
 Delete `key` from the cache.
 
 **Returns:** `true` if the key was deleted, `false` if it did not exist.
+
+#### `deleteIfCas(key: string, casToken: string): Promise<boolean>`
+
+Delete `key` only if its CAS token still matches `casToken` (read it with
+`gets()`), in one round trip. Sent as the meta-protocol delete
+`md <key> C<casToken>`, which shares the connection with the classic
+commands; it needs memcached 1.6.10 or later.
+
+**Returns:** `true` if the key was deleted, `false` if it changed since the
+token was read or no longer exists.
+
+**Throws:** `EngineError` (`INVALID_CONFIG_VALUE`) if `key` or `casToken` is
+not protocol-safe; `EngineError` (`OPERATION_FAILED`) on any other reply,
+including an older server's.
+
+```typescript
+import { MemcachedEngine } from '@tundralibs/drivers/memcached';
+
+const cache = new MemcachedEngine('app-cache', { host: 'localhost' });
+
+// Remove the lock only while it still holds the value this caller saw.
+const lock = await cache.gets('lock:report');
+if (lock?.value === 'owner-42') {
+  await cache.deleteIfCas('lock:report', lock.cas);
+}
+```
 
 #### `touch(key: string, ttl: number): Promise<boolean>`
 

@@ -40,9 +40,8 @@ import type {
   RedisEngineEvents,
 } from '../../types/mod.ts';
 import { looksLikeTlsRuntimeError } from '../../tls.ts';
-import type { RespValue } from './resp.ts';
 import { RedisConnection } from './RedisConnection.ts';
-import type { RedisEngineOptions } from './types/mod.ts';
+import type { RedisEngineOptions, RespValue } from './types/mod.ts';
 
 const REDIS_DEFAULTS: Partial<RedisEngineOptions> = {
   port: 6379,
@@ -356,6 +355,31 @@ export class RedisEngine
   }
 
   /**
+   * Get the value at `key` and set or clear its expiry in one round trip
+   * (`GETEX`, Redis 6.2+ / Valkey 7+). Returns `null` if the key does not
+   * exist.
+   *
+   * @param opts - Optional expiry; at most one:
+   *   - `ex`: expire in seconds
+   *   - `px`: expire in milliseconds
+   *   With neither, the expiry is left as it is.
+   *
+   * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
+   *   `PERMISSION_DENIED`) on a Redis error reply — including an older
+   *   server's unknown-command error — or connection failure.
+   * @throws {Error} If Redis returns an unexpected reply shape.
+   */
+  public async getex(
+    key: string,
+    opts: { ex?: number; px?: number } = {},
+  ): Promise<string | null> {
+    const args: (string | number)[] = ['GETEX', key];
+    if (opts.ex !== undefined) args.push('EX', opts.ex);
+    if (opts.px !== undefined) args.push('PX', opts.px);
+    return _expectBulkOrNull(await this.__command(args));
+  }
+
+  /**
    * Delete one or more keys. Returns the number of keys actually removed.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
@@ -365,6 +389,19 @@ export class RedisEngine
   public async del(...keys: string[]): Promise<number | bigint> {
     if (keys.length === 0) return 0;
     return _expectInteger(await this.__command(['DEL', ...keys]));
+  }
+
+  /**
+   * Remove one or more keys, reclaiming their memory in the background
+   * (`UNLINK`, Redis 4+). Returns the number of keys removed.
+   *
+   * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
+   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   * @throws {Error} If Redis returns an unexpected reply shape.
+   */
+  public async unlink(...keys: string[]): Promise<number | bigint> {
+    if (keys.length === 0) return 0;
+    return _expectInteger(await this.__command(['UNLINK', ...keys]));
   }
 
   /**
@@ -1054,6 +1091,35 @@ export class RedisEngine
   }
 
   //#endregion Public command API — pub/sub
+
+  //#region Public command API — scripting
+
+  /**
+   * Run a Lua `script` on the server in one round trip (`EVAL`). `keys` are
+   * the script's `KEYS`, `args` its `ARGV`. The script runs atomically.
+   *
+   * The script text is sent on every call; `EVALSHA` is not used.
+   *
+   * @returns The script's reply, unconverted.
+   * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
+   *   `PERMISSION_DENIED`) when the script fails or Redis returns an error
+   *   reply, or on connection failure.
+   */
+  public async eval(
+    script: string,
+    keys: readonly string[] = [],
+    args: ReadonlyArray<string | number> = [],
+  ): Promise<RespValue> {
+    return await this.__command([
+      'EVAL',
+      script,
+      keys.length,
+      ...keys,
+      ...args,
+    ]);
+  }
+
+  //#endregion Public command API — scripting
 
   //#region Public command API — transactions (MULTI/EXEC)
 

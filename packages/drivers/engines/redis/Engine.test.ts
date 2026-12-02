@@ -3,7 +3,8 @@ import { describe, it } from '@tundralibs/compat/test';
 import { envArgs } from '@tundralibs/utils';
 import { RedisEngine } from './Engine.ts';
 import { liveAvailable } from '../../tests/liveAvailable.ts';
-import { RespError, type RespValue } from './resp.ts';
+import { RespError } from './resp.ts';
+import type { RespValue } from './types/mod.ts';
 import { RedisConnection } from './RedisConnection.ts';
 import { EngineError } from '../../errors/mod.ts';
 import type { Connection } from '@tundralibs/compat';
@@ -331,6 +332,41 @@ describe({
         await engine.disconnect();
       });
 
+      it('getex returns the value and sets its expiry in seconds or milliseconds', async () => {
+        const engine = new RedisEngine('keys-getex', TEST_CONFIG);
+        await engine.connect();
+        const key = k('getex');
+        await engine.set(key, 'v');
+        asserts.assertEquals(await engine.getex(key), 'v');
+        asserts.assertEquals(await engine.ttl(key), -1);
+        asserts.assertEquals(await engine.getex(key, { ex: 60 }), 'v');
+        const ttl = await engine.ttl(key);
+        asserts.assert(ttl > 5 && ttl <= 60, `ttl ${ttl}`);
+        asserts.assertEquals(await engine.getex(key, { px: 5000 }), 'v');
+        const short = await engine.ttl(key);
+        asserts.assert(short > 0 && short <= 5, `ttl ${short}`);
+        asserts.assertEquals(await engine.getex(k('getex-missing')), null);
+        await engine.del(key);
+        await engine.disconnect();
+      });
+
+      it('unlink removes keys and counts the ones that existed', async () => {
+        const engine = new RedisEngine('keys-unlink', TEST_CONFIG);
+        const queries: string[] = [];
+        engine.on('query', (_id, r) => queries.push(r.query.sql));
+        await engine.connect();
+        const a = k('u-a');
+        const b = k('u-b');
+        await engine.set(a, 'x');
+        await engine.set(b, 'y');
+        asserts.assertEquals(await engine.unlink(a, b, k('u-missing')), 2);
+        asserts.assertEquals(await engine.exists(a, b), 0);
+        // UNLINK, not a blocking DEL.
+        asserts.assertArrayIncludes(queries, [`UNLINK ${a}`]);
+        asserts.assertEquals(await engine.unlink(), 0);
+        await engine.disconnect();
+      });
+
       it('expire / ttl / persist should round-trip', async () => {
         const engine = new RedisEngine('keys-2', TEST_CONFIG);
         await engine.connect();
@@ -558,6 +594,46 @@ describe({
         const count = await engine.publish(k('chan'), 'hello');
         asserts.assert(typeof count === 'number');
         asserts.assert(count >= 0);
+        await engine.disconnect();
+      });
+    });
+
+    describe('scripting', () => {
+      // Delete KEYS[1] only while it still holds ARGV[1].
+      const DELETE_IF_EQUALS = "if redis.call('GET', KEYS[1]) == ARGV[1] " +
+        "then return redis.call('DEL', KEYS[1]) else return 0 end";
+
+      it('eval runs a script against KEYS and ARGV and returns its reply', async () => {
+        const engine = new RedisEngine('eval-1', TEST_CONFIG);
+        await engine.connect();
+        const key = k('eval');
+        await engine.set(key, 'v');
+        asserts.assertEquals(
+          await engine.eval(DELETE_IF_EQUALS, [key], ['other']),
+          { kind: 'integer', value: 0 },
+        );
+        asserts.assertEquals(await engine.get(key), 'v');
+        asserts.assertEquals(
+          await engine.eval(DELETE_IF_EQUALS, [key], ['v']),
+          { kind: 'integer', value: 1 },
+        );
+        asserts.assertEquals(await engine.get(key), null);
+        asserts.assertEquals(
+          await engine.eval('return ARGV[1] + ARGV[2]', [], [2, 3]),
+          { kind: 'integer', value: 5 },
+        );
+        await engine.disconnect();
+      });
+
+      it('eval surfaces a failing script as an EngineError', async () => {
+        const engine = new RedisEngine('eval-2', TEST_CONFIG);
+        await engine.connect();
+        await asserts.assertRejects(
+          () => engine.eval("return redis.call('NO_SUCH_COMMAND')"),
+          EngineError,
+        );
+        // The error reply left the connection usable.
+        asserts.assertEquals(await engine.echo('still here'), 'still here');
         await engine.disconnect();
       });
     });
