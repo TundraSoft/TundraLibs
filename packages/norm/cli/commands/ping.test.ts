@@ -9,6 +9,7 @@ import { describe, it } from '@tundralibs/compat/test';
 import {
   makeDir,
   makeTempDir,
+  pathExists,
   removeDir,
   writeTextFile,
 } from '@tundralibs/compat/file';
@@ -45,7 +46,33 @@ describe('norm.cli ping', () => {
     });
   });
 
-  it('connects and disconnects cleanly for a valid sqlite config', async () => {
+  it('connects with the name/url/options block norm init writes', async () => {
+    await withTempDir(async (dir) => {
+      await makeDir(`${dir}/configs`, { recursive: true });
+      await writeTextFile(
+        `${dir}/configs/Norm.yaml`,
+        `NORM_DB:\n  name: app\n  url: sqlite://${dir}/data/app\n` +
+          `  options:\n    database:\n      create: true\n`,
+      );
+      asserts.assertEquals(await pingCommand(dir), 0);
+      asserts.assert(await pathExists(`${dir}/data/app/main.db`));
+    });
+  });
+
+  it('exits 1 when options.database repeats a URL part', async () => {
+    await withTempDir(async (dir) => {
+      await makeDir(`${dir}/configs`, { recursive: true });
+      await writeTextFile(
+        `${dir}/configs/Norm.yaml`,
+        `NORM_DB:\n  name: app\n  url: sqlite://${dir}/data/app\n` +
+          `  options:\n    database:\n      path: ${dir}/other\n`,
+      );
+      asserts.assertEquals(await pingCommand(dir), 1);
+      asserts.assert(!(await pathExists(`${dir}/other`)));
+    });
+  });
+
+  it('still connects with the deprecated bare dialect block', async () => {
     await withTempDir(async (dir) => {
       await makeDir(`${dir}/configs`, { recursive: true });
       await writeTextFile(

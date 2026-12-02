@@ -1,6 +1,8 @@
 /**
  * @fileoverview `norm ping [dir]` — open the connection described by
- * configs/Norm.yaml and report success/failure; exit 0/1. A connectivity
+ * configs/Norm.yaml (the `name`/`url`/`options` block `norm init` writes,
+ * or the bare dialect config older projects hold) and report
+ * success/failure; exit 0/1. A connectivity
  * smoke test, not a query. Same registration as the scaffolded db.ts: the
  * root barrel registers six dialects, sqlite needs its own explicit
  * import (its adapter is runtime-specific and deliberately excluded from
@@ -14,16 +16,25 @@
 // module-graph check, which cannot resolve a package through its own
 // not-yet-published JSR version.
 import '../../engines/sqlite.ts';
-import { type DatabaseConfig, Norm } from '../../mod.ts';
+import { configFromUrl } from '../../configFromUrl.ts';
+import { Norm, type NormConfig } from '../../mod.ts';
 import { loadConfig } from '@tundralibs/utils';
+
+/** `configs/Norm.yaml`'s `NORM_DB` block: `name` + `url` + `options`, or
+ * the deprecated bare dialect config older projects still hold. */
+type NormDbBlock = {
+  name?: unknown;
+  url?: unknown;
+  options?: Record<string, unknown>;
+};
 
 /** The `ping` command. Returns the process exit code. */
 export async function pingCommand(dir = '.'): Promise<number> {
   const configDir = `${dir}/configs`;
-  let database: DatabaseConfig;
+  let block: NormDbBlock;
   try {
     const config = await loadConfig({ path: configDir, env: true });
-    database = config.get('norm.NORM_DB');
+    block = config.get('norm.NORM_DB');
   } catch (error) {
     console.error(
       `✗ could not read ${configDir}/Norm.yaml — ${
@@ -33,21 +44,20 @@ export async function pingCommand(dir = '.'): Promise<number> {
     return 1;
   }
 
-  // `new Norm` validates the config synchronously (e.g. a missing
-  // required field throws right here, before any socket is touched) —
-  // it must be inside the same try as connect().
+  // Both config shapes, and `new Norm` itself, validate synchronously (a
+  // missing field or a URL conflict throws here, before any socket is
+  // touched) — so they sit inside the same try as connect().
   let norm: Norm | undefined;
   try {
-    norm = new Norm({ database });
+    const cfg: NormConfig = 'url' in block
+      ? configFromUrl(block.name as string, block.url as string, block.options)
+      : { database: block as NormConfig['database'] };
+    norm = new Norm(cfg);
     await norm.connect();
-    console.log(`✓ connected (${database.dialect})`);
+    console.log(`✓ connected (${cfg.database?.dialect})`);
     return 0;
   } catch (error) {
-    console.error(
-      `✗ ${database.dialect} — ${
-        error instanceof Error ? error.message : error
-      }`,
-    );
+    console.error(`✗ ${error instanceof Error ? error.message : error}`);
     return 1;
   } finally {
     await norm?.disconnect().catch(() => {});

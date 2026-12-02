@@ -1,9 +1,9 @@
 /**
  * @fileoverview Project templates for `norm init`, kept as plain, EDITABLE
  * string constants — one per file. `{{token}}` placeholders are filled by
- * {@link render}. Every file here is dialect-agnostic: the dialect lives in
- * `configs/Norm.yaml` (data), never in code, so nothing in this file
- * branches on it.
+ * {@link render}. Every file here is dialect-agnostic: the connection URL,
+ * whose scheme names the dialect, lives in `configs/Norm.yaml` (data),
+ * never in code, so nothing in this file branches on it.
  * @module
  */
 
@@ -31,70 +31,43 @@ export const AppSchema = Schema('App', { Users });
 `;
 
 /**
- * The connection config lives here, as DATA — never in \`db.ts\`. Defaults
- * to a local SQLite file (zero external service). Every dialect norm
- * supports is shown below, but DRY rather than copy-paste-ready: the
- * network fields postgres/maria/mongo/neon all share (host/username/
- * password/database) are written once, and each dialect's own delta
- * (port, or its own alternative shape) follows — field names verified
- * against the real @tundralibs/drivers engine option types, not guessed.
- * Switching dialects means changing \`dialect:\` and adding that dialect's
- * fields; \`db.ts\` never changes either way.
+ * The connection config lives here, as DATA — never in \`db.ts\`: an
+ * instance name, a connection URL whose scheme picks the dialect, and
+ * the Norm options a URL cannot carry. Defaults to a local SQLite file
+ * (zero external service). Every scheme norm reads is listed below.
  */
 export const NORM_YAML =
   `# Read by db.ts via @tundralibs/utils' loadConfig() — this file becomes
 # config set 'norm' (basename, lowercased); \${VAR} placeholders resolve
-# from a sibling .env when present. To switch dialects: set \`dialect:\`
-# below and add that dialect's fields (shared network fields are listed
-# once further down, then each dialect's own on top of those) — db.ts
-# never changes either way.
+# from a sibling .env when present. db.ts passes this block to
+# new Norm(name, url, options): to switch databases, change \`url:\` —
+# db.ts never changes.
 
 NORM_DB:
-  dialect: sqlite # postgres | maria | mongo | neon | turso | d1
-  path: ./data
-  # readonly: false
-  # create: true
+  name: app
+  # The scheme picks the dialect. sqlite keeps main.db in a folder named
+  # after the instance, so a sqlite URL ends in \`name:\` above.
+  url: sqlite://./data/app
+  # options: # Norm's other options. options.database takes only what
+  #   # the URL cannot carry, e.g. readonly, pool, authToken, apiToken.
+  #   secret: \${NORM_SECRET}
 
-# --- postgres / maria / mongo / neon share these network fields ---
-#   host: \${DB_HOST}
-#   username: \${DB_USERNAME}
-#   password: \${DB_PASSWORD}
-#   database: \${DB_NAME}
-
-# -- postgres --
-#   port: 5432
-#   # also: applicationName, statementTimeoutMs, allowCleartextPassword
-#   # the driver asks for a UTC session at connect; to keep the server's
-#   # zone: allowNonUtcTimeZone: true
-
-# -- maria (MySQL / MariaDB) --
-#   port: 3306
-
-# -- mongo --
-#   port: 27017
-#   # or, instead of host/username/password/database above:
-#   # uri: \${MONGO_URI}
-
-# -- neon (Postgres over HTTP — edge/Workers-safe) --
-#   # host is required, port is unused
-#   # or, instead of username/password/database above:
-#   # connectionString: \${NEON_CONNECTION_STRING}
-
-# --- sqlite (in-memory, e.g. for tests) — no network fields at all ---
-#   path: ':memory:'
-
-# --- turso (libSQL over HTTP — edge/Workers-safe) — its own shape ---
-#   url: \${TURSO_URL}
-#   authToken: \${TURSO_AUTH_TOKEN}
-
-# --- d1 (Cloudflare D1 over HTTP — edge/Workers-safe) — its own shape ---
-#   accountId: \${D1_ACCOUNT_ID}
-#   databaseId: \${D1_DATABASE_ID}
-#   apiToken: \${D1_API_TOKEN}
+# --- other databases: keep the URL in .env, e.g. url: \${DATABASE_URL} ---
+# A password holding any of @ : / ? # % must be percent-encoded in the
+# URL (encodeURIComponent); norm decodes it. The URL's host, port,
+# username, password and database may not be repeated under
+# options.database.
+#   postgres://user:pass@host:5432/db?sslmode=require  (postgresql:// too)
+#   mysql://user:pass@host:3306/db                     (maria; mariadb:// too)
+#   mongodb://user:pass@host:27017/db?authSource=admin (mongodb+srv:// too)
+#   neon://user:pass@host/db                           (Postgres over HTTP)
+#   libsql://host     + options.database.authToken: \${TURSO_AUTH_TOKEN}
+#   d1://<accountId>/<databaseId> + options.database.apiToken: \${D1_API_TOKEN}
+#   sqlite://:memory:                                  (in-memory, e.g. tests)
 `;
 
 export const DB =
-  `// Dialect-agnostic on purpose: the dialect is DATA (configs/Norm.yaml),
+  `// Dialect-agnostic on purpose: the connection is DATA (configs/Norm.yaml),
 // never code here — switching databases never touches this file.
 // sqlite registers via its own import (the other dialects come from the
 // barrel norm's root import already pulls in).
@@ -107,7 +80,11 @@ const configDir = new URL('./configs', import.meta.url).pathname;
 const config = await loadConfig({ path: configDir, env: true });
 
 /** One connected Norm instance for the project. */
-export const norm = new Norm({ database: config.get('norm.NORM_DB') });
+export const norm = new Norm(
+  config.get('norm.NORM_DB.name'),
+  config.get('norm.NORM_DB.url'),
+  config.get('norm.NORM_DB.options', {}),
+);
 await norm.connect();
 export const db = norm.use(AppSchema);
 `;
@@ -127,9 +104,10 @@ Declare entities under \`models/\` (\`Entity\`/\`Schema\` from
 
 ## Connection
 
-The database connection is DATA, not code: edit \`configs/Norm.yaml\` to
-change dialect / host / credentials (defaults to a local SQLite file under
-\`./data\`). \`db.ts\` never changes when you switch dialects.
+The database connection is DATA, not code: \`configs/Norm.yaml\` holds the
+instance name, the connection URL (its scheme picks the dialect) and any
+other Norm options. It defaults to a local SQLite file under \`./data/app\`.
+\`db.ts\` never changes when you switch databases.
 
 ## Tasks
 
@@ -359,7 +337,7 @@ Nesting (\`tx.transaction(sp => ...)\`) opens a SAVEPOINT on SQL engines —
 only the inner block rolls back on throw; the outer transaction survives.
 A fetch-only dialect (\`neon\`/\`turso\`/\`d1\`) or MongoDB sends one request
 per statement, so \`db.transaction()\` throws \`NormUnsupportedError\`
-there — check \`configs/Norm.yaml\`'s active dialect before relying on it.
+there — check the URL scheme in \`configs/Norm.yaml\` before relying on it.
 
 ## Scoping (multi-tenant / default filters)
 
@@ -373,7 +351,7 @@ unscoped, so one handle can span a mixed registry.
 ## At-rest encryption
 
 \`.encrypt()\` any column — it keeps its declared TS type, only storage is
-ciphertext. It needs \`new Norm({ secret })\` (use \`keyDerivation: 'HKDF'\`
+ciphertext. It needs a \`secret\` option (\`new Norm(name, url, { secret })\`) (use \`keyDerivation: 'HKDF'\`
 on Cloudflare Workers); \`use()\` throws without one. Add \`.hash()\` to keep
 it equality-searchable (e.g. \`Column.varchar(255).encrypt().hash()\` for
 email) — norm derives a \`<col>_hash\` sibling and rewrites \`{ '@email': ... }\`
@@ -410,7 +388,7 @@ the same \`Migrator\` against a temp-dir SQLite database.
 
 ## Read caching (off by default)
 
-\`new Norm({ cache: { engine: 'MEMORY' } })\` plus a per-entity \`cache:
+A \`cache: { engine: 'MEMORY' }\` option on \`new Norm\` plus a per-entity \`cache:
 <minutes>\` option turns on caching for non-transactional \`find\`/
 \`findOne\`/\`count\`/\`getByPK\`; any write on that entity prunes its cache.
 \`{ noCache: true }\` bypasses it for one call. A joined read is never
@@ -443,11 +421,14 @@ the drivers' \`EngineError\` with that \`code\`, not as a \`NormError\`.
 
 ## Connection
 
-The database connection is DATA, not code: edit \`configs/Norm.yaml\` (the
-\`NORM_DB:\` block — every dialect norm supports is shown there, one
-active at a time) to change dialect, host or credentials. Use
-\`\${VAR}\` placeholders and a local \`.env\` for secrets — never hand-edit
-them into source control. \`db.ts\` never changes when the dialect does.
+The database connection is DATA, not code: \`configs/Norm.yaml\`'s
+\`NORM_DB:\` block holds \`name\`, \`url\` and \`options\`, which \`db.ts\`
+passes to \`new Norm(name, url, options)\`. The URL scheme picks the
+dialect (every scheme is listed in that file); \`options.database\` takes
+only what a URL cannot carry, and repeating a URL part there is an
+error. Keep the URL in a local \`.env\` (\`url: \${DATABASE_URL}\`), with
+the password percent-encoded — never in source control. \`db.ts\` never
+changes when the database does.
 On Cloudflare Workers, import \`@tundralibs/norm/core\` plus exactly one
 \`@tundralibs/norm/engines/<dialect>\` (the native SQLite engine cannot be
 bundled there).
