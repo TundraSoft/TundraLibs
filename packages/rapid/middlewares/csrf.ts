@@ -20,7 +20,8 @@
  * response late (the first state-changing request after a rotation is
  * rejected once). The token valid for THIS response is published for
  * the view bag (`view.csrfToken`), since the request cookie is absent on
- * a first visit and stale on a rotating response.
+ * a first visit and stale on a rotating response. A response answered by
+ * a `server.static` file leaves without the cookie, so a CDN can cache it.
  *
  * @module
  */
@@ -43,6 +44,7 @@ import {
   mark,
   markOf,
   SESSION_ISSUED,
+  STATIC_SERVED,
 } from '../utils/requestMarks.ts';
 
 /** Options for {@link csrf}. The token is signed with the app `secret`. */
@@ -180,8 +182,10 @@ export function csrf(options: CsrfOptions = {}): RapidMiddleware {
     // back: issue when absent, unsigned, or bound to another session
     // (login / regenerate / logout rotate the binding — the token follows).
     const secret = ctx.app.secret;
+    const issued: string[] = [];
     const issue = async (forBinding: string): Promise<string> => {
       const fresh = await issueToken(forBinding, secret);
+      issued.push(fresh);
       ctx.setCookie(cookieName, fresh, {
         httpOnly: false, // the app's JS must read it to echo into the header
         secure: options.secure ?? true,
@@ -278,6 +282,12 @@ export function csrf(options: CsrfOptions = {}): RapidMiddleware {
     }
     await rebind();
     if (thrown) throw error;
+    // A `server.static` file answered: withdraw every cookie issued here.
+    // A CDN fetches cookieless and will not cache a response that sets
+    // one; the next routed page issues the token again.
+    if (markOf(ctx, STATIC_SERVED) !== undefined) {
+      for (const value of issued) ctx._dropReplyCookie(cookieName, value);
+    }
   };
   return Object.assign(middleware, { [MIDDLEWARE_SCOPE]: ['HTTP'] });
 }

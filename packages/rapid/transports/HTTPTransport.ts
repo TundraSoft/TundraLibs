@@ -23,6 +23,7 @@ import {
   extractBind,
   isSocketOriginAllowed,
   isSwap,
+  mark,
   partsFragment,
   requestHostname,
   resolveSurface,
@@ -31,6 +32,7 @@ import {
   selectParts,
   serveStaticFile,
   socketOutcome,
+  STATIC_SERVED,
   storableReply,
   stripApiPrefix,
 } from '../utils/mod.ts';
@@ -968,6 +970,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       const meter = this._app.meter;
       for (const mount of mounts) {
         if (await serveStaticFile(ctx, mount)) {
+          mark(ctx, STATIC_SERVED, mount.prefix);
           meter?.static(
             ctx.status === 304
               ? 'not_modified'

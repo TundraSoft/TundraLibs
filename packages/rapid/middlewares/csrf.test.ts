@@ -6,6 +6,7 @@
  */
 import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
+import { makeTempDir, removeDir, writeTextFile } from '@tundralibs/compat/file';
 import { Application } from '../Application.ts';
 import { csrf } from './csrf.ts';
 import { RapidError } from '../errors/mod.ts';
@@ -63,6 +64,34 @@ describe('rapid csrf()', () => {
     const app = await makeApp();
     const r = await app.fetch(new Request('http://app/form'));
     asserts.assert(tokenFrom(r), 'a GET should issue a csrf cookie');
+  });
+
+  it('a cookieless GET answered by a server.static file carries no Set-Cookie; a routed page still issues the token', async () => {
+    const dir = await makeTempDir({ prefix: 'rapid-csrf-static-' });
+    await writeTextFile(`${dir}/app.css`, 'body{}');
+    const app = await Application.initialize({
+      name: 'csrf-static',
+      secret: 'test-secret-0123456789-abcdefghijklmnop',
+      server: {
+        port: 0,
+        hostname: '127.0.0.1',
+        static: { '/assets': { root: dir } },
+      },
+      logger: { handlers: [] },
+    });
+    app.use(csrf({ secure: false }));
+    app.get('/form', () => ({ content: { ok: true } }));
+    try {
+      const file = await app.fetch(new Request('http://app/assets/app.css'));
+      asserts.assertEquals(await file.text(), 'body{}');
+      asserts.assertEquals(file.headers.get('set-cookie'), null);
+      const page = await app.fetch(new Request('http://app/form'));
+      await page.body?.cancel();
+      asserts.assert(tokenFrom(page), 'a routed page still issues the token');
+    } finally {
+      await app.stop();
+      await removeDir(dir, { recursive: true });
+    }
   });
 
   it('rejects a state-changing request with no token (403)', async () => {

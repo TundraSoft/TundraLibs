@@ -5,7 +5,9 @@
  * `pactAuth` record the session cookie they just issued or cleared so
  * `csrf()` can re-bind its token on the same response; `csrf()` records
  * the token valid for THIS response so the view bag renders it (the
- * request cookie is stale on the response that mints or rotates it).
+ * request cookie is stale on the response that mints or rotates it). The
+ * HTTP transport records a `server.static` hit so `csrf()` leaves no
+ * cookie on a file response a CDN should cache.
  *
  * @module
  */
@@ -14,19 +16,22 @@
 export const SESSION_ISSUED: unique symbol = Symbol('rapid.session.issued');
 /** The csrf token valid for this response (issued or confirmed). */
 export const CSRF_TOKEN: unique symbol = Symbol('rapid.csrf.token');
+/** The prefix of the `server.static` mount that answered this request. */
+export const STATIC_SERVED: unique symbol = Symbol('rapid.static.served');
 
-type Marks = { [SESSION_ISSUED]?: string; [CSRF_TOKEN]?: string };
+type MarkKey = typeof SESSION_ISSUED | typeof CSRF_TOKEN | typeof STATIC_SERVED;
+type Marks = { [K in MarkKey]?: string };
 
 /** Read a mark off the context (`undefined` when the middleware never ran). */
 export const markOf = (
   ctx: object,
-  key: typeof SESSION_ISSUED | typeof CSRF_TOKEN,
+  key: MarkKey,
 ): string | undefined => (ctx as Marks)[key];
 
 /** Leave a mark on the context. */
 export const mark = (
   ctx: object,
-  key: typeof SESSION_ISSUED | typeof CSRF_TOKEN,
+  key: MarkKey,
   value: string,
 ): void => {
   (ctx as Marks)[key] = value;
