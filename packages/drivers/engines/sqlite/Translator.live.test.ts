@@ -246,6 +246,63 @@ function suite() {
     );
   });
 
+  it('$exists correlates to a schema-prefixed outer table', async () => {
+    const schema = `exists_${Date.now()}`;
+    for (const [table, column] of [['owners', 'id'], ['items', 'ownerId']]) {
+      await engine.createTable({
+        type: 'CREATE_TABLE',
+        table: table!,
+        schema,
+        columns: { [column!]: { type: 'INTEGER', nullable: false } },
+      });
+    }
+    await engine.insert({
+      type: 'INSERT',
+      table: 'owners',
+      schema,
+      columns: ['id'],
+      data: [{ id: 1 }, { id: 2 }],
+    });
+    await engine.insert({
+      type: 'INSERT',
+      table: 'items',
+      schema,
+      columns: ['ownerId'],
+      data: { ownerId: 1 },
+    });
+    const hasItems = {
+      table: 'items',
+      schema,
+      on: { '@ownerId': '@id' },
+    } as const;
+
+    const sel = await engine.select<{ id: number }>({
+      type: 'SELECT',
+      table: 'owners',
+      schema,
+      columns: ['id'],
+      projection: { '@id': true },
+      where: { $exists: hasItems },
+    });
+    asserts.assertEquals(sel.data, [{ id: 1 }]);
+
+    await engine.delete({
+      type: 'DELETE',
+      table: 'owners',
+      schema,
+      columns: ['id'],
+      where: { $nexists: hasItems },
+    });
+    const left = await engine.select<{ id: number }>({
+      type: 'SELECT',
+      table: 'owners',
+      schema,
+      columns: ['id'],
+      projection: { '@id': true },
+    });
+    asserts.assertEquals(left.data, [{ id: 1 }]);
+  });
+
   it('schema-prefixed tables persist across reconnect', async () => {
     const persistedSchema = `persisted_${Date.now()}`;
     await engine.createTable({
