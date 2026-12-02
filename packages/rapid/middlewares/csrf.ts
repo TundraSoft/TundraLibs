@@ -243,14 +243,31 @@ export function csrf(options: CsrfOptions = {}): RapidMiddleware {
       }
     }
 
-    // The session cookie this response issues (an INNER session() ran its
-    // save phase inside next()) may carry a NEW binding — login,
-    // regenerate(), logout. Re-issue the token for it on THIS response, or
-    // the browser leaves with `sid=new` + `csrf=bound(old)` and its next
-    // state-changing request is rejected once. Runs on the throw path
-    // too (logout-then-throw still rotated). A later setCookie of the
-    // same name wins at finalize (call order), so this supersedes the
-    // one issued above.
+    // The session cookie this response issues may carry a NEW binding —
+    // login, regenerate(), logout, a stale cookie cleared. Re-issue the
+    // token for it on THIS response, or the browser leaves with `sid=new`
+    // + `csrf=bound(old)` and its next state-changing request is rejected
+    // once. Checked BEFORE next() (pactAuth's prelude may already have
+    // cleared a stale cookie, and the view must render the token the
+    // response leaves with) and AFTER it (an INNER session() or a login /
+    // logout handler ran inside next()), on the throw path too
+    // (logout-then-throw still rotated). Enforcement above stays on the
+    // cookie the request carried. A later setCookie of the same name wins
+    // at finalize (call order), so this supersedes the one issued above.
+    let bound = binding;
+    const rebind = async (): Promise<void> => {
+      const issued = markOf(ctx, SESSION_ISSUED);
+      if (issued === undefined) return;
+      const outbound = await bindingOf(
+        issued === '' ? undefined : issued,
+        secret,
+      );
+      if (outbound !== bound) {
+        bound = outbound;
+        await issue(outbound);
+      }
+    };
+    await rebind();
     let thrown = false;
     let error: unknown;
     try {
@@ -259,14 +276,7 @@ export function csrf(options: CsrfOptions = {}): RapidMiddleware {
       thrown = true;
       error = e;
     }
-    const issued = markOf(ctx, SESSION_ISSUED);
-    if (issued !== undefined) {
-      const outbound = await bindingOf(
-        issued === '' ? undefined : issued,
-        secret,
-      );
-      if (outbound !== binding) await issue(outbound);
-    }
+    await rebind();
     if (thrown) throw error;
   };
   return Object.assign(middleware, { [MIDDLEWARE_SCOPE]: ['HTTP'] });

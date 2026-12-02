@@ -1,11 +1,11 @@
 /**
  * @fileoverview Per-request marks middlewares leave on the context object
  * for LATER readers in the same request — under symbols, never on
- * `ctx.state` (unsafe under `stateMode: 'SHARE'`). `session()` records the
- * session cookie it just issued so an OUTER `csrf()` can re-bind its token
- * on the same response; `csrf()` records the token valid for THIS response
- * so the view bag renders it (the request cookie is stale on the response
- * that mints or rotates it).
+ * `ctx.state` (unsafe under `stateMode: 'SHARE'`). `session()` and
+ * `pactAuth` record the session cookie they just issued or cleared so
+ * `csrf()` can re-bind its token on the same response; `csrf()` records
+ * the token valid for THIS response so the view bag renders it (the
+ * request cookie is stale on the response that mints or rotates it).
  *
  * @module
  */

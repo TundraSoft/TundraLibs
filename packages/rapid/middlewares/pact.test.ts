@@ -22,6 +22,9 @@ import { contentDigest } from '@tundralibs/pact/middleware';
 import { Application } from '../Application.ts';
 import { SOCKETContext } from '../context/SOCKETContext.ts';
 import { RapidError } from '../errors/mod.ts';
+import { html, template } from '../ui/html.ts';
+import { unmaskToken } from '../utils/csrfMask.ts';
+import { csrf } from './csrf.ts';
 import { pactAuth, type PactAuthOptions } from './pact.ts';
 
 const PASSWORD = 'correct horse battery staple';
@@ -894,6 +897,145 @@ describe('rapid.middlewares.pactAuth() — carriers', () => {
         /refresh=;.*(Max-Age=0|Expires=)/,
       );
       await dead.body?.cancel();
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
+describe('rapid.middlewares.pactAuth() — csrf() follows the bearer cookie', () => {
+  /**
+   * pactAuth + csrf bound to its cookie, driven by a minimal cookie jar the
+   * way a browser would: every response's Set-Cookie lands in the jar, and
+   * the page's form token is the one `view.csrfToken` rendered.
+   */
+  async function browser() {
+    const pact = await makePact();
+    const { binding, login, logout } = pactAuth(pact, {
+      bearer: { cookie: 'session' },
+      session: { cookie: { secure: false } },
+    });
+    const app = await Application.initialize({
+      name: 'pact-csrf',
+      secret: 'test-secret-0123456789-abcdefghijklmnop',
+      server: { port: 0, hostname: '127.0.0.1' },
+      logger: { handlers: [] },
+    });
+    app.auth(binding);
+    app.use(csrf({ session: 'session', secure: false }));
+    const Form = template<unknown>(
+      (_d, view) => html`<i>${view.csrfToken ?? ''}</i>`,
+      'Form',
+    );
+    app.get('/login', { template: { render: Form, prefer: 'html' } }, () => ({
+      content: {},
+    }));
+    app.post('/login', login());
+    app.post('/logout', logout());
+    const jar = new Map<string, string>();
+    const send = async (
+      method: string,
+      path: string,
+      token?: string,
+      body?: unknown,
+    ) => {
+      const res = await app.fetch(
+        new Request(`http://app${path}`, {
+          method,
+          headers: {
+            cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '),
+            'content-type': 'application/json',
+            ...(token !== undefined ? { 'x-csrf-token': token } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        }),
+      );
+      const set = res.headers.getSetCookie();
+      for (const line of set) {
+        const [name, value] = line.split(';')[0]!.split('=') as [
+          string,
+          string,
+        ];
+        if (value === '') jar.delete(name);
+        else jar.set(name, value);
+      }
+      return { res, set: set.map((line) => line.split('=')[0]) };
+    };
+    /** GET /login → the form token the page rendered. */
+    const formToken = async () => {
+      const page = await send('GET', '/login');
+      return { ...page, token: (await page.res.text()).slice(3, -4) };
+    };
+    const creds = { identifier: 'ada', password: PASSWORD };
+    return { app, pact, jar, send, formToken, creds };
+  }
+
+  it('a stale bearer cookie cleared on GET /login leaves a form token the first POST /login accepts', async () => {
+    const { app, pact, jar, send, formToken, creds } = await browser();
+    try {
+      const signedIn = await send(
+        'POST',
+        '/login',
+        (await formToken()).token,
+        creds,
+      );
+      asserts.assertEquals(signedIn.res.status, 200);
+      await signedIn.res.body?.cancel();
+      await pact.logout(jar.get('session')!); // ended elsewhere
+
+      const page = await formToken();
+      asserts.assertEquals(jar.has('session'), false); // the stale cookie was cleared
+      asserts.assertEquals(unmaskToken(page.token), jar.get('csrf'));
+      const first = await send('POST', '/login', page.token, creds);
+      asserts.assertEquals(first.res.status, 200);
+      await first.res.body?.cancel();
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('a JSON login re-binds the token, so the next state-changing request passes; logout re-binds it back', async () => {
+    const { app, jar, send, formToken, creds } = await browser();
+    try {
+      const page = await formToken();
+      asserts.assertEquals(page.set, ['csrf']); // no session cookie: nothing cleared
+      const signedIn = await send('POST', '/login', page.token, creds);
+      asserts.assertEquals(signedIn.res.status, 200);
+      await signedIn.res.body?.cancel();
+
+      // A live session changes nothing: the token already matches it.
+      const live = await formToken();
+      asserts.assertEquals(live.set, []);
+      asserts.assertEquals(unmaskToken(live.token), jar.get('csrf'));
+
+      const out = await send('POST', '/logout', jar.get('csrf'));
+      asserts.assertEquals(out.res.status, 204);
+      await out.res.body?.cancel();
+      const again = await send('POST', '/login', jar.get('csrf'), creds);
+      asserts.assertEquals(again.res.status, 200);
+      await again.res.body?.cancel();
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('a token bound to a session that ended elsewhere still logs out — the check uses the cookie the request carried', async () => {
+    const { app, pact, jar, send, formToken, creds } = await browser();
+    try {
+      const signedIn = await send(
+        'POST',
+        '/login',
+        (await formToken()).token,
+        creds,
+      );
+      await signedIn.res.body?.cancel();
+      await pact.logout(jar.get('session')!);
+      const out = await send('POST', '/logout', jar.get('csrf'));
+      asserts.assertEquals(out.res.status, 204);
+      await out.res.body?.cancel();
+      const next = await send('POST', '/login', jar.get('csrf'), creds);
+      asserts.assertEquals(next.res.status, 200);
+      await next.res.body?.cancel();
     } finally {
       await app.stop();
     }
