@@ -47,4 +47,20 @@ export type MemCacherOptions = CacherOptions & {
    * included) are identical share one engine.
    */
   pool?: EnginePoolOptions;
+
+  /**
+   * Seconds to open one connection — the dial, TLS and the handshake
+   * together — before it fails with `CONNECTION_FAILED`. `0` waits
+   * indefinitely. Unset: the driver's default, 10 seconds. Forwarded as
+   * the engine's `connectTimeoutMs`.
+   */
+  connectTimeout?: number;
+
+  /**
+   * Seconds a command may wait for its reply. Past it the operation fails
+   * with `OPERATION_FAILED`, the driver's `QUERY_TIMEOUT` as its `cause`,
+   * and the connection is discarded. Unset or `0`: no deadline. Forwarded
+   * as the engine's `commandTimeoutMs`.
+   */
+  commandTimeout?: number;
 };

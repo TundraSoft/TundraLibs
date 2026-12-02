@@ -78,6 +78,12 @@ type RedisCacherOptions = CacherOptions & {
   /** Driver connection pool. Default: { min: 1, max: 20 } (Workers: one connection). */
   pool?: EnginePoolOptions;
 
+  /** Seconds to connect before CONNECTION_FAILED. 0 = wait indefinitely. Default: the driver's 10. */
+  connectTimeout?: number;
+
+  /** Seconds a command may wait for its reply. Unset or 0 = no deadline. */
+  commandTimeout?: number;
+
   /** Default TTL in seconds. 0 = no expiry. Default: 300. */
   defaultExpiry?: number;
 };
@@ -262,7 +268,12 @@ try {
 ## Notes
 
 - The connection is lazy — `init()` is called automatically on the first operation.
-- Instances whose connection options (`pool` included) are identical share one
+- `connectTimeout` and `commandTimeout` are in seconds and forwarded to the
+  driver as `connectTimeoutMs` / `commandTimeoutMs`. A command past
+  `commandTimeout` fails with `OPERATION_FAILED`, the driver's `QUERY_TIMEOUT`
+  as its `cause`, and its connection is discarded; during `init()` that
+  surfaces as `CONNECTION_FAILED`.
+- Instances whose connection options (`pool` and timeouts included) are identical share one
   driver engine per process; it closes when the last of them is finalized.
   Keys stay namespaced per instance. On Cloudflare Workers, where a socket
   cannot outlive its request, nothing is shared.
