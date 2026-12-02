@@ -132,11 +132,26 @@ console.log(`listening on ${app.address}`);
 > PRODUCTION logs the same list once as a warning and serves. See
 > [Declaring the response](#declaring-the-response).
 
-Passing plain options is the **programmatic** shape (tests, scripts) — nothing
-is read from disk. In production, hand `initialize` a **config directory**
-instead: the set named `Application` (`Application.yaml`/`.json`/…) becomes the
-application options, and every other set (a database config, your own settings)
-stays readable via `app.config`.
+Passing plain options is the **programmatic** shape (tests, scripts, Cloudflare
+Workers) — nothing is read from disk. In production, hand `initialize` a
+**config directory** instead: the set named `Application`
+(`Application.yaml`/`.json`/…) becomes the application options, and every other
+set (a database config, your own settings) stays readable via `app.config`.
+
+Where there is no directory to read (Workers has no filesystem), pass those
+other sets inline as `config`. They are used as given: set names are not
+lowercased and `${VAR}` is not interpolated. A config directory refuses an
+inline `config`.
+
+```ts
+import { Application } from '@tundralibs/rapid';
+
+const app = await Application.initialize({
+  name: 'edge-api',
+  config: { database: { host: 'db.example.com', port: 5432 } },
+});
+app.config.get<string>('database.host'); // also ctx.app.config in a handler
+```
 
 A key that is not an application option, such as a misspelt
 `server.maxBodysize`, stops the boot in DEVELOPMENT with every such key

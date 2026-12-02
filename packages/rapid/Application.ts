@@ -261,11 +261,12 @@ export class Application<S extends RapidContextState = RapidContextState>
   protected readonly _state: S;
 
   /**
-   * The application's loaded configuration (utils `ConfigType`) —
-   * env-interpolated, frozen after load, safe to expose to request
-   * scope (`ctx.app.config.get('database.host')` — set names are
-   * LOWERCASED at load). ALWAYS present:
-   * empty when constructed without one. NOT the options reader — see
+   * The application's configuration (utils `ConfigType`) — a read-only
+   * accessor, safe to expose to request scope
+   * (`ctx.app.config.get('database.host')`). From a config directory:
+   * env-interpolated, set names LOWERCASED at load. From programmatic
+   * `initialize`: its `config` record as given. ALWAYS present: empty
+   * when neither supplied one. NOT the options reader — see
    * {@link option}.
    */
   public readonly config: ConfigType;
@@ -440,20 +441,29 @@ export class Application<S extends RapidContextState = RapidContextState>
    *   {@link RapidApplicationOptions} from the `Application` set, and carries the
    *   FULL config so every other set stays readable via `app.config`.
    * - **Programmatic** — plain {@link RapidApplicationOptions}: used verbatim, no
-   *   files read (`app.config` is empty). The entry for tests/scripts.
+   *   files read. The entry for tests, scripts and Cloudflare Workers.
+   *   `app.config` holds the `config` record passed alongside the options
+   *   (`{ database: { host } }` → `app.config.get('database.host')`; set
+   *   names used as given, no `${VAR}` interpolation), else is empty.
    *
    * Always async (config loading is), so `await` it in both shapes.
    *
    * @param source - A config-directory path, factory options (`{ path, env,
-   *   applicationSet }`), or plain application options.
+   *   applicationSet }`), or plain application options plus an optional
+   *   `config` record.
    * @param defaultState - The state template (runtime DATA; `S` infers from it).
-   * @throws {@link RapidError} RAPID_CONFIG on a bad config file or cross-key
-   *   validation failure (surfaced by the constructor).
+   * @throws {@link RapidError} RAPID_CONFIG on a bad config file, an inline
+   *   `config` that is not an object or sits beside a config directory, or a
+   *   cross-key validation failure (surfaced by the constructor).
    *
    * @example
    * ```ts ignore
    * const prod = await Application.initialize('./configs'); // reads Application.yaml + siblings
    * const test = await Application.initialize({ name: 'test', mode: 'DEVELOPMENT' });
+   * const edge = await Application.initialize({
+   *   name: 'edge',
+   *   config: { database: { host: 'db.example.com' } }, // → app.config
+   * });
    * ```
    */
   public static async initialize<
@@ -462,13 +472,29 @@ export class Application<S extends RapidContextState = RapidContextState>
     source:
       | string
       | RapidApplicationFactoryOptions
-      | EventOptionKeys<RapidApplicationOptions, RapidApplicationEvents>,
+      | (
+        & EventOptionKeys<RapidApplicationOptions, RapidApplicationEvents>
+        & {
+          /**
+           * The config sets `app.config` reads, keyed by set name — what a
+           * config directory would load from its files.
+           */
+          config?: Record<string, Record<string, unknown>>;
+        }
+      ),
     defaultState?: S,
   ): Promise<Application<S>> {
     // Config-driven: a path string, or factory options carrying a `path`.
     if (typeof source === 'string' || 'path' in source) {
       const factoryOptions: RapidApplicationFactoryOptions =
         typeof source === 'string' ? { path: source, env: true } : source;
+      if (factoryOptions.config !== undefined) {
+        throw new RapidError('RAPID_CONFIG', {
+          message:
+            'config is for programmatic initialize; a config directory loads its sets from its files',
+          details: { key: 'config' },
+        });
+      }
       const { applicationSet = 'Application', ui: uiCode, ...loadOptions } =
         factoryOptions;
       // A `${VAR}` nobody set is a configuration bug in every mode: it
@@ -511,17 +537,30 @@ export class Application<S extends RapidContextState = RapidContextState>
       }
       return app;
     }
-    // Programmatic: plain options, no files read (config stays empty).
-    // One `ui` bag carries both halves here (there is only one source, so
-    // the two-place hazard the split exists for cannot arise); destructure
-    // by nature before the Options store sees anything.
-    const { ui, ...rest } = source as
+    // Programmatic: plain options, no files read. One `ui` bag carries
+    // both halves here (there is only one source, so the two-place hazard
+    // the split exists for cannot arise); `ui` and `config` come out
+    // before the Options store sees anything.
+    const { ui, config, ...rest } = source as
       & EventOptionKeys<RapidApplicationOptions, RapidApplicationEvents>
-      & { ui?: RapidUiConfigOptions & RapidUiTemplateOptions };
+      & {
+        ui?: RapidUiConfigOptions & RapidUiTemplateOptions;
+        config?: Record<string, Record<string, unknown>>;
+      };
+    if (
+      config !== undefined &&
+      (config === null || typeof config !== 'object' || Array.isArray(config))
+    ) {
+      throw new RapidError('RAPID_CONFIG', {
+        message: 'config must be an object of config sets keyed by set name',
+        details: { key: 'config' },
+      });
+    }
     const app = new Application<S>(
       INIT_BRAND,
       rest as EventOptionKeys<RapidApplicationOptions, RapidApplicationEvents>,
       defaultState,
+      config !== undefined ? Config(config) : undefined,
     );
     if (ui !== undefined) {
       const {
@@ -558,8 +597,9 @@ export class Application<S extends RapidContextState = RapidContextState>
    * @param defaultState - The state template — runtime DATA, not
    *   config (may hold functions/instances), hence a separate argument.
    *   `S` infers from it.
-   * @param config - The loaded configuration; `initialize` passes the
-   *   full `loadConfig` result. Defaults to an empty config.
+   * @param config - The configuration; `initialize` passes the full
+   *   `loadConfig` result, or the programmatic `config` record wrapped in
+   *   `Config`. Defaults to an empty config.
    * @throws {RapidError} RAPID_CONFIG when constructed without the brand
    *   (i.e. not via `initialize`), or when cross-key validation fails
    *   (bad name/port/socket combination, invalid paging/query caps).

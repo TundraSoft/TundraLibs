@@ -23,4 +23,9 @@ export type RapidApplicationFactoryOptions = LoadConfigOptions & {
    * typed disjoint, so nothing can be configured twice.
    */
   ui?: RapidUiTemplateOptions;
+  /**
+   * Refused: a config directory's sets come from its files. An inline
+   * `config` record belongs to the programmatic shape.
+   */
+  config?: never;
 };
