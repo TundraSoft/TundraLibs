@@ -1158,6 +1158,25 @@ describe('cacher.engines.redis renewing get (offline)', () => {
   });
 });
 
+describe('cacher.engines.redis deleteIfEquals (offline)', () => {
+  it('compares and deletes in one EVAL on the namespaced key', async () => {
+    const calls: unknown[][] = [];
+    const cache = new RedisCacher('locks', { host: 'localhost' });
+    // deno-lint-ignore no-explicit-any
+    (cache as any)._client = {
+      eval: (_script: string, keys: string[], args: unknown[]) => {
+        calls.push([keys, args]);
+        return Promise.resolve({ kind: 'integer', value: 1 });
+      },
+    };
+    asserts.assertEquals(await cache.deleteIfEquals('job', 'token-a'), true);
+    asserts.assertEquals(calls, [[
+      ['locks:job'],
+      ['{"data":"\\"token-a\\"",', '"token-a"'],
+    ]]);
+  });
+});
+
 /** Driver stand-in that records what the shared-client registry does with it. */
 class CountingRedis extends FakeRedis {
   connects = 0;

@@ -227,6 +227,18 @@ export class MemoryCacher extends AbstractEngine<MemoryCacherOptions> {
     return next;
   }
 
+  /**
+   * Atomic compare-and-delete in one synchronous step. Reads without
+   * renewing a window entry's TTL.
+   * @protected
+   * @override
+   */
+  protected override _deleteIfEquals(key: string, data: string): boolean {
+    if (!this._has(key) || this._cache.get(key)!.data !== data) return false;
+    this._delete(key);
+    return true;
+  }
+
   protected _delete(key: string): void {
     // Implementation for deleting a key from memory
     clearTimeout(this._expiryTimers.get(key));

@@ -430,6 +430,35 @@ export class MemCacher extends AbstractEngine<MemCacherOptions> {
   }
 
   /**
+   * Compare-and-delete: `gets` reads the entry and its CAS token, and on a
+   * match the delete runs only while that token still holds (`md` with a
+   * CAS, memcached 1.6.10+). A write in between makes it a mismatch.
+   * @protected
+   * @override
+   */
+  protected override async _deleteIfEquals(
+    key: string,
+    data: string,
+  ): Promise<boolean> {
+    try {
+      const vKey = await this.__versionedKey(key);
+      const hit = await this._client!.gets(vKey);
+      if (hit === null || this._parseStored(hit.value).data !== data) {
+        return false;
+      }
+      return await this._client!.deleteIfCas(vKey, hit.cas);
+    } catch (e) {
+      throw new CacherEngineError('OPERATION_FAILED', {
+        name: this.name,
+        engine: this.Engine,
+        operation: 'DELETE_IF_EQUALS',
+        key: key.slice(this.name.length + 1),
+        reason: (e as Error).message,
+      }, e as Error);
+    }
+  }
+
+  /**
    * Deletes a value from the Memcached server.
    *
    * @param key - The normalized key

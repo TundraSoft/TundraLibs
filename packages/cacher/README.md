@@ -453,6 +453,39 @@ that holds a non-integer value fails with `OPERATION_FAILED`.
 Workers KV throws `OPERATION_NOT_SUPPORTED` for both: it is eventually
 consistent, so neither can be atomic, and cacher never emulates them.
 
+### `cache.deleteIfEquals(key, expected)`
+
+Deletes `key` only if it still holds `expected`, atomically, and returns
+`true` when it did. This releases a lock safely: if the lock expired and
+another holder took it, the release leaves their lock alone, where a
+`get` then `delete` would remove it.
+
+```ts
+import { MemoryCacher } from '@tundralibs/cacher/engines';
+
+const locks = new MemoryCacher('locks', {});
+const token = crypto.randomUUID();
+if (await locks.add('lock:report', token, { expiry: 30 })) {
+  try {
+    // ... the work the lock guards
+  } finally {
+    await locks.deleteIfEquals('lock:report', token);
+  }
+}
+```
+
+Equal means the same serialized form: the stored value's `JSON.stringify`
+encoding, as `set` wrote it, is identical to that of `expected`. Objects
+compare by key order too (`{ a: 1, b: 2 }` is not `{ b: 2, a: 1 }`), and a
+counter left by `increment` equals its number.
+
+| Engine     | `deleteIfEquals`                                               |
+| ---------- | -------------------------------------------------------------- |
+| Memory     | one sync step                                                  |
+| Redis      | one `EVAL` that compares and `DEL`s                            |
+| Memcached  | `gets`, then a delete guarded by its CAS (memcached 1.6.10+)   |
+| Workers KV | refused: `OPERATION_NOT_SUPPORTED`, as for `add` / `increment` |
+
 ### `cache.clear()`
 
 Removes all entries in this cache instance's namespace, leaving other

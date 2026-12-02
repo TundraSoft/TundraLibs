@@ -168,9 +168,10 @@ is explicit: the engine never falls back from one transport to the other.
 - **No window mode.** KV cannot extend a TTL without rewriting the value, so a
   sliding expiry would turn every read into a write. For the same reason
   `get(key, { expiry })` throws `OPERATION_NOT_SUPPORTED`.
-- **No `add` / `increment`.** Both throw `OPERATION_NOT_SUPPORTED`: KV is
-  eventually consistent, so neither can be atomic. Keep shared counters,
-  nonces and locks on Redis/Valkey or Memcached.
+- **No `add` / `increment` / `deleteIfEquals`.** All three throw
+  `OPERATION_NOT_SUPPORTED`: KV is eventually consistent, so none can be
+  atomic. Keep shared counters, nonces and locks on Redis/Valkey or
+  Memcached.
 - **One write per second per key.** KV rate-limits a key written more often
   than that. The failure surfaces as `OPERATION_FAILED`, with KV's error as
   `cause`.
