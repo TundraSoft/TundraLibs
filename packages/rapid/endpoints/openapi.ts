@@ -73,7 +73,8 @@ export type OpenApiDocumentOptions = {
   servers?: readonly OpenApiServer[];
   /**
    * Security schemes routes may reference by name in `security`. `bearerAuth`
-   * (HTTP bearer) is always declared; declare anything else here, e.g.
+   * (HTTP bearer) is declared once a route names it; declare anything else
+   * here, e.g.
    * `{ apiKey: { type: 'apiKey', in: 'header', name: 'x-api-key' } }`.
    * Validated when the endpoint is created (RAPID_CONFIG).
    */

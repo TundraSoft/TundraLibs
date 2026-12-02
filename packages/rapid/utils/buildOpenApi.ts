@@ -13,7 +13,12 @@
 
 import { RAPID_ERROR_CODES, RapidError } from '../errors/mod.ts';
 import type { RapidRouteEntry } from '../types/mod.ts';
-import { isResponseKind, responseFor } from './routeResponse.ts';
+import {
+  bodyOf,
+  isReply,
+  isResponseKind,
+  responseFor,
+} from './routeResponse.ts';
 
 /** Document metadata + servers. */
 export type OpenApiInfo = {
@@ -78,8 +83,9 @@ export type OpenApiSecurityScheme =
 
 /**
  * Security schemes to declare under `components.securitySchemes`, keyed by
- * the name routes reference in `security` (`[A-Za-z0-9._-]+`). `bearerAuth`
- * (HTTP bearer) is always declared; entries here are merged over it.
+ * the name routes reference in `security` (`[A-Za-z0-9._-]+`). Every entry
+ * is declared. `bearerAuth` (HTTP bearer) is added when a route names it in
+ * `security`; an entry of that name replaces it.
  */
 export type OpenApiSecuritySchemes = Readonly<
   Record<string, OpenApiSecurityScheme>
@@ -181,7 +187,7 @@ export function assertSecuritySchemes(
   }
 }
 
-/** Declared for every document that has a secured route — rapid's `authenticate` default. */
+/** Declared when a route names it in `security`, unless the app declares its own. */
 const BEARER_AUTH = { type: 'http', scheme: 'bearer' } as const;
 
 const toOpenApiPath = (path: string): { path: string; params: string[] } => {
@@ -274,7 +280,7 @@ export function buildOpenApi(
   const tagDocs = new Map<string, string>(); // a module's name tag → its description
   const groups = new Map<string, Set<string>>(); // namespace → its operation tags
   const versions = new Set<string>();
-  let secured = false;
+  let bearer = false;
 
   for (const route of routes) {
     // UI infrastructure (the runtime scripts, the docs page) and
@@ -374,9 +380,14 @@ export function buildOpenApi(
     // against. Undeclared, the shape is a guess, and the only honest
     // guess comes from the collection marker.
     const entry = responseFor(meta?.response, 'api');
+    // `{ body, status?, type? }` names the success status and media type.
+    const reply = isReply(entry) ? entry : undefined;
+    const success = String(reply?.status ?? 200);
+    const json = reply?.type ?? 'application/json';
     // A reply kind is documented as that kind, never as JSON.
-    const kind = isResponseKind(entry) ? entry : undefined;
-    const declared = isResponseKind(entry) ? undefined : entry;
+    const declaredBody = bodyOf(entry);
+    const kind = isResponseKind(declaredBody) ? declaredBody : undefined;
+    const declared = isResponseKind(declaredBody) ? undefined : declaredBody;
     const responseSchema = declared?.toOpenAPI?.() ??
       declared?.toJSONSchema?.() ??
       (paged
@@ -405,9 +416,7 @@ export function buildOpenApi(
         for (const t of opTags) set.add(t);
       }
     }
-    if (meta?.security !== undefined && meta.security.length > 0) {
-      secured = true;
-    }
+    if (meta?.security?.includes('bearerAuth') === true) bearer = true;
 
     const operation: Record<string, unknown> = {
       ...(meta?.summary !== undefined ? { summary: meta.summary } : {}),
@@ -470,7 +479,7 @@ export function buildOpenApi(
             },
           }
           : {
-            '200': {
+            [success]: {
               description: 'OK',
               // Only where the route says it answers with a collection —
               // documenting them everywhere would promise a total on routes
@@ -486,20 +495,22 @@ export function buildOpenApi(
               // a client generator which one to read as it arrives.
               ...(kind === 'stream' ? { 'x-stream': true } : {}),
               content: kind === 'text'
-                ? { 'text/plain': { schema: { type: 'string' } } }
+                ? {
+                  [reply?.type ?? 'text/plain']: { schema: { type: 'string' } },
+                }
                 : kind !== undefined
                 ? {
-                  'application/octet-stream': {
+                  [reply?.type ?? 'application/octet-stream']: {
                     schema: { type: 'string', format: 'binary' },
                   },
                 }
                 : route.template === undefined ||
                     (page && options.apiSurface === true)
-                ? { 'application/json': { schema: responseSchema } }
+                ? { [json]: { schema: responseSchema } }
                 : page
                 ? { 'text/html': { schema: { type: 'string' } } }
                 : {
-                  'application/json': { schema: responseSchema },
+                  [json]: { schema: responseSchema },
                   'text/html': { schema: { type: 'string' } },
                 },
             },
@@ -528,6 +539,12 @@ export function buildOpenApi(
       tagGroups.push({ name: 'Other', tags: ungrouped });
     }
   }
+
+  // The app's own schemes, over `bearerAuth` when a route names it.
+  const schemes = Object.entries({
+    ...(bearer ? { bearerAuth: BEARER_AUTH } : {}),
+    ...options.securitySchemes,
+  });
 
   return {
     openapi: '3.0.3',
@@ -577,13 +594,8 @@ export function buildOpenApi(
           required: ['code', 'message', 'requestId'],
         },
       },
-      ...(secured || options.securitySchemes !== undefined
-        ? {
-          securitySchemes: {
-            bearerAuth: BEARER_AUTH,
-            ...options.securitySchemes,
-          },
-        }
+      ...(schemes.length > 0
+        ? { securitySchemes: Object.fromEntries(schemes) }
         : {}),
     },
   };

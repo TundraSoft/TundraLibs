@@ -78,7 +78,8 @@ export type RouteDecoratorOptions<A extends readonly unknown[]> = {
    * EMPTY array marks it deliberately public, overriding the owning
    * `@Module`'s `security` default. Documentation only — enforcement is
    * the `authorize()` middleware's job. `bearerAuth` is declared in the
-   * document for you; other schemes via `openapi({ securitySchemes })`.
+   * document for you once a route names it; other schemes via
+   * `openapi({ securitySchemes })`.
    */
   security?: readonly string[];
   /**
@@ -101,6 +102,12 @@ export type RouteDecoratorOptions<A extends readonly unknown[]> = {
    * `'none'` (a 204), `'text'`, `'bytes'`, `'stream'` or `'redirect'`.
    * The document describes that kind, and DEVELOPMENT rejects a success
    * reply of another kind the same way.
+   *
+   * `{ body, status?, type? }` also names the success status (a 2xx with a
+   * body, `201` say) and the media type (`'text/csv'`) the document shows;
+   * `body` is a schema, `'text'`, `'bytes'` or `'stream'`. Both are
+   * documentation: the handler still sends them. A non-2xx status or a
+   * malformed media type is a `RAPID_CONFIG` at registration.
    *
    * Required on every route that answers data unless
    * `server.requireResponse` is `false`.

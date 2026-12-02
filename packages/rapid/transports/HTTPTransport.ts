@@ -38,6 +38,7 @@ import {
 } from '../utils/mod.ts';
 import { isStreamBody, toReadableStream } from '../utils/streams.ts';
 import {
+  bodyOf,
   isResponseKind,
   replyIsKind,
   responseFor,
@@ -904,7 +905,9 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
           { action: ctx.action, requestId: ctx.requestId },
         );
       }
-      const declared = responseFor(entry.openapi?.response, ctx.surface);
+      const declared = bodyOf(
+        responseFor(entry.openapi?.response, ctx.surface),
+      );
       const success = returned === null || returned.status === undefined ||
         (returned.status >= 200 && returned.status < 400);
       // A named reply kind: the success reply must be of that kind.

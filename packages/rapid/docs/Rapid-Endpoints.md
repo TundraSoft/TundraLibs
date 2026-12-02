@@ -127,12 +127,12 @@ expose.
 `GET` → the assembled OpenAPI 3.0.3 document, built from the registered
 routes on first request and cached per version (`?version=v2` selects one).
 
-| Option            | Default                                                | What it does                                                                                   |
-| ----------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| `info`            | `title` = the app `name`, `version` = `1.0.0`          | Merged over the defaults.                                                                      |
-| `servers`         | omitted                                                | `{ url, description? }[]`.                                                                     |
-| `securitySchemes` | none (`bearerAuth` is added once any route is secured) | The exact OpenAPI shapes (`http` / `apiKey` / `oauth2` / `openIdConnect`), validated at mount. |
-| `expose`          | `'DEVELOPMENT'`                                        | `'PRODUCTION'` or `'ALL'`; any other mode answers a plain `RAPID_NOT_FOUND` 404.               |
+| Option            | Default                                            | What it does                                                                                   |
+| ----------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `info`            | `title` = the app `name`, `version` = `1.0.0`      | Merged over the defaults.                                                                      |
+| `servers`         | omitted                                            | `{ url, description? }[]`.                                                                     |
+| `securitySchemes` | none (`bearerAuth` is added once a route names it) | The exact OpenAPI shapes (`http` / `apiKey` / `oauth2` / `openIdConnect`), validated at mount. |
+| `expose`          | `'DEVELOPMENT'`                                    | `'PRODUCTION'` or `'ALL'`; any other mode answers a plain `RAPID_NOT_FOUND` 404.               |
 
 The document is the subject of its own guide —
 [OpenAPI and the API reference](./Rapid-OpenAPI.md) — which covers what the

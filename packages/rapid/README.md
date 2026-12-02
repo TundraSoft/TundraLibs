@@ -234,16 +234,32 @@ JSON names its kind instead:
 | `'stream'`   | a stream body                        | the same, marked `x-stream`       |
 | `'redirect'` | the `redirect` reply key             | `3XX` with a `location` header    |
 
+`{ body, status?, type? }` names the success status and the media type as
+well. `body` is a schema, `'text'`, `'bytes'` or `'stream'`; `status` is a
+2xx that carries a body (a 204 is `'none'`); `type` is a `type/subtype`
+that replaces the default media type. Both are documentation: the handler
+still sends the status and the `content-type`. A non-2xx status or a
+malformed media type is a `RAPID_CONFIG` at registration.
+
 ```ts
 import { Guardian } from '@tundralibs/guardian'; // also: deno add @tundralibs/guardian
 import { Application } from '@tundralibs/rapid';
 
 const app = await Application.initialize({ name: 'files' });
+const Order = Guardian.object({ id: Guardian.string() });
 
-app.get('/report.csv', { response: 'text' }, () => ({
-  content: 'id,total\n1,40\n',
-  headers: { 'content-type': 'text/csv' },
+app.post('/orders', { response: { status: 201, body: Order } }, () => ({
+  status: 201,
+  content: { id: 'o-1' },
 }));
+app.get(
+  '/report.csv',
+  { response: { type: 'text/csv', body: 'text' } },
+  () => ({
+    content: 'id,total\n1,40\n',
+    headers: { 'content-type': 'text/csv' },
+  }),
+);
 app.delete('/cache', { response: 'none' }, () => {});
 // An escape hatch: JSON whose shape is not described. Nothing is checked
 // and a generated client types it `unknown`.
@@ -705,7 +721,7 @@ docs(app, { spec: '/openapi.json', tryIt: true }); // GET /docs
 - `openapi({ info, servers, expose, securitySchemes })` — the assembled OpenAPI
   3.0.3 document built from the mounted routes (cached per version; every
   declared version is listed as `x-versions`). `bearerAuth` is declared
-  automatically; declare any other scheme routes name in `security` here,
+  once a route names it; declare any other scheme routes name in `security` here,
   with the exact OpenAPI shapes (`http` / `apiKey` / `oauth2` /
   `openIdConnect`, validated at mount).
 - `docs(app, { path, viewer, spec, tryIt, render, layout, guards, expose })` —

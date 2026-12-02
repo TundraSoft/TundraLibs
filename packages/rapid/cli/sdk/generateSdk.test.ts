@@ -146,6 +146,26 @@ class Files {
   latest(): RapidContextResponse {
     return { content: '', redirect: '/files/raw' };
   }
+
+  @POST('/upload', {
+    response: { status: 201, body: Guardian.object({ id: Guardian.string() }) },
+  })
+  upload(): RapidContextResponse {
+    return { status: 201, content: { id: 'f-1' } };
+  }
+
+  @GET('/report', { response: { type: 'text/csv', body: 'text' } })
+  report(): RapidContextResponse {
+    return {
+      content: 'id,total\n1,40\n',
+      headers: { 'content-type': 'text/csv' },
+    };
+  }
+
+  @GET('/badge', { response: { type: 'image/svg+xml', body: 'text' } })
+  badge(): RapidContextResponse {
+    return { content: '<svg/>', headers: { 'content-type': 'image/svg+xml' } };
+  }
 }
 
 type Fetch = typeof globalThis.fetch;
@@ -171,6 +191,9 @@ type Client = {
   filesMissing(): Promise<Uint8Array>;
   filesPurge(): Promise<void>;
   filesLatest?: unknown;
+  filesUpload(): Promise<unknown>;
+  filesReport(): Promise<string>;
+  filesBadge(): Promise<string>;
 };
 
 let builds = 0;
@@ -581,6 +604,11 @@ describe('rapid.cli sdk generateSdk', () => {
         'RAPID_NOT_FOUND',
       );
       asserts.assertEquals(client.filesLatest, undefined);
+      // A 201 is the success reply; a text body under any media type is the
+      // string as sent, even one RESTler would parse as XML.
+      asserts.assertEquals(await client.filesUpload(), { id: 'f-1' });
+      asserts.assertEquals(await client.filesReport(), 'id,total\n1,40\n');
+      asserts.assertEquals(await client.filesBadge(), '<svg/>');
       if (isDeno) {
         const check = await new Deno.Command(Deno.execPath(), {
           args: ['check', entry],
