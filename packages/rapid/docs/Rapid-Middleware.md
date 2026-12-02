@@ -313,7 +313,8 @@ merges `Accept-Encoding` into `Vary` on **every** compressible response
 strong tag (`W/`), because the encoded representation is a different one. A
 HEAD carries the same headers its GET would. Skips: `204`/`205`/`304`,
 `206`/`Content-Range` (byte offsets are identity offsets), already-encoded
-bodies.
+bodies, and a `Cache-Control` carrying `no-transform` (no `Content-Encoding`,
+no `Vary` added).
 
 **Pitfall.** Register `compress()` **outside** `etag()`
 (`app.use(compress(), etag())`). The other way round, the tag would hash
@@ -325,6 +326,22 @@ secret be recovered from response lengths over HTTPS. `view.csrfToken` is
 safe — it is masked under a fresh pad per response — but any OTHER secret a
 template renders (an API key, a signed link) is not; keep `compress()` off
 such pages, or exclude `text/html` by placing it behind an `onlyApi` scope.
+For a single page, set `no-transform`: `compress()` skips it, as does any
+CDN that honours the directive.
+
+```ts
+import { Application, compress } from '@tundralibs/rapid';
+
+const app = await Application.initialize({ name: 'vault' });
+app.use(compress());
+app.get('/reveal', () => ({
+  content: `<p>Your one-time code: ${crypto.randomUUID()}</p>`,
+  headers: {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store, no-transform',
+  },
+}));
+```
 
 ## etag
 
