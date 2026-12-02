@@ -54,6 +54,7 @@ import type { EventOptionKeys } from '@tundralibs/utils';
 import { type MongoAction, MongoTranslator } from '@tundralibs/oql/translator';
 import type { Query } from '@tundralibs/oql/types';
 import { ConnectionEngine } from '../../ConnectionEngine.ts';
+import { CONNECT_TIMEOUT_MS } from '../../deadline.ts';
 import { EngineError } from '../../errors/mod.ts';
 import type {
   EngineCapabilities,
@@ -212,9 +213,10 @@ export class MongoEngine
 
   /**
    * The options passed to `MongoClient.connect`: `driverOptions`, with
-   * `appName` defaulted to `applicationName`, else the engine's `Name`.
-   * Options override the connection string, so the `Name` default is
-   * skipped when `uri` already carries an `appName`.
+   * `appName` defaulted to `applicationName`, else the engine's `Name`, and
+   * `connectTimeoutMS` to `connectTimeoutMs`. Options override the
+   * connection string, so the `Name` default is skipped when `uri` already
+   * carries an `appName`.
    */
   private __clientOptions(): Record<string, unknown> {
     const driverOptions = this._getOption('driverOptions') ?? {};
@@ -222,9 +224,11 @@ export class MongoEngine
       (/[?&]appname=/i.test(this._getOption('uri') ?? '')
         ? undefined
         : this.Name);
+    const connectTimeoutMS = this._getOption('connectTimeoutMs') ??
+      CONNECT_TIMEOUT_MS;
     return appName === undefined
-      ? { ...driverOptions }
-      : { appName, ...driverOptions };
+      ? { connectTimeoutMS, ...driverOptions }
+      : { appName, connectTimeoutMS, ...driverOptions };
   }
 
   /**

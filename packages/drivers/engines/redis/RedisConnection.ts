@@ -10,6 +10,7 @@
  */
 
 import type { Connection } from '@tundralibs/compat/net';
+import { withDeadline } from '../../deadline.ts';
 import { EngineError } from '../../errors/mod.ts';
 import { encodeCommand, parseReply, type RespValue } from './resp.ts';
 
@@ -34,17 +35,39 @@ export class RedisConnection {
     public readonly conn: Connection,
     private readonly __maxBufferBytes: number,
     private readonly __instanceId: string,
+    /** Per-command deadline (`commandTimeoutMs`); unset or `0`: none. */
+    private readonly __timeoutMs?: number,
   ) {}
 
   get closed(): boolean {
     return this.__closed;
   }
 
-  /** Send a RESP command and return the parsed reply (skipping push frames). */
+  /**
+   * Send a RESP command and return the parsed reply (skipping push frames).
+   *
+   * @throws {EngineError} `QUERY_TIMEOUT` when no reply arrives within the
+   *   command deadline; the connection is closed first, so a late reply is
+   *   never read as another command's.
+   */
   async send(parts: ReadonlyArray<string | number>): Promise<RespValue> {
     if (this.__closed) {
       throw new EngineError('NO_CONNECTION', { instanceId: this.__instanceId });
     }
+    return await withDeadline(this.__timeoutMs, this.__exchange(parts), () => {
+      this.close();
+      return new EngineError('QUERY_TIMEOUT', {
+        instanceId: this.__instanceId,
+        operation: String(parts[0] ?? ''),
+        timeoutMs: this.__timeoutMs,
+      });
+    });
+  }
+
+  /** Write one command and read its reply. */
+  private async __exchange(
+    parts: ReadonlyArray<string | number>,
+  ): Promise<RespValue> {
     try {
       await this.conn.write(encodeCommand(parts));
     } catch (e) {

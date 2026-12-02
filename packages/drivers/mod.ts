@@ -55,6 +55,7 @@ export type { EngineErrorCode, EngineErrorMeta } from './errors/mod.ts';
 
 export type {
   EngineCapabilities,
+  EngineConnectOptions,
   EngineEvents,
   EngineNetworkOptions,
   EngineOptions,

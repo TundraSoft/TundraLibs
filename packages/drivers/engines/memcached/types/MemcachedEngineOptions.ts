@@ -1,4 +1,7 @@
-import type { EngineOptions } from '../../../types/mod.ts';
+import type {
+  EngineConnectOptions,
+  EngineOptions,
+} from '../../../types/mod.ts';
 
 /**
  * Configuration options for `MemcachedEngine`.
@@ -24,7 +27,7 @@ import type { EngineOptions } from '../../../types/mod.ts';
  * };
  * ```
  */
-export type MemcachedEngineOptions = EngineOptions & {
+export type MemcachedEngineOptions = EngineOptions & EngineConnectOptions & {
   /** Maximum response buffer size in megabytes. Defaults to 2. */
   maxBufferSize?: number;
   /**
@@ -32,4 +35,11 @@ export type MemcachedEngineOptions = EngineOptions & {
    * event (in addition to `query`). Defaults to `0.5`.
    */
   slowQueryThreshold?: number;
+  /**
+   * Milliseconds a command may wait for its reply. Past it the command
+   * fails with `QUERY_TIMEOUT` and its connection is closed and destroyed,
+   * so a late reply can never be read as the next command's. Unset or `0`:
+   * no deadline. Default: unset.
+   */
+  commandTimeoutMs?: number;
 };

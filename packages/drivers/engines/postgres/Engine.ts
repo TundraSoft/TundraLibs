@@ -45,13 +45,18 @@
 
 import {
   type ClientTLSOptions,
-  connect,
   type Connection,
   upgradeTls,
 } from '@tundralibs/compat/net';
 import type { EventOptionKeys } from '@tundralibs/utils';
 import { PostgresTranslator } from '@tundralibs/oql/translator';
 import { SQLEngine } from '../../SQLEngine.ts';
+import {
+  closeOnAbort,
+  CONNECT_TIMEOUT_MS,
+  dial,
+  withConnectTimeout,
+} from '../../deadline.ts';
 import { EngineError } from '../../errors/mod.ts';
 import { replacePlaceholders } from '../../placeholders.ts';
 import { looksLikeTlsRuntimeError } from '../../tls.ts';
@@ -140,8 +145,21 @@ export class PostgresEngine
    * - `enforce: false` — fall back to a fresh plain-TCP connection
    *   on TLS failure, with a `notice` emit. The caller's startup +
    *   auth then runs in the clear.
+   *
+   * The whole attempt, fallback included, runs within `connectTimeoutMs`.
+   *
+   * @throws {EngineError} `CONNECTION_FAILED` when `connectTimeoutMs` passes.
    */
-  protected async _createResource(): Promise<PgConnection> {
+  protected _createResource(): Promise<PgConnection> {
+    return withConnectTimeout(
+      this.instanceId,
+      this._getOption('connectTimeoutMs') ?? CONNECT_TIMEOUT_MS,
+      (signal) => this.__open(signal),
+    );
+  }
+
+  /** {@link _createResource} without the deadline; `signal` carries it. */
+  private async __open(signal: AbortSignal | undefined): Promise<PgConnection> {
     // Constructor enforces host / username / database are present, so
     // the non-null assertions below are safe.
     const hostname = this._getOption('host')!;
@@ -169,7 +187,7 @@ export class PostgresEngine
     let conn: Connection;
     let tlsActive = false;
     try {
-      conn = await this.__openWithOptionalTls(hostname, port);
+      conn = await this.__openWithOptionalTls(hostname, port, signal);
       // `__openWithOptionalTls` upgrades to TLS whenever `ssl` is set and
       // returns plain otherwise; a TLS failure throws (handled below).
       tlsActive = !!ssl;
@@ -185,7 +203,7 @@ export class PostgresEngine
         this.instanceId,
         `WARNING: TLS failed (${reason}); falling back to plaintext per ssl.enforce=false`,
       );
-      conn = await connect({ hostname, port });
+      conn = await dial({ hostname, port }, signal);
       tlsActive = false;
     }
 
@@ -226,7 +244,7 @@ export class PostgresEngine
           this.instanceId,
           `WARNING: TLS handshake failed during startup (${reason}); falling back to plaintext per ssl.enforce=false`,
         );
-        const plain = await connect({ hostname, port });
+        const plain = await dial({ hostname, port }, signal);
         const pgPlain = new PgConnection(plain, (msg) => {
           this._emit('notice', this.instanceId, msg);
         }, this.instanceId);
@@ -270,8 +288,9 @@ export class PostgresEngine
   private async __openWithOptionalTls(
     hostname: string,
     port: number,
+    signal: AbortSignal | undefined,
   ): Promise<Connection> {
-    const tcp = await connect({ hostname, port });
+    const tcp = await dial({ hostname, port }, signal);
     const ssl = this._getOption('ssl');
     if (!ssl) return tcp;
 
@@ -308,10 +327,12 @@ export class PostgresEngine
             'Postgres SSL negotiation: server sent unexpected extra bytes after SSL reply byte',
         });
       }
-      return await upgradeTls(tcp, {
+      const tls = await upgradeTls(tcp, {
         hostname,
         tls: this.__buildTlsOptions(ssl),
       });
+      closeOnAbort(signal, tls);
+      return tls;
     } catch (e) {
       try {
         tcp.close();

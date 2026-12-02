@@ -1,4 +1,7 @@
-import type { EngineOptions } from '../../../types/mod.ts';
+import type {
+  EngineConnectOptions,
+  EngineOptions,
+} from '../../../types/mod.ts';
 
 /**
  * Configuration options for `MongoEngine`.
@@ -12,7 +15,7 @@ import type { EngineOptions } from '../../../types/mod.ts';
  *
  * @extends EngineOptions
  */
-export type MongoEngineOptions = EngineOptions & {
+export type MongoEngineOptions = EngineOptions & EngineConnectOptions & {
   /**
    * Queries slower than this many **seconds** fire the `slowQuery`
    * event (in addition to `query`). Defaults to `0.5`.

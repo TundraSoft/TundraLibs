@@ -3,6 +3,7 @@ import { describe, it } from '@tundralibs/compat/test';
 import { envArgs } from '@tundralibs/utils';
 import { RedisEngine } from './Engine.ts';
 import { liveAvailable } from '../../tests/liveAvailable.ts';
+import { fakeServer, until, within } from '../../tests/fakeServer.ts';
 import { RespError, type RespValue } from './resp.ts';
 import { RedisConnection } from './RedisConnection.ts';
 import { EngineError } from '../../errors/mod.ts';
@@ -1252,4 +1253,112 @@ describe({
       }
     });
   },
+});
+
+describe('drivers.RedisEngine - connect and command deadlines (offline)', () => {
+  const enc = new TextEncoder();
+
+  /** Split complete RESP command arrays off the front of `buf`. */
+  const takeCommands = (buf: string): [string[][], string] => {
+    const commands: string[][] = [];
+    for (;;) {
+      const lines = buf.split('\r\n');
+      const count = Number(lines[0]?.slice(1));
+      if (!lines[0]?.startsWith('*') || lines.length < 2 * count + 2) {
+        return [commands, buf];
+      }
+      commands.push(lines.slice(1, 1 + 2 * count).filter((_, i) => i % 2));
+      buf = lines.slice(1 + 2 * count).join('\r\n');
+    }
+  };
+
+  /**
+   * A RESP2 server: refuses HELLO, answers `GET slow` with `LATE` only
+   * after 300 ms, and any other GET with `v` at once.
+   */
+  const redisServer = () =>
+    fakeServer(async (conn) => {
+      let buf = '';
+      const decoder = new TextDecoder();
+      for (;;) {
+        const chunk = await conn.read();
+        if (chunk === null) return;
+        let commands: string[][];
+        [commands, buf] = takeCommands(buf + decoder.decode(chunk));
+        for (const [verb, key] of commands) {
+          if (verb === 'HELLO') {
+            await conn.write(enc.encode('-ERR unknown\r\n'));
+          } else if (key === 'slow') {
+            setTimeout(() => {
+              conn.write(enc.encode('$4\r\nLATE\r\n')).catch(() => {});
+            }, 300);
+          } else await conn.write(enc.encode('$1\r\nv\r\n'));
+        }
+      }
+    });
+
+  it('fails CONNECTION_FAILED when the server never answers HELLO, closes the socket, and frees the pool slot', async () => {
+    const server = await fakeServer();
+    const engine = new RedisEngine('redis-silent', {
+      host: '127.0.0.1',
+      port: server.port,
+      connectTimeoutMs: 100,
+      pool: { min: 0, max: 1 },
+    });
+    try {
+      for (const attempt of [1, 2]) {
+        const error = await asserts.assertRejects(
+          () => within(2000, engine.get('k')),
+          EngineError,
+        );
+        asserts.assertEquals(error.code, 'CONNECTION_FAILED');
+        asserts.assertEquals(server.accepted(), attempt);
+      }
+      await until(() => server.hungUp() === 2);
+      asserts.assertEquals(engine.poolStats.total, 0);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+
+  it('commandTimeoutMs fails a stalled command with QUERY_TIMEOUT and serves the next on a fresh connection', async () => {
+    const server = await redisServer();
+    const engine = new RedisEngine('redis-stall', {
+      host: '127.0.0.1',
+      port: server.port,
+      commandTimeoutMs: 100,
+      pool: { min: 0, max: 1 },
+    });
+    try {
+      const error = await asserts.assertRejects(
+        () => within(2000, engine.get('slow')),
+        EngineError,
+      );
+      asserts.assertEquals(error.code, 'QUERY_TIMEOUT');
+      asserts.assertEquals(error.context.timeoutMs, 100);
+      // Past the moment the late `LATE` reply is sent: on the old socket it
+      // would be read as this command's reply.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      asserts.assertEquals(await engine.get('fast'), 'v');
+      asserts.assertEquals(server.accepted(), 2);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+
+  it('waits for a slow reply when commandTimeoutMs is unset', async () => {
+    const server = await redisServer();
+    const engine = new RedisEngine('redis-patient', {
+      host: '127.0.0.1',
+      port: server.port,
+    });
+    try {
+      asserts.assertEquals(await engine.get('slow'), 'LATE');
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
 });

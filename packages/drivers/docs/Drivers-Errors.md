@@ -213,7 +213,7 @@ All **30** codes in `EngineErrorCode`, grouped the way `EngineErrorCodes.ts` gro
 | [`PERMISSION_DENIED`](#permission_denied)                     | Auth          | Authenticated, but not authorized — SQLSTATE `42501`, MariaDB access denied to a database, table or column, SQLite `SQLITE_READONLY`, Redis `NOPERM`, or Mongo `Unauthorized`.                                                                          | `reason`                     |
 | [`MISSING_PARAMETERS`](#missing_parameters)                   | Query         | The SQL names `:param:` placeholders that `params` does not supply. Raised before the query is sent.                                                                                                                                                    | `missing`                    |
 | [`QUERY_EXECUTION_FAILED`](#query_execution_failed)           | Query         | The server rejected the statement for a reason with no more specific code. The default for unmapped SQLSTATEs.                                                                                                                                          | `reason`                     |
-| [`QUERY_TIMEOUT`](#query_timeout)                             | Query         | The statement exceeded the engine's configured timeout — Postgres `57014`, MariaDB `ER_QUERY_TIMEOUT`.                                                                                                                                                  | `timeoutMs`                  |
+| [`QUERY_TIMEOUT`](#query_timeout)                             | Query         | The statement exceeded the engine's configured timeout — Postgres `57014`, MariaDB `ER_QUERY_TIMEOUT`, a Redis or Memcached command past `commandTimeoutMs`.                                                                                            | `timeoutMs`                  |
 | [`SYNTAX_ERROR`](#syntax_error)                               | Query         | The statement did not parse — SQLSTATE `42601`, or a SQLite `syntax error`.                                                                                                                                                                             | `reason`                     |
 | [`DATABASE_NOT_FOUND`](#database_not_found)                   | Schema        | The named database/catalog does not exist — SQLSTATE `3D000`, MariaDB `ER_BAD_DB_ERROR`.                                                                                                                                                                | `database`                   |
 | [`TABLE_NOT_FOUND`](#table_not_found)                         | Schema        | The referenced table does not exist — SQLSTATE `42P01`, or SQLite `no such table`.                                                                                                                                                                      | `table`                      |
@@ -340,9 +340,12 @@ The message ends at the instance id when the engine reports no reason.
 - `reason` - What the engine or the server reported, when it did
 - `sqlState` - Postgres: the SQLSTATE of a server error during startup or login
 - `parameter` - Postgres: the startup parameter the server refused
+- `timeoutMs` - Postgres, Redis, Memcached: the `connectTimeoutMs` that passed
 
 **Common Causes:**
 
+- No connection within `connectTimeoutMs` (default 10 s): the dial, TLS, or
+  the server's handshake hung
 - Invalid host/port
 - Network unreachable
 - Database not running
@@ -648,6 +651,8 @@ Query exceeded configured timeout.
 
 - `instanceId` - Engine instance identifier
 - `timeoutMs` - Configured query timeout
+- `operation` - Redis, Memcached: the command that passed `commandTimeoutMs`;
+  its connection was destroyed
 
 **Example:**
 

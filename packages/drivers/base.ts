@@ -96,6 +96,7 @@ export { SQLConnectionEngine, SQLEngine } from './SQLEngine.ts';
 
 export type {
   EngineCapabilities,
+  EngineConnectOptions,
   EngineEvents,
   EngineNetworkOptions,
   EngineOptions,

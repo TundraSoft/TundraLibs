@@ -1,4 +1,7 @@
-import type { SQLEngineOptions } from '../../../types/mod.ts';
+import type {
+  EngineConnectOptions,
+  SQLEngineOptions,
+} from '../../../types/mod.ts';
 
 /**
  * Configuration options for `MariaEngine`.
@@ -9,7 +12,7 @@ import type { SQLEngineOptions } from '../../../types/mod.ts';
  *
  * @extends SQLEngineOptions
  */
-export type MariaEngineOptions = SQLEngineOptions & {
+export type MariaEngineOptions = SQLEngineOptions & EngineConnectOptions & {
   /**
    * Application name sent as the `program_name` connect attribute (visible
    * in `performance_schema.session_connect_attrs`). Defaults to the

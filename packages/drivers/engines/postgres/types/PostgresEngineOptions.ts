@@ -1,4 +1,7 @@
-import type { SQLEngineOptions } from '../../../types/mod.ts';
+import type {
+  EngineConnectOptions,
+  SQLEngineOptions,
+} from '../../../types/mod.ts';
 
 /**
  * Configuration options for `PostgresEngine`.
@@ -12,7 +15,7 @@ import type { SQLEngineOptions } from '../../../types/mod.ts';
  *
  * @extends SQLEngineOptions
  */
-export type PostgresEngineOptions = SQLEngineOptions & {
+export type PostgresEngineOptions = SQLEngineOptions & EngineConnectOptions & {
   /**
    * Application name reported to Postgres (visible in `pg_stat_activity`).
    * Defaults to the engine's `Name`.
