@@ -52,8 +52,10 @@ const db = norm.use(App);
 
 The TTL is windowed (fixed on `WORKERS_KV`, see
 [Workers KV](#workers-kv)): each cache hit resets the clock, so a hot query
-stays cached as long as it keeps being read. `cache: 0` (or omitting
-it) turns caching off for that entity.
+stays cached as long as it keeps being read. On `REDIS` and `MEMCACHED` a
+hit renews the TTL in the same round trip as the read (`GETEX` on Redis
+6.2+, `gat` on memcached 1.5.3+; older servers take a second round trip).
+`cache: 0` (or omitting it) turns caching off for that entity.
 
 The `Norm`'s `name` roots the cache namespace and is the isolation
 boundary: two `Norm`s pointed at the same cache engine must use
