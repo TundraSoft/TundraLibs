@@ -30,7 +30,8 @@ export type RapidRouteOpenApi = {
    * Security-scheme NAMES the operation requires — `['bearerAuth']` emits
    * the requirement and the padlock. An EMPTY array marks a deliberately
    * public route (overriding a module default). `bearerAuth` is declared for
-   * you; any other scheme is declared via `openapi({ securitySchemes })`.
+   * you once a route names it; any other scheme is declared via
+   * `openapi({ securitySchemes })`.
    */
   security?: readonly string[];
   /**
@@ -47,6 +48,8 @@ export type RapidRouteOpenApi = {
    * (`toOpenAPI` preferred, then `toJSONSchema`) and, when it can also
    * `parse`, DEVELOPMENT enforces it against the reply. A reply kind is
    * documented as that kind and DEVELOPMENT checks the reply is one.
+   * `{ body, status?, type? }` documents `body` under that success status
+   * and media type.
    */
   response?: RapidRouteResponse;
   /**

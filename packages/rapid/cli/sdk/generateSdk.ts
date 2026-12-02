@@ -584,18 +584,30 @@ export function generateSdk(
       if (!isJson(operation)) continue;
       const label = `${verb.toUpperCase()} ${path}`;
       const responses = isJson(operation.responses) ? operation.responses : {};
-      const ok = responses['200'];
+      // The success reply: the lowest 2xx with a body (`201` as well as `200`).
+      const ok = responses[
+        Object.keys(responses).find((code) =>
+          /^2\d\d$/.test(code) && code !== '204'
+        ) ?? '200'
+      ];
       const content = isJson(ok) && isJson(ok.content) ? ok.content : {};
-      // What the route answers with, as the document describes a reply kind.
-      const kind = 'application/json' in content
+      const types = Object.keys(content);
+      const json = types.find((type) =>
+        type === 'application/json' || type.endsWith('+json')
+      );
+      const [media] = types;
+      const described = media === undefined ? undefined : content[media];
+      // What the route answers with, as the document describes a reply kind:
+      // a binary schema is bytes or a stream, any other body is text.
+      const kind = json !== undefined
         ? 'json'
-        : 'text/plain' in content
-        ? 'text'
-        : 'application/octet-stream' in content
+        : media === undefined || (media === 'text/html' && types.length === 1)
+        ? (isJson(responses['204']) ? 'none' : undefined)
+        : media === 'application/octet-stream' ||
+            (isJson(described) && isJson(described.schema) &&
+              described.schema.format === 'binary')
         ? ((ok as Json)['x-stream'] === true ? 'stream' : 'bytes')
-        : isJson(responses['204'])
-        ? 'none'
-        : undefined;
+        : 'text';
       if (kind === undefined) {
         skipped.push(
           `${label}: ${
@@ -696,9 +708,7 @@ export function generateSdk(
       const response = use(
         'Response',
         `Reply of \`${method}\`.`,
-        content['application/json'] === undefined
-          ? undefined
-          : (content['application/json'] as Json).schema,
+        json === undefined ? undefined : (content[json] as Json).schema,
       );
 
       const security =
@@ -743,7 +753,10 @@ export function generateSdk(
         open ? ', undefined, true' : ''
       })`;
       const wire = `this.__stream(${sent}${open ? ', true' : ''})`;
-      if (kind === 'bytes' || kind === 'stream') streams = true;
+      // RESTler parses a JSON or XML media type, so text not sent as
+      // text/plain is read off the wire as it is.
+      const raw = kind === 'text' && media !== 'text/plain';
+      if (kind === 'bytes' || kind === 'stream' || raw) streams = true;
       methods.push(`  /**
 ${
         [...summary, `\`${label}\``, '', ...docs].map((line) =>
@@ -761,6 +774,8 @@ ${
     ${
         kind === 'none'
           ? `await ${call};`
+          : raw
+          ? `return await new Response(await ${wire}).text();`
           : kind === 'text'
           ? `return (await ${call} as string | undefined) ?? '';`
           : kind === 'stream'

@@ -184,6 +184,89 @@ describe('rapid.utils.routeResponse', () => {
     asserts.assertEquals(ok('/stream')!['x-stream'], true);
   });
 
+  it('{ body, status?, type? }: DEVELOPMENT checks its body like a bare one, and not its status', async () => {
+    const app = await boot();
+    const refuse = {
+      parse: () => {
+        throw new Error('not an order');
+      },
+    };
+    app.post('/made', { response: { status: 201, body: 'text' } }, () => ({
+      status: 201,
+      content: 'made',
+    }));
+    // The status is documentation: a 200 from a 201 route is not judged.
+    app.post('/ok', { response: { status: 201, body: 'text' } }, () => ({
+      content: 'ok',
+    }));
+    app.post(
+      '/wrong/kind',
+      { response: { status: 201, body: 'text' } },
+      () => ({
+        content: {},
+      }),
+    );
+    app.post(
+      '/wrong/schema',
+      { response: { status: 201, body: refuse } },
+      () => ({
+        status: 201,
+        content: {},
+      }),
+    );
+    const post = (path: string) =>
+      app.fetch(new Request(`http://app${path}`, { method: 'POST' }));
+    asserts.assertEquals((await post('/made')).status, 201);
+    asserts.assertEquals((await post('/ok')).status, 200);
+    for (const path of ['/wrong/kind', '/wrong/schema']) {
+      const reply = await post(path);
+      asserts.assertEquals(reply.status, 500, path);
+      asserts.assertEquals((await reply.json()).code, 'RAPID_RESPONSE_INVALID');
+    }
+  });
+
+  it('{ body, status?, type? } is refused at registration for a non-2xx status, a bad media type, a lone kind or a stray key', async () => {
+    const app = await boot();
+    for (
+      const [response, message] of [
+        [{ status: 302, body: 'text' }, 'status must be one of 200, 201'],
+        [{ status: 500, body: Thing }, 'status must be one of'],
+        [{ status: '201', body: Thing }, 'status must be one of'],
+        [
+          { status: 204, body: 'text' },
+          "status 204 has no body: declare response: 'none'",
+        ],
+        [
+          { type: 'csv', body: 'text' },
+          "type must be a media type such as 'text/csv'",
+        ],
+        [
+          { type: 'text/csv; charset=utf-8', body: 'text' },
+          'type must be a media type',
+        ],
+        [{ type: 'text/', body: 'bytes' }, 'type must be a media type'],
+        [
+          { body: 'none' },
+          "body must be a schema, 'text', 'bytes' or 'stream'",
+        ],
+        [{ body: 'text', api: Thing }, 'unknown keys: api'],
+        [{ api: { status: 404, body: 'text' } }, 'status must be one of'],
+      ] as const
+    ) {
+      const error = asserts.assertThrows(
+        () => app.get('/x', { response: response as never }, () => {}),
+        Error,
+        message,
+      );
+      asserts.assertEquals((error as { code?: string }).code, 'RAPID_CONFIG');
+    }
+    app.get(
+      '/fine',
+      { response: { status: 201, type: 'text/csv', body: 'text' } },
+      () => ({ status: 201, content: 'a,b' }),
+    );
+  });
+
   it('a misspelt reply kind is refused where the route is registered', async () => {
     const app = await boot();
     asserts.assertThrows(

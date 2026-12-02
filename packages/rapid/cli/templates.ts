@@ -476,7 +476,8 @@ helpers) and \`@tundralibs/rapid/cli\`.
   layout?, compose?, openapi? }\`. \`app.route(method, path, …)\` for other methods.
   **Every route that answers data declares \`response\`** — a guardian schema
   for JSON, or \`'none'\` / \`'text'\` / \`'bytes'\` / \`'stream'\` / \`'redirect'\`
-  for a reply that is not JSON. A route without one stops the boot in
+  for a reply that is not JSON; \`{ body, status?, type? }\` documents a \`201\`
+  or a \`text/csv\` reply (the handler still sends both). A route without one stops the boot in
   DEVELOPMENT (\`server.requireResponse: false\` turns that off). Not asked
   of a \`uiOnly\` route or a \`prefer: 'html'\` page with no \`server.api\`.
   With \`server.api\` configured, every route answers on BOTH surfaces
@@ -662,7 +663,7 @@ metrics({ format: 'prometheus' | 'json' }))\` (503 until \`server.metrics\`),
 filter }))\` (built from the routes + decorators; \`expose\` defaults to
 DEVELOPMENT only; \`securitySchemes\` takes the exact OpenAPI shapes — http /
 apiKey / oauth2 / openIdConnect — validated at mount, and \`bearerAuth\` is
-always declared; \`filter: 'access'\` cuts the document PER VIEWER through the
+declared once a route names it; \`filter: 'access'\` cuts the document PER VIEWER through the
 auth binding — each operation's \`x-access\` judged for the caller, public ones
 kept — or \`(operation, ctx) => boolean\`; pair with \`expose: 'ALL'\` for a
 signed-in production reference; never cut the document by hand).

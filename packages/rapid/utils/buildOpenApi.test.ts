@@ -316,53 +316,128 @@ describe('rapid.utils.buildOpenApi', () => {
     asserts.assertEquals(doc['x-versions'], ['v2']);
   });
 
-  it('security names become requirements and declare bearerAuth; [] stays public; custom schemes merge', () => {
-    const routes = [
-      {
-        method: 'GET',
-        path: '/secure',
-        middlewares: [],
-        handler: () => ({}),
-        openapi: { security: ['bearerAuth'] },
-      },
-      {
-        method: 'GET',
-        path: '/public',
-        middlewares: [],
-        handler: () => ({}),
-        openapi: { security: [] },
-      },
-    ] as never;
-    const doc = buildOpenApi(routes);
+  it('security names become requirements; [] stays public; bearerAuth is declared only when a route names it', () => {
+    const route = (path: string, security: string[]) => ({
+      method: 'GET',
+      path,
+      middlewares: [],
+      handler: () => ({}),
+      openapi: { security },
+    });
+    const schemesOf = (doc: Record<string, unknown>) =>
+      (doc.components as { securitySchemes?: Record<string, unknown> })
+        .securitySchemes;
+    const apiKey = {
+      apiKey: { type: 'apiKey', in: 'header', name: 'x-api-key' },
+    } as const;
+    const routes = [route('/secure', ['bearerAuth']), route('/public', [])];
+    const doc = buildOpenApi(routes as never);
     const paths = doc.paths as Record<
       string,
       Record<string, { security?: unknown }>
     >;
     asserts.assertEquals(paths['/secure']!.get!.security, [{ bearerAuth: [] }]);
     asserts.assertEquals(paths['/public']!.get!.security, []);
-    const schemes =
-      (doc.components as { securitySchemes?: Record<string, unknown> })
-        .securitySchemes!;
-    asserts.assertEquals(schemes.bearerAuth, {
+    asserts.assertEquals(schemesOf(doc), {
+      bearerAuth: { type: 'http', scheme: 'bearer' },
+    });
+    // A declared scheme is always emitted, beside bearerAuth when it is named.
+    asserts.assertEquals(
+      Object.keys(
+        schemesOf(buildOpenApi(routes as never, { securitySchemes: apiKey }))!,
+      ),
+      ['bearerAuth', 'apiKey'],
+    );
+    // A route naming only another scheme does not bring bearerAuth in.
+    asserts.assertEquals(
+      schemesOf(
+        buildOpenApi([route('/keyed', ['apiKey'])] as never, {
+          securitySchemes: apiKey,
+        }),
+      ),
+      apiKey,
+    );
+    // The app's own bearerAuth is kept, named or not.
+    const own = {
       type: 'http',
       scheme: 'bearer',
-    });
-    // A custom scheme merges over the default.
-    const custom = buildOpenApi(routes, {
-      securitySchemes: {
-        apiKey: { type: 'apiKey', in: 'header', name: 'x-api-key' },
-      },
-    });
-    const merged =
-      (custom.components as { securitySchemes: Record<string, unknown> })
-        .securitySchemes;
-    asserts.assert('bearerAuth' in merged && 'apiKey' in merged);
-    // No secured route and no declared scheme → no securitySchemes at all.
-    const plain = buildOpenApi([routes[1]] as never);
+      bearerFormat: 'JWT',
+    } as const;
     asserts.assertEquals(
-      (plain.components as { securitySchemes?: unknown }).securitySchemes,
-      undefined,
+      schemesOf(buildOpenApi([], { securitySchemes: { bearerAuth: own } })),
+      { bearerAuth: own },
     );
+    // No scheme left → no securitySchemes block; components keeps its schemas.
+    for (
+      const plain of [
+        buildOpenApi(
+          [route('/public', []), route('/keyed', ['apiKey'])] as never,
+        ),
+        buildOpenApi([], { securitySchemes: {} }),
+      ]
+    ) {
+      asserts.assertEquals(
+        Object.keys(plain.components as Record<string, unknown>),
+        ['schemas'],
+      );
+    }
+  });
+
+  it('{ body, status?, type? } documents the body under that success status and media type', () => {
+    const Order = { toOpenAPI: () => ({ type: 'object', title: 'Order' }) };
+    const route = (path: string, response: unknown, extra = {}) => ({
+      method: 'GET',
+      path,
+      middlewares: [],
+      handler: () => ({}),
+      openapi: { response },
+      ...extra,
+    });
+    const doc = buildOpenApi(
+      [
+        route('/created', { status: 201, body: Order }),
+        route('/accepted', { status: 202, body: 'text' }),
+        route('/csv', { type: 'text/csv', body: 'text' }),
+        route('/svg', { type: 'image/svg+xml', body: 'bytes' }),
+        route('/feed', { type: 'text/event-stream', body: 'stream' }),
+        route('/vendor', { type: 'application/vnd.shop+json', body: Order }),
+        route('/both', {
+          api: { status: 201, body: Order },
+          ui: { status: 202, body: 'text' },
+        }, { template: { render: { name: 'T', render: () => '' } } }),
+      ] as never,
+    );
+    const responses = (path: string) =>
+      // deno-lint-ignore no-explicit-any
+      (doc.paths as any)[path].get.responses as Record<
+        string,
+        { content: Record<string, unknown>; 'x-stream'?: true }
+      >;
+    const order = { schema: { type: 'object', title: 'Order' } };
+    const text = { schema: { type: 'string' } };
+    const binary = { schema: { type: 'string', format: 'binary' } };
+    for (
+      const [path, status, content] of [
+        ['/created', '201', { 'application/json': order }],
+        ['/accepted', '202', { 'text/plain': text }],
+        ['/csv', '200', { 'text/csv': text }],
+        ['/svg', '200', { 'image/svg+xml': binary }],
+        ['/feed', '200', { 'text/event-stream': binary }],
+        ['/vendor', '200', { 'application/vnd.shop+json': order }],
+        // The api entry; a templated route keeps its HTML beside it.
+        ['/both', '201', {
+          'application/json': order,
+          'text/html': text,
+        }],
+      ] as const
+    ) {
+      asserts.assertEquals(responses(path)[status]?.content, content, path);
+      if (status !== '200') {
+        asserts.assertEquals(responses(path)['200'], undefined, path);
+      }
+    }
+    asserts.assertEquals(responses('/feed')['200']!['x-stream'], true);
+    asserts.assertEquals(responses('/svg')['200']!['x-stream'], undefined);
   });
 
   it('payload(Schema) documents the request body; a bare validator keeps the object default', () => {

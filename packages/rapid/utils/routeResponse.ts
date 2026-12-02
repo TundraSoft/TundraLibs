@@ -18,8 +18,11 @@ import { isStreamBody } from './streams.ts';
 /** One surface's entry of a {@link RapidRouteResponse}. */
 type Entry = Exclude<RapidRouteResponse, { api?: unknown; ui?: unknown }>;
 
+/** The `{ body, status?, type? }` form of an {@link Entry}. */
+type Reply = Extract<Entry, { body: unknown }>;
+
 /** The schema half of an {@link Entry}. */
-type Schema = Exclude<Entry, RapidRouteResponseKind>;
+type Schema = Exclude<Entry, RapidRouteResponseKind | Reply>;
 
 /** The reply kinds a route can name in place of a schema. */
 export const RESPONSE_KINDS: readonly RapidRouteResponseKind[] = [
@@ -43,8 +46,25 @@ const isSchema = (value: unknown): value is Schema =>
     typeof (value as Record<string, unknown>)[k] === 'function'
   );
 
+/** Whether `value` is the reply form: its own `body` key marks it. */
+export const isReply = (value: unknown): value is Reply =>
+  typeof value === 'object' && value !== null && Object.hasOwn(value, 'body');
+
 const isEntry = (value: unknown): value is Entry =>
-  isSchema(value) || isResponseKind(value);
+  isReply(value) || isSchema(value) || isResponseKind(value);
+
+/** The body an {@link Entry} declares: a schema or a reply kind. */
+export const bodyOf = (
+  entry: Entry | undefined,
+): Schema | RapidRouteResponseKind | undefined =>
+  isReply(entry) ? entry.body : entry;
+
+/** The 2xx statuses that carry a body: a 204 is `'none'`, a 205 has none. */
+const SUCCESS_STATUSES = [200, 201, 202, 203, 206, 207, 208, 226];
+
+/** A `type/subtype` media type (RFC 6838 restricted names, no parameters). */
+const MEDIA_TYPE =
+  /^[A-Za-z0-9][\w!#$&^.+-]{0,126}\/[A-Za-z0-9][\w!#$&^.+-]{0,126}$/;
 
 /**
  * The entry `response` declares for `surface` — the one value for every
@@ -60,25 +80,71 @@ export function responseFor(
 }
 
 /**
- * Check a declared `response` is a schema, a reply kind, or `{ api?, ui? }`
- * naming at least one of those.
+ * Check a reply form's keys, body, status and media type.
+ *
+ * @returns whether `value` is an entry; a reply form with a bad part throws.
+ * @throws {RapidError} RAPID_CONFIG naming the part that is wrong.
+ */
+function assertEntry(route: string, value: unknown): boolean {
+  if (!isReply(value)) return isSchema(value) || isResponseKind(value);
+  const fail = (message: string): never => {
+    throw new RapidError('RAPID_CONFIG', {
+      message: `${route}: response ${message}`,
+      details: { route },
+    });
+  };
+  const extra = Object.keys(value).filter((key) =>
+    key !== 'body' && key !== 'status' && key !== 'type'
+  );
+  if (extra.length > 0) {
+    fail(`{ body, status?, type? } has unknown keys: ${extra.join(', ')}`);
+  }
+  const { body, status, type } = value as Record<string, unknown>;
+  if (
+    !isSchema(body) && body !== 'text' && body !== 'bytes' && body !== 'stream'
+  ) {
+    fail(
+      "body must be a schema, 'text', 'bytes' or 'stream' — 'none' and 'redirect' are declared on their own",
+    );
+  }
+  if (status !== undefined && !SUCCESS_STATUSES.includes(status as number)) {
+    fail(
+      status === 204
+        ? "status 204 has no body: declare response: 'none'"
+        : `status must be one of ${SUCCESS_STATUSES.join(', ')}`,
+    );
+  }
+  if (
+    type !== undefined && (typeof type !== 'string' || !MEDIA_TYPE.test(type))
+  ) {
+    fail("type must be a media type such as 'text/csv'");
+  }
+  return true;
+}
+
+/**
+ * Check a declared `response` is a schema, a reply kind, `{ body,
+ * status?, type? }`, or `{ api?, ui? }` naming at least one of those.
  *
  * @throws {RapidError} RAPID_CONFIG otherwise — a misspelled kind or
- *   surface key would otherwise document and check nothing, silently.
+ *   surface key would otherwise document and check nothing, silently; a
+ *   non-2xx status or a malformed media type is named.
  */
 export function assertRouteResponse(route: string, response: unknown): void {
-  if (isEntry(response)) return;
+  if (assertEntry(route, response)) return;
   const entries = typeof response === 'object' && response !== null
     ? Object.entries(response).filter(([, v]) => v !== undefined)
     : [];
   const perSurface = entries.length > 0 &&
-    entries.every(([k, v]) => (k === 'api' || k === 'ui') && isEntry(v));
+    entries.every(([k, v]) =>
+      (k === 'api' || k === 'ui') && assertEntry(route, v)
+    );
   if (!perSurface) {
     throw new RapidError('RAPID_CONFIG', {
       message:
         `${route}: response must be a schema (parse / toOpenAPI / toJSONSchema), one of ${
           RESPONSE_KINDS.map((kind) => `'${kind}'`).join(', ')
-        }, or { api?, ui? } of those`,
+        }, { body, status?, type? }, or { api?, ui? } of those`,
       details: { route },
     });
   }
