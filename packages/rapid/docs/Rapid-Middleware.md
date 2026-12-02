@@ -522,8 +522,15 @@ HTTP only; unmatched requests pass through.
 response to anyone who guesses the header: return the session id, auth
 subject or API-key id; `undefined`/`''` skips idempotency for that request;
 `false` is the explicit opt-in to a shared key space (a webhook receiver keyed
-by the provider's event id). The record key is surface + route pattern +
-scope + client key.
+by the provider's event id). The record key is surface + method and matched
+route pattern + scope + client key, so keys are scoped per route: the same key
+on the same route with another path parameter, query or body is a 422
+`RAPID_IDEMPOTENCY_MISMATCH`, while the same key on a _different_ route
+pattern is a separate record and runs. That is deliberate — two routes are two
+operations, and a shared `scope: false` key space can never see a cross-route
+collision. A client that wants one key per user action must send a fresh key
+per request. The key string the hooks receive is opaque, not a public
+contract; never parse it.
 
 `IdempotencyHooks` — `ttl` in seconds:
 
