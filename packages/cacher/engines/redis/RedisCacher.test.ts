@@ -11,6 +11,7 @@ import { EngineError } from '@tundralibs/drivers/errors';
 import { RedisCacher, type RedisCacherOptions } from './mod.ts';
 import { CacherEngineError } from '../../errors/mod.ts';
 import { envArgs, getFreePort } from '@tundralibs/utils';
+import { type Connection, listen } from '@tundralibs/compat/net';
 
 // Wave-note: emission/option accessors are protected now — tests reach
 // them through deliberate casts.
@@ -1177,6 +1178,118 @@ describe('cacher.engines.redis deleteIfEquals (offline)', () => {
   });
 });
 
+/**
+ * A local server that accepts every connection and hands it to `serve`;
+ * by default it never writes a byte, like a hung server.
+ */
+async function hungServer(
+  serve: (conn: Connection) => Promise<void> = async (conn) => {
+    while (await conn.read() !== null) { /* discard */ }
+  },
+): Promise<{ port: number; close(): void }> {
+  const port = await getFreePort();
+  const listener = await listen({ port, hostname: '127.0.0.1' });
+  const conns: Connection[] = [];
+  void (async () => {
+    for (;;) {
+      const conn = await listener.accept().catch(() => null);
+      if (conn === null) return;
+      conns.push(conn);
+      void serve(conn).catch(() => {});
+    }
+  })();
+  return {
+    port,
+    close() {
+      for (const conn of conns) {
+        try {
+          conn.close();
+        } catch { /* already closed */ }
+      }
+      listener.close();
+    },
+  };
+}
+
+/** Rejects with a plain `Error` if `promise` has not settled in `ms`. */
+async function within<T>(ms: number, promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`hung past ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+describe('cacher.engines.redis timeouts', () => {
+  it('connectTimeout fails init against a server that never answers', async () => {
+    const server = await hungServer();
+    const cache = new RedisCacher('ct', {
+      host: '127.0.0.1',
+      port: server.port,
+      connectTimeout: 0.2,
+    });
+    try {
+      const err = await within(
+        3000,
+        asserts.assertRejects(() => cache.init(), CacherEngineError),
+      );
+      asserts.assertEquals(err.code, 'CONNECTION_FAILED');
+    } finally {
+      await cache.finalize();
+      server.close();
+    }
+  });
+
+  it('commandTimeout fails a command whose reply never comes', async () => {
+    // Refuse HELLO, as a pre-6 server does, then never answer again.
+    const server = await hungServer(async (conn) => {
+      await conn.read();
+      await conn.write(
+        new TextEncoder().encode("-ERR unknown command 'HELLO'\r\n"),
+      );
+      while (await conn.read() !== null) { /* discard */ }
+    });
+    const cache = new RedisCacher('cmd', {
+      host: '127.0.0.1',
+      port: server.port,
+      commandTimeout: 0.2,
+    });
+    try {
+      const err = await within(
+        3000,
+        asserts.assertRejects(() => cache.get('k'), CacherEngineError),
+      );
+      asserts.assertEquals(err.code, 'OPERATION_FAILED');
+      asserts.assertEquals((err.cause as EngineError).code, 'QUERY_TIMEOUT');
+    } finally {
+      await cache.finalize();
+      server.close();
+    }
+  });
+
+  it('rejects a timeout that is not a non-negative number', () => {
+    for (const key of ['connectTimeout', 'commandTimeout']) {
+      for (const value of [-1, Number.NaN, Infinity, '5', null]) {
+        const err = asserts.assertThrows(
+          () =>
+            new RedisCacher('bad', {
+              host: 'localhost',
+              [key]: value,
+            } as RedisCacherOptions),
+          CacherEngineError,
+        );
+        asserts.assertEquals(err.code, 'CONFIG_INVALID');
+      }
+    }
+  });
+});
+
 /** Driver stand-in that records what the shared-client registry does with it. */
 class CountingRedis extends FakeRedis {
   connects = 0;
@@ -1238,16 +1351,18 @@ describe('cacher.engines.redis (shared client)', () => {
     await b.finalize();
   });
 
-  it('a different host, db or pool gets its own engine', async () => {
+  it('a different host, db, pool or timeout gets its own engine', async () => {
     const base = counting('base', { host: 'diff.test' });
     const others = [
       counting('host', { host: 'diff2.test' }),
       counting('db', { host: 'diff.test', db: 1 }),
       counting('pool', { host: 'diff.test', pool: { max: 2 } }),
+      counting('connect', { host: 'diff.test', connectTimeout: 2 }),
+      counting('command', { host: 'diff.test', commandTimeout: 2 }),
     ];
     for (const c of [base, ...others]) await c.init();
 
-    asserts.assertEquals(CountingRedisCacher.created.length, 4);
+    asserts.assertEquals(CountingRedisCacher.created.length, 6);
     for (const c of [base, ...others]) await c.finalize();
   });
 
@@ -1320,5 +1435,24 @@ describe('cacher.engines.redis (shared client)', () => {
       poolOf(new RedisCacher('p', { host: 'localhost' })),
       { min: 1, max: 20 },
     );
+  });
+
+  it('forwards the timeouts in milliseconds, leaving unset ones to the driver', () => {
+    // deno-lint-ignore no-explicit-any
+    const engineOf = (c: RedisCacher): any =>
+      // deno-lint-ignore no-explicit-any
+      (c as any)._createClient();
+    const set = engineOf(
+      new RedisCacher('t', {
+        host: 'localhost',
+        connectTimeout: 1.5,
+        commandTimeout: 0.25,
+      }),
+    );
+    asserts.assertEquals(set._getOption('connectTimeoutMs'), 1500);
+    asserts.assertEquals(set._getOption('commandTimeoutMs'), 250);
+    const unset = engineOf(new RedisCacher('t', { host: 'localhost' }));
+    asserts.assertEquals(unset._getOption('connectTimeoutMs'), undefined);
+    asserts.assertEquals(unset._getOption('commandTimeoutMs'), undefined);
   });
 });

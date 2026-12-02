@@ -4,7 +4,8 @@ import type { MemcachedEngine } from '@tundralibs/drivers/memcached';
 import { EngineError } from '@tundralibs/drivers/errors';
 import { MemCacher, type MemCacherOptions } from './mod.ts';
 import { CacherEngineError } from '../../errors/mod.ts';
-import { envArgs } from '@tundralibs/utils';
+import { envArgs, getFreePort } from '@tundralibs/utils';
+import { type Connection, listen } from '@tundralibs/compat/net';
 
 // Wave-note: emission/option accessors are protected now — tests reach
 // them through deliberate casts.
@@ -1189,6 +1190,92 @@ class CountingMemcached extends FakeMemcached {
   }
 }
 
+/**
+ * A local server that accepts every connection and hands it to `serve`;
+ * by default it never writes a byte, like a hung server.
+ */
+async function hungServer(
+  serve: (conn: Connection) => Promise<void> = async (conn) => {
+    while (await conn.read() !== null) { /* discard */ }
+  },
+): Promise<{ port: number; close(): void }> {
+  const port = await getFreePort();
+  const listener = await listen({ port, hostname: '127.0.0.1' });
+  const conns: Connection[] = [];
+  void (async () => {
+    for (;;) {
+      const conn = await listener.accept().catch(() => null);
+      if (conn === null) return;
+      conns.push(conn);
+      void serve(conn).catch(() => {});
+    }
+  })();
+  return {
+    port,
+    close() {
+      for (const conn of conns) {
+        try {
+          conn.close();
+        } catch { /* already closed */ }
+      }
+      listener.close();
+    },
+  };
+}
+
+/** Rejects with a plain `Error` if `promise` has not settled in `ms`. */
+async function within<T>(ms: number, promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`hung past ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+describe('cacher.engines.memcached timeouts', () => {
+  it('commandTimeout fails init when the probe reply never comes', async () => {
+    const server = await hungServer();
+    const cache = new MemCacher('cmd', {
+      host: '127.0.0.1',
+      port: server.port,
+      commandTimeout: 0.2,
+    });
+    try {
+      const err = await within(
+        3000,
+        asserts.assertRejects(() => cache.init(), CacherEngineError),
+      );
+      asserts.assertEquals(err.code, 'CONNECTION_FAILED');
+      asserts.assertEquals((err.cause as EngineError).code, 'QUERY_TIMEOUT');
+    } finally {
+      cache.finalize();
+      server.close();
+    }
+  });
+
+  it('rejects a timeout that is not a non-negative number', () => {
+    for (const key of ['connectTimeout', 'commandTimeout']) {
+      for (const value of [-1, Number.NaN, Infinity, '5', null]) {
+        const err = asserts.assertThrows(
+          () =>
+            new MemCacher('bad', {
+              host: 'localhost',
+              [key]: value,
+            } as MemCacherOptions),
+          CacherEngineError,
+        );
+        asserts.assertEquals(err.code, 'CONFIG_INVALID');
+      }
+    }
+  });
+});
+
 /** Builds a {@link CountingMemcached} per `_createClient()` call, on one store. */
 class CountingMemCacher extends MemCacher {
   static created: CountingMemcached[] = [];
@@ -1231,14 +1318,16 @@ describe('cacher.engines.memcached (shared client)', () => {
     asserts.assertEquals(engine.disconnects, 1);
   });
 
-  it('a different port or pool gets its own engine', async () => {
+  it('a different port, pool or timeout gets its own engine', async () => {
     const all = [
       counting('base', { host: 'diff.test' }),
       counting('port', { host: 'diff.test', port: 11212 }),
       counting('pool', { host: 'diff.test', pool: { max: 2 } }),
+      counting('connect', { host: 'diff.test', connectTimeout: 2 }),
+      counting('command', { host: 'diff.test', commandTimeout: 2 }),
     ];
     for (const c of all) await c.init();
-    asserts.assertEquals(CountingMemCacher.created.length, 3);
+    asserts.assertEquals(CountingMemCacher.created.length, 5);
     for (const c of all) c.finalize();
   });
 
@@ -1271,5 +1360,24 @@ describe('cacher.engines.memcached (shared client)', () => {
       poolOf(new MemCacher('p', { host: 'localhost' })),
       { min: 1, max: 20 },
     );
+  });
+
+  it('forwards the timeouts in milliseconds, leaving unset ones to the driver', () => {
+    // deno-lint-ignore no-explicit-any
+    const engineOf = (c: MemCacher): any =>
+      // deno-lint-ignore no-explicit-any
+      (c as any)._createClient();
+    const set = engineOf(
+      new MemCacher('t', {
+        host: 'localhost',
+        connectTimeout: 1.5,
+        commandTimeout: 0.25,
+      }),
+    );
+    asserts.assertEquals(set._getOption('connectTimeoutMs'), 1500);
+    asserts.assertEquals(set._getOption('commandTimeoutMs'), 250);
+    const unset = engineOf(new MemCacher('t', { host: 'localhost' }));
+    asserts.assertEquals(unset._getOption('connectTimeoutMs'), undefined);
+    asserts.assertEquals(unset._getOption('commandTimeoutMs'), undefined);
   });
 });

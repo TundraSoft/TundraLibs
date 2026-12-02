@@ -172,32 +172,40 @@ In-process cache with no external dependencies.
 
 Uses a Redis server as the cache backend.
 
-| Option          | Type                          | Default               | Description                             |
-| --------------- | ----------------------------- | --------------------- | --------------------------------------- |
-| `host`          | `string`                      | required              | Redis server hostname                   |
-| `port`          | `number`                      | `6379`                | Redis server port                       |
-| `username`      | `string`                      | —                     | Optional Redis username                 |
-| `password`      | `string`                      | —                     | Optional Redis password                 |
-| `db`            | `number`                      | —                     | Optional Redis database number          |
-| `ssl`           | `boolean \| EngineSSLOptions` | —                     | TLS configuration (`true` for defaults) |
-| `pool`          | `EnginePoolOptions`           | `{ min: 1, max: 20 }` | Driver connection pool                  |
-| `defaultExpiry` | `number`                      | `300`                 | Default TTL in seconds                  |
+| Option           | Type                          | Default               | Description                                |
+| ---------------- | ----------------------------- | --------------------- | ------------------------------------------ |
+| `host`           | `string`                      | required              | Redis server hostname                      |
+| `port`           | `number`                      | `6379`                | Redis server port                          |
+| `username`       | `string`                      | —                     | Optional Redis username                    |
+| `password`       | `string`                      | —                     | Optional Redis password                    |
+| `db`             | `number`                      | —                     | Optional Redis database number             |
+| `ssl`            | `boolean \| EngineSSLOptions` | —                     | TLS configuration (`true` for defaults)    |
+| `pool`           | `EnginePoolOptions`           | `{ min: 1, max: 20 }` | Driver connection pool                     |
+| `connectTimeout` | `number`                      | driver's 10           | Seconds to connect; `0` waits indefinitely |
+| `commandTimeout` | `number`                      | none                  | Seconds a command may wait for its reply   |
+| `defaultExpiry`  | `number`                      | `300`                 | Default TTL in seconds                     |
 
 ### Memcached (`MEMCACHED`)
 
 Uses a Memcached server as the cache backend.
 
-| Option          | Type                          | Default               | Description                             |
-| --------------- | ----------------------------- | --------------------- | --------------------------------------- |
-| `host`          | `string`                      | required              | Memcached server hostname               |
-| `port`          | `number`                      | `11211`               | Memcached server port                   |
-| `maxBufferSize` | `number`                      | `10`                  | Maximum buffer size in MB               |
-| `ssl`           | `boolean \| EngineSSLOptions` | —                     | TLS configuration (`true` for defaults) |
-| `pool`          | `EnginePoolOptions`           | `{ min: 1, max: 20 }` | Driver connection pool                  |
-| `defaultExpiry` | `number`                      | `300`                 | Default TTL in seconds                  |
+| Option           | Type                          | Default               | Description                                |
+| ---------------- | ----------------------------- | --------------------- | ------------------------------------------ |
+| `host`           | `string`                      | required              | Memcached server hostname                  |
+| `port`           | `number`                      | `11211`               | Memcached server port                      |
+| `maxBufferSize`  | `number`                      | `10`                  | Maximum buffer size in MB                  |
+| `ssl`            | `boolean \| EngineSSLOptions` | —                     | TLS configuration (`true` for defaults)    |
+| `pool`           | `EnginePoolOptions`           | `{ min: 1, max: 20 }` | Driver connection pool                     |
+| `connectTimeout` | `number`                      | driver's 10           | Seconds to connect; `0` waits indefinitely |
+| `commandTimeout` | `number`                      | none                  | Seconds a command may wait for its reply   |
+| `defaultExpiry`  | `number`                      | `300`                 | Default TTL in seconds                     |
 
-Redis and Memcached instances whose connection options (`pool` included) are
-identical share one driver engine per process, which closes when the last of
+A command past `commandTimeout` fails with `OPERATION_FAILED`, the driver's
+`QUERY_TIMEOUT` as its `cause`. Leaving either timeout unset keeps the
+driver's default.
+
+Redis and Memcached instances whose connection options (`pool` and timeouts
+included) are identical share one driver engine per process, which closes when the last of
 them is finalized; keys stay namespaced per instance. On Cloudflare Workers
 nothing is shared and `pool` defaults to the driver's single connection.
 

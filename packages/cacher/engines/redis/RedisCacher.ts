@@ -518,7 +518,8 @@ export class RedisCacher extends AbstractEngine<RedisCacherOptions> {
    *
    * @throws {@link CacherEngineError} `CONFIG_MISSING` if `host` is absent,
    *   `CONFIG_INVALID` if `port` is outside 1-65535, `db` is not a
-   *   non-negative integer, or a credential is not a string.
+   *   non-negative integer, a credential is not a string, or a timeout is
+   *   not a non-negative number.
    * @protected
    * @override
    */
@@ -564,6 +565,20 @@ export class RedisCacher extends AbstractEngine<RedisCacherOptions> {
           }
         }
         break;
+      case 'connectTimeout':
+      case 'commandTimeout':
+        if (
+          value !== undefined &&
+          (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
+        ) {
+          throw new CacherEngineError('CONFIG_INVALID', {
+            name: this.name,
+            engine: this.Engine,
+            configKey: key,
+            reason: 'must be a non-negative number of seconds (0 disables)',
+          });
+        }
+        break;
       case 'username':
       case 'password':
         if (value !== undefined && value !== null) {
@@ -597,6 +612,8 @@ export class RedisCacher extends AbstractEngine<RedisCacherOptions> {
     const db = this._getOption('db');
     const pool = this._getOption('pool') ??
       (SHARE_CLIENTS ? DEFAULT_SHARED_POOL : undefined);
+    const connectTimeout = this._getOption('connectTimeout');
+    const commandTimeout = this._getOption('commandTimeout');
     return {
       host: this._getOption('host'),
       port: this._getOption('port'),
@@ -607,6 +624,12 @@ export class RedisCacher extends AbstractEngine<RedisCacherOptions> {
       ...(db === undefined ? {} : { database: db }),
       ...(ssl === undefined ? {} : { ssl }),
       ...(pool === undefined ? {} : { pool }),
+      ...(connectTimeout === undefined
+        ? {}
+        : { connectTimeoutMs: connectTimeout * 1000 }),
+      ...(commandTimeout === undefined
+        ? {}
+        : { commandTimeoutMs: commandTimeout * 1000 }),
     };
   }
 
