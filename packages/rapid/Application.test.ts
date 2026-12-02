@@ -1428,6 +1428,49 @@ describe('rapid.Application', () => {
       asserts.assertEquals(app.config.has('database'), false);
     });
 
+    it('programmatic shape: an inline config fills app.config and ctx.app.config', async () => {
+      // DEVELOPMENT refuses unknown option keys, so this also proves
+      // `config` is not taken for one.
+      const app = await Application.initialize({
+        name: 'prog-config',
+        mode: 'DEVELOPMENT',
+        logger: { handlers: [] },
+        server: { requireResponse: false },
+        config: { database: { host: 'db.example.com', port: 5432 } },
+      });
+      asserts.assertEquals(app.config.get('database.port'), 5432);
+      app.get('/db', (ctx) => ({
+        content: { host: ctx.app.config.get<string>('database.host') },
+      }));
+      const res = await app.fetch(new Request('http://app/db'));
+      asserts.assertEquals(await res.json(), { host: 'db.example.com' });
+      await app.stop();
+    });
+
+    it('refuses an inline config that is not an object of sets', async () => {
+      const err = await asserts.assertRejects(
+        () =>
+          Application.initialize({
+            name: 'prog-bad-config',
+            config: [] as never,
+          }),
+        RapidError,
+      );
+      asserts.assertEquals(err.code, 'RAPID_CONFIG');
+    });
+
+    it('refuses an inline config beside a config directory', async () => {
+      const err = await asserts.assertRejects(
+        () =>
+          Application.initialize({
+            path: './configs',
+            config: { database: {} },
+          } as never),
+        RapidError,
+      );
+      asserts.assertStringIncludes(err.message, 'programmatic');
+    });
+
     it('config-driven: sources options from Application.yaml AND loads sibling sets', async () => {
       const dir = await makeTempDir({ prefix: 'rapid-init-' });
       try {

@@ -14,6 +14,9 @@ carrying every key below.
   `initialize('./configs')` (a directory of config files; the
   `Application` set becomes the options, every other file stays readable as
   `app.config`). Both go through the same defaults and the same validation.
+  The programmatic shape fills `app.config` from an inline `config` record
+  (`{ database: { host } }`), used as given — the way to read your own
+  settings on Workers, which has no directory to load.
 - **A bad value fails the boot**, never the first request: `initialize()`
   rejects with `RAPID_CONFIG` naming the key (the one check that needs the
   registered middleware — `SHARE` + `markStateKeyUser` — runs at `start()` /
@@ -331,7 +334,8 @@ Full behaviour in [UI](./Rapid-UI.md).
 
 - `app.option('server')` / `app.mode` / `app.port` — the resolved options.
 - `app.config` (also `ctx.config`, a module's `this.config`) — every other
-  config set: `config.get('database.pool.max')`, set name lowercased.
+  config set: `config.get('database.pool.max')`, set name lowercased; or,
+  for a programmatic app, the inline `config` record, set names as given.
 - The `config('set.key')` binder injects a value into a decorated method.
 - `Application.yaml` is the application set; keep secrets in `.env` and
   reference them as `${VAR}`.
