@@ -183,8 +183,8 @@ const n = await cache.increment('hits:/home', 1, { expiry: 60 });
 ### `clear()`
 
 Removes all entries in this instance's namespace. The mechanism is
-backend-specific — Memory and Redis delete outright (Redis via `KEYS` +
-`DEL`, not `SCAN`-based), Memcached and Workers KV switch to a new
+backend-specific — Memory and Redis delete outright (Redis via batched
+`SCAN` + `DEL`), Memcached and Workers KV switch to a new
 version instead of deleting — see each engine's own doc for the tradeoffs:
 [Cacher-Redis.md#notes](redis/Cacher-Redis.md#notes),
 [Cacher-Memcached.md#notes](memcached/Cacher-Memcached.md#notes),

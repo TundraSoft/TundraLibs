@@ -439,10 +439,9 @@ as the manager-level `Cacher.clear()` documented above — this one only
 empties data; the instance itself stays connected and registered.
 
 On **Memory** and **Redis** the entries are deleted outright. **Redis**'s
-`clear()` runs `KEYS ${name}:*` followed by one bulk `DEL` — see
-[Cacher-Redis.md](https://github.com/TundraSoft/TundraLibs/wiki/Cacher-Redis#notes) for why that is fine
-for development but not for a namespace with a large number of keys on a
-busy production server. **Memcached**
+`clear()` walks `${name}:*` with `SCAN` and `DEL`s each batch, so it never
+blocks the server the way `KEYS` would — see
+[Cacher-Redis.md](https://github.com/TundraSoft/TundraLibs/wiki/Cacher-Redis#notes). **Memcached**
 has no key enumeration, so the engine keys every entry with a per-namespace
 version and `clear()` bumps that version: prior entries become unreachable
 immediately for the clearing instance, then get reclaimed by Memcached's LRU
