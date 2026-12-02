@@ -103,7 +103,7 @@ const compressBytes = async (
  *
  * const app = await Application.initialize({ name: 'vault' });
  * app.use(compress());
- * // Neither compress() nor a CDN compresses this page.
+ * // compress() skips this page, as does any CDN that honours no-transform.
  * app.get('/reveal', () => ({
  *   content: `<p>Your one-time code: ${crypto.randomUUID()}</p>`,
  *   headers: {

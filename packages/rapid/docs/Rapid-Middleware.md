@@ -310,8 +310,8 @@ secret be recovered from response lengths over HTTPS. `view.csrfToken` is
 safe — it is masked under a fresh pad per response — but any OTHER secret a
 template renders (an API key, a signed link) is not; keep `compress()` off
 such pages, or exclude `text/html` by placing it behind an `onlyApi` scope.
-For a single page, set `no-transform`: neither `compress()` nor a CDN
-compresses it.
+For a single page, set `no-transform`: `compress()` skips it, as does any
+CDN that honours the directive.
 
 ```ts
 import { Application, compress } from '@tundralibs/rapid';
