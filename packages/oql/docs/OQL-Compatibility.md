@@ -380,9 +380,10 @@ Correlated `EXISTS (SELECT 1 FROM <table> AS __exists__ WHERE …)` /
 Correlation goes through the `on` map only (subquery column → outer
 column ref or literal); the optional `where` filters the subquery
 table locally. Outer refs resolve through `__base__` when the outer
-query has joins, and are qualified with the outer table's own name
-otherwise, so they can never be captured by the subquery table's
-scope.
+query has joins, and are qualified with the outer table's name as
+FROM gives it otherwise (on SQLite a `schema` is part of that name:
+`"app_users"."id"`), so they can never be captured by the subquery
+table's scope.
 
 A node inside another node's `where` correlates to that parent
 subquery, not to the query root. Its table is aliased

@@ -94,9 +94,10 @@ const EXISTS_ALIAS = '__exists__';
  * `aggregates` / `expressions` are the declared alias maps used to
  * substitute `@alias` refs with their full SQL body (HAVING path);
  * `outerTable` is the bare (unaliased) name of the query's primary
- * table, used by `$exists` translation to qualify outer column refs
- * when the query has no joins — an unqualified ref inside the subquery
- * would be captured by the subquery table's scope. `exists` is set
+ * table and `outerSchema` its schema, used by `$exists` translation to
+ * qualify outer column refs when the query has no joins — an
+ * unqualified ref inside the subquery would be captured by the subquery
+ * table's scope. `exists` is set
  * while the `where` of an EXISTS subquery is translated: its table
  * alias and nesting level, which a nested node correlates to.
  */
@@ -104,6 +105,7 @@ type FilterContext = {
   aggregates?: Record<string, Aggregates>;
   expressions?: Record<string, Expressions>;
   outerTable?: string;
+  outerSchema?: string;
   exists?: { alias: string; level: number };
 };
 
@@ -238,6 +240,7 @@ export abstract class AbstractTranslator {
    * {@link FilterContext}.
    */
   private __outerTable: string | undefined;
+  private __outerSchema: string | undefined;
 
   // =========================================================================
   // Public API — one method per query type
@@ -549,21 +552,32 @@ export abstract class AbstractTranslator {
    * diverges (LIMIT/OFFSET ordering, etc).
    */
   protected _buildSelect(q: Query<'SELECT'>, params: Parameters): string {
-    return this.__withOuterTable(q.table, () => this.__selectSql(q, params));
+    return this.__withOuterTable(
+      q.table,
+      q.schema,
+      () => this.__selectSql(q, params),
+    );
   }
 
   /**
-   * Run `build` with `table` as the outer table of a CASE condition's
-   * `$exists`, and put the previous one back after: an INSERT … SELECT
-   * or a view builds a SELECT inside another statement.
+   * Run `build` with `table` in `schema` as the outer table of a CASE
+   * condition's `$exists`, and put the previous one back after: an
+   * INSERT … SELECT or a view builds a SELECT inside another statement.
    */
-  private __withOuterTable(table: string, build: () => string): string {
+  private __withOuterTable(
+    table: string,
+    schema: string | undefined,
+    build: () => string,
+  ): string {
     const previous = this.__outerTable;
+    const previousSchema = this.__outerSchema;
     this.__outerTable = table;
+    this.__outerSchema = schema;
     try {
       return build();
     } finally {
       this.__outerTable = previous;
+      this.__outerSchema = previousSchema;
     }
   }
 
@@ -601,6 +615,7 @@ export abstract class AbstractTranslator {
             | Record<string, Expressions>
             | undefined,
           outerTable: q.table,
+          outerSchema: q.schema,
         })
       }`
       : '';
@@ -623,6 +638,7 @@ export abstract class AbstractTranslator {
             | Record<string, Expressions>
             | undefined,
           outerTable: q.table,
+          outerSchema: q.schema,
         })
       }`
       : '';
@@ -681,7 +697,11 @@ export abstract class AbstractTranslator {
 
   /** Build an `UPDATE`. */
   protected _buildUpdate(q: Query<'UPDATE'>, params: Parameters): string {
-    return this.__withOuterTable(q.table, () => this.__updateSql(q, params));
+    return this.__withOuterTable(
+      q.table,
+      q.schema,
+      () => this.__updateSql(q, params),
+    );
   }
 
   private __updateSql(q: Query<'UPDATE'>, params: Parameters): string {
@@ -700,6 +720,7 @@ export abstract class AbstractTranslator {
         this._translateFilter(q.where, scope, params, false, {
           expressions: q.expressions,
           outerTable: q.table,
+          outerSchema: q.schema,
         })
       }`
       : '';
@@ -708,7 +729,11 @@ export abstract class AbstractTranslator {
 
   /** Build a `DELETE`. */
   protected _buildDelete(q: Query<'DELETE'>, params: Parameters): string {
-    return this.__withOuterTable(q.table, () => this.__deleteSql(q, params));
+    return this.__withOuterTable(
+      q.table,
+      q.schema,
+      () => this.__deleteSql(q, params),
+    );
   }
 
   private __deleteSql(q: Query<'DELETE'>, params: Parameters): string {
@@ -721,6 +746,7 @@ export abstract class AbstractTranslator {
         this._translateFilter(q.where, scope, params, false, {
           expressions: q.expressions,
           outerTable: q.table,
+          outerSchema: q.schema,
         })
       }`
       : '';
@@ -916,6 +942,16 @@ export abstract class AbstractTranslator {
   }
 
   /**
+   * The name a table in `schema`, listed in FROM without an alias, is
+   * referenced by in a column qualifier. On a dialect with schemas that
+   * is the bare table name; {@link SQLiteTranslator} overrides it, since
+   * its physical table name carries the schema.
+   */
+  protected _unaliasedTableRef(table: string, _schema?: string): string {
+    return this._quoteIdentifier(table);
+  }
+
+  /**
    * Translate a column reference (`@col` or `@Alias.@col`) to qualified
    * SQL. When `hasJoins` is true the base table's columns get the
    * {@link BASE_ALIAS} prefix to disambiguate from joined columns.
@@ -1102,6 +1138,7 @@ export abstract class AbstractTranslator {
         `WHEN ${
           this._translateFilter(c.when, scope, params, hasJoins, {
             outerTable: this.__outerTable,
+            outerSchema: this.__outerSchema,
           })
         } THEN ${r(c.then)}`
       );
@@ -1220,6 +1257,7 @@ export abstract class AbstractTranslator {
             params,
             hasJoins,
             context?.outerTable,
+            context?.outerSchema,
             depth,
             context?.exists,
           ),
@@ -1450,6 +1488,7 @@ export abstract class AbstractTranslator {
     params: Parameters,
     hasJoins: boolean,
     outerTable: string | undefined,
+    outerSchema: string | undefined,
     depth: number,
     parent?: { alias: string; level: number },
   ): string {
@@ -1475,6 +1514,7 @@ export abstract class AbstractTranslator {
           params,
           hasJoins,
           outerTable,
+          outerSchema,
         )
         : this.__renderExistsParentValue(outerVal, parent.alias, params);
       conditions.push(
@@ -1511,8 +1551,8 @@ export abstract class AbstractTranslator {
    * one addition: inside a subquery an UNQUALIFIED outer ref would be
    * captured by the subquery table's scope (innermost FROM wins), so
    * when the outer query has no joins the ref is qualified with the
-   * outer table's own name (a table's bare name is its implicit SQL
-   * alias on every shipped dialect). With joins, the standard
+   * name the outer table is visible by — see {@link _unaliasedTableRef}.
+   * With joins, the standard
    * `__base__` / join-alias qualification is already unambiguous.
    */
   private __renderExistsOuterValue(
@@ -1521,6 +1561,7 @@ export abstract class AbstractTranslator {
     params: Parameters,
     hasJoins: boolean,
     outerTable: string | undefined,
+    outerSchema: string | undefined,
   ): string {
     if (typeof value === 'string' && value.startsWith('@')) {
       const stripped = value.slice(1);
@@ -1537,7 +1578,7 @@ export abstract class AbstractTranslator {
             { code: 'EXISTS_NO_OUTER_TABLE', ref: value },
           );
         }
-        return `${this._quoteIdentifier(outerTable)}.${
+        return `${this._unaliasedTableRef(outerTable, outerSchema)}.${
           this._quoteIdentifier(stripped)
         }`;
       }

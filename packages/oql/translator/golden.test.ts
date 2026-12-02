@@ -2013,6 +2013,92 @@ const CASES: Case[] = [
     },
   },
   {
+    // An unaliased outer table is referenced by the name FROM gives it.
+    // SQLite folds the schema into that name, so a bare "users" would not
+    // resolve there; Postgres and MariaDB expose a schema-qualified table
+    // by its bare name. Covers the WHERE and the CASE correlation.
+    name: '$exists correlates to a schema-qualified outer table',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      schema: 'app',
+      columns: ['id'],
+      expressions: {
+        buyer: {
+          $$_expression: 'CASE',
+          args: {
+            cases: [{
+              when: { $exists: { table: 'orders', on: { '@userId': '@id' } } },
+              then: 'yes',
+            }],
+            else: 'no',
+          },
+        },
+      },
+      projection: { '@id': true, '@buyer': true },
+      where: {
+        $exists: { table: 'orders', schema: 'app', on: { '@userId': '@id' } },
+      },
+    },
+    expected: {
+      sqlite: {
+        sql: 'SELECT "id" AS "id", (CASE WHEN EXISTS ' +
+          '(SELECT 1 FROM "orders" AS "__exists__" WHERE "__exists__"."userId" = "app_users"."id") ' +
+          'THEN :p_0: ELSE :p_1: END) AS "buyer" FROM "app_users" WHERE EXISTS ' +
+          '(SELECT 1 FROM "app_orders" AS "__exists__" WHERE "__exists__"."userId" = "app_users"."id")',
+        params: { p_0: 'yes', p_1: 'no' },
+      },
+      postgres: {
+        sql: 'SELECT "id" AS "id", (CASE WHEN EXISTS ' +
+          '(SELECT 1 FROM "orders" AS "__exists__" WHERE "__exists__"."userId" = "users"."id") ' +
+          'THEN :p_0: ELSE :p_1: END) AS "buyer" FROM "app"."users" WHERE EXISTS ' +
+          '(SELECT 1 FROM "app"."orders" AS "__exists__" WHERE "__exists__"."userId" = "users"."id")',
+        params: { p_0: 'yes', p_1: 'no' },
+      },
+      maria: {
+        sql: 'SELECT `id` AS `id`, (CASE WHEN EXISTS ' +
+          '(SELECT 1 FROM `orders` AS `__exists__` WHERE `__exists__`.`userId` = `users`.`id`) ' +
+          'THEN :p_0: ELSE :p_1: END) AS `buyer` FROM `app`.`users` WHERE EXISTS ' +
+          '(SELECT 1 FROM `app`.`orders` AS `__exists__` WHERE `__exists__`.`userId` = `users`.`id`)',
+        params: { p_0: 'yes', p_1: 'no' },
+      },
+    },
+  },
+  {
+    name: '$exists in HAVING correlates to a schema-qualified outer table',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      schema: 'app',
+      columns: ['id'],
+      aggregates: { n: { $$_aggregate: 'COUNT' } },
+      projection: { '@id': true, '@n': true },
+      having: { $exists: { table: 'orders', on: { '@userId': '@id' } } },
+    },
+    expected: {
+      sqlite: {
+        sql:
+          'SELECT "id" AS "id", COUNT(1) AS "n" FROM "app_users" GROUP BY "id" HAVING EXISTS ' +
+          '(SELECT 1 FROM "orders" AS "__exists__" WHERE "__exists__"."userId" = "app_users"."id")',
+        params: {},
+      },
+      postgres: {
+        sql:
+          'SELECT "id" AS "id", CAST(COUNT(1) AS DOUBLE PRECISION) AS "n" FROM "app"."users" GROUP BY "id" HAVING EXISTS ' +
+          '(SELECT 1 FROM "orders" AS "__exists__" WHERE "__exists__"."userId" = "users"."id")',
+        params: {},
+      },
+      maria: {
+        sql:
+          'SELECT `id` AS `id`, CAST(COUNT(1) AS DOUBLE) AS `n` FROM `app`.`users` GROUP BY `id` HAVING EXISTS ' +
+          '(SELECT 1 FROM `orders` AS `__exists__` WHERE `__exists__`.`userId` = `users`.`id`)',
+        params: {},
+      },
+    },
+  },
+  {
     // Only the listed correlation key is NULL-safe; `tenant` keeps `=`.
     name: '$exists with a nullSafe key uses NULL-safe equality',
     method: 'select',
@@ -3213,6 +3299,103 @@ const CASES: Case[] = [
     },
   },
 
+  {
+    // As for SELECT: the correlation names the schema-qualified table the
+    // way the statement does, in the SET CASE and in the WHERE.
+    name: 'UPDATE $exists correlates to a schema-qualified table',
+    method: 'update',
+    query: {
+      type: 'UPDATE',
+      table: 'users',
+      schema: 'app',
+      columns: ['id', 'status'],
+      data: {
+        status: {
+          $$_expression: 'CASE',
+          args: {
+            cases: [{
+              when: { $nexists: { table: 'orders', on: { '@userId': '@id' } } },
+              then: 'guest',
+            }],
+            else: 'buyer',
+          },
+        },
+      },
+      where: { $exists: { table: 'bans', on: { '@userId': '@id' } } },
+    } satisfies Query<'UPDATE'>,
+    expected: {
+      sqlite: {
+        sql: 'UPDATE "app_users" SET "status" = (CASE WHEN NOT EXISTS ' +
+          '(SELECT 1 FROM "orders" AS "__exists__" WHERE "__exists__"."userId" = "app_users"."id") ' +
+          'THEN :p_0: ELSE :p_1: END) WHERE EXISTS ' +
+          '(SELECT 1 FROM "bans" AS "__exists__" WHERE "__exists__"."userId" = "app_users"."id")',
+        params: { p_0: 'guest', p_1: 'buyer' },
+      },
+      postgres: {
+        sql: 'UPDATE "app"."users" SET "status" = (CASE WHEN NOT EXISTS ' +
+          '(SELECT 1 FROM "orders" AS "__exists__" WHERE "__exists__"."userId" = "users"."id") ' +
+          'THEN :p_0: ELSE :p_1: END) WHERE EXISTS ' +
+          '(SELECT 1 FROM "bans" AS "__exists__" WHERE "__exists__"."userId" = "users"."id")',
+        params: { p_0: 'guest', p_1: 'buyer' },
+      },
+      maria: {
+        sql: 'UPDATE `app`.`users` SET `status` = (CASE WHEN NOT EXISTS ' +
+          '(SELECT 1 FROM `orders` AS `__exists__` WHERE `__exists__`.`userId` = `users`.`id`) ' +
+          'THEN :p_0: ELSE :p_1: END) WHERE EXISTS ' +
+          '(SELECT 1 FROM `bans` AS `__exists__` WHERE `__exists__`.`userId` = `users`.`id`)',
+        params: { p_0: 'guest', p_1: 'buyer' },
+      },
+    },
+  },
+  {
+    name: 'DELETE $exists correlates to a schema-qualified table',
+    method: 'delete',
+    query: {
+      type: 'DELETE',
+      table: 'users',
+      schema: 'app',
+      columns: ['id'],
+      expressions: {
+        buyer: {
+          $$_expression: 'CASE',
+          args: {
+            cases: [{
+              when: { $exists: { table: 'orders', on: { '@userId': '@id' } } },
+              then: 'yes',
+            }],
+            else: 'no',
+          },
+        },
+      },
+      where: {
+        '@buyer': 'no',
+        $nexists: { table: 'bans', on: { '@userId': '@id' } },
+      },
+    } satisfies Query<'DELETE'>,
+    expected: {
+      sqlite: {
+        sql: 'DELETE FROM "app_users" WHERE (CASE WHEN EXISTS ' +
+          '(SELECT 1 FROM "orders" AS "__exists__" WHERE "__exists__"."userId" = "app_users"."id") ' +
+          'THEN :p_0: ELSE :p_1: END) = :p_1: AND NOT EXISTS ' +
+          '(SELECT 1 FROM "bans" AS "__exists__" WHERE "__exists__"."userId" = "app_users"."id")',
+        params: { p_0: 'yes', p_1: 'no' },
+      },
+      postgres: {
+        sql: 'DELETE FROM "app"."users" WHERE (CASE WHEN EXISTS ' +
+          '(SELECT 1 FROM "orders" AS "__exists__" WHERE "__exists__"."userId" = "users"."id") ' +
+          'THEN :p_0: ELSE :p_1: END) = :p_1: AND NOT EXISTS ' +
+          '(SELECT 1 FROM "bans" AS "__exists__" WHERE "__exists__"."userId" = "users"."id")',
+        params: { p_0: 'yes', p_1: 'no' },
+      },
+      maria: {
+        sql: 'DELETE FROM `app`.`users` WHERE (CASE WHEN EXISTS ' +
+          '(SELECT 1 FROM `orders` AS `__exists__` WHERE `__exists__`.`userId` = `users`.`id`) ' +
+          'THEN :p_0: ELSE :p_1: END) = :p_1: AND NOT EXISTS ' +
+          '(SELECT 1 FROM `bans` AS `__exists__` WHERE `__exists__`.`userId` = `users`.`id`)',
+        params: { p_0: 'yes', p_1: 'no' },
+      },
+    },
+  },
   // ---------------------------------------------------------------------------
   // UPSERT — divergent (ON CONFLICT vs ON DUPLICATE KEY)
   // ---------------------------------------------------------------------------
