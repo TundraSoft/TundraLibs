@@ -95,9 +95,8 @@ describe('utils.isPublicIP', () => {
 
   it('IPv6 - should return true for public IPs', () => {
     const publicIPs = [
-      '2001:db8:85a3:0:0:8a2e:370:7334',
-      '2001:0db8:85a3:0000:0000:8a2e:0370:7334',
       '2606:4700:4700::1111', // Cloudflare DNS
+      '2606:4700:4700:0000:0000:0000:0000:1111', // Cloudflare DNS, full form
       '2001:4860:4860::8888', // Google DNS
       '2620:119:35::35', // OpenDNS
       '2a03:2880:f003:c07:face:b00c::2', // Example public IPv6
@@ -138,21 +137,16 @@ describe('utils.isPublicIP', () => {
 
   it('IPv6 - should handle different formats', () => {
     // Same IP in different formats should return the same result
-    const ip1 = '2001:0db8:0000:0000:0000:0000:0000:0001';
-    const ip2 = '2001:db8::1';
-
-    asserts.assertEquals(
-      isPublicIP(ip1),
-      isPublicIP(ip2),
-      'Different formats of the same IPv6 should have the same result',
-    );
-
-    // Upper/lowercase should not matter
-    asserts.assertEquals(
-      isPublicIP('2001:DB8::1'),
-      isPublicIP('2001:db8::1'),
-      'Case should not affect the result',
-    );
+    for (
+      const ip of [
+        '2001:4860:4860:0000:0000:0000:0000:8888',
+        '2001:4860:4860::8888',
+        '2001:4860:4860::8888'.toUpperCase(),
+      ]
+    ) {
+      asserts.assert(isPublicIP(ip), `${ip} should be identified as public`);
+    }
+    asserts.assertFalse(isPublicIP('FE80::1'), 'Case should not matter');
   });
 
   it('IPv6 - should not be bypassed by SSRF vectors', () => {
@@ -243,10 +237,10 @@ describe('utils.isPublicIP', () => {
   });
 
   it('round-3 #1 - classifies mixed IPv6/IPv4 forms on the correct value', () => {
-    // isPublicIP now operates on the correctly-expanded 128-bit value for
-    // mixed addresses with hex groups on both sides of `::`.
+    // isPublicIP operates on the correctly-expanded 128-bit value for mixed
+    // addresses with hex groups on both sides of `::`.
     asserts.assertEquals(
-      isPublicIP('64:ff9b::1:8.8.8.8'),
+      isPublicIP('2606:4700::1:8.8.8.8'),
       true,
       'globally routable mixed address should be public',
     );
@@ -255,5 +249,65 @@ describe('utils.isPublicIP', () => {
       false,
       'unique-local (fc00::/7) mixed address is not public',
     );
+  });
+
+  it('IPv6 - special-purpose and IPv4-embedding ranges are not public (#1005)', () => {
+    const notPublic: [string, string][] = [
+      ['64:ff9b::7f00:1', 'NAT64 64:ff9b::/96 embedding 127.0.0.1, hex'],
+      ['64:ff9b::127.0.0.1', 'NAT64 embedding 127.0.0.1, dotted'],
+      ['64:ff9b::a9fe:a9fe', 'NAT64 embedding 169.254.169.254'],
+      ['64:ff9b::10.0.0.1', 'NAT64 embedding 10.0.0.1'],
+      ['64:ff9b::1:8.8.8.8', 'outside 64:ff9b::/96 and 2000::/3'],
+      ['::7f00:1', 'IPv4-compatible ::/96, hex'],
+      ['::127.0.0.1', 'IPv4-compatible ::/96, dotted'],
+      ['::a9fe:a9fe', 'IPv4-compatible embedding 169.254.169.254'],
+      ['::8.8.8.8', 'IPv4-compatible is deprecated, even for a public IPv4'],
+      ['2002:7f00:1::', '6to4 2002::/16 embedding 127.0.0.1'],
+      ['2002:a9fe:a9fe::1', '6to4 embedding 169.254.169.254'],
+      ['2002:c0a8:101::1', '6to4 embedding 192.168.1.1'],
+      ['2002:c0a8:101::10.0.0.1', '6to4 embedding 192.168.1.1, dotted tail'],
+      ['::ffff:0:7f00:1', 'IPv4-translated ::ffff:0:0:0/96, hex'],
+      ['::ffff:0:127.0.0.1', 'IPv4-translated, dotted'],
+      ['::ffff:7f00:1', 'IPv4-mapped embedding 127.0.0.1, hex'],
+      ['64:ff9b:1::1', 'local-use NAT64 64:ff9b:1::/48'],
+      ['100::1', 'discard-only 100::/64'],
+      ['2001::1', 'Teredo 2001::/32'],
+      ['2001:2::1', 'benchmarking 2001:2::/48'],
+      ['2001:10::1', 'deprecated ORCHID 2001:10::/28'],
+      ['2001:1::4', '2001:1::/32 beyond the three anycast addresses'],
+      ['2001:1ff::1', 'last /32 of 2001::/23'],
+      ['2001:db8::1', 'documentation 2001:db8::/32'],
+      ['3fff::1', 'documentation 3fff::/20'],
+      ['3fff:fff::1', 'documentation 3fff::/20 boundary'],
+      ['5f00::1', 'SRv6 SIDs 5f00::/16'],
+      ['fec0::1', 'deprecated site-local fec0::/10'],
+      ['4000::1', 'outside 2000::/3'],
+    ];
+    for (const [ip, range] of notPublic) {
+      asserts.assertFalse(isPublicIP(ip), `${ip} (${range}) is not public`);
+    }
+  });
+
+  it('IPv6 - global unicast and globally reachable carve-outs stay public', () => {
+    const publicIPs: [string, string][] = [
+      ['2001:4860:4860::8888', 'Google DNS'],
+      ['2606:4700:4700::1111', 'Cloudflare DNS'],
+      ['2a00:1450:4001:82a::200e', 'Google web'],
+      ['2620:fe::fe', 'Quad9'],
+      ['64:ff9b::808:808', 'NAT64 embedding 8.8.8.8, hex'],
+      ['64:ff9b::8.8.8.8', 'NAT64 embedding 8.8.8.8, dotted'],
+      ['2002:808:808::1', '6to4 embedding 8.8.8.8'],
+      ['2001:1::1', 'PCP anycast'],
+      ['2001:1::3', 'DNS-SD SRP anycast'],
+      ['2001:3::1', 'AMT 2001:3::/32'],
+      ['2001:4:112::1', 'AS112-v6 2001:4:112::/48'],
+      ['2001:20::1', 'ORCHIDv2 2001:20::/28'],
+      ['2001:3f:ffff::1', 'DETs 2001:30::/28 boundary'],
+      ['2001:200::1', 'first /32 after 2001::/23'],
+      ['3fff:1000::1', 'first address after 3fff::/20'],
+    ];
+    for (const [ip, label] of publicIPs) {
+      asserts.assert(isPublicIP(ip), `${ip} (${label}) should be public`);
+    }
   });
 });
