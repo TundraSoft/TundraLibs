@@ -2,6 +2,7 @@ import {
   RedisEngine,
   type RedisEngineOptions,
 } from '@tundralibs/drivers/redis';
+import { EngineError } from '@tundralibs/drivers/errors';
 import { AbstractEngine } from '../../AbstractEngine.ts';
 import type { CacheValue } from '../../types/mod.ts';
 import { CacherEngineError } from '../../errors/mod.ts';
@@ -15,6 +16,15 @@ import {
 
 /** `SCAN` COUNT hint per `clear()` batch: keys examined (and deleted) per round trip. */
 const CLEAR_SCAN_COUNT = 500;
+
+/** Clients whose server rejected `GETEX` (older than Redis 6.2). */
+const CLIENTS_WITHOUT_GETEX = new WeakSet<RedisEngine>();
+
+/** Whether `e` is the server rejecting a command it does not know. */
+function isUnknownCommand(e: unknown): boolean {
+  return e instanceof EngineError &&
+    /unknown command/i.test(String(e.context.reason));
+}
 
 /**
  * Redis-based cacher implementation, backed by `RedisEngine` from
@@ -140,6 +150,46 @@ export class RedisCacher extends AbstractEngine<RedisCacherOptions> {
         await this._client!.expire(key, Math.ceil(data.expiry));
       }
       return data;
+    } catch (e) {
+      throw new CacherEngineError('OPERATION_FAILED', {
+        name: this.name,
+        engine: this.Engine,
+        operation: 'GET',
+        key: key.slice(this.name.length + 1),
+        reason: (e as Error).message,
+      }, e as Error);
+    }
+  }
+
+  /**
+   * Reads a value and sets its TTL in one `GETEX` (Redis 6.2+ / Valkey).
+   * A server that does not know `GETEX` is remembered per client and
+   * served with `GET` then `EXPIRE` from then on.
+   * @protected
+   * @override
+   */
+  protected override async _getAndTouch(
+    key: string,
+    expiry: number,
+  ): Promise<CacheValue | undefined> {
+    const client = this._client!;
+    // Whole seconds, rounded up as in _set.
+    const ex = Math.ceil(expiry);
+    try {
+      let res: string | null | undefined;
+      if (!CLIENTS_WITHOUT_GETEX.has(client)) {
+        try {
+          res = await client.getex(key, { ex });
+        } catch (e) {
+          if (!isUnknownCommand(e)) throw e;
+          CLIENTS_WITHOUT_GETEX.add(client);
+        }
+      }
+      if (res === undefined) {
+        res = await client.get(key);
+        if (res !== null) await client.expire(key, ex);
+      }
+      return res === null ? undefined : this._parseStored(res);
     } catch (e) {
       throw new CacherEngineError('OPERATION_FAILED', {
         name: this.name,

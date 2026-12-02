@@ -118,8 +118,9 @@ export const CacherEngineErrorCodes = {
   //#region Operation Errors
   /**
    * The engine has no implementation for the requested operation. Workers
-   * KV raises it for `ADD` and `INCREMENT`, which it cannot do atomically;
-   * a custom engine without `_add` / `_increment` raises it too.
+   * KV raises it for `ADD` and `INCREMENT`, which it cannot do atomically,
+   * and for a `GET` with `expiry`; a custom engine without `_add` /
+   * `_increment` / `_getAndTouch` raises it too.
    *
    * Variables: `operation` (the unsupported operation name).
    */

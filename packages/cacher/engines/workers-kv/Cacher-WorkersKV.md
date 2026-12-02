@@ -166,7 +166,8 @@ is explicit: the engine never falls back from one transport to the other.
 - **Expiry.** KV rejects an `expirationTtl` below 60 seconds, so the engine
   rejects `expiry` between 1 and 59 rather than rounding it.
 - **No window mode.** KV cannot extend a TTL without rewriting the value, so a
-  sliding expiry would turn every read into a write.
+  sliding expiry would turn every read into a write. For the same reason
+  `get(key, { expiry })` throws `OPERATION_NOT_SUPPORTED`.
 - **No `add` / `increment`.** Both throw `OPERATION_NOT_SUPPORTED`: KV is
   eventually consistent, so neither can be atomic. Keep shared counters,
   nonces and locks on Redis/Valkey or Memcached.

@@ -362,9 +362,24 @@ truncates it toward zero (e.g. `1.9` → 1s), except that a positive sub-second
 TTL is clamped up to `1s` (e.g. `0.2` → 1s) so it is never mistaken for `0`
 ("never expire"). An `expiry` of `0` always means "never expire" on both.
 
-### `cache.get<T>(key)`
+### `cache.get<T>(key, options?)`
 
 Retrieves a cached value. Returns `undefined` if the key does not exist or has expired.
+
+With `options.expiry` (seconds, above 0 and at most 30 days) the read also
+sets a found key's remaining lifetime, in place of its own `window` renewal.
+On Redis (`GETEX`, 6.2+) and Memcached (`gat`, 1.5.3+) that is one round
+trip instead of a read then a TTL update. An older server that rejects the
+command is remembered per connection and served with the two round trips.
+Workers KV throws `OPERATION_NOT_SUPPORTED`.
+
+```ts
+import { MemoryCacher } from '@tundralibs/cacher/engines';
+
+const sessions = new MemoryCacher('sessions', {});
+await sessions.set('s:1', { userId: 7 }, { expiry: 1800 });
+const session = await sessions.get('s:1', { expiry: 1800 }); // 30 more minutes
+```
 
 ### `cache.has(key)`
 

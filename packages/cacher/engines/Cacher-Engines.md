@@ -110,9 +110,13 @@ await cache.set('session:x', data, { expiry: 600, window: true });
 | `options.expiry` | `number`  | `defaultExpiry` | TTL in seconds (`0` = no expiry)          |
 | `options.window` | `boolean` | `false`         | Sliding expiry — resets TTL on each `get` |
 
-### `get<T>(key)`
+### `get<T>(key, options?)`
 
-Returns the cached value, or `undefined` if missing or expired.
+Returns the cached value, or `undefined` if missing or expired. With
+`options.expiry`, a found key's remaining lifetime is set to that many
+seconds in the same round trip (Redis `GETEX`, Memcached `gat`); Workers KV
+throws `OPERATION_NOT_SUPPORTED`. See the
+[README](../README.md#cachegettkey-options).
 
 ```typescript
 import { MemoryCacher } from '@tundralibs/cacher/engines';

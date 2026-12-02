@@ -2,6 +2,7 @@ import {
   MemcachedEngine,
   type MemcachedEngineOptions,
 } from '@tundralibs/drivers/memcached';
+import { EngineError } from '@tundralibs/drivers/errors';
 import { AbstractEngine } from '../../AbstractEngine.ts';
 import type { CacheValue } from '../../types/mod.ts';
 import { CacherEngineError } from '../../errors/mod.ts';
@@ -56,6 +57,9 @@ const NS_VERSION_TTL_MS = 1000;
  * of the raw name instead (see {@link MemCacher.__wireName}).
  */
 const WIRE_NAME_MAX_BYTES = 160;
+
+/** Clients whose server rejected `gat` (older than memcached 1.5.3). */
+const CLIENTS_WITHOUT_GAT = new WeakSet<MemcachedEngine>();
 
 /**
  * Memcached-based cacher implementation.
@@ -251,6 +255,48 @@ export class MemCacher extends AbstractEngine<MemCacherOptions> {
         }
         return data;
       }
+    } catch (e) {
+      throw new CacherEngineError('OPERATION_FAILED', {
+        name: this.name,
+        engine: this.Engine,
+        operation: 'GET',
+        key: key.slice(this.name.length + 1),
+        reason: (e as Error).message,
+      }, e as Error);
+    }
+  }
+
+  /**
+   * Reads a value and sets its TTL in one `gat` (memcached 1.5.3+). A
+   * server that does not know `gat` is remembered per client and served
+   * with `get` then `touch` from then on.
+   * @protected
+   * @override
+   */
+  protected override async _getAndTouch(
+    key: string,
+    expiry: number,
+  ): Promise<CacheValue | undefined> {
+    try {
+      const vKey = await this.__versionedKey(key);
+      const client = this._client!;
+      let res: string | null | undefined;
+      if (!CLIENTS_WITHOUT_GAT.has(client)) {
+        try {
+          res = await client.gat(vKey, expiry);
+        } catch (e) {
+          // A command the server does not know is a bare `ERROR` reply.
+          if (!(e instanceof EngineError && e.context.reason === 'ERROR')) {
+            throw e;
+          }
+          CLIENTS_WITHOUT_GAT.add(client);
+        }
+      }
+      if (res === undefined) {
+        res = await client.get(vKey);
+        if (res !== null) await client.touch(vKey, expiry);
+      }
+      return res === null ? undefined : this._parseStored(res);
     } catch (e) {
       throw new CacherEngineError('OPERATION_FAILED', {
         name: this.name,

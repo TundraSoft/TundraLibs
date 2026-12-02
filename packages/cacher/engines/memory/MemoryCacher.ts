@@ -141,6 +141,20 @@ export class MemoryCacher extends AbstractEngine<MemoryCacherOptions> {
   }
 
   /**
+   * Reads a value and reschedules its expiry to `expiry` seconds from now.
+   * @protected
+   * @override
+   */
+  protected override _getAndTouch(
+    key: string,
+    expiry: number,
+  ): CacheValue | undefined {
+    const val = this._get(key);
+    if (val !== undefined) this._scheduleExpiry(key, expiry);
+    return val;
+  }
+
+  /**
    * Checks if a key exists in memory.
    *
    * @param key - The normalized key
