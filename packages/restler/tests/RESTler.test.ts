@@ -2,6 +2,7 @@ import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { isDeno, makeTempFile, removeSync } from '@tundralibs/compat';
 import { join } from '@tundralibs/compat/path';
+import { fetch as compatFetch } from '@tundralibs/compat/fetch';
 import { RESTler } from '../mod.ts';
 import {
   RESTlerConfigError,
@@ -2167,6 +2168,94 @@ describe('restler.timeoutTimer', () => {
     asserts.assert(
       outcome instanceof RESTlerTimeoutError,
       `a stalled body read must time out, got: ${String(outcome)}`,
+    );
+  });
+});
+
+describe('restler.fetchOption', () => {
+  // `.invalid` never resolves, so a request that skipped the injected `fetch`
+  // fails instead of passing by accident.
+  const BASE_URL = 'https://api.example.invalid';
+
+  it('sends every request through the injected fetch', async () => {
+    const seen: Array<{ url: string; method?: string }> = [];
+    const client = new TestRESTler({
+      baseURL: BASE_URL,
+      fetch: (input, init) => {
+        seen.push({ url: String(input), method: init?.method });
+        return Promise.resolve(Response.json({ via: 'injected' }));
+      },
+    });
+
+    const response = await client.makeRequest({
+      path: '/users',
+      method: 'POST',
+    });
+
+    asserts.assertEquals(response.body, { via: 'injected' });
+    asserts.assertEquals(seen, [{ url: `${BASE_URL}/users`, method: 'POST' }]);
+  });
+
+  it("keeps compat's fetch when the option is omitted", () => {
+    const client = new TestRESTler({ baseURL: BASE_URL });
+    asserts.assertStrictEquals(client['_fetch'], compatFetch);
+  });
+
+  it('rejects a fetch that is not a function', () => {
+    asserts.assertThrows(
+      () =>
+        new TestRESTler({
+          baseURL: BASE_URL,
+          // deno-lint-ignore no-explicit-any
+          fetch: 'fetch' as any,
+        }),
+      RESTlerConfigError,
+      'fetch must be a function',
+    );
+  });
+
+  it('rejects fetch combined with socketPath or tls, in either order', async () => {
+    const certFile = await makeTempFile();
+    const keyFile = await makeTempFile();
+    const stub = () => Promise.resolve(new Response(null));
+    try {
+      const transports: Partial<RESTlerOptions>[] = [
+        { socketPath: certFile },
+        { tls: { certFile, keyFile } },
+      ];
+      for (const transport of transports) {
+        for (
+          const options of [
+            { baseURL: BASE_URL, fetch: stub, ...transport },
+            { baseURL: BASE_URL, ...transport, fetch: stub },
+          ]
+        ) {
+          asserts.assertThrows(
+            () => new TestRESTler(options),
+            RESTlerConfigError,
+            'fetch cannot be combined with socketPath or tls',
+          );
+        }
+      }
+    } finally {
+      removeSync(certFile);
+      removeSync(keyFile);
+    }
+  });
+
+  it('times out through an injected fetch that honours the signal', async () => {
+    const client = new TestRESTler({
+      baseURL: BASE_URL,
+      fetch: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          const signal = init!.signal!;
+          signal.addEventListener('abort', () => reject(signal.reason));
+        }),
+    });
+
+    await asserts.assertRejects(
+      () => client.makeRequest({ path: '/stalled', method: 'GET', timeout: 1 }),
+      RESTlerTimeoutError,
     );
   });
 });

@@ -100,9 +100,10 @@ export abstract class RESTler<O extends RESTlerOptions = RESTlerOptions>
   protected _defaultHeaders: Record<string, string> = {};
 
   /**
-   * The `fetch` implementation used for requests — compat's runtime-aware
-   * `fetch` by default. Exposed as a seam so tests can substitute a stub
-   * without reassigning the global `fetch` (which compat captures at import).
+   * The `fetch` implementation used for requests — the `fetch` option when
+   * given, otherwise compat's runtime-aware `fetch`. Exposed as a seam so
+   * tests can substitute a stub without reassigning the global `fetch`
+   * (which compat captures at import).
    */
   protected _fetch: typeof globalThis.fetch = fetch;
 
@@ -818,6 +819,25 @@ export abstract class RESTler<O extends RESTlerOptions = RESTlerOptions>
       return out;
     }
     return value;
+  }
+
+  /**
+   * The error for a `fetch` option set alongside `socketPath` or `tls`: both
+   * reach compat's `fetch` as non-standard `init` keys an injected `fetch`
+   * would silently drop, losing the socket or the client certificate.
+   */
+  private __fetchTransportError(
+    key: string,
+    value: unknown,
+  ): RESTlerConfigError {
+    return new RESTlerConfigError(
+      `fetch cannot be combined with socketPath or tls: only compat's fetch carries them.`,
+      {
+        vendor: this.vendor,
+        key: key,
+        value: this.__redactedOption(key, value),
+      },
+    );
   }
 
   /**
@@ -2038,6 +2058,9 @@ export abstract class RESTler<O extends RESTlerOptions = RESTlerOptions>
             { vendor: this.vendor, key: key, value: value },
           );
         }
+        if (value && this._getOption('fetch') !== undefined) {
+          throw this.__fetchTransportError(key, value);
+        }
         break;
       case 'tls':
         if (!this._validateTls(value)) {
@@ -2050,6 +2073,9 @@ export abstract class RESTler<O extends RESTlerOptions = RESTlerOptions>
             },
           );
         }
+        if (value && this._getOption('fetch') !== undefined) {
+          throw this.__fetchTransportError(key, value);
+        }
         break;
       case 'witness':
         if (value !== undefined && typeof value !== 'function') {
@@ -2058,6 +2084,23 @@ export abstract class RESTler<O extends RESTlerOptions = RESTlerOptions>
             { vendor: this.vendor, key: key, value: value },
           );
         }
+        break;
+      case 'fetch':
+        if (value !== undefined && typeof value !== 'function') {
+          throw new RESTlerConfigError(
+            `fetch must be a function with the signature of fetch.`,
+            { vendor: this.vendor, key: key, value: value },
+          );
+        }
+        // Options are applied in key order, so this check and the one under
+        // `socketPath` / `tls` together catch the pair whichever comes first.
+        if (
+          value !== undefined &&
+          (this._getOption('socketPath') || this._getOption('tls'))
+        ) {
+          throw this.__fetchTransportError(key, value);
+        }
+        this._fetch = (value ?? fetch) as typeof globalThis.fetch;
         break;
       case 'headerProvider':
         if (value !== undefined && typeof value !== 'function') {

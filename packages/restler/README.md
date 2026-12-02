@@ -170,6 +170,7 @@ console.log(res.status, res.body?.title);
 | `auth`             | `RESTlerAuth`            | —        | Default authentication. See [Authentication](#authentication).                                                                         |
 | `witness`          | `Witness`                | —        | Observability wrap hook (suite convention). See [Observability](#observability).                                                       |
 | `headerProvider`   | `RESTlerHeaderProvider`  | —        | Per-request outbound headers (traceparent, correlation ids). See [Observability](#observability).                                      |
+| `fetch`            | `(input, init?) => …`    | —        | Sends every request in place of compat's `fetch`. Must honour `init.signal`, or `timeout` cannot abort. Not with `socketPath` / `tls`. |
 
 Values are validated in the constructor; an invalid value — or a missing
 required `baseURL` (including when it's absent from loosely-typed config loaded
@@ -1036,9 +1037,9 @@ validates and stores options; `defaults` are applied where `options` omit them.
 - `_base64Utf8(value: string): string` — UTF-8-correct base64 encoding,
   identical across Deno/Bun/Node; reuse it in a `CUSTOM` auth override
   instead of reimplementing it.
-- `_fetch: typeof fetch` — the `fetch` implementation (compat's by default).
-  Override to supply a custom transport or a stub; plain `fetch` works for any
-  request that doesn't use `socketPath` or `tls`.
+- `_fetch: typeof fetch` — the `fetch` implementation: the `fetch` option when
+  given, compat's otherwise. A subclass may still assign it; a plain `fetch`
+  assigned there silently ignores `socketPath` and `tls`.
 - `_defaultHeaders`, `_authStatus` (`[401, 403, 407]`), `_rateLimitStatus`
   (`[429]`) — overridable defaults.
 

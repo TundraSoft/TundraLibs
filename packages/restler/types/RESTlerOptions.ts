@@ -121,4 +121,20 @@ export type RESTlerOptions = {
    * @see {@link RESTlerHeaderProvider}
    */
   headerProvider?: RESTlerHeaderProvider;
+
+  /**
+   * Optional `fetch` every request is sent through, in place of compat's
+   * runtime-aware `fetch` — a test stub, an egress proxy, or a telemetry
+   * wrapper. Typed as a plain call signature rather than
+   * `typeof globalThis.fetch`, which under Bun's types also demands
+   * `fetch.preconnect`.
+   *
+   * It must honour `init.signal`: `timeout` aborts a request only through
+   * that signal, so a `fetch` that ignores it is never timed out.
+   *
+   * Cannot be combined with `tls` or `socketPath`: those are carried to
+   * compat's `fetch` as non-standard `init` keys, which another `fetch`
+   * would silently ignore.
+   */
+  fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 };
