@@ -2527,6 +2527,7 @@ export class Pact<B extends PermissionBits, M extends string>
         principal: this.__bind(principal),
         via: 'SESSION',
         sessionId: payload.sid,
+        session,
       };
     }
     const sessionId = await sha256(token);
@@ -2544,7 +2545,12 @@ export class Pact<B extends PermissionBits, M extends string>
     }
     const principal = await this._resolvePrincipal(session.userId);
     if (principal === null) throw new PactError('INVALID_CREDENTIALS');
-    return { principal: this.__bind(principal), via: 'SESSION', sessionId };
+    return {
+      principal: this.__bind(principal),
+      via: 'SESSION',
+      sessionId,
+      session,
+    };
   }
 
   /** BASIC scheme: full password verification per request, no session

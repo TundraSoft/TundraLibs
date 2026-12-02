@@ -1153,6 +1153,25 @@ describe('Pact authenticate', () => {
     );
   });
 
+  it('should expose the loaded session record, read through the cache', async () => {
+    const cached = Pact.create({
+      ...BASE,
+      name: 'auth-session-record',
+      hooks: store.hooks,
+      options: { cache: { ttl: { session: 5 } } },
+    });
+    const result = await cached.createSession('va1', {
+      metadata: { device: 'cli' },
+    });
+    const ctx = await cached.authenticate({
+      scheme: 'BEARER',
+      token: result.session.token,
+    });
+    asserts.assertEquals(ctx.session, store.sessions.get(ctx.sessionId!));
+    asserts.assertInstanceOf(ctx.session?.expiresAt, Date);
+    asserts.assertEquals(ctx.session?.metadata, { device: 'cli' });
+  });
+
   it('should expire a stale session with best-effort cleanup', async () => {
     const { session } = await pact.login({
       identifier: 'val@example.dev',
@@ -1179,6 +1198,7 @@ describe('Pact authenticate', () => {
     });
     asserts.assertStrictEquals(ctx.via, 'BASIC');
     asserts.assertStrictEquals(ctx.sessionId, undefined);
+    asserts.assertStrictEquals(ctx.session, undefined);
     asserts.assertStrictEquals(store.sessions.size, before);
     await expectCode(
       pact.authenticate({
@@ -1213,6 +1233,7 @@ describe('Pact authenticate', () => {
       ctx.principal.kind === 'APIKEY' ? ctx.principal.userId : undefined,
       'va1',
     );
+    asserts.assertStrictEquals(ctx.session, undefined);
     await expectCode(
       pact.authenticate({ scheme: 'APIKEY', keyId: pair.key, secret: 'wrong' }),
       'INVALID_CREDENTIALS',
@@ -1226,6 +1247,7 @@ describe('Pact authenticate', () => {
       payload,
     });
     asserts.assertStrictEquals(hctx.via, 'HMAC');
+    asserts.assertStrictEquals(hctx.session, undefined);
     await expectCode(
       pact.authenticate({
         scheme: 'HMAC',
@@ -1317,6 +1339,18 @@ describe('Pact JWT and refresh', () => {
       'INVALID_CREDENTIALS',
     );
     await expectCode(pact.refresh(result.session.token), 'INVALID_CREDENTIALS');
+  });
+
+  it('should expose the refresh-family record on an access token', async () => {
+    const result = await pact.createSession('rf1', {
+      metadata: { device: 'cli' },
+    });
+    const ctx = await pact.authenticate({
+      scheme: 'BEARER',
+      token: result.session.token,
+    });
+    asserts.assertEquals(ctx.session, store.sessions.get(ctx.sessionId!));
+    asserts.assertEquals(ctx.session?.metadata, { device: 'cli' });
   });
 
   it('a per-session ttl sets the refresh family lifetime, not the access token', async () => {
