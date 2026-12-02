@@ -1,8 +1,8 @@
 /**
- * `add` (set-if-absent), `increment` and the renewing `get(key, { expiry })`
- * — one contract, every engine that can do them atomically: memory always;
- * Redis and Memcached when a server is configured (as their own suites
- * gate). Workers KV must refuse all three.
+ * `add` (set-if-absent), `increment`, the renewing `get(key, { expiry })`
+ * and `deleteIfEquals` — one contract, every engine that can do them
+ * atomically: memory always; Redis and Memcached when a server is
+ * configured (as their own suites gate). Workers KV must refuse all four.
  */
 
 import * as asserts from '@std/asserts';
@@ -157,6 +157,45 @@ for (const [name, open] of engines) {
         );
       });
 
+      it('deleteIfEquals: deletes only while the key holds the expected value', async () => {
+        const k = key('die');
+        await cache.set(k, 'token-a', { window: true });
+        asserts.assertEquals(await cache.deleteIfEquals(k, 'token-b'), false);
+        asserts.assertEquals(await cache.get(k), 'token-a');
+        asserts.assertEquals(await cache.deleteIfEquals(k, 'token-a'), true);
+        asserts.assertEquals(await cache.has(k), false);
+        asserts.assertEquals(await cache.deleteIfEquals(k, 'token-a'), false);
+      });
+
+      it('deleteIfEquals: equal means the same serialized form', async () => {
+        const obj = key('die-obj');
+        await cache.set(obj, { a: 1, b: 2 });
+        asserts.assertEquals(
+          await cache.deleteIfEquals(obj, { b: 2, a: 1 }),
+          false,
+        );
+        asserts.assertEquals(
+          await cache.deleteIfEquals(obj, { a: 1, b: 2 }),
+          true,
+        );
+        const counter = key('die-counter');
+        await cache.increment(counter, 5);
+        asserts.assertEquals(await cache.deleteIfEquals(counter, '5'), false);
+        asserts.assertEquals(await cache.deleteIfEquals(counter, 5), true);
+        // The value's JSON, never the whole stored entry, is what compares.
+        const str = key('die-entry');
+        await cache.set(str, 'x', { expiry: 0 });
+        asserts.assertEquals(
+          await cache.deleteIfEquals(str, {
+            data: '"x"',
+            expiry: 0,
+            window: false,
+          }),
+          false,
+        );
+        asserts.assertEquals(await cache.get(str), 'x');
+      });
+
       if (name !== 'MEMORY') {
         it('finalize', async () => {
           await cache.finalize();
@@ -166,8 +205,8 @@ for (const [name, open] of engines) {
   });
 }
 
-describe('cacher.engines WORKERS_KV: add / increment / renewing get', () => {
-  it('refuses all three: KV cannot do them atomically', async () => {
+describe('cacher.engines WORKERS_KV: add / increment / renewing get / deleteIfEquals', () => {
+  it('refuses all four: KV cannot do them atomically', async () => {
     const writes: string[] = [];
     const cache = new WorkersKVCacher('atomic', {
       binding: {
@@ -184,6 +223,7 @@ describe('cacher.engines WORKERS_KV: add / increment / renewing get', () => {
         () => cache.add('k', 1),
         () => cache.increment('k'),
         () => cache.get('k', { expiry: 60 }),
+        () => cache.deleteIfEquals('k', 1),
       ]
     ) {
       const err = await asserts.assertRejects(call, CacherEngineError);

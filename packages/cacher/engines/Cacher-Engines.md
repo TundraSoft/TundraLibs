@@ -168,13 +168,15 @@ const found = await cache.getMany<number>(['a', 'b', 'c']); // Map { a → 1, b 
 await cache.deleteMany(['a', 'b']);
 ```
 
-### `add<T>(key, value, options?)` / `increment(key, by?, options?)`
+### `add<T>(key, value, options?)` / `increment(key, by?, options?)` / `deleteIfEquals<T>(key, expected)`
 
-Atomic set-if-absent (`true` for exactly one of any concurrent callers) and
+Atomic set-if-absent (`true` for exactly one of any concurrent callers),
 atomic integer increment (creates the counter at `by`, with `expiry`, when
-absent). For shared rate limits, nonces and locks. Workers KV throws
-`OPERATION_NOT_SUPPORTED` for both. See the
-[README](../README.md#cacheaddkey-value-options--cacheincrementkey-by-options).
+absent) and atomic compare-and-delete (deletes only while the key holds
+`expected`, compared in serialized form). For shared rate limits, nonces
+and locks. Workers KV throws `OPERATION_NOT_SUPPORTED` for all three. See
+the [README](../README.md#cacheaddkey-value-options--cacheincrementkey-by-options)
+and [`deleteIfEquals`](../README.md#cachedeleteifequalskey-expected).
 
 ```typescript
 import { MemoryCacher } from '@tundralibs/cacher/engines';
@@ -182,6 +184,7 @@ import { MemoryCacher } from '@tundralibs/cacher/engines';
 const cache = new MemoryCacher('demo', {});
 const claimed = await cache.add('lock:job-7', 'worker-a', { expiry: 30 });
 const n = await cache.increment('hits:/home', 1, { expiry: 60 });
+const released = await cache.deleteIfEquals('lock:job-7', 'worker-a');
 ```
 
 ### `clear()`
@@ -237,10 +240,13 @@ await cache.finalize();
 | Per-entry custom TTL     |   ✅   |  ✅   |    ✅     |    ✅\*    |
 | Namespace isolation      |   ✅   |  ✅   |    ✅     |     ✅     |
 | Atomic add / increment   |   ✅   |  ✅†  |    ✅     |     ❌     |
+| Atomic deleteIfEquals    |   ✅   |  ✅   |    ✅‡    |     ❌     |
 
 \* Workers KV accepts `0` (no expiry) or at least 60 seconds.
 
 † `increment` with an expiry needs Redis 7+ (or Valkey) for `EXPIRE NX`.
+
+‡ Needs memcached 1.6.10+ for the CAS-guarded meta delete.
 
 ## Detailed Documentation
 

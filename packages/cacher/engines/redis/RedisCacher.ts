@@ -27,6 +27,22 @@ function isUnknownCommand(e: unknown): boolean {
 }
 
 /**
+ * Compare-and-delete in one `EVAL`. ARGV[1] is how an entry holding the
+ * expected value starts, as `_set` writes it: `{"data":<json string>,`.
+ * The JSON string literal ends at its closing quote, so a prefix match is
+ * an exact match on `data`. ARGV[2] is the expected value's JSON, matched
+ * whole against a bare integer that `increment` left.
+ */
+const DELETE_IF_EQUALS_SCRIPT = `
+local v = redis.call('GET', KEYS[1])
+if v and (string.sub(v, 1, #ARGV[1]) == ARGV[1]
+  or (v == ARGV[2] and string.match(v, '^%-?%d+$'))) then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`;
+
+/**
  * Redis-based cacher implementation, backed by `RedisEngine` from
  * `@tundralibs/drivers`.
  *
@@ -289,6 +305,34 @@ export class RedisCacher extends AbstractEngine<RedisCacherOptions> {
         name: this.name,
         engine: this.Engine,
         operation: 'INCREMENT',
+        key: key.slice(this.name.length + 1),
+        reason: (e as Error).message,
+      }, e as Error);
+    }
+  }
+
+  /**
+   * Atomic compare-and-delete: one `EVAL` of a script that reads the key,
+   * compares its `data` and `DEL`s it on a match.
+   * @protected
+   * @override
+   */
+  protected override async _deleteIfEquals(
+    key: string,
+    data: string,
+  ): Promise<boolean> {
+    try {
+      const reply = await this._client!.eval(
+        DELETE_IF_EQUALS_SCRIPT,
+        [key],
+        [JSON.stringify({ data }).slice(0, -1) + ',', data],
+      );
+      return reply.kind === 'integer' && Number(reply.value) === 1;
+    } catch (e) {
+      throw new CacherEngineError('OPERATION_FAILED', {
+        name: this.name,
+        engine: this.Engine,
+        operation: 'DELETE_IF_EQUALS',
         key: key.slice(this.name.length + 1),
         reason: (e as Error).message,
       }, e as Error);

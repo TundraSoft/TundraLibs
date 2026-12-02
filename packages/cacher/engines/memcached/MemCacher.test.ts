@@ -937,6 +937,34 @@ describe('cacher.engines.memcached (offline, mocked client)', () => {
     });
   });
 
+  describe('deleteIfEquals', () => {
+    it('a write between the read and the delete makes it a CAS mismatch', async () => {
+      const store = new Map<string, string>();
+      const { cacher, client } = mockCacher('lock', store);
+      const { cacher: other } = mockCacher('lock', store);
+      await cacher.set('job', 'token-a');
+      let cas = 1;
+      Object.assign(client, {
+        gets: async (key: string) => {
+          const value = store.get(key)!;
+          const read = { value, cas: String(cas) };
+          // Another holder takes the lock right after this read.
+          await other.set('job', 'token-b');
+          cas++;
+          return read;
+        },
+        deleteIfCas: (key: string, token: string) =>
+          Promise.resolve(token === String(cas) && store.delete(key)),
+      });
+
+      asserts.assertEquals(
+        await cacher.deleteIfEquals('job', 'token-a'),
+        false,
+      );
+      asserts.assertEquals(await other.get('job'), 'token-b');
+    });
+  });
+
   describe('memcached-safe key contract (regression)', () => {
     it('accepts keys with whitespace (same contract as Memory/Redis)', async () => {
       const store = new Map<string, string>();

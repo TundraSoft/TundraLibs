@@ -447,6 +447,28 @@ describe('cacher.AbstractEngine', () => {
     });
   });
 
+  describe('deleteIfEquals operation', () => {
+    it('rejects an expected value with no JSON form', async () => {
+      const engine = new TestEngine('test', {});
+      const err = await asserts.assertRejects(
+        () => engine.deleteIfEquals('key1', undefined),
+        CacherEngineError,
+      );
+      asserts.assertEquals(err.code, 'OPERATION_INVALID_PARAMS');
+    });
+
+    it('refuses on an engine that does not implement it', async () => {
+      const engine = new TestEngine('test', {});
+      await engine.set('key1', 'value1');
+      const err = await asserts.assertRejects(
+        () => engine.deleteIfEquals('key1', 'value1'),
+        CacherEngineError,
+      );
+      asserts.assertEquals(err.code, 'OPERATION_NOT_SUPPORTED');
+      asserts.assertEquals(await engine.get('key1'), 'value1');
+    });
+  });
+
   describe('has operation', () => {
     it('should return true for existing keys', async () => {
       const engine = new TestEngine('test', {});

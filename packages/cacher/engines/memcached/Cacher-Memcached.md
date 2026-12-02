@@ -258,6 +258,11 @@ try {
   round trip. `get(key, { expiry })` reads and renews in one `gat`
   (memcached 1.5.3+); a server without `gat` is detected on the first such
   call and gets `get` + `touch` from then on.
+- `deleteIfEquals` reads the entry with `gets` and deletes it only while its
+  CAS token still holds, using the meta delete `md <key> C<cas>`. That needs
+  memcached **1.6.10 or later**; an older server fails with
+  `OPERATION_FAILED`. A write between the read and the delete returns
+  `false`.
 - `defaultExpiry: 0` (or `set(..., { expiry: 0 })`) means **never expire** — the entry persists until it is deleted, cleared, or evicted by the server.
 - `clear()` is **namespace-scoped**. Because Memcached exposes no key enumeration, the engine cannot delete a namespace's keys by prefix and deliberately does **not** call `flush_all` (which would wipe every other namespace and application on the server). Instead it keeps a per-namespace version counter (`{name}:__ns_version__`) that is embedded in every data key, and `clear()` atomically increments it. All previously-written entries become unreachable at once; Memcached then reclaims them through normal LRU eviction rather than deleting them synchronously. Each instance caches the counter locally but re-reads it from the server at most once per second, so a `clear()` on one instance is observed by every other instance sharing the namespace within about a second — both for reads (peers stop serving cleared entries) and writes (peers' new writes land under the current version, visible to all instances). There is no unbounded window in which peers serve stale data or write invisible keys.
 - Standard Memcached does not support TLS without a custom build. For TLS, use a managed service (e.g. AWS ElastiCache for Memcached with TLS enabled).

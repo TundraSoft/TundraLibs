@@ -237,6 +237,48 @@ export abstract class AbstractEngine<
   }
 
   /**
+   * Deletes `key` only if its value equals `expected`, atomically: the
+   * compare and the delete cannot be split by another writer. Use it to
+   * release a lock taken with {@link add} without removing a lock that has
+   * since expired and been taken by someone else.
+   *
+   * Equal means the same serialized form: the stored value's
+   * `JSON.stringify` encoding, as {@link set} wrote it, is identical to
+   * that of `expected`. So `{ a: 1, b: 2 }` does not equal `{ b: 2, a: 1 }`,
+   * and a counter left by {@link increment} equals its number.
+   *
+   * @param key - The key to delete
+   * @param expected - The value it must hold (JSON-serialisable, as for `set`)
+   * @returns `true` when this call deleted the key; `false` when it was
+   *   absent, expired or held another value
+   * @throws {@link CacherEngineError} `OPERATION_INVALID_PARAMS` if
+   *   `expected` is not JSON-serialisable; `OPERATION_NOT_SUPPORTED` on an
+   *   engine that cannot do it atomically (Workers KV); `OPERATION_FAILED`
+   *   if the engine fails
+   * @example
+   * ```ts
+   * import { MemoryCacher } from '@tundralibs/cacher/engines';
+   *
+   * const locks = new MemoryCacher('locks', {});
+   * const token = crypto.randomUUID();
+   * if (await locks.add('job:7', token, { expiry: 30 })) {
+   *   try {
+   *     // ... the work the lock guards
+   *   } finally {
+   *     await locks.deleteIfEquals('job:7', token);
+   *   }
+   * }
+   * ```
+   */
+  public async deleteIfEquals<T>(key: string, expected: T): Promise<boolean> {
+    await this.init();
+    return await this._deleteIfEquals(
+      this._normalizeKey(key),
+      this.__serialize('DELETE_IF_EQUALS', key, expected),
+    );
+  }
+
+  /**
    * Retrieves many values in one call — one round trip on engines with a
    * native bulk read (Redis `MGET`, Workers KV over `http`), parallel
    * single reads elsewhere.
@@ -356,6 +398,11 @@ export abstract class AbstractEngine<
     window: boolean,
   ): CacheValue {
     const expiry = this.__expiry(operation, key, expiryOpt);
+    return { data: this.__serialize(operation, key, value), expiry, window };
+  }
+
+  /** The stored `data` for `value`, validated for `operation`. */
+  private __serialize<T>(operation: string, key: string, value: T): string {
     // `JSON.stringify` returns the value `undefined` (not a string) for values
     // that have no JSON representation — top-level `undefined`, a function, or a
     // symbol. Storing that would set `CacheValue.data` (typed `string`) to
@@ -375,7 +422,7 @@ export abstract class AbstractEngine<
           'value must be JSON-serialisable (received undefined, a function, or a symbol)',
       });
     }
-    return { data, expiry, window };
+    return data;
   }
 
   /**
@@ -683,6 +730,24 @@ export abstract class AbstractEngine<
     _expiry: number,
   ): Promise<CacheValue | undefined> | (CacheValue | undefined) {
     throw this._unsupported('GET', key);
+  }
+
+  /**
+   * Delete `key` only if its entry's `data` equals `data`, atomically.
+   * Engines that cannot do this atomically keep this default, which throws
+   * — it must never be emulated with a read then a delete.
+   *
+   * @param key - The normalized key
+   * @param _data - The serialized value the entry must hold
+   * @returns `true` if deleted, `false` if absent or holding another value
+   * @throws {@link CacherEngineError} `OPERATION_NOT_SUPPORTED`
+   * @protected
+   */
+  protected _deleteIfEquals(
+    key: string,
+    _data: string,
+  ): boolean | Promise<boolean> {
+    throw this._unsupported('DELETE_IF_EQUALS', key);
   }
 
   /**
