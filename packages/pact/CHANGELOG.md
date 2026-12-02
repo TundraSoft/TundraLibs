@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/TundraSoft/TundraLibs/compare/pact-v0.14.0...pact-v0.15.0) (2026-12-02)
+
+
+### Features
+
+* **pact:** authenticate exposes the loaded session record ([#1022](https://github.com/TundraSoft/TundraLibs/issues/1022)) ([e120c3d](https://github.com/TundraSoft/TundraLibs/commit/e120c3dbb19345a2f05dd3b0bc6fe697ba3d581e)), closes [#1007](https://github.com/TundraSoft/TundraLibs/issues/1007)
+
 ## [0.14.0](https://github.com/TundraSoft/TundraLibs/compare/pact-v0.13.0...pact-v0.14.0) (2026-10-05)
 
 

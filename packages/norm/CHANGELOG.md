@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.14.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.13.0...norm-v1.14.0) (2026-12-02)
+
+
+### Features
+
+* **norm:** connect with a name, a URL and options ([#1046](https://github.com/TundraSoft/TundraLibs/issues/1046)) ([88bbcf6](https://github.com/TundraSoft/TundraLibs/commit/88bbcf69cdd815ceaf5c5b6b9b83fad766374ff3)), closes [#998](https://github.com/TundraSoft/TundraLibs/issues/998)
+* **norm:** norm init scaffolds the name, URL and options form ([#1047](https://github.com/TundraSoft/TundraLibs/issues/1047)) ([1f9d3c8](https://github.com/TundraSoft/TundraLibs/commit/1f9d3c8603f9844270496d2f0d869172bd7dbe7d))
+
+
+### Performance
+
+* **norm:** renew a cached read's TTL in the read itself on Redis and Memcached ([#1040](https://github.com/TundraSoft/TundraLibs/issues/1040)) ([9ba0f07](https://github.com/TundraSoft/TundraLibs/commit/9ba0f070305e23c23fb4a05df2b317e66d481881)), closes [#1026](https://github.com/TundraSoft/TundraLibs/issues/1026)
+
 ## [1.13.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.12.1...norm-v1.13.0) (2026-11-16)
 
 
