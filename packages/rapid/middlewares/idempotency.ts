@@ -18,11 +18,18 @@
  *
  * HTTP-only (SOCKET/JOB invocations pass through, as do unmatched
  * requests — a 404 has nothing to replay and its raw pathname would mint
- * unbounded keys). The record key is `ctx.action` (method + matched
- * route pattern) + the REQUIRED identity {@link IdempotencyOptions.scope}
- * + the client key, so the same client key on another endpoint — or from
- * another caller — is a different record, never a cross-route or
- * cross-user replay. `scope: false` opts into a deliberately shared key
+ * unbounded keys). The record key is the surface + `ctx.action` (method +
+ * matched route pattern) + the REQUIRED identity
+ * {@link IdempotencyOptions.scope} + the client key, so the same client key
+ * on another endpoint — or from another caller — is a different record,
+ * never a cross-route or cross-user replay. Keys are scoped per route by
+ * design: the same key on the same route with another path parameter,
+ * query or body is a 422, but on a DIFFERENT route pattern it is a
+ * separate record and runs. Two routes are two operations, and a shared
+ * `scope: false` key space can never see a cross-route collision. A client
+ * that wants one key per user action must send a fresh key per request.
+ * The key string {@link IdempotencyHooks} receive is opaque — not a public
+ * contract, never parse it. `scope: false` opts into a deliberately shared key
  * space (a webhook receiver keyed by the provider's event id); a scope
  * returning `undefined` or `''` skips idempotency for that request (an
  * anonymous caller gets no replay, never someone else's).
