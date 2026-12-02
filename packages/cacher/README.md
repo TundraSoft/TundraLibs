@@ -25,9 +25,9 @@ real TCP through `cloudflare:sockets` — no `nodejs_compat` flag needed —
 so both engines work there. In a plain **browser** they still don't:
 a browser has no raw TCP at all, `cloudflare:sockets` included.
 
-The `WORKERS_KV` engine stores entries in a Workers KV namespace. It needs
-the namespace binding from the Worker's `env`, so it runs only in a Worker or
-under Miniflare. It has no REST mode for other runtimes.
+The `WORKERS_KV` engine stores entries in a Workers KV namespace: through the
+namespace `binding` from a Worker's `env`, inside a Worker or under
+Miniflare, or through Cloudflare's KV REST API with `http` on any runtime.
 
 `RedisCacher`/`MemCacher` statically import those `@tundralibs/drivers`
 engines at module top level, so importing `@tundralibs/cacher` never
