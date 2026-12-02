@@ -25,9 +25,9 @@ real TCP through `cloudflare:sockets` — no `nodejs_compat` flag needed —
 so both engines work there. In a plain **browser** they still don't:
 a browser has no raw TCP at all, `cloudflare:sockets` included.
 
-The `WORKERS_KV` engine stores entries in a Workers KV namespace. It needs
-the namespace binding from the Worker's `env`, so it runs only in a Worker or
-under Miniflare. It has no REST mode for other runtimes.
+The `WORKERS_KV` engine stores entries in a Workers KV namespace: through the
+namespace `binding` from a Worker's `env`, inside a Worker or under
+Miniflare, or through Cloudflare's KV REST API with `http` on any runtime.
 
 `RedisCacher`/`MemCacher` statically import those `@tundralibs/drivers`
 engines at module top level, so importing `@tundralibs/cacher` never
@@ -228,7 +228,45 @@ Pass exactly one of `binding` or `http`.
 
 ## API Reference
 
+### `Cacher.create(name, url, options)`
+
+Creates or retrieves a named cache instance. The URL scheme picks the engine
+and the URL carries the server; `options` holds only what a URL cannot, such
+as `defaultExpiry`, `pool`, timeouts or TLS certificates.
+
+```typescript
+import { Cacher } from '@tundralibs/cacher';
+
+const cache = Cacher.create('sessions', 'rediss://:secret@localhost:6380/0', {
+  defaultExpiry: 3600,
+});
+```
+
+| URL                              | Engine       | Sets                                                    |
+| -------------------------------- | ------------ | ------------------------------------------------------- |
+| `redis://user:pass@host:port/N`  | `REDIS`      | `host`, `port`, `username`, `password`, `db: N`         |
+| `rediss://…`                     | `REDIS`      | as `redis://`, plus `ssl: true`                         |
+| `memcached://host:port`          | `MEMCACHED`  | `host`, `port`                                          |
+| `memory:///`                     | `MEMORY`     | nothing                                                 |
+| `kv:///`                         | `WORKERS_KV` | nothing; pass `binding` in options                      |
+| `kv://<accountId>/<namespaceId>` | `WORKERS_KV` | `http`; pass `apiToken` and optional `baseURL`          |
+| `<name>://user:pass@host:port/d` | registered   | `host`, `port`, `username`, `password`, `database: 'd'` |
+
+A custom engine answers to its registered name in lower case, so only a name
+that is a valid URL scheme can be reached this way. Percent-encode reserved
+characters in credentials; an empty username with a password is password-only
+Redis AUTH.
+
+The options must not repeat or contradict the URL. `host`, `port`, `username`,
+`password`, `db` or `database` in options throw `CacherEngineError`
+`CONFIG_INVALID` naming the field, as do `ssl: false` with `rediss://`, any
+other `ssl` with `redis://`, and a query string, fragment or path the scheme
+does not use. Errors never include the value.
+
 ### `Cacher.create(engine, name, options)`
+
+**Deprecated:** use the URL form above. This form is removed in the next major
+version.
 
 Creates or retrieves a named cache instance for the specified engine.
 

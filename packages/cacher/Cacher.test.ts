@@ -5,6 +5,7 @@ import { AbstractEngine } from './AbstractEngine.ts';
 import { CacherError } from './errors/mod.ts';
 import type { CacherOptions } from './types/mod.ts';
 import type { CacheValue } from './types/CacheValue.ts';
+import { envArgs } from '@tundralibs/utils';
 
 // Wave-note: emission/option accessors are protected now — tests reach
 // them through deliberate casts.
@@ -20,6 +21,8 @@ const readOptions = (t: unknown): any =>
 const fireEvent = (t: unknown, e: string, ...a: unknown[]): any =>
   // deno-lint-ignore no-explicit-any
   (t as any)._emitRaw(e, ...a);
+// deno-lint-ignore no-explicit-any
+const readClient = (t: unknown): unknown => (t as any)._client;
 
 /**
  * Mock engine for testing purposes
@@ -497,6 +500,64 @@ describe({
       });
     });
 
+    describe('create from a URL', () => {
+      it('builds the engine the scheme names, with the URL as its options', () => {
+        const memory = Cacher.create('url-memory', 'memory:///', {
+          defaultExpiry: 60,
+        });
+        asserts.assertEquals(memory.Engine, 'MEMORY');
+        asserts.assertEquals(readOption(memory, 'defaultExpiry'), 60);
+
+        const redis = Cacher.create('url-redis', 'rediss://:pw@[::1]:6380/3');
+        asserts.assertEquals(redis.Engine, 'REDIS');
+        asserts.assertEquals(readOption(redis, 'host'), '::1');
+        asserts.assertEquals(readOption(redis, 'port'), 6380);
+        asserts.assertEquals(readOption(redis, 'password'), 'pw');
+        asserts.assertEquals(readOption(redis, 'db'), 3);
+        asserts.assertEquals(readOption(redis, 'ssl'), true);
+      });
+
+      it('answers to a registered engine by its lower-cased name', () => {
+        const cache = Cacher.create('url-mock', 'mock://h:1/d');
+        asserts.assert(cache instanceof MockEngine);
+        asserts.assertEquals(readOption(cache, 'host'), 'h');
+        asserts.assertEquals(readOption(cache, 'port'), 1);
+        asserts.assertEquals(readOption(cache, 'database'), 'd');
+      });
+
+      it('treats a second argument containing :// as a URL', () => {
+        asserts.assertThrows(
+          () => Cacher.create('MEMORY', 'nope://x', { defaultExpiry: 300 }),
+          CacherError,
+          'No cache engine answers to the URL scheme "nope"',
+        );
+      });
+
+      it('validates the name and options as the engine form does', () => {
+        asserts.assertThrows(
+          () => Cacher.create('app:sessions', 'memory:///'),
+          CacherError,
+          'Instance name must not contain ":"',
+        );
+        asserts.assertThrows(
+          // deno-lint-ignore no-explicit-any
+          () => Cacher.create('x', 'memory:///', null as any),
+          CacherError,
+          'Options must be a valid object',
+        );
+      });
+
+      it('keeps URL credentials out of an engine construction error', () => {
+        const e = asserts.assertThrows(
+          () => Cacher.create('url-bad-port', 'redis://u:s3cr3t@h:0'),
+          CacherError,
+          'Failed to create instance',
+        );
+        asserts.assertFalse(e.message.includes('s3cr3t'));
+        asserts.assertFalse(JSON.stringify(e.toJSON()).includes('s3cr3t'));
+      });
+    });
+
     describe('getInstance', () => {
       if (!Cacher.getRegisteredEngines().includes('MOCK')) {
         Cacher.addEngine('MOCK', MockEngine as any);
@@ -944,6 +1005,58 @@ describe({
           console.warn = originalWarn;
         }
       });
+    });
+  },
+});
+
+const env = envArgs('./packages/cacher/engines/');
+const REDIS = {
+  host: env.get('REDIS_HOST') ?? '',
+  port: Number.parseInt(env.get('REDIS_PORT') || '6379'),
+  username: env.get('REDIS_USERNAME') ?? '',
+  password: env.get('REDIS_PASSWORD') ?? '',
+  db: Number.parseInt(env.get('REDIS_DB') || '0'),
+};
+const REDIS_URL = `redis://${encodeURIComponent(REDIS.username)}:${
+  encodeURIComponent(REDIS.password)
+}@${REDIS.host}:${REDIS.port}/${REDIS.db}`;
+
+/** Whether the Redis in `engines/.env` answers, so the live suite can run. */
+async function isRedisAvailable(): Promise<boolean> {
+  if (REDIS.host === '') return false;
+  const probe = Cacher.create('url-redis-probe', REDIS_URL);
+  try {
+    await probe.init();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await Cacher.removeInstance('url-redis-probe');
+  }
+}
+
+describe({
+  name: 'cacher.core (live Redis)',
+  ignore: !(await isRedisAvailable()),
+  fn: () => {
+    it('URL-form instances share one client with each other and the engine form', async () => {
+      // A pool of its own keeps this engine apart from other suites' engines.
+      const pool = { min: 1, max: 2 };
+      const names = ['url-share-a', 'url-share-b', 'url-share-c'];
+      try {
+        const a = Cacher.create(names[0]!, REDIS_URL, { pool });
+        const b = Cacher.create(names[1]!, REDIS_URL, { pool });
+        const c = Cacher.create('REDIS', names[2]!, { ...REDIS, pool });
+        await a.init();
+        await b.init();
+        await c.init();
+        const client = readClient(a);
+        asserts.assertExists(client);
+        asserts.assertStrictEquals(readClient(b), client);
+        asserts.assertStrictEquals(readClient(c), client);
+      } finally {
+        for (const name of names) await Cacher.removeInstance(name);
+      }
     });
   },
 });

@@ -6,6 +6,7 @@
  * @module
  */
 export type { CacherOptions } from './CacherOptions.ts';
+export type { CacherURLOptions } from './CacherURLOptions.ts';
 export type { CacheValue } from './CacheValue.ts';
 export type { CacheValueOptions } from './CacheValueOptions.ts';
 export type { EngineConstructor } from './EngineConstructor.ts';

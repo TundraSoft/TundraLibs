@@ -1,6 +1,11 @@
 import { Singleton } from '@tundralibs/utils';
-import type { CacherOptions, EngineConstructor } from './types/mod.ts';
+import type {
+  CacherOptions,
+  CacherURLOptions,
+  EngineConstructor,
+} from './types/mod.ts';
 import { AbstractEngine } from './AbstractEngine.ts';
+import { cacherURLOptions, resolveCacherURL } from './cacherURL.ts';
 import {
   MemCacher,
   MemoryCacher,
@@ -194,8 +199,47 @@ class Manager {
   }
 
   /**
+   * Create or retrieve a cache instance from a URL. The scheme picks the
+   * engine and the URL carries the server; `options` adds only what a URL
+   * cannot, and may not repeat or contradict it.
+   *
+   * | Scheme                           | Engine       | The URL carries                              |
+   * | -------------------------------- | ------------ | -------------------------------------------- |
+   * | `redis://`, `rediss://`          | `REDIS`      | host, port, credentials, `/N` as `db`        |
+   * | `memcached://`                   | `MEMCACHED`  | host, port                                   |
+   * | `memory:///`                     | `MEMORY`     | nothing                                      |
+   * | `kv:///`                         | `WORKERS_KV` | nothing: pass `binding`                      |
+   * | `kv://<accountId>/<namespaceId>` | `WORKERS_KV` | the REST target: pass `apiToken`, `baseURL?` |
+   * | `<engine name>://`               | registered   | `host`, `port`, credentials, `/database`     |
+   *
+   * `rediss://` sets `ssl: true`; `options.ssl` may add certificates but not
+   * turn TLS off. With `redis://`, `ssl` may only be `false`.
+   *
+   * A registered engine answers to its name lower-cased, so only names that
+   * are valid URL schemes are reachable this way; built-in schemes win.
+   *
+   * @param name - Unique name for the cache instance
+   * @param url - The cache URL; percent-encode reserved characters in credentials
+   * @param options - Engine options the URL cannot carry
+   * @returns Cache instance
+   * @throws {CacherError} When the URL does not parse, no engine answers to
+   *   its scheme, or the name or options are invalid
+   * @throws {CacherEngineError} `CONFIG_INVALID` or `CONFIG_MISSING` naming
+   *   the option or URL part at fault; the value is never included
+   *
+   * @example
+   * ```ts
+   * const cache = Cacher.create('sessions', 'redis://localhost:6379/0', {
+   *   defaultExpiry: 600,
+   * });
+   * ```
+   */
+  create(name: string, url: string, options?: CacherURLOptions): AbstractEngine;
+  /**
    * Create or retrieve a cache instance.
    *
+   * @deprecated Use `create(name, url, options)`. This form is removed in
+   *   the next major version.
    * @param engine - The engine type to use (e.g., 'MEMORY', 'REDIS', 'WORKERS_KV')
    * @param name - Unique name for the cache instance
    * @param options - Configuration options for the cache engine
@@ -221,15 +265,57 @@ class Manager {
     T extends CacherOptions & Record<string, unknown> =
       & CacherOptions
       & Record<string, unknown>,
-  >(engine: string, name: string, options: T): AbstractEngine {
+  >(engine: string, name: string, options: T): AbstractEngine;
+  create(
+    engineOrName: string,
+    nameOrURL: string,
+    options?: Record<string, unknown>,
+  ): AbstractEngine {
+    // Instance names may not contain ':', so a '://' always means a URL.
+    if (typeof nameOrURL === 'string' && nameOrURL.includes('://')) {
+      return this.__createFromURL(
+        engineOrName,
+        nameOrURL,
+        options === undefined ? {} : options,
+      );
+    }
+    const engine = engineOrName;
+    const name = nameOrURL;
     this.__validateCreateParameters(engine, name, options);
 
     const engineType = engine.trim().toUpperCase();
     const instanceName = name.trim();
 
     this.__validateEngineExists(engineType);
-    this.__handleInstanceCreation(engineType, instanceName, options);
+    this.__handleInstanceCreation(engineType, instanceName, options!);
 
+    return this._instances.get(instanceName)!; //NOSONAR
+  }
+
+  /**
+   * The URL form of {@link Manager.create}.
+   * @private
+   */
+  private __createFromURL(
+    name: string,
+    url: string,
+    options: Record<string, unknown>,
+  ): AbstractEngine {
+    const resolved = resolveCacherURL(url, (e) => this._engines.has(e));
+    this.__validateCreateParameters(resolved.engine, name, options);
+    const instanceName = name.trim();
+    const engineOptions = cacherURLOptions(
+      instanceName,
+      resolved.engine,
+      resolved.url,
+      options,
+    );
+    this.__validateEngineExists(resolved.engine);
+    this.__handleInstanceCreation(
+      resolved.engine,
+      instanceName,
+      engineOptions,
+    );
     return this._instances.get(instanceName)!; //NOSONAR
   }
 
