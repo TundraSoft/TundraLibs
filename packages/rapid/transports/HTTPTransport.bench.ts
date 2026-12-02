@@ -20,17 +20,11 @@
 
 import { bench } from '@tundralibs/compat/bench';
 import { WebServer } from '@tundralibs/compat/webserver';
-import { RadRouter } from '@tundralibs/radrouter';
 import { Application } from '../Application.ts';
 import { HTTPTransport } from './mod.ts';
-import { compose } from '../utils/mod.ts';
-import type { RapidRouteEntry } from '../types/mod.ts';
 
 const JSON_H = { 'content-type': 'application/json' };
 const USERS_RE = /^\/users\/([^/]+)$/;
-
-// deno-lint-ignore no-explicit-any
-type Any = any;
 
 /** Force a WebServer into the RUNNING state without binding a port. */
 const asRunning = (ws: WebServer): WebServer => {
@@ -74,9 +68,8 @@ const compatWs = asRunning(
   }),
 );
 
-// --- rAPId: a transport whose router is populated like start(), wrapped
-//     in a WebServer whose handler IS __handle (the real per-request
-//     stack a rAPId consumer pays) ---
+// --- rAPId: prepared transport wrapped in a WebServer whose handler IS
+//     transport.handle (the real per-request stack a rAPId consumer pays) ---
 // No log handlers: the core access line would otherwise put one console
 // write per request inside the measured window.
 const app = await Application.initialize({
@@ -88,37 +81,28 @@ app.get('/', () => ({ content: { ok: true } }));
 app.get('/users/:id:', (ctx) => ({ content: { id: ctx.args.params.id } }));
 
 const transport = new HTTPTransport(app);
-const tInternals = transport as unknown as {
-  __router: RadRouter<RapidRouteEntry>;
-  __composedRoutes: Map<RapidRouteEntry, unknown>;
-  __composedNoMatch: unknown;
-  __handle(req: Request, addr: string): Promise<Response>;
-};
-for (const entry of app.routes) {
-  tInternals.__router.addRoute(
-    entry.method,
-    entry.path,
-    [entry],
-    entry.version,
-  );
-  tInternals.__composedRoutes.set(
-    entry,
-    compose([...app.middlewares, ...entry.middlewares] as Any),
-  );
-}
-tInternals.__composedNoMatch = compose([...app.middlewares] as Any);
+transport.prepare();
 
 const rapidWs = asRunning(
   new WebServer('rapid', {
     mode: 'TCP',
     port: 0,
     hostname: 'localhost',
-    handler: (req, info) => tInternals.__handle(req, info.remoteAddress ?? ''),
+    handler: (req, info) => transport.handle(req, info.remoteAddress ?? ''),
   }),
 );
 
 const reqRoot = new Request('http://localhost/');
 const reqUser = new Request('http://localhost/users/42');
+
+// Sanity-check that the benchmark exercises the real 200 OK path, not an error.
+const checkRoot = await processRequest(rapidWs, reqRoot);
+const checkUser = await processRequest(rapidWs, reqUser);
+if (checkRoot.status !== 200 || checkUser.status !== 200) {
+  throw new Error(
+    `HTTPTransport.bench sanity check failed: root=${checkRoot.status}, user=${checkUser.status}`,
+  );
+}
 
 bench(
   'GET / - compat bare',

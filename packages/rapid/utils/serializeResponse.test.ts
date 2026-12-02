@@ -92,4 +92,30 @@ describe('rapid.serializeResponse', () => {
       'application/problem+json',
     );
   });
+
+  it('supports plain Record<string, string> headers for JSON, 204, custom content-type, and HEAD', async () => {
+    const hJson: Record<string, string> = { 'x-request-id': 'r1' };
+    const rJson = serializeResponse({ ok: true }, 200, hJson);
+    asserts.assertEquals(rJson.headers.get('content-type'), 'application/json');
+    asserts.assertEquals(rJson.headers.get('x-request-id'), 'r1');
+    asserts.assertEquals(await rJson.json(), { ok: true });
+
+    const hCustom: Record<string, string> = {
+      'content-type': 'application/problem+json',
+    };
+    const rCustom = serializeResponse({ err: 1 }, 400, hCustom);
+    asserts.assertEquals(
+      rCustom.headers.get('content-type'),
+      'application/problem+json',
+    );
+
+    const h204: Record<string, string> = { 'content-type': 'application/json' };
+    const r204 = serializeResponse({ a: 1 }, 204, h204);
+    asserts.assertEquals(r204.headers.get('content-type'), null);
+
+    const hHead: Record<string, string> = {};
+    const rHead = serializeResponse('hello', 200, hHead, true);
+    asserts.assertEquals(rHead.headers.get('content-length'), '5');
+    asserts.assertEquals(await rHead.text(), '');
+  });
 });

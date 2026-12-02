@@ -56,12 +56,17 @@ import type {
 } from '../types/mod.ts';
 import { Context, CTX_READ } from './Context.ts';
 
+/** Shared empty params map (already frozen — no per-request allocation). */
+const EMPTY_HTTP_PARAMS: Readonly<Record<string, string>> = Object.freeze({});
+
 /** Construction data for an {@link HTTPContext}. */
 export type HTTPContextInit = {
   /** The inbound Fetch-standard request. */
   request: Request;
   /** Transport-reported peer address ('' when unavailable/unix). */
   remoteAddress: string;
+  /** Pre-normalized uppercase HTTP method, when already computed by the transport. */
+  method?: HTTPMethod;
   /** The surface the transport resolved (see {@link HTTPContext.surface}). */
   surface?: RapidContextSurface;
   /** The stripped api prefix, `''` when none (see {@link HTTPContext.basePath}). */
@@ -103,7 +108,12 @@ class HTTPArgs {
   /** Route params — frozen so the advertised `Readonly` holds at runtime. */
   public readonly params: Readonly<Record<string, string>>;
   private readonly __request: Request;
-  private readonly __server: RapidApplicationServerOptions;
+  private readonly __ctx: {
+    readonly app: {
+      option(name: 'server'): RapidApplicationServerOptions | undefined;
+    };
+    _noteRead(channel: number): void;
+  };
   private __query: RapidContextQuery | undefined;
   private __paging: RapidContextPaging | undefined;
   private __searchParams: URLSearchParams | undefined;
@@ -111,13 +121,16 @@ class HTTPArgs {
   constructor(
     params: Readonly<Record<string, string>>,
     request: Request,
-    server: RapidApplicationServerOptions,
-    /** Notes a `query`/`paging` read on the owning context (see `CTX_READ`). */
-    private readonly __onRead: (channel: number) => void,
+    ctx: {
+      readonly app: {
+        option(name: 'server'): RapidApplicationServerOptions | undefined;
+      };
+      _noteRead(channel: number): void;
+    },
   ) {
-    this.params = Object.freeze(params);
+    this.params = Object.isFrozen(params) ? params : Object.freeze(params);
     this.__request = request;
-    this.__server = server;
+    this.__ctx = ctx;
   }
 
   /** URL search params — parsed once, shared by `query` and `paging`. */
@@ -126,9 +139,10 @@ class HTTPArgs {
   }
 
   get query(): RapidContextQuery {
-    this.__onRead(CTX_READ.QUERY);
+    this.__ctx._noteRead(CTX_READ.QUERY);
     if (this.__query === undefined) {
-      const parsed = parseQueryFilters(this.__sp(), this.__server.query);
+      const server = this.__ctx.app.option('server')!;
+      const parsed = parseQueryFilters(this.__sp(), server.query);
       this.__query = Object.freeze({
         filters: Object.freeze(parsed.filters),
         sorting: Object.freeze(parsed.sorting),
@@ -138,9 +152,9 @@ class HTTPArgs {
   }
 
   get paging(): RapidContextPaging {
-    this.__onRead(CTX_READ.PAGING);
+    this.__ctx._noteRead(CTX_READ.PAGING);
     if (this.__paging === undefined) {
-      const paging = this.__server.paging ?? {};
+      const paging = this.__ctx.app.option('server')!.paging ?? {};
       this.__paging = Object.freeze(parsePaging(
         paging,
         pagingFromHeaders(this.__request.headers, paging),
@@ -277,10 +291,56 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
   /** Reply `cookies` awaiting the async apply — see {@link _applyReplyCookies}. */
   private __replyCookies: RapidContextResponse['cookies'] | undefined =
     undefined;
-  /** Temp paths of files written by the body parse — removed by {@link cleanup}. */
-  protected readonly _fileUploads: string[] = [];
+  /** Pre-normalized uppercase HTTP method. */
+  private readonly __method: HTTPMethod;
+  /** Temp paths of files written by the body parse — allocated lazily, removed by {@link cleanup}. */
+  private __fileUploads?: string[];
+  /** Temp paths of uploaded files (lazy backing array for subclasses). */
+  protected get _fileUploads(): string[] {
+    return this.__fileUploads ??= [];
+  }
+  /** Fast single-value outbound header map (lowercased keys); promoted to `Headers` on demand. */
+  private __rawHeaders?: Record<string, string>;
+  /** Full `Headers` backing store, promoted lazily on `appendHeader`, `set-cookie`, or `_headers` access. */
+  private __headersObj?: Headers;
   /** Outbound headers accumulated by `setHeader`/`appendHeader`/`deleteHeader`. */
-  protected readonly _headers: Headers = new Headers();
+  protected get _headers(): Headers {
+    return this.__promoteHeaders();
+  }
+
+  /** Promote any fast-path raw headers into a full `Headers` instance. */
+  private __promoteHeaders(): Headers {
+    if (this.__headersObj === undefined) {
+      this.__headersObj = this.__rawHeaders === undefined
+        ? new Headers()
+        : new Headers(this.__rawHeaders);
+      this.__rawHeaders = undefined;
+    }
+    return this.__headersObj;
+  }
+
+  /** Set a single outbound header without the `respond()` freeze check (caller checks). */
+  private __putHeader(name: string, value: string): void {
+    if (this.__headersObj !== undefined) {
+      this.__headersObj.set(name, value);
+      return;
+    }
+    const key = name.toLowerCase();
+    if (key === 'set-cookie' || key === '__proto__') {
+      this.__promoteHeaders().set(name, value);
+      return;
+    }
+    (this.__rawHeaders ??= {})[key] = value;
+  }
+
+  /** Delete an outbound header without the `respond()` freeze check (caller checks). */
+  private __delHeader(name: string): void {
+    if (this.__headersObj !== undefined) {
+      this.__headersObj.delete(name);
+    } else if (this.__rawHeaders !== undefined) {
+      delete this.__rawHeaders[name.toLowerCase()];
+    }
+  }
 
   /**
    * The inbound Fetch-standard request. In a cached route, reading its
@@ -343,18 +403,30 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
     this.__named?.cookies.add(name);
   }
 
+  /** Note a channel read (used by `HTTPArgs` without a closure). @internal */
+  public _noteRead(channel: number): void {
+    this._reads |= channel;
+  }
+
   /**
    * One outbound header as set so far, read off the live headers — the
    * framework's own read, where {@link responseHeaders} would copy every
    * header to answer for one. @internal
    */
   public _outboundHeader(name: string): string | null {
-    return this._headers.get(name);
+    if (this.__headersObj !== undefined) return this.__headersObj.get(name);
+    const raw = this.__rawHeaders;
+    if (raw === undefined) return null;
+    const key = name.toLowerCase();
+    return Object.hasOwn(raw, key) ? raw[key]! : null;
   }
 
   /** The outbound headers set so far, as pairs. @internal */
   public _outboundHeaders(): [string, string][] {
-    return [...this._headers];
+    if (this.__headersObj !== undefined) return [...this.__headersObj];
+    return this.__rawHeaders === undefined
+      ? []
+      : Object.entries(this.__rawHeaders);
   }
 
   /**
@@ -407,9 +479,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
 
   /** The request method, uppercased and narrowed to the compat {@link HTTPMethod} union. */
   get method(): HTTPMethod {
-    // Uppercased at read; the fetch layer guarantees a valid verb, so
-    // the assertion narrows string → the compat union.
-    return this.__req.method.trim().toUpperCase() as HTTPMethod;
+    return this.__method;
   }
 
   /** The full request URL. */
@@ -421,20 +491,21 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
   /** Wrap the inbound request; default {@link Context.action} to method + pathname when unmatched. */
   constructor(app: Application<S>, init: HTTPContextInit) {
     const { request, remoteAddress } = init;
+    const method = init.method ??
+      (request.method.trim().toUpperCase() as HTTPMethod);
+    const path = init.path ?? new URL(request.url).pathname;
     super(app, {
-      action: init.action ??
-        `${request.method.trim().toUpperCase()} ${
-          new URL(request.url).pathname
-        }`,
+      action: init.action ?? `${method} ${path}`,
       requestId: init.requestId,
     });
     this.__req = request;
-    this.params = init.params ?? {};
+    this.__method = method;
+    this.params = init.params ?? EMPTY_HTTP_PARAMS;
     this.routeTemplate = init.template;
     this.matched = init.matched ?? false;
     this.surface = init.surface ?? 'ui';
     this.basePath = init.basePath ?? '';
-    this.path = init.path ?? new URL(request.url).pathname;
+    this.path = path;
     this.__rawRemoteAddress = remoteAddress;
   }
 
@@ -483,10 +554,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
     return this.__args ??= new HTTPArgs(
       this.params,
       this.__req,
-      this.app.option('server')!,
-      (channel) => {
-        this._reads |= channel;
-      },
+      this,
     ) as Readonly<RapidContextArgs>;
   }
 
@@ -520,7 +588,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
       this.__parseOptions(),
     );
     // Track written uploads so cleanup() removes them post-response.
-    this._fileUploads.push(...files);
+    if (files.length > 0) (this.__fileUploads ??= []).push(...files);
     this.app.meter?.uploads(files.length);
     return value;
   }
@@ -581,7 +649,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
       }),
       options,
     ).then(({ value, files }) => {
-      this._fileUploads.push(...files);
+      if (files.length > 0) (this.__fileUploads ??= []).push(...files);
       this.app.meter?.uploads(files.length);
       return value;
     });
@@ -593,7 +661,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    * response.
    */
   public get files(): readonly string[] {
-    return [...this._fileUploads];
+    return this.__fileUploads === undefined ? [] : [...this.__fileUploads];
   }
 
   /**
@@ -603,7 +671,8 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    * body (the common case) finalizes without an extra microtask.
    */
   public get hasPendingCleanup(): boolean {
-    return this.__payloadPromise !== undefined || this._fileUploads.length > 0;
+    return this.__payloadPromise !== undefined ||
+      (this.__fileUploads !== undefined && this.__fileUploads.length > 0);
   }
 
   /**
@@ -905,17 +974,24 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
       const r = response.redirect;
       const url = typeof r === 'string' ? r : r.url;
       this._status = typeof r !== 'string' && r.permanent === true ? 301 : 302;
-      this._headers.set('location', url);
+      this.__putHeader('location', url);
     }
     if (response.headers !== undefined) {
-      const entries = response.headers instanceof Headers
-        ? response.headers.entries()
-        : Object.entries(response.headers);
-      for (const [name, value] of entries) {
-        if (name.toLowerCase() === 'set-cookie') {
-          this._headers.append(name, value);
-        } else {
-          this._headers.set(name, value);
+      if (response.headers instanceof Headers) {
+        const hdrs = this.__promoteHeaders();
+        for (const [name, value] of response.headers.entries()) {
+          if (name.toLowerCase() === 'set-cookie') hdrs.append(name, value);
+          else hdrs.set(name, value);
+        }
+      } else {
+        for (const name in response.headers) {
+          if (!Object.hasOwn(response.headers, name)) continue;
+          const value = response.headers[name]!;
+          if (name.toLowerCase() === 'set-cookie') {
+            this.__promoteHeaders().append(name, value);
+          } else {
+            this.__putHeader(name, value);
+          }
         }
       }
     }
@@ -928,16 +1004,16 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
     if (response.paging !== undefined) {
       const cfg = this.app.option('server')?.paging ?? {};
       const window = this.args.paging;
-      this._headers.set(
+      this.__putHeader(
         cfg.pageHeader ?? 'x-page-number',
         String(response.paging.page ?? window.page),
       );
-      this._headers.set(
+      this.__putHeader(
         cfg.sizeHeader ?? 'x-page-size',
         String(response.paging.size ?? window.size),
       );
       if (response.paging.total !== undefined) {
-        this._headers.set(
+        this.__putHeader(
           cfg.totalHeader ?? 'x-total-rows',
           String(response.paging.total),
         );
@@ -952,7 +1028,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
       previous !== null && response.content !== previous &&
       !hasHeader(response.headers, 'content-length')
     ) {
-      this._headers.delete('content-length');
+      this.__delHeader('content-length');
     }
     // The reply `cookies` key is captured, not applied: a signed cookie needs
     // an async HMAC, and this setter is sync. The transport's finalize awaits
@@ -980,13 +1056,14 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
   public override get response(): Readonly<RapidContextResponse> | null {
     const base = super.response;
     if (base === null) return null;
-    const live = this._headers;
     let copy: Headers | undefined;
+    const snapshot = (): Headers =>
+      new Headers(this.__headersObj ?? this.__rawHeaders);
     return {
       content: base.content,
       status: this._status,
       get headers(): Headers {
-        return copy ??= new Headers(live);
+        return copy ??= snapshot();
       },
       // Middleware reading the reply back (etag folds the window into
       // its hash) must see paging too, or the fold is dead code.
@@ -1001,7 +1078,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    */
   public setHeader(name: string, value: string): void {
     this._assertNotResponded();
-    this._headers.set(name, value);
+    this.__putHeader(name, value);
   }
 
   /**
@@ -1014,7 +1091,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    */
   public deleteHeader(name: string): void {
     this._assertNotResponded();
-    this._headers.delete(name);
+    this.__delHeader(name);
   }
 
   /**
@@ -1025,7 +1102,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    */
   public appendHeader(name: string, value: string): void {
     this._assertNotResponded();
-    this._headers.append(name, value);
+    this.__promoteHeaders().append(name, value);
   }
 
   /**
@@ -1034,7 +1111,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    * freeze on the live headers.
    */
   public get responseHeaders(): Headers {
-    return new Headers(this._headers);
+    return new Headers(this.__headersObj ?? this.__rawHeaders);
   }
 
   /**
@@ -1050,10 +1127,13 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
     if (this.__payloadPromise !== undefined) {
       await this.__payloadPromise.catch(() => {});
     }
+    if (this.__fileUploads === undefined || this.__fileUploads.length === 0) {
+      return;
+    }
     // DRAINED before deleting: finalize reaches cleanup from the success
     // AND the error path, and a double call must find nothing left to do
     // rather than warn per already-deleted file.
-    const files = this._fileUploads.splice(0);
+    const files = this.__fileUploads.splice(0);
     for (const file of files) {
       // One undeletable file (already gone, permissions) must not
       // strand every file after it in the list.
@@ -1075,8 +1155,8 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
     return serializeResponse(
       this._content,
       this._status,
-      this._headers,
-      this.method === 'HEAD',
+      this.__headersObj ?? (this.__rawHeaders ??= {}),
+      this.__method === 'HEAD',
     );
   }
 }

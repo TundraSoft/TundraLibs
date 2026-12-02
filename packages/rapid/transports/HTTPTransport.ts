@@ -41,6 +41,7 @@ import {
   responseFor,
 } from '../utils/routeResponse.ts';
 import type {
+  RapidApplicationServerOptions,
   RapidChannelOptions,
   RapidComposeSlot,
   RapidContextResponse,
@@ -50,15 +51,61 @@ import type {
 } from '../types/mod.ts';
 import { Transport } from './Transport.ts';
 
-/** What finalize stamps on every response, success or failure. */
-type ResponseStamps = {
-  /** `headers.requestId` — echoed on every response. */
-  requestId: string;
-  /** `headers.responseTime`, or `false` when off. */
-  responseTime: string | false;
-  /** `performance.now()` at arrival. */
-  started: number;
+/** Precomputed route entry stored directly in radrouter — zero per-request map lookups. */
+type PreparedRoute<S extends RapidContextState> = {
+  readonly entry: RapidRouteEntry<S>;
+  readonly action: string;
+  readonly chain: ComposedHTTPChain<S> | undefined;
+  readonly plan: ComposePlan | undefined;
+  readonly hasParams: boolean;
+  readonly fast: boolean;
 };
+
+/** Shared empty params map for static/unmatched routes (already frozen). */
+const EMPTY_PARAMS: Readonly<Record<string, string>> = Object.freeze({});
+
+/**
+ * Extract the URL pathname without constructing `new URL()` on clean
+ * ASCII paths. Falls back to `new URL(url).pathname` whenever the path
+ * contains dot-segments (`/.`), percent-escapes (`%`, since WHATWG URL
+ * normalizes `%2e`), backslashes (`\`), control/whitespace/non-ASCII
+ * chars, or an unusual structure — preserving 100% WHATWG URL semantics
+ * (including Deno's un-normalized `request.url`).
+ */
+export function fastPathname(url: string): string {
+  const schemeEnd = url.indexOf('://');
+  if (schemeEnd === -1) return new URL(url).pathname;
+  const authStart = schemeEnd + 3;
+  const len = url.length;
+  let pathStart = -1;
+  for (let i = authStart; i < len; i++) {
+    const c = url.charCodeAt(i);
+    if (c === 0x2f /* / */) {
+      pathStart = i;
+      break;
+    }
+    if (c === 0x3f /* ? */ || c === 0x23 /* # */) {
+      return '/';
+    }
+    if (c === 0x5c /* \ */) return new URL(url).pathname;
+  }
+  if (pathStart === -1) return '/';
+  let end = len;
+  for (let i = pathStart; i < len; i++) {
+    const c = url.charCodeAt(i);
+    if (c === 0x3f /* ? */ || c === 0x23 /* # */) {
+      end = i;
+      break;
+    }
+    if (
+      c < 0x21 || c >= 0x7f || c === 0x5c /* \ */ || c === 0x25 /* % */ ||
+      (c === 0x2e /* . */ && url.charCodeAt(i - 1) === 0x2f /* / */)
+    ) {
+      return new URL(url).pathname;
+    }
+  }
+  return url.slice(pathStart, end);
+}
 
 /** A pre-composed onion runner for an {@link HTTPContext}. */
 type ComposedHTTPChain<S extends RapidContextState> = (
@@ -113,26 +160,37 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   extends Transport<S> {
   protected override _spanKind = SpanKind.SERVER;
   private __server?: WebServer<SocketData>;
-  private readonly __router = new RadRouter<RapidRouteEntry<S>>({
+  private readonly __router = new RadRouter<PreparedRoute<S>>({
     defaultVersion: this._app.option('server')?.versioning?.default,
     // The trailing-slash policy lives in the ROUTER (registration + lookup);
     // rapid only pre-strips the request path so path-mode versioning sees
     // the canonical form. Passing it through is what makes `false` real.
     ignoreTrailingSlash: this._app.option('server')?.ignoreTrailingSlash,
   });
-  /**
-   * Per-route composed onion, keyed by the SAME entry object radrouter
-   * hands back on a match — the middleware list for a route never
-   * changes after `start()`, so composing per request is pure waste.
-   */
-  private readonly __composedRoutes = new Map<
-    RapidRouteEntry<S>,
-    ComposedHTTPChain<S>
-  >();
-  /** Composed onion for an unmatched request (global middleware only). */
+  /** Composed onion for an unmatched request (global middleware only); `undefined` when empty. */
   private __composedNoMatch?: ComposedHTTPChain<S>;
   private __rpc?: RpcServer<SocketData>;
   private __prepared = false;
+
+  // Config values cached once at `prepare()` so `handle()` skips repeated option reads.
+  private __ignoreTrailingSlash = true;
+  private __trustProxy: RapidApplicationServerOptions['trustProxy'];
+  private __methodNotAllowed = false;
+  private __versioning: {
+    mode?: 'header' | 'accept' | 'path';
+    identifier?: string;
+    default?: string;
+  } = {};
+  private __needsVersion = false;
+  private __requestIdHeader = 'x-request-id';
+  private __requestIdEcho?: readonly string[];
+  private __responseTimeHeader: string | false = false;
+
+  /** Pre-bound finalize callback reused on every HTTP request (zero per-request closure). */
+  private readonly __finalizeBound = (
+    ctx: HTTPContext<S>,
+    started: number,
+  ): Response | Promise<Response> => this.__finalize(ctx, started);
 
   public get address(): string | null {
     return this.__server?.address ?? null;
@@ -164,28 +222,60 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
    */
   public prepare(): void {
     if (this.__prepared) return;
+    const serverOptions = this._app.option('server')!;
+    const headerNames = this._app.option('headers')!;
+    this.__ignoreTrailingSlash = serverOptions.ignoreTrailingSlash !== false;
+    this.__trustProxy = serverOptions.trustProxy;
+    this.__methodNotAllowed = serverOptions.methodNotAllowed === true;
+    this.__versioning = serverOptions.versioning ?? {};
+    this.__requestIdHeader = headerNames.requestId!;
+    this.__requestIdEcho = headerNames.requestIdEcho !== undefined &&
+        headerNames.requestIdEcho.length > 0
+      ? headerNames.requestIdEcho
+      : undefined;
+    this.__responseTimeHeader = headerNames.responseTime ?? false;
+
+    const isDev = this._app.mode === 'DEVELOPMENT';
+    let hasVersionedRoute = false;
+    const preparedByEntry = new Map<RapidRouteEntry<S>, PreparedRoute<S>>();
+
     // Routes registered on the app → the router. Collisions are
     // radrouter's loud errors, wrapped into our taxonomy. Each route's
-    // onion (app middleware + its own) is composed ONCE here, keyed by
-    // the same entry object radrouter will hand back on a match.
+    // onion (app middleware + its own) and metadata are precomputed ONCE
+    // here and stored directly in the router slot.
     for (const entry of this._app.routes) {
+      if (entry.version !== undefined) hasVersionedRoute = true;
       try {
+        const action = `${entry.method} ${entry.path}`;
+        const rawChain = this._app._chainFor(
+          entry.middlewares as unknown as readonly RapidMiddleware[],
+          entry.access,
+          action,
+        );
+        const chain = rawChain.length === 0
+          ? undefined
+          : compose<S, HTTPContext<S>>(
+            rawChain as unknown as readonly ComposedHTTPChain<S>[],
+          );
+        const plan = entry.compose !== undefined
+          ? this._app._composePlan(entry)
+          : undefined;
+        const prepared: PreparedRoute<S> = {
+          entry,
+          action,
+          chain,
+          plan,
+          hasParams: entry.path.includes(':') || entry.path.includes('*'),
+          fast: !isDev && entry.template === undefined && plan === undefined &&
+            entry.cache === undefined,
+        };
         this.__router.addRoute(
           entry.method,
           entry.path,
-          [entry],
+          [prepared],
           entry.version,
         );
-        this.__composedRoutes.set(
-          entry,
-          compose<S, HTTPContext<S>>(
-            this._app._chainFor(
-              entry.middlewares as unknown as readonly RapidMiddleware[],
-              entry.access,
-              `${entry.method} ${entry.path}`,
-            ) as unknown as readonly ComposedHTTPChain<S>[],
-          ),
-        );
+        preparedByEntry.set(entry, prepared);
       } catch (cause) {
         throw new RapidError('RAPID_CONFIG', {
           message: `Route registration failed: ${
@@ -200,12 +290,15 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
         });
       }
     }
+    this.__needsVersion = this.__versioning.mode === 'path' ||
+      this.__versioning.default !== undefined || hasVersionedRoute;
+
     // Auto-HEAD (default on): after every route is registered, give each
     // GET route a HEAD sibling it lacks. The synthesized entry reuses the
     // GET's handler + composed onion; the response is sent bodiless (see
     // HTTPContext._respond / serializeResponse's `head`). An explicit HEAD
     // route is left untouched — it registered above and wins here.
-    if (this._app.option('server')?.autoHead !== false) {
+    if (serverOptions.autoHead !== false) {
       const has = new Set(
         this._app.routes.map((e) =>
           `${e.method}\0${e.path}\0${e.version ?? ''}`
@@ -217,20 +310,26 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
           continue;
         }
         const head: RapidRouteEntry<S> = { ...entry, method: 'HEAD' };
-        this.__router.addRoute('HEAD', head.path, [head], head.version);
-        // Same middleware as the GET → reuse its composed chain verbatim.
-        this.__composedRoutes.set(head, this.__composedRoutes.get(entry)!);
+        const src = preparedByEntry.get(entry)!;
+        const headPrepared: PreparedRoute<S> = {
+          entry: head,
+          action: `HEAD ${head.path}`,
+          chain: src.chain,
+          // Auto-HEAD never runs a compose plan (serves handler alone).
+          plan: undefined,
+          hasParams: src.hasParams,
+          fast: !isDev && head.template === undefined &&
+            head.cache === undefined,
+        };
+        this.__router.addRoute('HEAD', head.path, [headPrepared], head.version);
       }
     }
-    this.__composedNoMatch = compose<S, HTTPContext<S>>(
-      this._app._chainFor(
-        [],
-        undefined,
-        '',
-      ) as unknown as readonly ComposedHTTPChain<
-        S
-      >[],
-    );
+    const rawNoMatch = this._app._chainFor([], undefined, '');
+    this.__composedNoMatch = rawNoMatch.length === 0
+      ? undefined
+      : compose<S, HTTPContext<S>>(
+        rawNoMatch as unknown as readonly ComposedHTTPChain<S>[],
+      );
     this.__prepared = true;
   }
 
@@ -510,56 +609,73 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       });
     }
     const started = performance.now();
-    const serverOptions = this._app.option('server')!;
-    const method = request.method.trim().toUpperCase() as HTTPMethod;
-    // `new URL(...).pathname` — NOT a raw substring scan: it also
-    // resolves dot-segments (`/a/../b` → `/b`). `Deno.serve` (unlike
-    // Bun/Node) delivers `request.url` UN-normalized, so scanning it
-    // would route `/a/../b` differently per runtime. The query is still
-    // parsed only lazily, when a handler reads `ctx.args`.
-    const url = new URL(request.url);
-    let rawPathname = url.pathname;
+    const rawMethod = request.method;
+    const method = (rawMethod === 'GET' || rawMethod === 'POST' ||
+        rawMethod === 'PUT' || rawMethod === 'DELETE' ||
+        rawMethod === 'PATCH' || rawMethod === 'HEAD' ||
+        rawMethod === 'OPTIONS'
+      ? rawMethod
+      : rawMethod.trim().toUpperCase()) as HTTPMethod;
+
+    // Fast ASCII pathname extraction with automatic WHATWG `new URL` fallback
+    // for dot-segments, percent-escapes, backslashes, or non-ASCII chars.
+    const api = this._app.apiSurface;
+    const uiEnabled = this._app.uiEnabled;
+    const needsSurface = api !== undefined || !uiEnabled;
+    let urlObj: URL | undefined;
+    let rawPathname = needsSurface
+      ? (urlObj = new URL(request.url)).pathname
+      : fastPathname(request.url);
+
     // Trailing slash (ignored by default): strip it so `/users/` routes as
     // `/users`; the root `/` is left alone. Applied BEFORE version
     // resolution so a `path`-mode version segment and static prefixes see
     // the canonical form. (The router is slash-insensitive regardless.)
     if (
-      serverOptions.ignoreTrailingSlash !== false &&
-      rawPathname.length > 1 && rawPathname.endsWith('/')
+      this.__ignoreTrailingSlash &&
+      rawPathname.length > 1 &&
+      rawPathname.charCodeAt(rawPathname.length - 1) === 0x2f /* / */
     ) {
       rawPathname = rawPathname.slice(0, -1);
     }
+
     // The SURFACE (server.api hosts/prefix, ui.enabled) — decided before
     // version resolution so the api prefix comes off first:
     // `/api/v1/users` → api → `/v1/users` → v1 → `/users`. The common
     // no-api / ui-on app skips the resolver entirely.
-    const api = this._app.apiSurface;
-    const uiEnabled = this._app.uiEnabled;
-    const resolved = api === undefined && uiEnabled
-      ? undefined
-      : resolveSurface(
+    const resolved = needsSurface
+      ? resolveSurface(
         requestHostname(
-          url,
+          urlObj!,
           request.headers,
-          serverOptions.trustProxy,
+          this.__trustProxy,
           api?.trustForwardedHost === true,
         ),
         rawPathname,
         api,
         uiEnabled,
-      );
+      )
+      : undefined;
     const surface = resolved?.surface ?? 'ui';
     if (resolved !== undefined) rawPathname = resolved.pathname;
+
     // Version + the pathname to route on, per the configured mode
-    // (header/accept/path). `path` mode strips the version segment so the
-    // router (and static/OpenAPI) see a clean path. Absent version →
-    // undefined, resolved by the router's own exact → defaultVersion →
-    // unversioned fallback — NOT re-defaulted here.
-    const { version, pathname } = resolveVersion(
-      request.headers,
-      rawPathname,
-      serverOptions.versioning!,
-    );
+    // (header/accept/path). Skipped when the app has no versioned routes,
+    // no default version, and is not in path mode.
+    let version: string | undefined;
+    let pathname: string;
+    if (this.__needsVersion) {
+      const rv = resolveVersion(
+        request.headers,
+        rawPathname,
+        this.__versioning,
+      );
+      version = rv.version;
+      pathname = rv.pathname;
+    } else {
+      pathname = rawPathname;
+    }
+
     const match = this.__router.find(method, pathname, version);
     // Each surface hides what the other owns: UI infrastructure and
     // `uiOnly` routes from the api surface, `apiOnly` routes from the ui
@@ -567,34 +683,30 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     // the un-prefixed URL. Cleared BEFORE the chain is chosen, so no route
     // middleware runs (no 401 revealing a 404) and the 404 is
     // byte-identical to a missing URL.
-    const entry = match !== undefined &&
+    const matchedRoute = match !== undefined ? match.middlewares[0] : undefined;
+    const route = matchedRoute !== undefined &&
         (surface === 'ui'
-          ? !this.__hiddenOnUi(match.middlewares[0]!)
-          : !this.__hiddenOnApi(match.middlewares[0]!))
-      ? match.middlewares[0]
+          ? !this.__hiddenOnUi(matchedRoute.entry)
+          : !this.__hiddenOnApi(matchedRoute.entry))
+      ? matchedRoute
       : undefined;
 
-    const headerNames = this._app.option('headers')!;
-    const requestIdHeader = headerNames.requestId!;
-    const stamps: ResponseStamps = {
-      requestId: requestIdHeader,
-      responseTime: headerNames.responseTime ?? false,
-      started,
-    };
+    const requestIdHeader = this.__requestIdHeader;
     const ctx = new HTTPContext<S>(this._app, {
       request,
       remoteAddress: remoteAddress ?? '',
+      method,
       surface,
       basePath: resolved?.basePath ?? '',
       path: pathname,
-      params: entry !== undefined ? match!.params : {},
+      params: route !== undefined && route.hasParams
+        ? match!.params
+        : EMPTY_PARAMS,
       // Matched route PATTERN as identity (low cardinality); the raw
-      // pathname only when nothing matched. Supplied for BOTH cases from
-      // the pathname already in hand, so the context ctor's no-match
-      // fallback (a second `new URL`) never runs.
-      action: `${method} ${entry !== undefined ? entry.path : pathname}`,
-      matched: entry !== undefined,
-      ...(entry?.template !== undefined ? { template: entry.template } : {}),
+      // pathname only when nothing matched.
+      action: route !== undefined ? route.action : `${method} ${pathname}`,
+      matched: route !== undefined,
+      template: route?.entry.template,
       // The transport knows WHERE to look; the app owns the POLICY.
       requestId: this._app.newRequestId(request.headers.get(requestIdHeader)),
     });
@@ -602,74 +714,186 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     // Correlation echo at cycle START — every response carries it,
     // including 404s and errors (framework-owned, no middleware needed).
     ctx.setHeader(requestIdHeader, ctx.requestId);
-    for (const name of headerNames.requestIdEcho ?? []) {
-      ctx.setHeader(name, ctx.requestId);
+    const echo = this.__requestIdEcho;
+    if (echo !== undefined) {
+      for (let i = 0; i < echo.length; i++) {
+        ctx.setHeader(echo[i]!, ctx.requestId);
+      }
     }
 
-    // The return-value channel: applied only when nothing was set. A
-    // SYNC handler stays sync (no await) — the whole request then
-    // finalizes without allocating a promise; an async handler takes
-    // the thenable branch, same behaviour as before. A templated route
-    // runs the representer here — the innermost onion point, so every
-    // middleware's post-next() view sees the final HTML (represent() is
-    // synchronous, preserving the sync fast path).
-    // A composed page: the plan resolved at boot (never the auto-HEAD
-    // sibling — it carries the declaration but no plan, so it serves the
-    // handler alone).
-    const plan: ComposePlan | undefined = entry?.compose !== undefined
-      ? this._app._composePlan(entry)
-      : undefined;
-    const apply = (
-      returned: RapidContextResponse | void,
-      parts?: Record<string, RapidComposeSlot>,
-    ): void | Promise<void> => {
-      if (returned === undefined || ctx.response !== null) {
-        // A reply nobody will send — `timeout()` already answered, or the
-        // response was set another way. A stream it carries is released,
-        // or a `ctx.serve()` file handle stays open.
-        if (
-          returned != null && isStreamBody(returned.content) &&
-          ctx.response?.content !== returned.content
-        ) {
-          toReadableStream(returned.content).cancel().catch(() => {});
+    const chain = route !== undefined ? route.chain : this.__composedNoMatch;
+    const tracing = this._app.tracer !== undefined;
+    return this._invoke(
+      ctx,
+      chain,
+      route !== undefined
+        ? () => this.__dispatchMatched(ctx, route)
+        : () =>
+          this.__dispatchUnmatched(ctx, pathname, version, surface, method),
+      tracing ? extract(request.headers) : undefined,
+      tracing
+        ? {
+          'http.request.method': method,
+          'http.route': route !== undefined ? route.entry.path : '<unmatched>',
         }
-        return;
-      }
-      // A `null` return means "no body" (→ 204) on templated routes
-      // too — only a real reply is represented.
-      const commit = (): void => {
-        // The parts join the reply AFTER the response-contract check
-        // (which judges the handler's own data) and BEFORE representation
-        // (the template reads `content.parts`).
-        const reply = returned !== null && parts !== undefined
-          ? {
-            ...returned,
-            content: {
-              ...(returned.content as Record<string, unknown>),
-              parts,
-            },
-          }
-          : returned;
-        // A templated route is represented on EITHER surface — the api
-        // surface's row of the decision table is JSON, always.
-        ctx.response = reply !== null && entry?.template !== undefined
-          ? represent(reply, entry.template, ctx)
-          : reply;
-      };
-      // DEV-only response contract: a parse-capable declared response
-      // schema (`@GET(..., { response: Schema })` / `openapi.response`)
-      // checks the DATA reply — before representation, on the success
-      // shape only (2xx or unset status, no redirect, not bytes/stream).
-      // Enforce, never transform: the reply goes out as returned, so a
-      // stripping/coercing schema cannot change PRODUCTION behavior.
-      // Ordered so PRODUCTION pays one `undefined` check per request.
-      // DEV-only marker check: a route documented as a collection whose
-      // reply never sets `paging` promises headers in the document that
-      // never arrive. A WARNING, not a throw — the marker declares the
-      // body's SHAPE, and a legitimately empty or unpaged answer is not
-      // a contract breach.
+        : undefined,
+      this.__finalizeBound,
+      started,
+    );
+  }
+
+  /** Run a matched route handler and apply its return value (fast path in PRODUCTION). */
+  private __dispatchMatched(
+    ctx: HTTPContext<S>,
+    route: PreparedRoute<S>,
+  ): void | Promise<void> {
+    const entry = route.entry;
+    if (route.fast) {
+      const returned = entry.handler(ctx);
       if (
-        this._app.mode === 'DEVELOPMENT' && entry?.openapi?.paging === true &&
+        returned != null &&
+        typeof (returned as Promise<RapidContextResponse | void>).then ===
+          'function'
+      ) {
+        return (returned as Promise<RapidContextResponse | void>).then(
+          (value) => this.__applyFast(ctx, value),
+        );
+      }
+      this.__applyFast(ctx, returned as RapidContextResponse | void);
+      return;
+    }
+
+    const plan = route.plan;
+    if (plan !== undefined) {
+      // Composed pages are personal by construction (parts are judged
+      // for THIS caller) and never shared-cacheable.
+      ctx.setHeader('cache-control', 'private, no-store');
+      const select = selectParts(plan, new URL(ctx.url).searchParams);
+      // `?parts=`: the follow-up fetch — the named parts alone, no
+      // page handler.
+      if (select !== undefined) {
+        return this.__composeOnly(ctx, entry, plan, select);
+      }
+    }
+    // A cached route runs its handler through the store — AFTER the
+    // chain (so after `access`), BEFORE representation (data is what
+    // is kept; each request still renders its own face).
+    const returned = entry.cache !== undefined
+      ? this.__cached(ctx, entry)
+      : entry.handler(ctx);
+    const thenable = returned != null &&
+      typeof (returned as Promise<RapidContextResponse | void>).then ===
+        'function';
+    if (plan !== undefined) {
+      return thenable
+        ? (returned as Promise<RapidContextResponse | void>).then((reply) =>
+          this.__applyComposed(ctx, entry, plan, reply)
+        )
+        : this.__applyComposed(
+          ctx,
+          entry,
+          plan,
+          returned as RapidContextResponse | void,
+        );
+    }
+    if (thenable) {
+      return (returned as Promise<RapidContextResponse | void>).then((reply) =>
+        this.__applyReply(ctx, entry, reply)
+      );
+    }
+    return this.__applyReply(
+      ctx,
+      entry,
+      returned as RapidContextResponse | void,
+    );
+  }
+
+  /** Fast-path reply commit for PRODUCTION routes with no template/compose/cache. */
+  private __applyFast(
+    ctx: HTTPContext<S>,
+    returned: RapidContextResponse | void,
+  ): void {
+    if (returned === undefined || ctx.response !== null) {
+      if (
+        returned != null && isStreamBody(returned.content) &&
+        ctx.response?.content !== returned.content
+      ) {
+        toReadableStream(returned.content).cancel().catch(() => {});
+      }
+      return;
+    }
+    ctx.response = returned;
+  }
+
+  /** Run composition parts for a reply and apply the combined result. */
+  private __applyComposed(
+    ctx: HTTPContext<S>,
+    entry: RapidRouteEntry<S>,
+    plan: ComposePlan,
+    reply: RapidContextResponse | void,
+  ): void | Promise<void> {
+    const chosen = reply === undefined || reply === null
+      ? undefined
+      : chosenParts(plan, reply.compose, ctx.action);
+    // Chose none: the reply is not a composition this time — no
+    // parts run and no `content.parts` is attached, so the page's
+    // route can answer its plain resource (an API read).
+    if (chosen?.size === 0) return this.__applyReply(ctx, entry, reply);
+    return this.__composable(reply, ctx)
+      ? this.__compose(ctx, entry, plan, undefined, chosen).then((parts) =>
+        this.__applyReply(ctx, entry, reply, parts)
+      )
+      : this.__applyReply(ctx, entry, reply);
+  }
+
+  /** Commit a handler reply onto `ctx` (with optional parts and template representation). */
+  private __commitReply(
+    ctx: HTTPContext<S>,
+    entry: RapidRouteEntry<S>,
+    returned: RapidContextResponse | null,
+    parts?: Record<string, RapidComposeSlot>,
+  ): void {
+    // The parts join the reply AFTER the response-contract check
+    // (which judges the handler's own data) and BEFORE representation
+    // (the template reads `content.parts`).
+    const reply = returned !== null && parts !== undefined
+      ? {
+        ...returned,
+        content: {
+          ...(returned.content as Record<string, unknown>),
+          parts,
+        },
+      }
+      : returned;
+    // A templated route is represented on EITHER surface — the api
+    // surface's row of the decision table is JSON, always.
+    ctx.response = reply !== null && entry.template !== undefined
+      ? represent(reply, entry.template, ctx)
+      : reply;
+  }
+
+  /** Full reply-application path (DEV contract checks, templates, composed parts). */
+  private __applyReply(
+    ctx: HTTPContext<S>,
+    entry: RapidRouteEntry<S>,
+    returned: RapidContextResponse | void,
+    parts?: Record<string, RapidComposeSlot>,
+  ): void | Promise<void> {
+    if (returned === undefined || ctx.response !== null) {
+      // A reply nobody will send — `timeout()` already answered, or the
+      // response was set another way. A stream it carries is released,
+      // or a `ctx.serve()` file handle stays open.
+      if (
+        returned != null && isStreamBody(returned.content) &&
+        ctx.response?.content !== returned.content
+      ) {
+        toReadableStream(returned.content).cancel().catch(() => {});
+      }
+      return;
+    }
+    if (this._app.mode === 'DEVELOPMENT') {
+      if (
+        entry.openapi?.paging === true &&
         returned !== null && returned.paging === undefined &&
         returned.redirect === undefined
       ) {
@@ -678,13 +902,12 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
           { action: ctx.action, requestId: ctx.requestId },
         );
       }
-      const declared = responseFor(entry?.openapi?.response, ctx.surface);
+      const declared = responseFor(entry.openapi?.response, ctx.surface);
       const success = returned === null || returned.status === undefined ||
         (returned.status >= 200 && returned.status < 400);
       // A named reply kind: the success reply must be of that kind.
       if (
-        isResponseKind(declared) && success &&
-        this._app.mode === 'DEVELOPMENT' && !replyIsKind(declared, returned)
+        isResponseKind(declared) && success && !replyIsKind(declared, returned)
       ) {
         throw responseContractError(
           ctx.action,
@@ -698,176 +921,106 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
         (returned.status === undefined ||
           (returned.status >= 200 && returned.status < 300)) &&
         !(returned.content instanceof Uint8Array) &&
-        !isStreamBody(returned.content) &&
-        this._app.mode === 'DEVELOPMENT'
+        !isStreamBody(returned.content)
       ) {
-        const fail = (cause: unknown): never => {
-          throw responseContractError(ctx.action, cause);
-        };
         let parsed: unknown;
         try {
           parsed = schema.parse(returned.content);
         } catch (cause) {
-          fail(cause);
+          throw responseContractError(ctx.action, cause);
         }
         if (
           parsed !== null && typeof parsed === 'object' &&
           typeof (parsed as { then?: unknown }).then === 'function'
         ) {
-          return (parsed as Promise<unknown>).then(() => commit(), fail);
+          return (parsed as Promise<unknown>).then(
+            () => this.__commitReply(ctx, entry, returned, parts),
+            (cause) => {
+              throw responseContractError(ctx.action, cause);
+            },
+          );
         }
       }
-      commit();
-    };
-    const dispatch: () => void | Promise<void> = entry !== undefined
-      ? () => {
-        if (plan !== undefined) {
-          // Composed pages are personal by construction (parts are judged
-          // for THIS caller) and never shared-cacheable.
-          ctx.setHeader('cache-control', 'private, no-store');
-          const select = selectParts(plan, new URL(ctx.url).searchParams);
-          // `?parts=`: the follow-up fetch — the named parts alone, no
-          // page handler.
-          if (select !== undefined) {
-            return this.__composeOnly(ctx, entry, plan, select);
-          }
+    }
+    this.__commitReply(ctx, entry, returned, parts);
+  }
+
+  /** Unmatched-route dispatch: static mounts, 405 / generic OPTIONS, or 404. */
+  private async __dispatchUnmatched(
+    ctx: HTTPContext<S>,
+    pathname: string,
+    version: string | undefined,
+    surface: 'ui' | 'api',
+    method: HTTPMethod,
+  ): Promise<void> {
+    // A catch-all middleware still wins (preserve the old `??=`).
+    if (ctx.response !== null) return;
+    // Config-driven static (`server.static`) serves HERE — on route
+    // miss, before the 404 — so routes always win a collision, every
+    // outer middleware has already run, and routed requests never
+    // pay a stat(). Entries try in declaration order. UI surface
+    // only: assets are the UI's, an API host has none.
+    const mounts = this._app.staticMounts;
+    if (
+      mounts.length > 0 && surface === 'ui' &&
+      (method === 'GET' || method === 'HEAD')
+    ) {
+      const meter = this._app.meter;
+      for (const mount of mounts) {
+        if (await serveStaticFile(ctx, mount)) {
+          meter?.static(
+            ctx.status === 304
+              ? 'not_modified'
+              : ctx.status === 206
+              ? 'range'
+              : ctx.status === 416
+              ? 'unsatisfiable'
+              : 'hit',
+          );
+          return;
         }
-        // A cached route runs its handler through the store — AFTER the
-        // chain (so after `access`), BEFORE representation (data is what
-        // is kept; each request still renders its own face).
-        const returned = entry.cache !== undefined
-          ? this.__cached(ctx, entry)
-          : entry.handler(ctx);
-        // `!= null` (not `!== undefined`): a handler that returns `null`
-        // must NOT reach `.then` on it (that throws) — it falls through to
-        // `apply`, which clears to a 204 just like a `void`/`0`/`''`
-        // return. Only a real thenable takes the async branch.
-        const thenable = returned != null &&
-          typeof (returned as Promise<RapidContextResponse | void>).then ===
-            'function';
-        if (plan !== undefined) {
-          const composed = (
-            reply: RapidContextResponse | void,
-          ): void | Promise<void> => {
-            const chosen = reply === undefined || reply === null
-              ? undefined
-              : chosenParts(plan, reply.compose, ctx.action);
-            // Chose none: the reply is not a composition this time — no
-            // parts run and no `content.parts` is attached, so the page's
-            // route can answer its plain resource (an API read).
-            if (chosen?.size === 0) return apply(reply);
-            return this.__composable(reply, ctx)
-              ? this.__compose(ctx, entry, plan, undefined, chosen).then((
-                parts,
-              ) => apply(reply, parts))
-              : apply(reply);
-          };
-          return thenable
-            ? (returned as Promise<RapidContextResponse | void>).then(composed)
-            : composed(returned as RapidContextResponse | void);
-        }
-        if (thenable) {
-          return (returned as Promise<RapidContextResponse | void>).then(apply);
-        }
-        return apply(returned as RapidContextResponse | void);
       }
-      : async () => {
-        // A catch-all middleware still wins (preserve the old `??=`).
-        if (ctx.response !== null) return;
-        // Config-driven static (`server.static`) serves HERE — on route
-        // miss, before the 404 — so routes always win a collision, every
-        // outer middleware has already run, and routed requests never
-        // pay a stat(). Entries try in declaration order. UI surface
-        // only: assets are the UI's, an API host has none.
-        const mounts = this._app.staticMounts;
-        if (
-          mounts.length > 0 && surface === 'ui' &&
-          (method === 'GET' || method === 'HEAD')
-        ) {
-          const meter = this._app.meter;
-          for (const mount of mounts) {
-            if (await serveStaticFile(ctx, mount)) {
-              meter?.static(
-                ctx.status === 304
-                  ? 'not_modified'
-                  : ctx.status === 206
-                  ? 'range'
-                  : ctx.status === 416
-                  ? 'unsatisfiable'
-                  : 'hit',
-              );
-              return;
-            }
-          }
-          meter?.static('miss');
+      meter?.static('miss');
+    }
+    // 405 / generic OPTIONS: the PATH exists under other methods. Gated
+    // by server.methodNotAllowed (off → a wrong method is a plain 404,
+    // hiding the path's existence). One radrouter walk, miss-path only.
+    // On the api surface the routes hidden there don't count — or the
+    // Allow header would reveal the page the 404 just denied.
+    if (this.__methodNotAllowed) {
+      let methods = this.__router.allowedMethods(pathname, version);
+      if (methods.length > 0) {
+        methods = methods.filter((m) => {
+          const e = this.__router.find(m, pathname, version)
+            ?.middlewares[0]?.entry;
+          return e !== undefined &&
+            (surface === 'api'
+              ? !this.__hiddenOnApi(e)
+              : !this.__hiddenOnUi(e));
+        });
+      }
+      if (methods.length > 0) {
+        // We answer OPTIONS ourselves, so advertise it in Allow too.
+        const allow = methods.includes('OPTIONS')
+          ? methods
+          : [...methods, 'OPTIONS'];
+        ctx.setHeader('allow', allow.join(', ')); // survives disclosure
+        if (method === 'OPTIONS') {
+          // 204 is a null-body status — serializeResponse drops the ''
+          // body; the accumulated Allow + requestId headers remain.
+          ctx.response = { status: 204, content: '' };
+          return;
         }
-        // 405 / generic OPTIONS: the PATH exists under other methods. Gated
-        // by server.methodNotAllowed (off → a wrong method is a plain 404,
-        // hiding the path's existence). One radrouter walk, miss-path only.
-        // On the api surface the routes hidden there don't count — or the
-        // Allow header would reveal the page the 404 just denied.
-        if (serverOptions.methodNotAllowed === true) {
-          let methods = this.__router.allowedMethods(pathname, version);
-          if (methods.length > 0) {
-            methods = methods.filter((m) => {
-              const e = this.__router.find(m, pathname, version)
-                ?.middlewares[0];
-              return e !== undefined &&
-                (surface === 'api'
-                  ? !this.__hiddenOnApi(e)
-                  : !this.__hiddenOnUi(e));
-            });
-          }
-          if (methods.length > 0) {
-            // We answer OPTIONS ourselves, so advertise it in Allow too.
-            const allow = methods.includes('OPTIONS')
-              ? methods
-              : [...methods, 'OPTIONS'];
-            ctx.setHeader('allow', allow.join(', ')); // survives disclosure
-            if (method === 'OPTIONS') {
-              // 204 is a null-body status — serializeResponse drops the ''
-              // body; the accumulated Allow + requestId headers remain.
-              ctx.response = { status: 204, content: '' };
-              return;
-            }
-            throw new RapidError('RAPID_METHOD_NOT_ALLOWED', {
-              message: 'Method not allowed',
-              details: { allow },
-            });
-          }
-        }
-        // Nothing matched at all → 404 through the disclosure path (→
-        // RapidError.from → app.onError), so the hook can theme it and the
-        // body matches every other framework error. Byte-identical default.
-        throw new RapidError('RAPID_NOT_FOUND', { message: 'Not found' });
-      };
-
-    const chain = entry !== undefined
-      ? this.__composedRoutes.get(entry)!
-      : this.__composedNoMatch!;
-
-    // Finalization (respond + cleanup) runs as `_invoke`'s `finalize`
-    // step — the SAME ambient scope as the onion, not a second one, so
-    // its logs stay correlated without a second AsyncLocalStorage entry.
-    // Span attributes are read ONLY when a tracer is active — build them (and
-    // the parent context) only then, so the common no-tracer request allocates
-    // neither. The route TEMPLATE, never the raw (attacker-controlled) path,
-    // keeps `http.route` low-cardinality (OTel semconv; mirrors __identity).
-    const tracing = this._app.tracer !== undefined;
-    return this._invoke(
-      ctx,
-      chain,
-      dispatch,
-      tracing ? extract(request.headers) : undefined,
-      tracing
-        ? {
-          'http.request.method': method,
-          'http.route': entry !== undefined ? entry.path : '<unmatched>',
-        }
-        : undefined,
-      () => this.__finalize(ctx, stamps),
-      started,
-    );
+        throw new RapidError('RAPID_METHOD_NOT_ALLOWED', {
+          message: 'Method not allowed',
+          details: { allow },
+        });
+      }
+    }
+    // Nothing matched at all → 404 through the disclosure path (→
+    // RapidError.from → app.onError), so the hook can theme it and the
+    // body matches every other framework error. Byte-identical default.
+    throw new RapidError('RAPID_NOT_FOUND', { message: 'Not found' });
   }
 
   /**
@@ -1010,7 +1163,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
 
   private __finalize(
     ctx: HTTPContext<S>,
-    stamps: ResponseStamps,
+    started: number,
   ): Response | Promise<Response> {
     // Reply `cookies` apply right before respond(). SYNC-THROUGH: a plain
     // request (no reply cookies, or only unsigned ones) gets `undefined`
@@ -1026,20 +1179,20 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     try {
       signing = ctx._applyReplyCookies();
     } catch (error) {
-      return this.__errorResponse(ctx, error, stamps);
+      return this.__errorResponse(ctx, error, started);
     }
     if (signing !== undefined) {
       return signing.then(
-        () => this.__materialize(ctx, stamps),
-        (error) => this.__errorResponse(ctx, error, stamps),
+        () => this.__materialize(ctx, started),
+        (error) => this.__errorResponse(ctx, error, started),
       );
     }
-    return this.__materialize(ctx, stamps);
+    return this.__materialize(ctx, started);
   }
 
   /** `<ms>ms` since the request arrived — what `headers.responseTime` carries. */
-  private __elapsed(stamps: ResponseStamps): string {
-    return `${Math.round(performance.now() - stamps.started)}ms`;
+  private __elapsed(started: number): string {
+    return `${Math.round(performance.now() - started)}ms`;
   }
 
   /**
@@ -1052,7 +1205,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   private __errorResponse(
     ctx: HTTPContext<S>,
     error: unknown,
-    stamps: ResponseStamps,
+    started: number,
   ): Response {
     const err = RapidError.from(error);
     this._app.log.error('response finalization failed', {
@@ -1070,9 +1223,9 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     headers.set('content-type', 'application/json');
     headers.delete('content-length');
     headers.delete('content-encoding');
-    headers.set(stamps.requestId, ctx.requestId);
-    if (stamps.responseTime !== false) {
-      headers.set(stamps.responseTime, this.__elapsed(stamps));
+    headers.set(this.__requestIdHeader, ctx.requestId);
+    if (this.__responseTimeHeader !== false) {
+      headers.set(this.__responseTimeHeader, this.__elapsed(started));
     }
     return new Response(
       JSON.stringify(
@@ -1087,13 +1240,13 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   /** The respond() + cleanup half of finalize, sync-through (see above). */
   private __materialize(
     ctx: HTTPContext<S>,
-    stamps: ResponseStamps,
+    started: number,
   ): Response | Promise<Response> {
     let response: Response;
     try {
       // Stamped last, right before the headers leave: arrival to send.
-      if (stamps.responseTime !== false && !ctx.responded) {
-        ctx.setHeader(stamps.responseTime, this.__elapsed(stamps));
+      if (this.__responseTimeHeader !== false && !ctx.responded) {
+        ctx.setHeader(this.__responseTimeHeader, this.__elapsed(started));
       }
       response = ctx.respond();
     } catch (error) {
@@ -1101,7 +1254,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       // into the WebServer as a raw handler rejection — surface it through the
       // same disclosure model, keeping the accumulated headers (see
       // __errorResponse: a just-queued Set-Cookie must not vanish).
-      response = this.__errorResponse(ctx, error, stamps);
+      response = this.__errorResponse(ctx, error, started);
     }
     // Cleanup (settle a still-in-flight body parse, unlink upload temp files)
     // runs AFTER the response — and must NOT delay it, as the client gains

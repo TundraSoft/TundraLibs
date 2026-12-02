@@ -57,9 +57,9 @@ export abstract class Context<
   /**
    * `state` as the invocation began — what tells a REQUEST-scoped key (set
    * by this invocation's middleware) from an app-wide one (a shared
-   * handle in the default state).
+   * handle in the default state). Allocated lazily on first state access.
    */
-  private __stateBase: Readonly<Record<string, unknown>> = {};
+  private __stateBase?: Readonly<Record<string, unknown>>;
   /** The keys read through {@link state} while a cached handler runs. */
   private __stateReads?: Set<string>;
   /** The recording view handed out while {@link __stateReads} is live. */
@@ -115,8 +115,8 @@ export abstract class Context<
    *   the frame payload is not an object — first access only.
    */
   public abstract get args(): Readonly<RapidContextArgs>;
-  /** Abandoned-but-running work — see {@link detach}. */
-  private readonly __detached: Promise<unknown>[] = [];
+  /** Abandoned-but-running work — see {@link detach}. Allocated lazily. */
+  private __detached?: Promise<unknown>[];
   /** The interpreted outcome status — subtypes narrow it per transport. */
   protected _status: StatusCode = 200;
   /** The universal part of the response — what every transport emits. */
@@ -238,9 +238,10 @@ export abstract class Context<
     this.__stateReads = undefined;
     this.__stateView = undefined;
     const now = this.__loadState() as Record<string, unknown>;
+    const base = this.__stateBase;
     return [...reads].filter((key) =>
-      key in now && (!(key in this.__stateBase) ||
-        this.__stateBase[key] !== now[key])
+      key in now &&
+      (base === undefined || !(key in base) || base[key] !== now[key])
     );
   }
 
@@ -368,7 +369,7 @@ export abstract class Context<
     // unhandled rejection (process-fatal on Node/Deno), breaking the
     // "callers need no guard" contract above. allSettled still awaits it.
     work.catch(() => {});
-    this.__detached.push(work);
+    (this.__detached ??= []).push(work);
   }
 
   /**
@@ -377,7 +378,7 @@ export abstract class Context<
    * Resolves immediately when nothing was detached.
    */
   public async settleDetached(): Promise<void> {
-    if (this.__detached.length === 0) return;
+    if (this.__detached === undefined || this.__detached.length === 0) return;
     await Promise.allSettled(this.__detached);
   }
 
