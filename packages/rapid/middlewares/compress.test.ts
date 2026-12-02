@@ -334,3 +334,85 @@ describe('rapid.middlewares.compress — serialisation cost', () => {
     }
   });
 });
+
+describe('rapid.middlewares.compress — Cache-Control: no-transform', () => {
+  const big = 'x'.repeat(5000);
+  const textPlain = 'text/plain; charset=utf-8';
+  const gzipped = (path: string, cacheControl: string) =>
+    app.fetch(
+      new Request(`http://app${path}`, {
+        headers: { 'accept-encoding': 'gzip', 'x-cc': cacheControl },
+      }),
+    );
+  let app: Application;
+  beforeAll(async () => {
+    app = await Application.initialize({
+      name: 'compress-no-transform',
+      server: { port: 0, hostname: '127.0.0.1' },
+      logger: { handlers: [] },
+    });
+    app.use(compress());
+    app.get('/buffered', (ctx) => ({
+      content: big,
+      headers: {
+        'content-type': textPlain,
+        'cache-control': ctx.headers.get('x-cc')!,
+      },
+    }));
+    app.get('/stream', (ctx) => ({
+      content: new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode(big));
+          c.close();
+        },
+      }),
+      headers: {
+        'content-type': textPlain,
+        'cache-control': ctx.headers.get('x-cc')!,
+      },
+    }));
+  });
+  afterAll(async () => {
+    await app.stop();
+  });
+
+  it('leaves buffered and stream bodies uncompressed, with no Vary added', async () => {
+    for (const path of ['/buffered', '/stream']) {
+      const res = await gzipped(path, 'no-store, no-transform');
+      asserts.assertEquals(res.headers.get('content-encoding'), null, path);
+      asserts.assertEquals(res.headers.get('vary'), null, path);
+      asserts.assertEquals(await res.text(), big, path);
+    }
+  });
+
+  it('matches the directive token only, case-insensitively, in a comma list', async () => {
+    const cases: [string, boolean][] = [
+      ['no-transform', true],
+      ['no-store, no-transform', true],
+      ['private,NO-TRANSFORM', true],
+      ['  max-age=60 ,\tno-transform  ', true],
+      ['no-store', false],
+      ['no-transformer', false],
+      ['x-no-transform', false],
+      ['private="no-transform"', false],
+      ['ext="a, no-transform, b", max-age=60', false],
+    ];
+    for (const path of ['/buffered', '/stream']) {
+      for (const [cacheControl, skipped] of cases) {
+        const res = await gzipped(path, cacheControl);
+        await res.body?.cancel();
+        const label = `${path} ${cacheControl}`;
+        asserts.assertEquals(
+          res.headers.get('content-encoding'),
+          skipped ? null : 'gzip',
+          label,
+        );
+        asserts.assertEquals(
+          res.headers.get('vary'),
+          skipped ? null : 'Accept-Encoding',
+          label,
+        );
+      }
+    }
+  });
+});

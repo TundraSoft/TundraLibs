@@ -46,6 +46,16 @@ const isCompressible = (contentType: string): boolean =>
   );
 
 /** Serialize the current response body to bytes + its content-type. */
+/**
+ * Whether a `Cache-Control` value carries the `no-transform` directive.
+ * Quoted extension values are blanked first, so a `no-transform` inside
+ * one, or a comma within one, never counts as a directive.
+ */
+const isNoTransform = (cacheControl: string): boolean =>
+  cacheControl.replace(/"(?:[^"\\]|\\.)*"/g, '""').split(',').some((d) =>
+    d.split('=')[0]!.trim().toLowerCase() === 'no-transform'
+  );
+
 /** The content type the body WILL be serialised with — no serialisation here. */
 const contentTypeOf = (ctx: HTTPContext<RapidContextState>): string => {
   const explicit = ctx._outboundHeader('content-type');
@@ -82,6 +92,27 @@ const compressBytes = async (
  * shared cache never keys one client's identity copy for everyone. A
  * HEAD carries the same headers its GET would (RFC 9110 §9.3.2).
  *
+ * A response whose `Cache-Control` carries `no-transform` is left as is,
+ * with no `Content-Encoding` and no `Vary` added: set it on a page that
+ * renders a secret, since compressing a secret beside reflected input
+ * leaks it through response lengths (BREACH).
+ *
+ * @example
+ * ```ts
+ * import { Application, compress } from '@tundralibs/rapid';
+ *
+ * const app = await Application.initialize({ name: 'vault' });
+ * app.use(compress());
+ * // Neither compress() nor a CDN compresses this page.
+ * app.get('/reveal', () => ({
+ *   content: `<p>Your one-time code: ${crypto.randomUUID()}</p>`,
+ *   headers: {
+ *     'content-type': 'text/html; charset=utf-8',
+ *     'cache-control': 'no-store, no-transform',
+ *   },
+ * }));
+ * ```
+ *
  * @throws {RapidError} RAPID_CONFIG at build when `threshold` is not a
  *   non-negative integer.
  */
@@ -106,6 +137,9 @@ export function compress(options: CompressOptions = {}): RapidMiddleware {
       // gzip bytes under identity offsets, reassembling garbage.
       return;
     }
+    // RFC 9111 §5.2.2.6: the origin forbids transforming this body.
+    const cacheControl = ctx._outboundHeader('cache-control');
+    if (cacheControl !== null && isNoTransform(cacheControl)) return;
 
     // RFC 9110 §8.8.3: a STRONG validator must change when the
     // representation does — and Content-Encoding is part of it. An inner
