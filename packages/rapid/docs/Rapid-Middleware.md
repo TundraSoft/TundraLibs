@@ -344,13 +344,16 @@ binding is a keyed hash of the session cookie's value (`''` when anonymous).
 A token minted under one session — or by an attacker from a writable
 subdomain — never verifies for another. When the session changes (login,
 `regenerate()`, logout) the token is re-issued **on the same response**,
-provided `csrf()` is registered **outside** `session()`. The token valid for
-the current response is published to the view bag as `view.csrfToken`, so a
-first-visit form is never empty — **masked**: the view gets the token XORed
-under a fresh random pad on every response (`<hex pad>~<hex masked>`), so a
-compressed page never carries the same secret bytes twice (the BREACH
-defence); `csrf()` unmasks a header or field value before verifying, and the
-bare cookie value the swap runtime echoes stays valid.
+provided `csrf()` is registered **outside** `session()`. `pactAuth`'s
+`login()`, `refresh()` and `logout()`, and its clearing of a stale bearer
+cookie, re-bind it the same way for a `csrf()` registered with `app.use()`.
+The token valid for the current response is published to the view bag as
+`view.csrfToken`, so a first-visit form is never empty — **masked**: the
+view gets the token XORed under a fresh random pad on every response
+(`<hex pad>~<hex masked>`), so a compressed page never carries the same
+secret bytes twice (the BREACH defence); `csrf()` unmasks a header or field
+value before verifying, and the bare cookie value the swap runtime echoes
+stays valid.
 
 **Pitfalls.** Registered inside `session()`, the re-issue lands one response
 late: the first state-changing request after a login is rejected once. The

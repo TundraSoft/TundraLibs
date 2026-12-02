@@ -50,6 +50,7 @@ import type {
   RapidMiddleware,
 } from '../types/mod.ts';
 import { parseCookies } from '../utils/cookies.ts';
+import { mark, SESSION_ISSUED } from '../utils/requestMarks.ts';
 import { isStreamBody } from '../utils/streams.ts';
 
 /** The shape `ctx.auth` holds after `authenticate` — re-exported for handlers. */
@@ -550,6 +551,9 @@ export function pactAuth<B extends PermissionBits, M extends string>(
         ctx.deleteCookie(cookie!, {
           path: options.session?.cookie?.path ?? '/',
         });
+        // For csrf(): it runs after this prelude and must bind its token to
+        // the cleared cookie, not the stale one the request carried.
+        mark(ctx, SESSION_ISSUED, '');
         if (optional === false) {
           throw unauthenticated(ctx, 'NO_CREDENTIALS', undefined);
         }
@@ -716,11 +720,14 @@ export function pactAuth<B extends PermissionBits, M extends string>(
       Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000)),
     );
   const sessionReply = (
+    ctx: HTTPContext,
     result: PactLoginResult<M>,
   ): RapidContextResponse => {
     const { token, expiresAt, refreshToken } = result.session;
     const cookies: NonNullable<RapidContextResponse['cookies']>[number][] = [];
     if (cookie !== undefined) {
+      // For an outer csrf(): re-bind its token to the cookie set here.
+      mark(ctx, SESSION_ISSUED, token);
       cookies.push({
         name: cookie,
         value: token,
@@ -803,7 +810,7 @@ export function pactAuth<B extends PermissionBits, M extends string>(
     } catch (error) {
       throw authFailure(ctx, error);
     }
-    return sessionReply(result);
+    return sessionReply(ctx, result);
   };
 
   const logout = (): RapidHTTPHandler => async (ctx) => {
@@ -812,6 +819,7 @@ export function pactAuth<B extends PermissionBits, M extends string>(
     if (token !== undefined) await pact.logout(token).catch(() => {});
     if (cookie !== undefined) {
       ctx.deleteCookie(cookie, { path: cookieAttrs.path });
+      mark(ctx, SESSION_ISSUED, '');
     }
     if (session.refreshCookie !== undefined) {
       ctx.deleteCookie(session.refreshCookie, { path: cookieAttrs.path });
@@ -849,7 +857,7 @@ export function pactAuth<B extends PermissionBits, M extends string>(
       }
       throw authFailure(ctx, error);
     }
-    return sessionReply(result);
+    return sessionReply(ctx, result);
   };
 
   const me = (): RapidHTTPHandler => (ctx) => {
