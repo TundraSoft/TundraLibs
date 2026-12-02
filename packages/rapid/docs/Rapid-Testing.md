@@ -23,7 +23,7 @@ and how to keep a suite green on Deno, Bun and Node at once.
 ## Setup
 
 ```ts
-import { Guardian } from '@tundralibs/guardian';
+import { Guardian } from '@tundralibs/guardian'; // also: deno add @tundralibs/guardian
 import { Application } from '@tundralibs/rapid';
 import { client, describe, it } from '@tundralibs/rapid/testing';
 import * as asserts from '@std/assert';

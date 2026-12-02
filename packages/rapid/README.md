@@ -105,7 +105,7 @@ its config. It's async (config loading is), and takes either plain options or a
 config directory. Register a couple of routes and start the listener:
 
 ```ts
-import { Guardian } from '@tundralibs/guardian';
+import { Guardian } from '@tundralibs/guardian'; // also: deno add @tundralibs/guardian
 import { Application } from '@tundralibs/rapid';
 
 const app = await Application.initialize({ name: 'hello' });
@@ -220,7 +220,7 @@ JSON names its kind instead:
 | `'redirect'` | the `redirect` reply key             | `3XX` with a `location` header    |
 
 ```ts
-import { Guardian } from '@tundralibs/guardian';
+import { Guardian } from '@tundralibs/guardian'; // also: deno add @tundralibs/guardian
 import { Application } from '@tundralibs/rapid';
 
 const app = await Application.initialize({ name: 'files' });
@@ -867,7 +867,7 @@ drives routes through `app.fetch` with no port — and `harness()`, which boots 
 module system with stubbed dependencies.
 
 ```ts
-import { Guardian } from '@tundralibs/guardian';
+import { Guardian } from '@tundralibs/guardian'; // also: deno add @tundralibs/guardian
 import { Application } from '@tundralibs/rapid';
 import { client } from '@tundralibs/rapid/testing';
 

@@ -90,10 +90,10 @@ const DOC_PEERS: Record<string, string[]> = {
   // compat's webserver docs show the raw `ws` npm client as an alternative;
   // `ws` ships no types, so a reader following that snippet also needs @types/ws.
   compat: ['npm:ws', 'npm:@types/ws'],
-  // The pact/id/doctor recipes demonstrate those packages directly; every
-  // one already tells the reader to `deno add` it. The testing harness's
+  // The guardian/pact/id/doctor recipes demonstrate those packages directly;
+  // every one already tells the reader to `deno add` it. The testing harness's
   // own assertions use @std/assert.
-  rapid: ['pact', 'doctor', 'id', '@std/assert'],
+  rapid: ['guardian', 'pact', 'doctor', 'id', '@std/assert'],
 };
 
 type Failure = { pkg: string; detail: string };
