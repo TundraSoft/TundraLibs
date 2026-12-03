@@ -136,6 +136,7 @@ export type {
   RapidApplicationPagingOptions,
   RapidApplicationQueryOptions,
   RapidApplicationServerOptions,
+  RapidApplicationSocketData,
   RapidApplicationStaticConfig,
   RapidApplicationStaticEntry,
   RapidApplicationUploadOptions,

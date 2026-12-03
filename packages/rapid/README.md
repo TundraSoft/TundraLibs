@@ -956,6 +956,9 @@ capabilities:
 - **Deno / Bun / Node.js** — full support: `app.start()` opens a listening
   server (TCP or Unix socket), cron jobs are scheduled, WebSocket commands and
   file uploads work.
+  An app serving through its own compat `WebServer` mounts
+  `await app.websocket()` beside `app.fetch()` to keep its socket commands
+  and channels.
 - **Cloudflare Workers** — no listening socket, filesystem, or scheduler.
   Serve requests through the fetch handler instead of `start()`:
 
@@ -967,6 +970,7 @@ capabilities:
   registered), jobs are not scheduled (fire them from a cron trigger with
   `app.triggerJob(name)`), and file uploads degrade gracefully: they are rejected
   with a typed `RAPID_UPLOADS_UNAVAILABLE` (501) rather than crashing.
+  `app.websocket()` rejects with compat's `UnsupportedRuntimeError`.
 - **The browser** — the package loads, but a browser has no
   `AsyncLocalStorage` for `@tundralibs/ambient`'s correlation, so
   `app.fetch()` refuses with a typed `RAPID_CONFIG` error rather than

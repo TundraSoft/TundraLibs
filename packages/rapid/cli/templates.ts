@@ -598,7 +598,10 @@ concurrent callers share it), \`status\` (the interpreted outcome), \`config\`,
   same middleware onion. \`app.channel('name', { authorize? })\` declares a
   pub/sub channel clients may subscribe to; \`ctx.publish('name', data)\` pushes.
   Browser upgrades from another origin are refused unless listed in
-  \`server.socketOrigins\`. \`app.fetch()\` (Workers, tests) serves HTTP only.
+  \`server.socketOrigins\`. \`app.fetch()\` (Workers, tests) serves HTTP only;
+  an app serving through its own compat \`WebServer\` mounts
+  \`await app.websocket()\` beside it. \`app.pubsub(adapter)\` carries
+  broadcasts across replicas, and lets a replica with no socket publish.
 - \`app.job('name', '*/5 * * * *', handler, { args?, timezone? })\` registers a
   cron job (5-field schedule, validated at registration). Every replica with
   \`jobs.enabled\` runs every job — there is no leader election; schedules use
@@ -967,7 +970,7 @@ Already built — use these instead of writing your own:
   \`'default'\`. Use \`when(cond, …)\` / \`each(list, …)\` in templates — a
   \`0\` or \`''\` with \`&&\` leaks into the HTML.
 - \`ui.live\` needs a socket listener, so it never connects on a fetch-only
-  (Workers) deployment.
+  (Workers) deployment unless \`app.websocket()\` is mounted.
 
 **Composed pages.** A dashboard declares its tiles instead of fetching
 them: \`@GET('/orgs/:code:', { template: DASH, compose: { stats:

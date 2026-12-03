@@ -45,6 +45,7 @@ import {
 } from '../utils/routeResponse.ts';
 import type {
   RapidApplicationServerOptions,
+  RapidApplicationSocketData,
   RapidChannelOptions,
   RapidComposeSlot,
   RapidContextResponse,
@@ -122,17 +123,8 @@ type ComposedSocketChain<S extends RapidContextState> = (
   next: () => void | Promise<void>,
 ) => void | Promise<void>;
 
-/**
- * Per-connection websocket data, captured ONCE at upgrade — becomes the
- * `ctx.connection` envelope of every frame on that connection.
- */
-type SocketData = {
-  connectionId: string;
-  /** Query params of the upgrade URL. */
-  query: Readonly<Record<string, string>>;
-  /** Headers of the upgrade request. */
-  headers: Headers;
-};
+/** Per-connection websocket data — see {@link RapidApplicationSocketData}. */
+type SocketData = RapidApplicationSocketData;
 
 /**
  * Wrap a declared-response `parse` failure (the DEV-only response
@@ -173,6 +165,8 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   /** Composed onion for an unmatched request (global middleware only); `undefined` when empty. */
   private __composedNoMatch?: ComposedHTTPChain<S>;
   private __rpc?: RpcServer<SocketData>;
+  /** The handler {@link mountSocket} built for a server the app does not own. */
+  private __socketHandler?: WebSocketHandler<SocketData>;
   private __prepared = false;
 
   // Config values cached once at `prepare()` so `handle()` skips repeated option reads.
@@ -338,6 +332,12 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
 
   /** Open the listener (TCP or UNIX) and serve through {@link handle}. */
   public async listen(): Promise<void> {
+    if (this.__socketHandler !== undefined) {
+      throw new RapidError('RAPID_CONFIG', {
+        message:
+          "start() would mount a second websocket: app.websocket() already handed this app's socket to another server — serve through that server's app.fetch(), or drop app.websocket()",
+      });
+    }
     this.prepare();
     const server = this._app.option('server')!;
     // Websocket commands mount the rpc server INTO this listener (one
@@ -377,6 +377,22 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   }
 
   /**
+   * Build the rpc server for a `WebServer` the app does not own — see
+   * `Application.websocket()`. Built once; a second call returns the
+   * same handler.
+   */
+  public async mountSocket(): Promise<WebSocketHandler<SocketData>> {
+    if (this.__socketHandler === undefined) {
+      const { Server: RpcServer } = await import('@tundralibs/rpc');
+      this.__socketHandler ??= this.__buildSocket(
+        this._app.option('server')?.socketPath ?? '/ws',
+        RpcServer,
+      );
+    }
+    return this.__socketHandler;
+  }
+
+  /**
    * Build the mounted rpc server: path-gated upgrade minting a
    * per-connection id, every registered command dispatched through the
    * shared invocation cycle (ambient scope, SERVER span named by the
@@ -390,6 +406,8 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       this._app.option('server')?.socketOrigins ?? [],
     );
     const rpc = new RpcServer<SocketData>({
+      // Absent: rpc's in-process MemoryPubSubAdapter, as before.
+      pubsub: this._app.pubsubAdapter,
       upgrade: (request) => {
         const url = new URL(request.url);
         // The api prefix is routing, so `/api/ws` upgrades like `/ws`.

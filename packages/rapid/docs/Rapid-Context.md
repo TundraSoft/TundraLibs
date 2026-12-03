@@ -252,13 +252,15 @@ body-inspecting middleware: `etag` skips them, `compress` pipes them.
 | `app.get/post/put/patch/delete(path, [options], ...mw, handler)` · `app.route(method, …)`                             | Register HTTP routes; `options` is `{ version?, template?, layout?, openapi? }`.                                                                                            |
 | `app.socket(command, ...mw, handler)`                                                                                 | Register a websocket command on `server.socketPath`.                                                                                                                        |
 | `app.channel(name, { authorize?, onSubscribe?, onUnsubscribe? })`                                                     | Declare a pub/sub channel; `authorize` runs on every subscribe.                                                                                                             |
-| `app.publish(channel, data)`                                                                                          | Push to subscribers from outside a request.                                                                                                                                 |
+| `app.publish(channel, data)`                                                                                          | Push to subscribers from outside a request; with an adapter bound, works on a replica with no socket.                                                                       |
+| `app.pubsub(adapter)`                                                                                                 | Bind rpc's `PubSubAdapter` so broadcasts cross replicas; once, before start. You close it.                                                                                  |
 | `app.job(name, schedule, handler, { args?, access?, timezone? })`                                                     | Register a cron job (5-field schedule, validated now).                                                                                                                      |
 | `app.triggerJob(name, args?)`                                                                                         | Run a job now and return its outcome; bypasses the overlap guard and `jobs.enabled`.                                                                                        |
 | `app.use(...middleware)`                                                                                              | Universal middleware, in order.                                                                                                                                             |
 | `app.module(...instances)` · `app.modules({ modules, instances? })`                                                   | Mount decorated instances; boot the module system once (before start). `app.moduleRuntime` exposes it.                                                                      |
 | `app.onError(handler)`                                                                                                | One synchronous hook that may replace an error envelope.                                                                                                                    |
 | `app.start()` · `app.stop()` · `app.fetch(request, info?)`                                                            | Listen; drain and stop (`shutdownTimeout` seconds); serve one request with no listener.                                                                                     |
+| `await app.websocket()`                                                                                               | The socket handler for your own compat `WebServer`, beside `app.fetch()`; call it after registering.                                                                        |
 | `app.address` · `app.port` · `app.running`                                                                            | Listener facts after `start()`.                                                                                                                                             |
 | `app.option('server')` · `app.mode` · `app.state` · `app.config` · `app.secret`                                       | The resolved options, a FRESH per-invocation state (what each `ctx.state` starts from — mutating it changes nothing), the config sets, the signing key (throws when unset). |
 | `app.log` · `app.tracer` · `app.meter` · `app.metrics` · `app.socketMetrics` · `app.jobMetrics`                       | Observability handles.                                                                                                                                                      |
@@ -267,9 +269,40 @@ body-inspecting middleware: `etag` skips them, `compress` pipes them.
 | `app.uiEnabled` · `app.uiPrefer` · `app.uiOptions` · `app.apiSurface` · `app.staticMounts` · `app.assetVersion(path)` | The resolved UI and surface configuration.                                                                                                                                  |
 | `Application.requestIdGenerator`                                                                                      | Process-wide id factory; set once at startup.                                                                                                                               |
 
-Registration closes at `start()` or the first `fetch()` for routes and
-`app.use()`; `socket()` and `job()` close at `start()`. Registering after
-that throws `RAPID_CONFIG` naming the call.
+Registration closes at `start()` or the first `fetch()` for routes,
+`app.use()` and `app.pubsub()`; `socket()` and `job()` close at `start()`,
+and `socket()` also at `app.websocket()`. Registering after that throws
+`RAPID_CONFIG` naming the call.
+
+### Channels across replicas, and your own server
+
+Without an adapter, `app.publish()` reaches only this process's
+subscribers. Bind one over a shared broker and every replica's subscribers
+get it, including a broadcast from a jobs replica that mounts no socket.
+rpc ships the in-process adapter and the contract; a Redis or Valkey
+adapter is yours to write
+([rpc's sketch](../../rpc/README.md#custom-pubsub-adapter-redis-sketch)).
+
+An app that runs its own compat `WebServer`, typically with
+`server.enabled: false`, mounts the socket handler beside `app.fetch()`:
+
+```ts ignore
+import { WebServer } from '@tundralibs/compat/webserver';
+
+app.pubsub(adapter); // before websocket()
+const web = new WebServer('app', {
+  mode: 'TCP',
+  port: 8080,
+  handler: (request, info) =>
+    app.fetch(request, { remoteAddress: info.remoteAddress }),
+  websocket: await app.websocket(),
+});
+await web.start();
+```
+
+`app.websocket()` refuses while rapid's own listener runs, and `start()`
+refuses after it. It runs on Deno, Bun and Node; on Workers and in the
+browser it rejects with compat's `UnsupportedRuntimeError`.
 
 ---
 
