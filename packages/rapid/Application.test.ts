@@ -20,7 +20,8 @@ import {
   removeDir,
   writeTextFile,
 } from '@tundralibs/compat/file';
-import { Client } from '@tundralibs/rpc';
+import { Client, MemoryPubSubAdapter } from '@tundralibs/rpc';
+import { WebServer } from '@tundralibs/compat/webserver';
 import { Doctor, inject, label } from '@tundralibs/doctor';
 import { sequenceID, ulid } from '@tundralibs/id';
 import { Application } from './Application.ts';
@@ -2311,6 +2312,20 @@ describe('rapid.Application', () => {
     return [p, resolve];
   };
 
+  /** `p`, or a rejection after `ms` — a broadcast that never arrives fails fast. */
+  const within = <T>(p: Promise<T>, ms = 2000): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      p,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`no message in ${ms} ms`)),
+          ms,
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
+
   describe('rapid.Application pub/sub', () => {
     it('a channel-only app mounts /ws; app.publish reaches a subscriber', async () => {
       const app = await make('pubsub-basic');
@@ -2385,6 +2400,168 @@ describe('rapid.Application', () => {
       asserts.assertThrows(() => app.channel(''), RapidError, 'non-empty');
       await app.publish('a', {}); // no listener yet → resolves, no throw
       await app.stop();
+    });
+
+    it("a bound adapter carries a socketless replica's publish to another replica's subscriber", async () => {
+      // One adapter instance shared by two apps stands in for a broker.
+      const broker = new MemoryPubSubAdapter();
+      const web = await make('pubsub-web');
+      web.pubsub(broker).channel('news');
+      const worker = await Application.initialize({
+        name: 'pubsub-worker',
+        server: { enabled: false },
+        logger: { handlers: [] },
+      });
+      worker.pubsub(broker);
+      await web.start();
+      await worker.start();
+      const ws = new Client({
+        url: `ws://localhost:${web.port}/ws`,
+        reconnect: { enabled: false },
+      });
+      try {
+        await ws.connect();
+        const [got, resolve] = nextMessage<{ from: string }>();
+        await ws.subscribe('news', (m) => resolve(m as { from: string }));
+        await worker.publish('news', { from: 'worker' });
+        asserts.assertEquals(await within(got), { from: 'worker' });
+        asserts.assertStrictEquals(web.pubsubAdapter, broker);
+      } finally {
+        await ws.close();
+        await worker.stop();
+        await web.stop();
+        await broker.close();
+      }
+    });
+
+    it('app.pubsub() binds once, takes an adapter, and closes at the first fetch()', async () => {
+      const app = await make('pubsub-bind');
+      asserts.assertThrows(
+        () => app.pubsub({} as MemoryPubSubAdapter),
+        RapidError,
+        'takes a PubSubAdapter',
+      );
+      app.pubsub(new MemoryPubSubAdapter());
+      asserts.assertThrows(
+        () => app.pubsub(new MemoryPubSubAdapter()),
+        RapidError,
+        'binds once',
+      );
+      const late = await make('pubsub-late');
+      await late.fetch(new Request('http://x/'));
+      asserts.assertThrows(
+        () => late.pubsub(new MemoryPubSubAdapter()),
+        RapidError,
+        'after start() / the first fetch()',
+      );
+      await app.stop();
+      await late.stop();
+    });
+  });
+
+  describe('rapid.Application.websocket', () => {
+    const embedded = async (name: string) => {
+      const app = await Application.initialize({
+        name,
+        server: { enabled: false },
+        logger: { handlers: [] },
+        uploads: { path: '/tmp/rapid-pubsub-test' },
+      });
+      app.socket('echo', (ctx) => ({ content: ctx.args.params }));
+      app.channel('news');
+      return app;
+    };
+
+    it('serves commands and channels in a WebServer the app does not own, beside fetch()', async () => {
+      const app = await embedded('ws-embedded');
+      app.get('/health', () => ({ content: 'ok' }));
+      const handler = await app.websocket();
+      asserts.assertStrictEquals(await app.websocket(), handler);
+      const web = new WebServer('ws-embedded', {
+        mode: 'TCP',
+        port: 0,
+        hostname: '127.0.0.1',
+        handler: (request, info) =>
+          app.fetch(request, { remoteAddress: info.remoteAddress }),
+        websocket: handler,
+      });
+      await web.start();
+      const ws = new Client({
+        url: `ws://127.0.0.1:${web.port}/ws`,
+        reconnect: { enabled: false },
+      });
+      try {
+        await ws.connect();
+        asserts.assertEquals(
+          await ws.command<{ n: number }>('echo', { n: 1 }),
+          { n: 1 },
+        );
+        const [got, resolve] = nextMessage<{ n: number }>();
+        await ws.subscribe('news', (m) => resolve(m as { n: number }));
+        await app.publish('news', { n: 2 });
+        asserts.assertEquals(await within(got), { n: 2 });
+        const r = await fetch(`http://127.0.0.1:${web.port}/health`);
+        asserts.assertEquals(await r.text(), 'ok');
+      } finally {
+        await ws.close();
+        await web.stop(false);
+        await app.stop();
+      }
+    });
+
+    it("refuses after the first fetch(), beside rapid's own listener, and a later socket() or start()", async () => {
+      const fetched = await embedded('ws-after-fetch');
+      fetched.socket('echo2', () => ({ content: 'x' }));
+      asserts.assertThrows(
+        () => fetched.fetch(new Request('http://x/')),
+        RapidError,
+        'mount app.websocket()',
+      );
+
+      const prepared = await Application.initialize({
+        name: 'ws-prepared',
+        server: { enabled: false },
+        logger: { handlers: [] },
+      });
+      await prepared.fetch(new Request('http://x/'));
+      await asserts.assertRejects(
+        () => prepared.websocket(),
+        RapidError,
+        'after the first fetch()',
+      );
+
+      const listening = await make('ws-listening');
+      listening.channel('news');
+      await listening.start();
+      try {
+        await asserts.assertRejects(
+          () => listening.websocket(),
+          RapidError,
+          "rapid's own listener",
+        );
+      } finally {
+        await listening.stop();
+      }
+
+      const mounted = await embedded('ws-mounted');
+      await mounted.websocket();
+      asserts.assertThrows(
+        () => mounted.socket('late', () => ({ content: 'x' })),
+        RapidError,
+        'after app.websocket()',
+      );
+      const both = await make('ws-both');
+      both.channel('news');
+      await both.websocket();
+      await asserts.assertRejects(
+        () => both.start(),
+        RapidError,
+        'second websocket',
+      );
+      await fetched.stop();
+      await prepared.stop();
+      await mounted.stop();
+      await both.stop();
     });
   });
 }

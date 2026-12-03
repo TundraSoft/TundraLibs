@@ -16,6 +16,7 @@ export type { RapidApplicationJobMetrics } from './application/JobMetrics.ts';
 export type { RapidApplicationJobsOptions } from './application/JobsOptions.ts';
 export type { RapidApplicationOptions } from './application/Options.ts';
 export type { RapidApplicationPagingOptions } from './application/PagingOptions.ts';
+export type { RapidApplicationSocketData } from './application/SocketData.ts';
 export type { RapidApplicationQueryOptions } from './application/QueryOptions.ts';
 export type { RapidAccessLogOptions } from './application/AccessLogOptions.ts';
 export type { RapidApplicationHeaderOptions } from './application/HeaderOptions.ts';

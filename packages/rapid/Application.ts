@@ -24,7 +24,11 @@ import {
   Options,
 } from '@tundralibs/utils';
 import type { HTTPMethod } from '@tundralibs/compat/http';
-import type { ServerMetrics } from '@tundralibs/compat/webserver';
+import type {
+  ServerMetrics,
+  WebSocketHandler,
+} from '@tundralibs/compat/webserver';
+import type { PubSubAdapter } from '@tundralibs/rpc';
 import { sequenceID, ulid } from '@tundralibs/id';
 import { parseSchedule } from '@tundralibs/cronus';
 import {
@@ -89,6 +93,7 @@ import type {
   RapidApplicationFetchInfo,
   RapidApplicationJobMetrics,
   RapidApplicationOptions,
+  RapidApplicationSocketData,
   RapidAuthBinding,
   RapidCacheStore,
   RapidChannelOptions,
@@ -297,6 +302,10 @@ export class Application<S extends RapidContextState = RapidContextState>
   private __accessSummarised = false;
   /** The cache store (see {@link cache}); `undefined` until bound. */
   private __cache?: RapidCacheStore;
+  /** The pub/sub adapter (see {@link pubsub}); `undefined` until bound. */
+  private __pubsub?: PubSubAdapter;
+  /** Set by {@link websocket}: the socket is served by a server the app does not own. */
+  private __externalSocket = false;
   /** Each composed route's resolved parts — planned at boot, read per request by the transport. */
   private readonly __composePlans = new WeakMap<
     RapidRouteEntry<S>,
@@ -904,6 +913,50 @@ export class Application<S extends RapidContextState = RapidContextState>
   }
 
   /**
+   * Bind the pub/sub adapter channel broadcasts go through — ONCE, before
+   * start. Without one, rpc's in-process `MemoryPubSubAdapter` reaches
+   * only this process's subscribers; an adapter over a shared broker
+   * (Redis, Valkey, ...) reaches every replica's. With an adapter bound,
+   * {@link publish} also works on a replica that mounts no socket, such
+   * as a jobs replica. rapid never closes it: close it after
+   * {@link stop}, as you created it.
+   *
+   * @example
+   * ```ts ignore
+   * app.pubsub(new MyRedisPubSubAdapter(redis));
+   * ```
+   * @throws {RapidError} RAPID_CONFIG when called twice, after the app
+   *   started, or with an object missing `subscribe`/`publish`/`close`.
+   * @since 0.17.0
+   */
+  public pubsub(adapter: PubSubAdapter): this {
+    this.__assertRegistrable('app.pubsub()');
+    if (this.__pubsub !== undefined) {
+      throw new RapidError('RAPID_CONFIG', {
+        message: 'app.pubsub() binds once — one pub/sub adapter for the app',
+      });
+    }
+    if (
+      adapter === null || typeof adapter !== 'object' ||
+      typeof adapter.subscribe !== 'function' ||
+      typeof adapter.publish !== 'function' ||
+      typeof adapter.close !== 'function'
+    ) {
+      throw new RapidError('RAPID_CONFIG', {
+        message:
+          'app.pubsub() takes a PubSubAdapter: { subscribe, publish, close } functions',
+      });
+    }
+    this.__pubsub = adapter;
+    return this;
+  }
+
+  /** The bound pub/sub adapter, or `undefined` before {@link pubsub}. */
+  public get pubsubAdapter(): PubSubAdapter | undefined {
+    return this.__pubsub;
+  }
+
+  /**
    * Drop every cached reply of one action — a route (`'GET /orgs/:code:'`)
    * or a module method (`'org:Organisations:stats'`), whatever params and
    * key values it was stored under. What a write handler calls after it
@@ -1155,12 +1208,19 @@ export class Application<S extends RapidContextState = RapidContextState>
 
   /**
    * Server-initiated push to every subscriber of `channel` (across
-   * processes when a cross-process pub/sub adapter is configured). A
-   * no-op before the socket listener is up or when nobody subscribes —
-   * pub/sub is fire-and-forget.
+   * processes when a cross-process adapter is bound with {@link pubsub}).
+   * With no socket mounted here, it goes straight to the bound adapter,
+   * so a replica without a socket still reaches the replicas with one; with
+   * neither, it is a no-op. Fire-and-forget either way: nobody subscribed
+   * is not an error.
    */
   public publish(channel: string, data: unknown): Promise<void> {
-    return this.__http?.publish(channel, data) ?? Promise.resolve();
+    if (this.__http?.hasSocketListener) {
+      return this.__http.publish(channel, data);
+    }
+    if (this.__pubsub === undefined) return Promise.resolve();
+    this.meter?.published(channel);
+    return this.__pubsub.publish(channel, data);
   }
 
   /** The registered routes (read-only view). */
@@ -1195,6 +1255,12 @@ export class Application<S extends RapidContextState = RapidContextState>
   ): this;
   public socket(command: string, ...args: unknown[]): this {
     this.__assertRegistrable('socket()', false);
+    if (this.__externalSocket) {
+      throw new RapidError('RAPID_CONFIG', {
+        message:
+          'socket() after app.websocket() would never serve — the handler was built with the commands registered then',
+      });
+    }
     if (command.trim() === '') {
       throw new RapidError('RAPID_CONFIG', {
         message: 'socket command must be a non-empty string',
@@ -2349,6 +2415,74 @@ export class Application<S extends RapidContextState = RapidContextState>
     return http.handle(request, info?.remoteAddress ?? null);
   }
 
+  /**
+   * The websocket handler for a compat `WebServer` the app does not own —
+   * the socket half of {@link fetch}. Mount it next to `app.fetch()` and
+   * the socket commands, channels and `ui.live` bridge are served at
+   * `server.socketPath` exactly as `start()` serves them; `fetch()` then
+   * stops refusing socket commands. It prepares the app as the first
+   * `fetch()` does, so register routes, socket commands and the
+   * {@link pubsub} adapter before it; a second call returns the same
+   * handler.
+   *
+   * @example
+   * ```ts ignore
+   * import { WebServer } from '@tundralibs/compat/webserver';
+   *
+   * const web = new WebServer('app', {
+   *   mode: 'TCP',
+   *   port: 8080,
+   *   handler: (request, info) =>
+   *     app.fetch(request, { remoteAddress: info.remoteAddress }),
+   *   websocket: await app.websocket(),
+   * });
+   * await web.start();
+   * ```
+   * @throws {UnsupportedRuntimeError} On Cloudflare Workers and in the
+   *   browser, where a compat `WebServer` cannot run.
+   * @throws {RapidError} RAPID_CONFIG after `stop()`, when rapid's own
+   *   listener is running, when `fetch()` already prepared the app
+   *   without it, or on a boot invariant `fetch()` would also fail.
+   * @since 0.17.0
+   */
+  public async websocket(): Promise<
+    WebSocketHandler<RapidApplicationSocketData>
+  > {
+    if (isWorkers || isBrowser) {
+      const { UnsupportedRuntimeError } = await import('@tundralibs/compat');
+      throw new UnsupportedRuntimeError(
+        'Application.websocket',
+        undefined,
+        'a compat WebServer runs on Deno, Bun and Node',
+      );
+    }
+    if (this.__stopped && !this.__started) {
+      throw new RapidError('RAPID_CONFIG', {
+        message:
+          'websocket() after stop(): the application has been torn down — create a new one, or call start() again before serving',
+      });
+    }
+    if (this.__started && this.option('server')!.enabled !== false) {
+      throw new RapidError('RAPID_CONFIG', {
+        message:
+          "websocket() while rapid's own listener runs: start() mounts the socket itself — set server.enabled: false to serve through your own WebServer",
+      });
+    }
+    if (this.__http !== undefined && !this.__externalSocket) {
+      throw new RapidError('RAPID_CONFIG', {
+        message:
+          'websocket() after the first fetch(): the app was prepared without a socket — call app.websocket() before serving',
+      });
+    }
+    this.__externalSocket = true;
+    try {
+      return await (this.__http ?? this.__prepareFetch()).mountSocket();
+    } catch (error) {
+      if (this.__http === undefined) this.__externalSocket = false;
+      throw error;
+    }
+  }
+
   /** Build (once) the listener-less HTTP transport behind {@link fetch}. */
   private __prepareFetch(): HTTPTransport<S> {
     // A browser has no AsyncLocalStorage for ambient's correlation, so the
@@ -2362,15 +2496,15 @@ export class Application<S extends RapidContextState = RapidContextState>
           'app.fetch() cannot serve in a browser: no AsyncLocalStorage for request correlation — run rapid on Deno, Bun, Node or Cloudflare Workers',
       });
     }
-    if (this.__socketCommands.size > 0) {
+    if (this.__socketCommands.size > 0 && !this.__externalSocket) {
       throw new RapidError('RAPID_CONFIG', {
         message:
-          'fetch() serves HTTP only — socket commands need a listening server; use start()',
+          'fetch() serves HTTP only — socket commands need a listening server; use start(), or mount app.websocket() in your own WebServer',
         details: { socketCommands: [...this.__socketCommands.keys()] },
       });
     }
     this.__assertBootConfig();
-    if (this.__ui?.live === true) {
+    if (this.__ui?.live === true && !this.__externalSocket) {
       // The rpc socket mounts only in start()'s listening server — on a
       // fetch()-only deployment (Workers, tests, any embedder) the
       // bridge has no server end and can never connect. Loud, once.
@@ -2378,13 +2512,15 @@ export class Application<S extends RapidContextState = RapidContextState>
         'ui.live: true on the fetch()-only path: /ws never mounts here, so the live bridge cannot connect',
       );
     }
-    if (this.__channels.size > 0) {
+    if (this.__channels.size > 0 && !this.__externalSocket) {
       // Same unreachability as ui.live — declared channels have no socket
       // to publish over here, so publish() silently no-ops. Warn, not
       // throw: channels may be declared by shared boot code that also
       // runs on listening replicas.
       this.log.warn(
-        'channels declared on the fetch()-only path: /ws never mounts here, so publish() will no-op',
+        this.__pubsub === undefined
+          ? 'channels declared on the fetch()-only path: /ws never mounts here, so publish() will no-op'
+          : 'channels declared on the fetch()-only path: /ws never mounts here, so publish() reaches only other replicas, through the pub/sub adapter',
         { channels: [...this.__channels.keys()] },
       );
     }
