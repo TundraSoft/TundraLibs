@@ -14,18 +14,25 @@ import { scriptEtag } from './ui.ts';
 
 /**
  * The live bridge. Public API (merged onto `window.rapid`):
- * `rapid.live.connect(channel | channels[])` — opens the socket
+ * `rapid.live.connect(channel | channels[], { pauseHidden? })` — opens the socket
  * (`data-live-path` on `<body>` overrides the default `/ws`),
  * subscribes, resubscribes on reconnect with capped backoff;
- * `rapid.live.disconnect()` closes it. DOM events on `document`:
- * `rapid:push` `{ channel, data }` per broadcast on a subscribed
- * channel, `rapid:live` `{ connected }` on every state change. Channels
+ * `rapid.live.disconnect()` closes it. `pauseHidden: seconds` (opt-in)
+ * closes the socket once the tab has been hidden that long and reopens
+ * it, resubscribed, when the tab is shown again — an open socket keeps
+ * a server instance busy, and on a host billed per open request (Cloud
+ * Run) a forgotten tab otherwise bills it for as long as it stays open.
+ * Broadcasts sent while paused are not replayed. DOM events on
+ * `document`: `rapid:push` `{ channel, data }` per broadcast on a
+ * subscribed channel, `rapid:live` `{ connected }` on every state
+ * change — `{ connected: false, paused: true }` on a pause, so a page
+ * refetches on the next `connected: true`. Channels
  * must be declared server-side (`app.channel(name)`); publish with
  * `app.publish()` / `ctx.publish()`.
  *
  * @example the blog's whole live wiring
  * ```js ignore
- * rapid.live.connect('comments');
+ * rapid.live.connect('comments', { pauseHidden: 60 });
  * document.addEventListener('rapid:push', (e) => {
  *   if (e.detail.channel !== 'comments') return;
  *   rapid.swap('/posts/' + e.detail.data.postId + '/comments', '#comments');
@@ -43,6 +50,11 @@ export const UI_LIVE: string = `(() => {
   let timer = null;
   let seq = 0;
   let delay = 2000;
+  // pauseHidden: seconds a hidden tab keeps its socket (null = forever).
+  let pauseAfter = null;
+  let pauseTimer = null;
+  let paused = false;
+  let watching = false;
 
   const emit = (name, detail) =>
     doc.dispatchEvent(new CustomEvent(name, { detail }));
@@ -95,10 +107,57 @@ export const UI_LIVE: string = `(() => {
     };
   };
 
+  // Close the socket without the reconnect its onclose would schedule.
+  const drop = () => {
+    clearTimeout(timer);
+    if (!ws) return false;
+    const old = ws;
+    ws = null;
+    old.onopen = null;
+    old.onmessage = null;
+    old.onclose = null;
+    old.close();
+    return true;
+  };
+
+  const pause = () => {
+    pauseTimer = null;
+    if (!wanted || paused || doc.visibilityState !== 'hidden') return;
+    paused = true;
+    drop();
+    emit('rapid:live', { connected: false, paused: true });
+  };
+
+  const onVisibility = () => {
+    clearTimeout(pauseTimer);
+    pauseTimer = null;
+    if (!wanted || pauseAfter === null) return;
+    if (doc.visibilityState === 'hidden') {
+      pauseTimer = setTimeout(pause, pauseAfter * 1000);
+    } else if (paused) {
+      paused = false;
+      delay = 2000;
+      open();
+    }
+  };
+
   // Merged over the swap runtime's window.rapid (either load order).
   window.rapid = Object.freeze(Object.assign({}, window.rapid, {
     live: Object.freeze({
-      connect(list) {
+      connect(list, options) {
+        const after = options && options.pauseHidden;
+        if (after !== undefined) {
+          if (typeof after !== 'number' || !(after >= 0) || after === Infinity) {
+            throw new TypeError(
+              'rapid.live.connect: pauseHidden is seconds, a number >= 0',
+            );
+          }
+          pauseAfter = after;
+          if (!watching) {
+            watching = true;
+            doc.addEventListener('visibilitychange', onVisibility);
+          }
+        }
         for (const channel of Array.isArray(list) ? list : [list]) {
           if (channel && !channels.has(channel)) {
             channels.add(channel);
@@ -109,22 +168,20 @@ export const UI_LIVE: string = `(() => {
           wanted = true;
           open();
         }
+        // A tab opened in the background starts its countdown now.
+        if (pauseAfter !== null && !paused && pauseTimer === null) {
+          onVisibility();
+        }
       },
       disconnect() {
         wanted = false;
+        paused = false;
         channels.clear();
-        clearTimeout(timer);
-        if (ws) {
-          // Strip handlers first: the closing socket must not emit a
-          // stale connected:false over a follow-up connect()'s socket.
-          const old = ws;
-          ws = null;
-          old.onopen = null;
-          old.onmessage = null;
-          old.onclose = null;
-          old.close();
-          emit('rapid:live', { connected: false });
-        }
+        clearTimeout(pauseTimer);
+        pauseTimer = null;
+        // Handlers are stripped first: the closing socket must not emit
+        // a stale connected:false over a follow-up connect()'s socket.
+        if (drop()) emit('rapid:live', { connected: false });
       },
     }),
   }));

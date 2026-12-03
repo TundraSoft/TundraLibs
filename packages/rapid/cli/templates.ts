@@ -971,6 +971,10 @@ Already built — use these instead of writing your own:
   \`0\` or \`''\` with \`&&\` leaks into the HTML.
 - \`ui.live\` needs a socket listener, so it never connects on a fetch-only
   (Workers) deployment unless \`app.websocket()\` is mounted.
+- An open live socket keeps a server instance busy; on a host billed per
+  open request (Cloud Run), pass \`{ pauseHidden: seconds }\` to
+  \`rapid.live.connect\` so a background tab lets go, and refetch on the
+  next \`rapid:live\` \`{ connected: true }\`.
 
 **Composed pages.** A dashboard declares its tiles instead of fetching
 them: \`@GET('/orgs/:code:', { template: DASH, compose: { stats:

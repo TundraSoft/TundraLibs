@@ -758,6 +758,23 @@ veto); `rapid.live.disconnect()` stops it. The socket path defaults to
 `/ws` (`data-live-path` on `<body>` overrides). `UI_LIVE` is exported
 for serve-it-yourself setups.
 
+**Pausing hidden tabs.** An open socket keeps a server instance busy. On a
+host that bills per open request, Cloud Run among them, a tab left open
+in the background bills an instance for as long as it stays open. Opt in
+to closing it:
+
+```js ignore
+rapid.live.connect('comments', { pauseHidden: 60 }); // seconds
+document.addEventListener('rapid:live', (e) => {
+  if (e.detail.connected) refresh(); // catch up on what a pause missed
+});
+```
+
+Once the tab has been hidden that long, the bridge closes the socket and
+emits `rapid:live` `{ connected: false, paused: true }`. When the tab is
+shown again it reconnects, resubscribes and emits `{ connected: true }`.
+Broadcasts sent while paused are not replayed, so refetch on that event.
+
 **Known limit:** the bridge rides the rpc WebSocket, which mounts only
 in `app.start()`'s listening server — on ANY `fetch()`-only deployment
 (Cloudflare Workers included) there is no socket to dial, so
