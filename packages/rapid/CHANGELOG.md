@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.17.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.16.0...rapid-v0.17.0) (2026-12-03)
+
+
+### Features
+
+* **rapid:** bind a pub/sub adapter and mount the websocket in your own server ([#1048](https://github.com/TundraSoft/TundraLibs/issues/1048)) ([e6b79f7](https://github.com/TundraSoft/TundraLibs/commit/e6b79f7a5149b5d4078084e5bdc1e1c83e644744)), closes [#1021](https://github.com/TundraSoft/TundraLibs/issues/1021)
+* **rapid:** rapid.live.connect can pause the socket of a hidden tab ([#1049](https://github.com/TundraSoft/TundraLibs/issues/1049)) ([461df13](https://github.com/TundraSoft/TundraLibs/commit/461df13eca789d907b01247f387960582c9893b4))
+
 ## [0.16.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.15.0...rapid-v0.16.0) (2026-12-02)
 
 
