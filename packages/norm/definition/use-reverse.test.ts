@@ -9,6 +9,8 @@
 import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { Column, Entity, Schema, use } from '../mod.ts';
+import type { FilterOf } from './filter.ts';
+import type { ValidProjection } from './projected.ts';
 import { NormDefinitionError } from '../errors/mod.ts';
 
 describe('norm.definition use() reverse-name validation (field report F6)', () => {
@@ -86,5 +88,55 @@ describe('norm.definition use() reverse-name validation (field report F6)', () =
     }, { pk: ['id'], fk: { Bot: { model: 'Bot', on: { botId: 'id' } } } });
     // Constructing the schema is fine; the collision surfaces at use().
     Schema('MM', { Bot, ConfigVersion });
+  });
+
+  it('a reverseAs typed string leaves the target entity its typed filter and projection keys', () => {
+    const Accounts = Entity('accounts', {
+      id: Column.integer(),
+      code: Column.varchar(20),
+    }, { pk: ['id'] });
+    // The helper widens the name to `string`.
+    const toAccount = (reverseAs: string) => ({
+      Account: { model: 'Accounts', on: { accountId: 'id' }, reverseAs },
+    } as const);
+    const Notes = Entity('notes', {
+      id: Column.integer(),
+      accountId: Column.integer(),
+    }, { pk: ['id'], fk: { ...toAccount('Notes') } });
+    const Tags = Entity('tags', {
+      id: Column.integer(),
+      accountId: Column.integer(),
+      label: Column.varchar(20),
+    }, {
+      pk: ['id'],
+      fk: {
+        Account: {
+          model: 'Accounts',
+          on: { accountId: 'id' },
+          reverseAs: 'Tags',
+        },
+      },
+    });
+    const registry = use(Schema('App', { Accounts, Notes, Tags }));
+    type R = typeof registry;
+
+    const local = { '@code': 'A', '@id': { $gt: 1 } } satisfies FilterOf<
+      R,
+      'Accounts'
+    >;
+    // The literal reverse name keeps its typed keys.
+    const reverse = { '@Tags.@label': 'x' } satisfies FilterOf<R, 'Accounts'>;
+    // @ts-expect-error an unknown column is still refused
+    const unknownColumn = { '@nope': 1 } satisfies FilterOf<R, 'Accounts'>;
+    // @ts-expect-error the non-literal reverse name has no typed keys
+    const untyped = { '@Notes.@id': 1 } satisfies FilterOf<R, 'Accounts'>;
+    const projection: ValidProjection<
+      R,
+      'Accounts',
+      { '@code': true; '@Tags': true }
+    > = { '@code': true, '@Tags': true };
+    asserts.assert(local && reverse && unknownColumn && untyped && projection);
+    // The runtime still registers the relation under its name.
+    asserts.assertEquals(Notes.foreignKeys?.Account.reverseAs, 'Notes');
   });
 });
