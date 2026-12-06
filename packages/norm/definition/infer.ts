@@ -11,7 +11,7 @@
  * @since 1.0.0
  */
 
-import type { ColumnSpec } from './Column.ts';
+import type { ColumnSpec, ExpressionDefault } from './Column.ts';
 
 /** Flatten intersections/Picks into a single readable object type. */
 type _Prettify<T> = { [K in keyof T]: T[K] };
@@ -135,6 +135,20 @@ export type UpdateOf<D extends _WithColumns> = _Prettify<
     ]?: _TypeOf<D['columns'][K]>;
   }
 >;
+
+/**
+ * What `update()`, `updateByPK()` and `upsert({ update })` accept:
+ * {@link UpdateOf}, where each column also takes a database-evaluated
+ * expression (`{ $$_expression: 'ADD', args: ['@hits', 1] }`,
+ * `{ $$_expression: 'NOW' }`). The expression is passed to the engine
+ * as written and its name and arguments are checked at run time, not
+ * by this type.
+ *
+ * @since 1.15.0
+ */
+export type UpdateInputOf<D extends _WithColumns> = {
+  [K in keyof UpdateOf<D>]?: UpdateOf<D>[K] | ExpressionDefault;
+};
 
 /**
  * The primary-key tuple as an object — what `findByPK` / `updateByPK`

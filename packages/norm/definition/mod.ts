@@ -80,6 +80,7 @@ export type {
   ReadRowOf,
   RowOf,
   ScopedInsertOf,
+  UpdateInputOf,
   UpdateOf,
 } from './infer.ts';
 export type {

@@ -751,6 +751,19 @@ await db.repo('Users').updateByPK({ displayName: 'Ada L.' }, { id: adaId });
 await db.repo('Links').update({ isActive: false }, {}); // ALL rows, no warning
 ```
 
+A column also takes a database-evaluated expression in place of a value,
+which reads the row as it is when the statement runs:
+
+```typescript ignore
+await db.repo('Links').update(
+  { clicks: { $$_expression: 'ADD', args: ['@clicks', 1] } },
+  { '@id': linkId },
+);
+```
+
+`UpdateInputOf<typeof Links>` is the type of that payload; `UpdateOf` is
+the same without the expressions.
+
 ### delete / deleteByPK
 
 Symmetric with update: `delete(filter?)` returns a count-only envelope,

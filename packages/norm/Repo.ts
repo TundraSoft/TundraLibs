@@ -42,6 +42,7 @@ import type {
   RowOf,
   ScopedInsertOf,
   TableDefinition,
+  UpdateInputOf,
   UpdateOf,
   ValidProjection,
 } from './definition/mod.ts';
@@ -3618,7 +3619,7 @@ export class Repo<
     opts: {
       conflictKeys: ReadonlyArray<keyof D['columns'] & string>;
       updateOnConflict?: ReadonlyArray<keyof D['columns'] & string>;
-      update?: UpdateOf<D>;
+      update?: UpdateInputOf<D>;
       decrypt?: boolean;
     },
   ): Promise<NormResult<ReadRowOf<D>[]>> {
@@ -4030,7 +4031,7 @@ export class Repo<
    *   names a local column the entity does not have.
    */
   public async update(
-    data: UpdateOf<D>,
+    data: UpdateInputOf<D>,
     filter?: FilterOf<R, Self>,
   ): Promise<NormResult> {
     // Temporal entity: fields are never mutated in place, and routing a
@@ -4164,7 +4165,7 @@ export class Repo<
    * @throws {@link NormValidationError} If a value fails its column rules.
    */
   public updateByPK(
-    data: UpdateOf<D>,
+    data: UpdateInputOf<D>,
     pk: PrimaryKeyOf<D>,
   ): Promise<NormResult> {
     return this.update(data, this._pkWhere(pk as Row) as FilterOf<R, Self>);
