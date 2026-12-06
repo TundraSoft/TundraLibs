@@ -14,8 +14,11 @@ import type { Expressions } from '../expressions/Expressions.ts';
  * - String operators (only when `T extends string`):
  *   `{ $like, $nlike, $ilike, $nilike, $startsWith, $endsWith,
  *      $contains }`.
- * - Comparison operators (only when `T extends Date | number |
- *   bigint`): `{ $gt, $gte, $lt, $lte, $between }`.
+ * - Comparison operators (only when `T extends string | Date |
+ *   number | bigint`): `{ $gt, $gte, $lt, $lte, $between }`. Strings
+ *   order by the column's collation, which differs between engines.
+ * - A `bigint` column also takes a `number` wherever it takes a
+ *   literal.
  * - Expressions: comparison and pattern operators accept expression
  *   values for computed comparisons.
  *
@@ -41,41 +44,65 @@ export type Operators<
   FPT extends FlattenEntity<PT, '', '@'> = FlattenEntity<PT, '', '@'>,
 > =
   | null
-  | T
+  | FilterValue<T>
   | ColumnRefOf<FPT, T>
-  | Array<NonNullable<T>>
+  | Array<NonNullable<FilterValue<T>>>
   | {
     // `null` is intentionally excluded from $eq/$ne/$in/$nin values.
     // SQL `= NULL` and `<> NULL` are always unknown (never true);
     // for null comparisons use `$null: true` / `$null: false` instead.
-    $eq?: NonNullable<T> | Expressions<PT, FPT> | ColumnRefOf<FPT, T>;
-    $ne?: NonNullable<T> | Expressions<PT, FPT> | ColumnRefOf<FPT, T>;
-    $in?: Array<NonNullable<T>>;
-    $nin?: Array<NonNullable<T>>;
+    $eq?:
+      | NonNullable<FilterValue<T>>
+      | Expressions<PT, FPT>
+      | ColumnRefOf<FPT, T>;
+    $ne?:
+      | NonNullable<FilterValue<T>>
+      | Expressions<PT, FPT>
+      | ColumnRefOf<FPT, T>;
+    $in?: Array<NonNullable<FilterValue<T>>>;
+    $nin?: Array<NonNullable<FilterValue<T>>>;
     $null?: boolean;
   }
     & (
-      T extends string ? {
-          $like?: string | Expressions<PT, FPT>;
-          $nlike?: string | Expressions<PT, FPT>;
-          $ilike?: string | Expressions<PT, FPT>;
-          $nilike?: string | Expressions<PT, FPT>;
-          $startsWith?: string;
-          $endsWith?: string;
-          $contains?: string;
-        }
-        : T extends Date | number | bigint ? {
-            $gt?: T | Expressions<PT, FPT> | ColumnRefOf<FPT, T>;
-            $gte?: T | Expressions<PT, FPT> | ColumnRefOf<FPT, T>;
-            $lt?: T | Expressions<PT, FPT> | ColumnRefOf<FPT, T>;
-            $lte?: T | Expressions<PT, FPT> | ColumnRefOf<FPT, T>;
-            $between?: [
-              T | Expressions<PT, FPT> | ColumnRefOf<FPT, T>,
-              T | Expressions<PT, FPT> | ColumnRefOf<FPT, T>,
-            ];
+      T extends string ?
+          & {
+            $like?: string | Expressions<PT, FPT>;
+            $nlike?: string | Expressions<PT, FPT>;
+            $ilike?: string | Expressions<PT, FPT>;
+            $nilike?: string | Expressions<PT, FPT>;
+            $startsWith?: string;
+            $endsWith?: string;
+            $contains?: string;
           }
+          & Ordered<T | Expressions<PT, FPT> | ColumnRefOf<FPT, T>>
+        : T extends Date | number | bigint
+          ? Ordered<FilterValue<T> | Expressions<PT, FPT> | ColumnRefOf<FPT, T>>
         : never
     );
+
+/**
+ * What a filter accepts as a literal for a column of type `T`: `T`
+ * itself, and also a `number` on a `bigint` column, which every
+ * driver binds to a 64-bit parameter. A number above
+ * `Number.MAX_SAFE_INTEGER` has already lost precision before it
+ * reaches the filter, so pass a `bigint` there.
+ *
+ * @internal
+ */
+type FilterValue<T> = T extends bigint ? T | number : T;
+
+/**
+ * The ordered comparisons over operand type `V`.
+ *
+ * @internal
+ */
+type Ordered<V> = {
+  $gt?: V;
+  $gte?: V;
+  $lt?: V;
+  $lte?: V;
+  $between?: [V, V];
+};
 
 /**
  * The `'@col'` keys of a flattened table whose value type is `T` —

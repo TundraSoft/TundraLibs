@@ -282,8 +282,12 @@ describe('oql.asserts.Filters.Operators', () => {
         () =>
           assertOperators<{ active: boolean }>({ $lt: true } as any, 'boolean'),
         TypeError,
-        'only valid for numeric or date columns',
+        'only valid for string, numeric or date columns',
       );
+    });
+
+    it('valid: an ordered comparison on a string column', () => {
+      assertOperators<{ code: string }>({ $gt: 'A', $lte: 'M' }, 'string');
     });
 
     it('invalid: $like with non-string', () => {

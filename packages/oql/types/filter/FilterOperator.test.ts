@@ -121,6 +121,84 @@ describe('oql.types.FilterOperator', () => {
     asserts.assert(mismatched && listOfRefs);
   });
 
+  it('accepts ordered comparisons on a string column, and still rejects them on a boolean one', () => {
+    type Account = { id: string; code: string; active: boolean };
+    const query = {
+      type: 'SELECT',
+      table: 'accounts',
+      columns: ['id', 'code', 'active'],
+      projection: { '@id': true },
+      where: {
+        '@id': { $gt: '01J' },
+        '@code': { $between: ['A', 'M'], $lte: '@id' },
+      },
+    } satisfies Query<'SELECT', Account>;
+    const { sql, params } = translate(query);
+    asserts.assertStringIncludes(sql, '"id" > :p_0:');
+    asserts.assertStringIncludes(sql, '"code" BETWEEN :p_1: AND :p_2:');
+    asserts.assertStringIncludes(sql, '"code" <= "id"');
+    asserts.assertEquals(params, { p_0: '01J', p_1: 'A', p_2: 'M' });
+
+    const onBoolean = {
+      type: 'SELECT',
+      table: 'accounts',
+      columns: ['id', 'active'],
+      projection: { '@id': true },
+      // @ts-expect-error a boolean column has no ordered comparison
+      where: { '@active': { $gt: false } },
+    } satisfies Query<'SELECT', Account>;
+    const wrongType = {
+      type: 'SELECT',
+      table: 'accounts',
+      columns: ['id', 'code'],
+      projection: { '@id': true },
+      // @ts-expect-error a string column does not compare against a number
+      where: { '@code': { $gt: 1 } },
+    } satisfies Query<'SELECT', Account>;
+    asserts.assert(onBoolean && wrongType);
+  });
+
+  it('accepts a number wherever a bigint column takes a literal, and nowhere else', () => {
+    type Counter = { id: number; visits: bigint; label: string };
+    const query = {
+      type: 'SELECT',
+      table: 'counters',
+      columns: ['id', 'visits', 'label'],
+      projection: { '@id': true },
+      where: {
+        $and: [
+          { '@visits': 0 },
+          { '@visits': [1, 2n] },
+          { '@visits': { $gt: 0, $ne: 5, $in: [7, 8n], $between: [1, 9n] } },
+        ],
+      },
+    } satisfies Query<'SELECT', Counter>;
+    const { sql, params } = translate(query);
+    asserts.assertStringIncludes(sql, '"visits" > :p_');
+    asserts.assertEquals(
+      new Set(Object.values(params)),
+      new Set([0, 1, 2n, 5, 7, 8n, 9n]),
+    );
+
+    const bigintOnNumber = {
+      type: 'SELECT',
+      table: 'counters',
+      columns: ['id'],
+      projection: { '@id': true },
+      // @ts-expect-error a number column stays a number: no bigint literal
+      where: { '@id': { $gt: 1n } },
+    } satisfies Query<'SELECT', Counter>;
+    const numberOnString = {
+      type: 'SELECT',
+      table: 'counters',
+      columns: ['id', 'label'],
+      projection: { '@id': true },
+      // @ts-expect-error only a bigint column widens to number
+      where: { '@label': 1 },
+    } satisfies Query<'SELECT', Counter>;
+    asserts.assert(bigintOnNumber && numberOnString);
+  });
+
   it('still accepts operator objects on a query with no declared schema', () => {
     // Regression guard for the catch-all fallback: a query built
     // against the defaulted `TableType` has no concrete column keys,
