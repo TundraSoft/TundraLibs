@@ -168,6 +168,7 @@ export {
   toMarkdown,
   toMermaidERD,
   toPlantUML,
+  type UpdateInputOf,
   type UpdateOf,
   use,
   type ViewDefinition,

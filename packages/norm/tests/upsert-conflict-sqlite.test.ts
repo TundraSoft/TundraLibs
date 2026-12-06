@@ -163,6 +163,35 @@ describe('norm.upsert conflict semantics (live sqlite)', () => {
     asserts.assertEquals(again.data[0]!.UpdatedOn, null, 'no touch');
   });
 
+  it('update() takes an expression per column, typed without a cast', async () => {
+    await links().insert({ Grp: 'e', Key: 'x', Target: 't', CreatedBy: 'ada' });
+    const where = { '@Grp': 'e', '@Key': 'x' };
+    await links().update(
+      { Clicks: { $$_expression: 'ADD', args: ['@Clicks', 2] } },
+      where,
+    );
+    await links().update({ UpdatedOn: { $$_expression: 'NOW' } }, where);
+    const row = (await links().find(where)).data[0]!;
+    asserts.assertEquals(row.Clicks, 2);
+    asserts.assertInstanceOf(row.UpdatedOn, Date);
+    await links().updateByPK(
+      { Clicks: { $$_expression: 'ADD', args: ['@Clicks', 1] } },
+      { Id: row.Id },
+    );
+    asserts.assertEquals((await links().find(where)).data[0]!.Clicks, 3);
+
+    const typed = () => [
+      // @ts-expect-error a plain value is still checked against the column
+      links().update({ Clicks: 'many' }, where),
+      links().update(
+        // @ts-expect-error an insert-only column takes no expression either
+        { CreatedBy: { $$_expression: 'NOW' } },
+        where,
+      ),
+    ];
+    asserts.assert(typed);
+  });
+
   it('an update payload replaces the copy: a counter increments', async () => {
     let n = 0;
     const hit = () =>
@@ -172,7 +201,7 @@ describe('norm.upsert conflict semantics (live sqlite)', () => {
           conflictKeys,
           update: {
             Clicks: { $$_expression: 'ADD', args: ['@Clicks', 1] },
-          } as never,
+          },
         },
       );
     await hit();
