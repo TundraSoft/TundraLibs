@@ -56,7 +56,7 @@ const NULL_OPERATORS: Set<string> = new Set(['$null']);
 /**
  * The column-type hint accepted by {@link assertOperators} for
  * type-specific operator gating (e.g. `$like` only on strings,
- * `$gt` only on numeric / date). Extracted here so the same union
+ * `$gt` on anything but a boolean). Extracted here so the same union
  * doesn't have to be inlined at every helper signature.
  *
  * @internal
@@ -70,7 +70,7 @@ type ColumnTypeHint = 'string' | 'number' | 'bigint' | 'date' | 'boolean';
  * - Direct values: null, primitive value, or array of values
  * - Operator objects: { $eq, $ne, $gt, $gte, $lt, $lte, $in, $nin, $null }
  * - String operators: { $like, $ilike, $startsWith, etc. } (for string columns)
- * - Comparison operators: { $gt, $gte, $lt, $lte } (for numeric/date columns)
+ * - Comparison operators: { $gt, $gte, $lt, $lte } (for string/numeric/date columns)
  *
  * An Expression used as an operator value is validated as a projected one
  * is, against `columnList`.
@@ -97,7 +97,7 @@ type ColumnTypeHint = 'string' | 'number' | 'bigint' | 'date' | 'boolean';
  * assertOperators({ $in: [1, 2, 3] });
  * assertOperators({ $nin: ['a', 'b'] });
  *
- * // Comparison operators (numeric/date only)
+ * // Comparison operators (not on a boolean column)
  * assertOperators({ $gt: 100 }, 'number');
  * assertOperators({ $gte: new Date() }, 'date');
  *
@@ -295,11 +295,10 @@ const validateComparisonOperator = (
 ): void => {
   if (
     (key === '$gt' || key === '$gte' || key === '$lt' || key === '$lte') &&
-    columnType && columnType !== 'number' && columnType !== 'bigint' &&
-    columnType !== 'date'
+    columnType === 'boolean'
   ) {
     throw new TypeError(
-      `Invalid Operators: '${key}' operator is only valid for numeric or date columns, not '${columnType}'`,
+      `Invalid Operators: '${key}' operator is only valid for string, numeric or date columns, not '${columnType}'`,
     );
   }
   if (value === null) {
