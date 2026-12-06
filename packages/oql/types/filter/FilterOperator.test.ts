@@ -12,7 +12,7 @@
 
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
-import type { Query } from '../mod.ts';
+import type { Query, QueryFilter } from '../mod.ts';
 import { PostgresTranslator } from '../../translator/mod.ts';
 
 type User = { id: number; email: string; status: string; createdAt: Date };
@@ -237,6 +237,23 @@ describe('oql.types.FilterOperator', () => {
       where: { '@active': { $eq: 1 } },
     } satisfies Query<'SELECT', Flag>;
     asserts.assert(pattern && wrongValue);
+  });
+
+  it('type-checks a filter over 3,000 joined columns', () => {
+    // The per-key clause once recomputed the concrete keys for every
+    // key, and about 1,600 columns hit the instantiation limit (TS2589).
+    type D = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9';
+    type Joined = {
+      [C in `c${D}` | `d${'0' | '1' | '2' | '3' | '4'}`]: string;
+    };
+    type Wide = { id: number } & { [A in `R${'0' | '1'}${D}${D}`]: Joined };
+    const where = {
+      '@id': 1,
+      '@R199.@d4': { $like: 'b%' },
+    } satisfies QueryFilter<Wide>;
+    // @ts-expect-error a column no joined table has is still refused
+    const unknownColumn = { '@R199.@d5': 'a' } satisfies QueryFilter<Wide>;
+    asserts.assert(where && unknownColumn);
   });
 
   it('still accepts operator objects on a query with no declared schema', () => {
