@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.2](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.6.1...oql-v1.6.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **oql:** filter types take ordered comparisons on string columns and numbers on bigint columns ([#1058](https://github.com/TundraSoft/TundraLibs/issues/1058)) ([5734fc3](https://github.com/TundraSoft/TundraLibs/commit/5734fc3a2d63b874945554579e08a69fa6751bb7)), closes [#1052](https://github.com/TundraSoft/TundraLibs/issues/1052) [#1053](https://github.com/TundraSoft/TundraLibs/issues/1053)
+
 ## [1.6.1](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.6.0...oql-v1.6.1) (2026-12-02)
 
 
