@@ -66,9 +66,24 @@ type ConcreteColumnKeys<FT> = keyof {
 export type FilterOperator<
   T extends TableType = TableType,
   FT extends FlattenEntity<T, '', '@'> = FlattenEntity<T, '', '@'>,
+> = FilterOperatorOver<T, FT, ConcreteColumnKeys<FT>>;
+
+/**
+ * {@link FilterOperator} with the concrete keys `C` computed once and
+ * passed in. Written inline in the key clause, `ConcreteColumnKeys<FT>`
+ * is evaluated again for every key, so the cost grows with the square
+ * of the column count and a table of about 1,600 flattened columns hit
+ * the compiler's instantiation limit (TS2589).
+ *
+ * @internal
+ */
+type FilterOperatorOver<
+  T extends TableType,
+  FT extends FlattenEntity<T, '', '@'>,
+  C,
 > = {
   [
-    K in keyof FT as [ConcreteColumnKeys<FT>] extends [never] ? K
+    K in keyof FT as [C] extends [never] ? K
       : `@${string}` extends K ? never
       : K
   ]?: FT[K] extends ColumnTypes ? Operators<FT[K], T, FT> : never;
