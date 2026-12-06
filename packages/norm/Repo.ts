@@ -40,6 +40,7 @@ import type {
   QueryDefinition,
   ReadRowOf,
   RowOf,
+  RuntimeProjection,
   ScopedInsertOf,
   TableDefinition,
   UpdateInputOf,
@@ -660,6 +661,14 @@ export class ReadRepo<
     filter: FilterOf<R, Self> | undefined,
     options: Omit<FindOptions, 'project' | 'aggregates'> & { project: P },
   ): Promise<NormResult<ProjectedRowOf<R, Self, P>[]>>;
+  /** A projection whose keys are only known at run time (a
+   * `Record<string, true>` built from a column list). The rows are
+   * typed loosely, and an unknown key throws `NormQueryError` when the
+   * query is built. */
+  public find<P extends ProjectionInput & RuntimeProjection<P>>(
+    filter: FilterOf<R, Self> | undefined,
+    options: Omit<FindOptions, 'project' | 'aggregates'> & { project: P },
+  ): Promise<NormResult<Record<string, unknown>[]>>;
   /** Default shape with paging / `total` / `decrypt` options. */
   public find(
     filter?: FilterOf<R, Self>,
@@ -956,6 +965,12 @@ export class ReadRepo<
     filter: FilterOf<R, Self> | undefined,
     options: Omit<FindOptions, 'limit' | 'project'> & { project: P },
   ): Promise<NormResult<ProjectedRowOf<R, Self, P> | null>>;
+  /** First matching row under a projection whose keys are only known
+   * at run time, typed loosely, or null. */
+  public findOne<P extends ProjectionInput & RuntimeProjection<P>>(
+    filter: FilterOf<R, Self> | undefined,
+    options: Omit<FindOptions, 'limit' | 'project'> & { project: P },
+  ): Promise<NormResult<Record<string, unknown> | null>>;
   /** First matching row in the default shape, or null. `limit` is not
    * accepted — it is pinned to 1. */
   public findOne(

@@ -447,6 +447,19 @@ renamed.data[0]; // { slug: string; url: string }
 Columns marked `hidden()` are excluded from default reads but remain
 projectable: name one explicitly to include it.
 
+A projection whose keys are computed at run time, typed
+`Record<string, true>`, is accepted by `find` and `findOne` too. Its
+rows come back as `Record<string, unknown>`, and an unknown key throws
+`NormQueryError` when the query is built instead of failing to compile:
+
+```typescript ignore
+const project: Record<string, true> = Object.fromEntries(
+  columns.map((c) => [`@${c}`, true as const]),
+);
+const rows = await db.repo('Users').find(undefined, { project });
+rows.data[0]; // Record<string, unknown>
+```
+
 ### Relation sub-projections
 
 A relation key takes `true` (the whole relation in the target's

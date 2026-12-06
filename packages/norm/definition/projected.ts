@@ -282,6 +282,16 @@ type _RelProjInput<R, TK> = TK extends keyof R ?
   : true | string | Record<string, true | string>;
 
 /**
+ * Constraint that only a projection with NON-literal keys passes: one
+ * typed `Record<string, …>` because its keys are computed at run time.
+ * A literal projection resolves to `never` here, so it stays on the
+ * strict {@link ValidProjection} overloads.
+ *
+ * @since 1.15.0
+ */
+export type RuntimeProjection<P> = string extends keyof P ? unknown : never;
+
+/**
  * COMPILE-TIME projection validation: every key must name a local
  * column, an FK alias, or a resolvable reverse relation; relation
  * sub-projection keys must name TARGET columns. Invalid keys map to
