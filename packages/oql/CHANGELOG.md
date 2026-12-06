@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.4](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.6.3...oql-v1.6.4) (2026-12-06)
+
+
+### Bug Fixes
+
+* **oql:** filter type no longer hits the instantiation limit at about 1,600 flattened columns ([#1068](https://github.com/TundraSoft/TundraLibs/issues/1068)) ([f3c7a61](https://github.com/TundraSoft/TundraLibs/commit/f3c7a610d896b92ad3511aa40bd53a35aa5b5265)), closes [#1067](https://github.com/TundraSoft/TundraLibs/issues/1067)
+
 ## [1.6.3](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.6.2...oql-v1.6.3) (2026-12-06)
 
 
