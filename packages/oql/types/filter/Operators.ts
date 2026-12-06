@@ -19,6 +19,7 @@ import type { Expressions } from '../expressions/Expressions.ts';
  *   order by the column's collation, which differs between engines.
  * - A `bigint` column also takes a `number` wherever it takes a
  *   literal.
+ * - Every list is accepted read-only, so an `as const` filter fits.
  * - Expressions: comparison and pattern operators accept expression
  *   values for computed comparisons.
  *
@@ -46,7 +47,7 @@ export type Operators<
   | null
   | FilterValue<T>
   | ColumnRefOf<FPT, T>
-  | Array<NonNullable<FilterValue<T>>>
+  | ReadonlyArray<NonNullable<FilterValue<T>>>
   | {
     // `null` is intentionally excluded from $eq/$ne/$in/$nin values.
     // SQL `= NULL` and `<> NULL` are always unknown (never true);
@@ -59,8 +60,8 @@ export type Operators<
       | NonNullable<FilterValue<T>>
       | Expressions<PT, FPT>
       | ColumnRefOf<FPT, T>;
-    $in?: Array<NonNullable<FilterValue<T>>>;
-    $nin?: Array<NonNullable<FilterValue<T>>>;
+    $in?: ReadonlyArray<NonNullable<FilterValue<T>>>;
+    $nin?: ReadonlyArray<NonNullable<FilterValue<T>>>;
     $null?: boolean;
   }
     & (
@@ -103,7 +104,7 @@ type Ordered<V> = {
   $gte?: V;
   $lt?: V;
   $lte?: V;
-  $between?: [V, V];
+  $between?: readonly [V, V];
 };
 
 /**
