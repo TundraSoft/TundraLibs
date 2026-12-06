@@ -199,6 +199,46 @@ describe('oql.types.FilterOperator', () => {
     asserts.assert(bigintOnNumber && numberOnString);
   });
 
+  it('accepts the value operators as an object on a boolean column, and no others', () => {
+    type Flag = { id: number; active: boolean | null };
+    const query = {
+      type: 'SELECT',
+      table: 'flags',
+      columns: ['id', 'active'],
+      projection: { '@id': true },
+      where: {
+        $or: [
+          { '@active': { $eq: true } },
+          { '@active': { $ne: false } },
+          { '@active': { $in: [true] } },
+          { '@active': { $nin: [false] } },
+          { '@active': { $null: false } },
+        ],
+      },
+    } satisfies Query<'SELECT', Flag>;
+    const { sql } = translate(query);
+    asserts.assertStringIncludes(sql, '"active" = :p_');
+    asserts.assertStringIncludes(sql, '"active" IS NOT NULL');
+
+    const pattern = {
+      type: 'SELECT',
+      table: 'flags',
+      columns: ['id', 'active'],
+      projection: { '@id': true },
+      // @ts-expect-error a boolean column has no pattern operator
+      where: { '@active': { $like: 't%' } },
+    } satisfies Query<'SELECT', Flag>;
+    const wrongValue = {
+      type: 'SELECT',
+      table: 'flags',
+      columns: ['id', 'active'],
+      projection: { '@id': true },
+      // @ts-expect-error the value is still checked against the column
+      where: { '@active': { $eq: 1 } },
+    } satisfies Query<'SELECT', Flag>;
+    asserts.assert(pattern && wrongValue);
+  });
+
   it('still accepts operator objects on a query with no declared schema', () => {
     // Regression guard for the catch-all fallback: a query built
     // against the defaulted `TableType` has no concrete column keys,
