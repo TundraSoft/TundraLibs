@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.3](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.6.2...oql-v1.6.3) (2026-12-06)
+
+
+### Bug Fixes
+
+* **oql:** a boolean column's filter accepts the value operators as an object ([#1065](https://github.com/TundraSoft/TundraLibs/issues/1065)) ([d5096f6](https://github.com/TundraSoft/TundraLibs/commit/d5096f6dfe24f9eb243e8360ba3701bdbff901a7)), closes [#1064](https://github.com/TundraSoft/TundraLibs/issues/1064)
+
 ## [1.6.2](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.6.1...oql-v1.6.2) (2026-12-06)
 
 
