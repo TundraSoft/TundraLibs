@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.15.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.14.0...norm-v1.15.0) (2026-12-06)
+
+
+### Features
+
+* **norm:** find and findOne accept a projection built at run time ([#1060](https://github.com/TundraSoft/TundraLibs/issues/1060)) ([7dbe7f4](https://github.com/TundraSoft/TundraLibs/commit/7dbe7f48ffc2c438a7fcff647e6f092ad0529979)), closes [#1056](https://github.com/TundraSoft/TundraLibs/issues/1056)
+* **norm:** update and upsert payloads accept expression values ([#1059](https://github.com/TundraSoft/TundraLibs/issues/1059)) ([c70f7a1](https://github.com/TundraSoft/TundraLibs/commit/c70f7a140268a6d80b258f61a61304341bf0aec8)), closes [#1055](https://github.com/TundraSoft/TundraLibs/issues/1055)
+
+
+### Bug Fixes
+
+* **norm:** a reverseAs typed string no longer erases the target entity's typed filter keys ([#1061](https://github.com/TundraSoft/TundraLibs/issues/1061)) ([76d5575](https://github.com/TundraSoft/TundraLibs/commit/76d5575d4e8d97070e3e04e18ffcb992d664781e)), closes [#1057](https://github.com/TundraSoft/TundraLibs/issues/1057)
+
 ## [1.14.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.13.0...norm-v1.14.0) (2026-12-02)
 
 
