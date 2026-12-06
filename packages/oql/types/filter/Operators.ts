@@ -77,7 +77,9 @@ export type Operators<
           & Ordered<T | Expressions<PT, FPT> | ColumnRefOf<FPT, T>>
         : T extends Date | number | bigint
           ? Ordered<FilterValue<T> | Expressions<PT, FPT> | ColumnRefOf<FPT, T>>
-        : never
+        // `unknown`, not `never`: a boolean or JSON column adds no
+        // operators, and `never` would erase the common ones above.
+        : unknown
     );
 
 /**
