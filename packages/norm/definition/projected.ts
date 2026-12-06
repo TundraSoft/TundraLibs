@@ -125,9 +125,13 @@ type _UnnamedTo<F, Self> = {
  * the bare source key; MULTIPLE unnamed FKs to the same target all
  * auto-qualify as `<SrcK>_via_<alias>` — offering the bare name in
  * that case would fabricate a field the runtime never registers.
+ * A `reverseAs` typed `string` instead of a literal derives no typed
+ * name: as a key it would be an index signature that swallows every
+ * other key of the target. The relation still works at run time.
  * @internal Shared with the filter surface. */
 export type _RevNameOf<F, A, SrcK extends string, Self> = F[A & keyof F] extends
-  { readonly reverseAs: infer N extends string } ? N
+  { readonly reverseAs: infer N extends string }
+  ? (string extends N ? never : N)
   : _IsSingle<_UnnamedTo<F, Self>> extends true ? SrcK
   : `${SrcK}_via_${A & string}`;
 

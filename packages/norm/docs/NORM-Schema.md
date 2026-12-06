@@ -935,8 +935,10 @@ Every FK from `A → B` gives `B` a reverse relation.
 
 - **`reverseAs`** names it. It defaults to `A`'s registry key and
   auto-qualifies as `<Key>_via_<alias>` when two FKs share the same
-  source and target. When two FKs point at the same target, name both
-  reverses explicitly:
+  source and target. Write the name as a literal: a name that reaches
+  the FK typed `string`, through a helper's parameter say, still works
+  at run time but has no typed filter or projection keys. When two FKs
+  point at the same target, name both reverses explicitly:
 
   ```typescript
   import { Column, Entity } from '@tundralibs/norm';
