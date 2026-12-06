@@ -305,6 +305,44 @@ describe('norm.project (masks + eager relations)', () => {
     asserts.assertEquals('dob' in r.data[0]!, false);
   });
 
+  it('a projection built at run time is accepted and returns loosely typed rows; a literal one stays strict', async () => {
+    const { db, exec } = makeDb();
+    const project: Record<string, true> = Object.fromEntries(
+      ['id', 'label'].map((c) => [`@${c}`, true as const]),
+    );
+    exec.selectQueue.push([{ id: 1, label: 'a' }]);
+    const many = await db.repo('Items').find({}, { project });
+    asserts.assertEquals(many.data, [{ id: 1, label: 'a' }]);
+    type _loose = Expect<
+      Equal<(typeof many)['data'], Record<string, unknown>[]>
+    >;
+    const ir = exec.lastOf('SELECT') as unknown as { projection: Row };
+    asserts.assertEquals(Object.keys(ir.projection), ['@id', '@label']);
+
+    exec.selectQueue.push([{ id: 1, label: 'a' }]);
+    const one = await db.repo('Items').findOne({ '@id': 1 }, { project });
+    type _looseOne = Expect<
+      Equal<(typeof one)['data'], Record<string, unknown> | null>
+    >;
+    asserts.assertEquals(one.data, { id: 1, label: 'a' });
+
+    const unknownKey: Record<string, true> = { ...project, '@nope': true };
+    await asserts.assertRejects(
+      () => db.repo('Items').find({}, { project: unknownKey }),
+      NormQueryError,
+    );
+
+    exec.selectQueue.push([{ id: 1 }]);
+    const exact = await db.repo('Items').find({}, { project: { '@id': true } });
+    type _exact = Expect<
+      Equal<keyof (typeof exact)['data'][number], 'id'>
+    >;
+    const typo = () =>
+      // @ts-expect-error a literal projection is still checked key by key
+      db.repo('Items').find({}, { project: { '@nope': true } });
+    asserts.assert(typo);
+  });
+
   it('eager belongsTo: default reads join + unwrap; explicit projection replaces; RETURNING stays flat', async () => {
     const { db, exec } = makeDb();
     exec.selectQueue.push([
