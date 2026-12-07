@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.1](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.15.0...norm-v1.15.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **norm:** require oql 1.6.4 so large-schema filters type-check on an existing lock ([#1070](https://github.com/TundraSoft/TundraLibs/issues/1070)) ([c944fd2](https://github.com/TundraSoft/TundraLibs/commit/c944fd271f536f3d5789af2569492191093b7049))
+
 ## [1.15.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.14.0...norm-v1.15.0) (2026-12-06)
 
 
