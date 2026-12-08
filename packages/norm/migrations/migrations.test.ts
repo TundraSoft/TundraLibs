@@ -640,6 +640,109 @@ describe('norm.migrations (real SQLite end to end)', () => {
     }
   });
 
+  it('a rebuilt parent keeps its child rows and their foreign keys (SQLite)', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-rebuild-fk-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-rebuild-fk-db-' });
+    const engine2 = new SQLiteEngine('mig-rfk', { path: dbDir2 });
+    await engine2.connect();
+    const ParentsV1 = Entity('parents', {
+      id: Column.integer(),
+      name: Column.varchar(40),
+    }, { pk: ['id'] });
+    // id INTEGER → BIGINT forces a rebuild on SQLite.
+    const ParentsV2 = Entity('parents', {
+      id: Column.bigint(),
+      name: Column.varchar(40),
+    }, { pk: ['id'] });
+    const Children = Entity('children', {
+      id: Column.integer(),
+      parentId: Column.integer(),
+    }, {
+      pk: ['id'],
+      fk: {
+        Parent: {
+          model: 'Parents',
+          on: { parentId: 'id' },
+          onDelete: 'CASCADE',
+        },
+      },
+    });
+    try {
+      const norm = normOn(engine2, SECRET);
+      const v1 = norm.use(
+        Schema('App', { Parents: ParentsV1, Children }),
+      );
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      await m1.apply();
+      await v1.repo('Parents').insert({ id: 1, name: 'a' });
+      await v1.repo('Children').insert({ id: 1, parentId: 1 });
+
+      const v2 = norm.use(
+        Schema('App', { Parents: ParentsV2, Children }),
+      );
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      const [step] = await m2.plan();
+      asserts.assertEquals(ddlTypes(step!.queries), ['REBUILD_TABLE']);
+      await m2.apply();
+
+      // The child row was not cascade-deleted with the aside table,
+      // and the child still references the live parent.
+      asserts.assertEquals((await v2.repo('Children').find()).data.length, 1);
+      await v2.repo('Children').insert({ id: 2, parentId: 1 });
+      // Foreign keys are enforced again after the rebuild.
+      await asserts.assertRejects(() =>
+        v2.repo('Children').insert({ id: 3, parentId: 99 })
+      );
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
+  it('a rebuild that would orphan rows is refused (FOREIGN_KEY_VIOLATION)', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-rebuild-orphan-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-rebuild-orphan-db-' });
+    const engine2 = new SQLiteEngine('mig-orphan', { path: dbDir2 });
+    await engine2.connect();
+    const Parents = Entity('parents', { id: Column.integer() }, { pk: ['id'] });
+    const columns = { id: Column.integer(), parentId: Column.integer() };
+    const Loose = Entity('children', columns, { pk: ['id'] });
+    // Adding a foreign key forces a rebuild on SQLite.
+    const Bound = Entity('children', columns, {
+      pk: ['id'],
+      fk: { Parent: { model: 'Parents', on: { parentId: 'id' } } },
+    });
+    try {
+      const norm = normOn(engine2, SECRET);
+      const v1 = norm.use(Schema('App', { Parents, Children: Loose }));
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      await m1.apply();
+      await v1.repo('Children').insert({ id: 1, parentId: 99 });
+
+      const v2 = norm.use(Schema('App', { Parents, Children: Bound }));
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      const err = await asserts.assertRejects(
+        () => m2.apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'FOREIGN_KEY_VIOLATION');
+      asserts.assertEquals((await m2.status()).dbVersion, 1);
+      asserts.assertEquals(
+        (await engine2.execute({ sql: 'PRAGMA foreign_keys' })).data,
+        [{ foreign_keys: 1 }],
+      );
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
   it('table rename via STABLE KEY: RENAME TO + index re-name; blocked drops refuse apply', async () => {
     const dir = await makeTempDir({ prefix: 'norm-mig-tblrename-' });
     const dbDir4 = await makeTempDir({ prefix: 'norm-mig-tblrename-db-' });

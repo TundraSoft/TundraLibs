@@ -122,6 +122,9 @@ export type NormErrorCode =
   | 'DIGEST_IMMUTABLE'
   /** A table rebuild copied a different row count than the original. */
   | 'REBUILD_COUNT_MISMATCH'
+  /** A SQLite table rebuild left rows whose foreign key no longer
+   * resolves. */
+  | 'FOREIGN_KEY_VIOLATION'
   /** An unsupported rename was requested (e.g. `renamedFrom` on a
    * VIEW). */
   | 'UNSUPPORTED_RENAME'
