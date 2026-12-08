@@ -370,6 +370,27 @@ function sameFk(a: SnapForeignKey, b: SnapForeignKey): boolean {
 }
 
 /** All index emissions (regular + unique) for one table. */
+/** The physical table a FK points at ("schema.name" | "name"). */
+function fkTarget(fk: SnapForeignKey): string {
+  return fk.references.schema === undefined
+    ? fk.references.table
+    : `${fk.references.schema}.${fk.references.table}`;
+}
+
+/** A snapshot FK as the constraint an ALTER adds. */
+function fkConstraint(fk: SnapForeignKey): OqlFkConstraint {
+  return {
+    columns: [...fk.columns],
+    references: { ...fk.references, columns: [...fk.references.columns] },
+    ...(fk.onDelete !== undefined
+      ? { onDelete: fk.onDelete as OqlFkConstraint['onDelete'] }
+      : {}),
+    ...(fk.onUpdate !== undefined
+      ? { onUpdate: fk.onUpdate as OqlFkConstraint['onDelete'] }
+      : {}),
+  };
+}
+
 export function indexActions(e: SnapEntity): DdlQuery[] {
   const out: DdlQuery[] = [];
   const base = {
@@ -602,6 +623,35 @@ export function diffSnapshots(
     );
   }
 
+  // A rebuild renames its table aside and drops it. Where constraints
+  // can be altered in place, a FK from ANOTHER table follows the rename
+  // and then blocks the drop, so every such FK is dropped before the
+  // rebuilds (pass 0.5) and added back after them (pass 4.5). Dialects
+  // without in-place ALTER cannot do this; the Migrator handles them.
+  const rebuiltPhys = new Set<string>();
+  if (inPlaceAlter && fkPhysicalSkipReason(dialect) === undefined) {
+    for (const [currKey, prevKey] of matched) {
+      if (tableAnalyses.get(currKey)?.rebuild !== true) continue;
+      rebuiltPhys.add(physId(prevEntities[prevKey]!));
+      rebuiltPhys.add(physId(curr.entities[currKey]!));
+    }
+  }
+  const pinsRebuilt = (owner: SnapEntity, fk: SnapForeignKey): boolean =>
+    rebuiltPhys.has(fkTarget(fk)) && fkTarget(fk) !== physId(owner);
+  const fksAfterRebuilds: MigrationAction[] = [];
+  const addAfterRebuilds = (
+    e: SnapEntity,
+    fks: Record<string, OqlFkConstraint>,
+  ): void => {
+    if (Object.keys(fks).length === 0) return;
+    fksAfterRebuilds.push({
+      type: 'ALTER_TABLE',
+      table: e.name,
+      ...(e.dbSchema !== undefined ? { schema: e.dbSchema } : {}),
+      addForeignKeys: fks,
+    });
+  };
+
   // ── Pass 0.5: FK constraint DROPS come first — a surviving child's
   //    constraint must release a parent before DROP TABLE, and a
   //    replaced constraint must vacate its name before re-ADD. Uses
@@ -612,14 +662,18 @@ export function diffSnapshots(
     const pre = prevEntities[prevKey]!;
     // Rebuilt tables recreate their constraints wholesale — an early
     // FK-drop ALTER would itself be unsupported on the very dialects
-    // that need the rebuild.
-    if (tableAnalyses.get(currKey)!.rebuild) continue;
+    // that need the rebuild. Only a FK pinning ANOTHER rebuilt table is
+    // dropped here.
+    const rebuilt = tableAnalyses.get(currKey)!.rebuild;
     const curFks = cur.foreignKeys ?? {};
     const preFks = pre.foreignKeys ?? {};
     const dropForeignKeys: string[] = [];
     for (const [alias, fk] of Object.entries(preFks)) {
       const now = curFks[alias];
-      if (now === undefined || !sameFk(now, fk)) {
+      if (
+        pinsRebuilt(pre, fk) ||
+        (!rebuilt && (now === undefined || !sameFk(now, fk)))
+      ) {
         // Never emit a DROP for a constraint that was never physically
         // created in the first place (it was dialect-skip-worthy back
         // when it existed).
@@ -745,6 +799,7 @@ export function diffSnapshots(
     const e = curr.entities[k]!;
     const deferred = new Set<string>();
     const addForeignKeys: Record<string, OqlFkConstraint> = {};
+    const afterRebuilds: Record<string, OqlFkConstraint> = {};
     for (const [alias, fk] of Object.entries(e.foreignKeys ?? {})) {
       // Dialect-skip-worthy FKs are dropped entirely here — `createTableAction`
       // (below) independently re-derives and warns about the same skip, so
@@ -769,7 +824,10 @@ export function diffSnapshots(
       // F5: a self-referential FK to a non-PK (unique) column — the index
       // does not exist yet at this table's own CREATE.
       const selfNonPk = refKey === k && nonPkTarget;
-      if (refIsNewLater || selfNonPk) {
+      if (pinsRebuilt(e, fk)) {
+        deferred.add(alias);
+        afterRebuilds[fkName(e.name, alias)] = fkConstraint(fk);
+      } else if (refIsNewLater || selfNonPk) {
         deferred.add(alias);
         addForeignKeys[fkName(e.name, alias)] = {
           columns: [...fk.columns],
@@ -787,6 +845,7 @@ export function diffSnapshots(
     actions.push(created.action);
     warnings.push(...created.warnings);
     actions.push(...indexActions(e));
+    addAfterRebuilds(e, afterRebuilds);
     if (Object.keys(addForeignKeys).length > 0) {
       deferredFkActions.push({
         type: 'ALTER_TABLE',
@@ -845,9 +904,12 @@ export function diffSnapshots(
     const addForeignKeys: Record<string, OqlFkConstraint> = {};
     const curFks = cur.foreignKeys ?? {};
     const preFks = pre.foreignKeys ?? {};
+    const afterRebuilds: Record<string, OqlFkConstraint> = {};
     for (const [alias, fk] of Object.entries(curFks)) {
       const old = preFks[alias];
-      if (old === undefined || !sameFk(old, fk)) {
+      if (pinsRebuilt(cur, fk)) {
+        afterRebuilds[fkName(cur.name, alias)] = fkConstraint(fk);
+      } else if (old === undefined || !sameFk(old, fk)) {
         const skipReason = fkPhysicalSkipReason(dialect);
         if (skipReason !== undefined) {
           warnings.push(fkSkipWarning(currKey, alias, skipReason));
@@ -956,7 +1018,21 @@ export function diffSnapshots(
     // A rebuild subsumes EVERY per-table change: crypto flips and pk
     // changes force one on all dialects; type/nullability/FK changes
     // force one when the dialect cannot alter in place (SQLite).
+    addAfterRebuilds(cur, afterRebuilds);
     if (analysis.rebuild) {
+      const deferredFks = Object.keys(curFks).filter((alias) =>
+        pinsRebuilt(cur, curFks[alias]!)
+      );
+      const referencedBy = inPlaceAlter ? [] : [
+        ...Object.entries(curr.entities),
+        ...Object.entries(prevEntities).filter(([k]) => prevTaken.has(k)),
+      ].filter(([, e]) =>
+        e.kind === 'TABLE' && physId(e) !== physId(pre) &&
+        physId(e) !== physId(cur) &&
+        Object.values(e.foreignKeys ?? {}).some((fk) =>
+          fkTarget(fk) === physId(pre) || fkTarget(fk) === physId(cur)
+        )
+      ).map(([k]) => k);
       const rebuild: RebuildTable = {
         kind: 'REBUILD_TABLE',
         entityKey: currKey,
@@ -964,6 +1040,10 @@ export function diffSnapshots(
         to: cur,
         pairs: [...pairs.entries()],
         transform: analysis.cryptoChanged,
+        ...(deferredFks.length > 0 ? { deferredFks } : {}),
+        ...(referencedBy.length > 0
+          ? { referencedBy: [...new Set(referencedBy)].sort() }
+          : {}),
       };
       actions.push(rebuild);
       continue;
@@ -975,6 +1055,10 @@ export function diffSnapshots(
     }
     actions.push(...idxCreates);
   }
+
+  // ── Pass 4.5: FKs that pin a rebuilt table, back on once every
+  //    rebuild is done ───────────────────────────────────────────────
+  actions.push(...fksAfterRebuilds);
 
   // ── Pass 5: views — new + changed recreate (last), each after the
   //    views it reads ─────────────────────────────────────────────

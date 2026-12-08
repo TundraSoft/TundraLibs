@@ -195,6 +195,61 @@ describe('norm.migrations (real SQLite end to end)', () => {
     }
   });
 
+  it('a FK that points at a rebuilt table is dropped before the rebuild and added after', () => {
+    const ts = '2026-01-01T00:00:00.000Z';
+    const fk = { Parent: { model: 'Parents', on: { parentId: 'id' } } };
+    const child = (table: string, note: ReturnType<typeof Column.varchar>) =>
+      Entity(table, {
+        id: Column.integer(),
+        parentId: Column.integer(),
+        note,
+      }, { pk: ['id'], fk });
+    const parents = (name: ReturnType<typeof Column.varchar>) =>
+      Entity('parents', { id: Column.integer(), name }, { pk: ['id'] });
+    const prev = buildSnapshot({
+      Parents: parents(Column.varchar(200)),
+      Plain: child('plain', Column.varchar(200)),
+      Rebuilt: child('rebuilt', Column.varchar(200)),
+    }, ts);
+    // A crypto flip rebuilds on every dialect: Parents and Rebuilt.
+    const curr = buildSnapshot({
+      Parents: parents(Column.varchar(200).encrypt()),
+      Plain: child('plain', Column.varchar(200)),
+      Rebuilt: child('rebuilt', Column.varchar(200).encrypt()),
+      Fresh: child('fresh', Column.varchar(200)),
+    }, ts);
+
+    const { actions } = diffSnapshots(prev, curr, { dialect: 'postgres' });
+    const sql = renderPlan(2, 'postgres', actions).statements;
+    const at = (needle: string) => sql.findIndex((s) => s.includes(needle));
+    const lastDrop = sql.findLastIndex((s) => s.includes('DROP TABLE'));
+    for (const table of ['plain', 'rebuilt']) {
+      const drop = at(`DROP CONSTRAINT "fk_${table}_Parent"`);
+      asserts.assert(drop >= 0 && drop < at('RENAME TO'), table);
+    }
+    for (const table of ['plain', 'rebuilt', 'fresh']) {
+      asserts.assert(
+        at(`ADD CONSTRAINT "fk_${table}_Parent"`) > lastDrop,
+        table,
+      );
+    }
+    // Neither new table carries the constraint inline.
+    for (const s of sql.filter((s) => s.startsWith('CREATE TABLE'))) {
+      asserts.assert(!s.includes('REFERENCES'), s);
+    }
+
+    // Without in-place ALTER the plan is unchanged; the rebuild only
+    // records who references it, for the Migrator.
+    const lite = diffSnapshots(prev, curr, {
+      dialect: 'sqlite',
+      inPlaceAlter: false,
+    }).actions.filter(isRebuild);
+    asserts.assertEquals(
+      lite.find((r) => r.entityKey === 'Parents')!.referencedBy,
+      ['Fresh', 'Plain', 'Rebuilt'],
+    );
+  });
+
   it('a FK crossing dbSchema is kept (not skipped) on every SQL dialect, including SQLite', () => {
     const ts = '2026-01-01T00:00:00.000Z';
     const Bots = Entity('job', { id: Column.integer() }, {
@@ -633,6 +688,168 @@ describe('norm.migrations (real SQLite end to end)', () => {
       // The aside table is gone: a SECOND rebuild-free apply cycle
       // works and status is clean.
       asserts.assertEquals((await v3.status()).dbVersion, 2);
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
+  it('a rebuilt parent keeps its child rows and their foreign keys (SQLite)', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-rebuild-fk-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-rebuild-fk-db-' });
+    const engine2 = new SQLiteEngine('mig-rfk', { path: dbDir2 });
+    await engine2.connect();
+    const ParentsV1 = Entity('parents', {
+      id: Column.integer(),
+      name: Column.varchar(40),
+    }, { pk: ['id'] });
+    // id INTEGER → BIGINT forces a rebuild on SQLite.
+    const ParentsV2 = Entity('parents', {
+      id: Column.bigint(),
+      name: Column.varchar(40),
+    }, { pk: ['id'] });
+    const Children = Entity('children', {
+      id: Column.integer(),
+      parentId: Column.integer(),
+    }, {
+      pk: ['id'],
+      fk: {
+        Parent: {
+          model: 'Parents',
+          on: { parentId: 'id' },
+          onDelete: 'CASCADE',
+        },
+      },
+    });
+    try {
+      const norm = normOn(engine2, SECRET);
+      const v1 = norm.use(
+        Schema('App', { Parents: ParentsV1, Children }),
+      );
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      await m1.apply();
+      await v1.repo('Parents').insert({ id: 1, name: 'a' });
+      await v1.repo('Children').insert({ id: 1, parentId: 1 });
+
+      const v2 = norm.use(
+        Schema('App', { Parents: ParentsV2, Children }),
+      );
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      const [step] = await m2.plan();
+      asserts.assertEquals(ddlTypes(step!.queries), ['REBUILD_TABLE']);
+      await m2.apply();
+
+      // The child row was not cascade-deleted with the aside table,
+      // and the child still references the live parent.
+      asserts.assertEquals((await v2.repo('Children').find()).data.length, 1);
+      await v2.repo('Children').insert({ id: 2, parentId: 1 });
+      // Foreign keys are enforced again after the rebuild.
+      await asserts.assertRejects(() =>
+        v2.repo('Children').insert({ id: 3, parentId: 99 })
+      );
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
+  it('a rebuild that would orphan rows is refused (FOREIGN_KEY_VIOLATION)', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-rebuild-orphan-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-rebuild-orphan-db-' });
+    const engine2 = new SQLiteEngine('mig-orphan', { path: dbDir2 });
+    await engine2.connect();
+    const Parents = Entity('parents', { id: Column.integer() }, { pk: ['id'] });
+    const columns = { id: Column.integer(), parentId: Column.integer() };
+    const Loose = Entity('children', columns, { pk: ['id'] });
+    // Adding a foreign key forces a rebuild on SQLite.
+    const Bound = Entity('children', columns, {
+      pk: ['id'],
+      fk: { Parent: { model: 'Parents', on: { parentId: 'id' } } },
+    });
+    try {
+      const norm = normOn(engine2, SECRET);
+      const v1 = norm.use(Schema('App', { Parents, Children: Loose }));
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      await m1.apply();
+      await v1.repo('Children').insert({ id: 1, parentId: 99 });
+
+      const v2 = norm.use(Schema('App', { Parents, Children: Bound }));
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      const err = await asserts.assertRejects(
+        () => m2.apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'FOREIGN_KEY_VIOLATION');
+      asserts.assertEquals((await m2.status()).dbVersion, 1);
+      asserts.assertEquals(
+        (await engine2.execute({ sql: 'PRAGMA foreign_keys' })).data,
+        [{ foreign_keys: 1 }],
+      );
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
+  it('an engine with no session refuses to rebuild a referenced table (REBUILD_REFERENCED)', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-rebuild-ref-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-rebuild-ref-db-' });
+    const engine2 = new SQLiteEngine('mig-ref', { path: dbDir2 });
+    await engine2.connect();
+    // Turso and D1 report no transactions; stand in for them here.
+    const stateless = Object.create(engine2, {
+      Capabilities: {
+        value: { ...engine2.Capabilities, transactions: false },
+      },
+    });
+    const Children = Entity('children', {
+      id: Column.integer(),
+      parentId: Column.integer(),
+    }, {
+      pk: ['id'],
+      fk: {
+        Parent: {
+          model: 'Parents',
+          on: { parentId: 'id' },
+          onDelete: 'CASCADE',
+        },
+      },
+    });
+    const parents = (name: ReturnType<typeof Column.varchar>) =>
+      Entity('parents', { id: Column.integer(), name }, { pk: ['id'] });
+    try {
+      const norm = normOn(stateless, SECRET);
+      const v1 = norm.use(
+        Schema('App', { Parents: parents(Column.varchar(200)), Children }),
+      );
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      await m1.apply();
+      await v1.repo('Parents').insert({ id: 1, name: 'a' });
+      await v1.repo('Children').insert({ id: 1, parentId: 1 });
+
+      const v2 = norm.use(
+        Schema('App', {
+          Parents: parents(Column.varchar(200).encrypt()),
+          Children,
+        }),
+      );
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      const err = await asserts.assertRejects(
+        () => m2.apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'REBUILD_REFERENCED');
+      asserts.assertEquals((await m2.status()).dbVersion, 1);
+      asserts.assertEquals((await v1.repo('Children').find()).data.length, 1);
     } finally {
       await engine2.disconnect();
       await removeDir(dir, { recursive: true });

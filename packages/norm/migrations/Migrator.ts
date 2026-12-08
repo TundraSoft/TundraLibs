@@ -541,6 +541,7 @@ export class Migrator {
     // CREATE is DDL of its own and would join (and on SQLite, be rolled
     // back with) the version's transaction.
     await this.__ensureHistory();
+    this.__refuseReferencedRebuilds(step.queries);
 
     if (ex.capabilities.transactionalDdl) {
       // CREATE_SCHEMA is deliberately left outside the transaction. It
@@ -552,13 +553,19 @@ export class Migrator {
         if (!isRebuild(q) && q.type === 'CREATE_SCHEMA') await ex.ddl(q);
         else inTx.push(q);
       }
-      await ex.transaction(async (session) => {
-        for (const q of inTx) {
-          if (isRebuild(q)) await this.__rebuild(q, session.id, warnings);
-          else await ex.ddl(q, session.id);
-        }
-        await record(session.id);
-      }, { timeout: this.__txTimeoutSec });
+      const fks = await this.__suspendForeignKeys(inTx);
+      try {
+        await ex.transaction(async (session) => {
+          for (const q of inTx) {
+            if (isRebuild(q)) await this.__rebuild(q, session.id, warnings);
+            else await ex.ddl(q, session.id);
+          }
+          await fks?.verify(session.id);
+          await record(session.id);
+        }, { timeout: this.__txTimeoutSec });
+      } finally {
+        await fks?.restore();
+      }
       return;
     }
 
@@ -664,14 +671,21 @@ export class Migrator {
   ): Promise<void> {
     const ex = this.__runtime.executor;
     await this.__ensureHistory();
+    this.__refuseReferencedRebuilds(actions);
     if (ex.capabilities.transactionalDdl) {
-      await ex.transaction(async (session) => {
-        for (const q of actions) {
-          if (isRebuild(q)) await this.__rebuild(q, session.id);
-          else await ex.ddl(q, session.id);
-        }
-        await this.__deleteHistory(version, session.id);
-      }, { timeout: this.__txTimeoutSec });
+      const fks = await this.__suspendForeignKeys(actions);
+      try {
+        await ex.transaction(async (session) => {
+          for (const q of actions) {
+            if (isRebuild(q)) await this.__rebuild(q, session.id);
+            else await ex.ddl(q, session.id);
+          }
+          await fks?.verify(session.id);
+          await this.__deleteHistory(version, session.id);
+        }, { timeout: this.__txTimeoutSec });
+      } finally {
+        await fks?.restore();
+      }
       // A rolled-back version can have no checkpoint left to honour.
       await this.__clearProgress(version);
       return;
@@ -758,6 +772,86 @@ export class Migrator {
         throw cause;
       },
     );
+  }
+
+  /** SQLite only, and only when `actions` holds a rebuild: switch
+   * foreign-key enforcement off and `legacy_alter_table` on for the
+   * version's transaction. Otherwise renaming a table aside re-points
+   * every other table's foreign keys at the aside table, and dropping
+   * it then fires their `ON DELETE` actions and leaves them dangling.
+   * `PRAGMA foreign_keys` is a no-op inside a transaction, so this runs
+   * BEFORE the transaction opens; the engine's single shared handle
+   * carries the setting into it.
+   * @returns `null` when nothing was changed; otherwise `verify`, which
+   *   refuses the version if the rebuilt data breaks a foreign key, and
+   *   `restore`, which puts both settings back. */
+  private async __suspendForeignKeys(
+    actions: ReadonlyArray<MigrationAction>,
+  ): Promise<
+    null | {
+      verify(txId: string): Promise<void>;
+      restore(): Promise<void>;
+    }
+  > {
+    const ex = this.__runtime.executor;
+    if (ex.capabilities.dialect !== 'sqlite' || !actions.some(isRebuild)) {
+      return null;
+    }
+    const read = async (pragma: string): Promise<number> =>
+      Number((await ex.raw(`PRAGMA ${pragma}`)).data[0]?.[pragma] ?? 0);
+    const enforced = await read('foreign_keys') === 1;
+    const legacy = await read('legacy_alter_table');
+    if (enforced) await ex.raw('PRAGMA foreign_keys = OFF');
+    await ex.raw('PRAGMA legacy_alter_table = ON');
+    return {
+      verify: async (txId) => {
+        // Enforcement was already off: a check would refuse violations
+        // this migration did not cause.
+        if (!enforced) return;
+        const broken =
+          (await ex.raw('PRAGMA foreign_key_check', undefined, txId))
+            .data;
+        if (broken.length === 0) return;
+        const tables = [...new Set(broken.map((row) => String(row.table)))];
+        throw new NormMigrationError(
+          `Rebuild leaves ${broken.length} row(s) with a broken foreign ` +
+            `key in: ${tables.join(', ')}. Nothing was applied.`,
+          { norm: this.__runtime.name, code: 'FOREIGN_KEY_VIOLATION' },
+        );
+      },
+      restore: async () => {
+        await ex.raw(
+          `PRAGMA legacy_alter_table = ${legacy === 1 ? 'ON' : 'OFF'}`,
+        );
+        if (enforced) await ex.raw('PRAGMA foreign_keys = ON');
+      },
+    };
+  }
+
+  /** Refuse a rebuild of a table other tables reference on an engine
+   * that keeps no session between statements (Turso, D1): foreign-key
+   * enforcement cannot be suspended there, and the rebuild would fire
+   * the referencing tables' `ON DELETE` actions.
+   * @throws {NormMigrationError} `REBUILD_REFERENCED`, before any
+   *   statement of the version runs. */
+  private __refuseReferencedRebuilds(
+    actions: ReadonlyArray<MigrationAction>,
+  ): void {
+    if (this.__runtime.executor.capabilities.transactions) return;
+    for (const r of actions) {
+      if (!isRebuild(r) || r.referencedBy === undefined) continue;
+      throw new NormMigrationError(
+        `Rebuild of '${r.entityKey}' is refused: ` +
+          `${r.referencedBy.join(', ')} hold a foreign key to it, and ` +
+          `this engine cannot suspend foreign-key enforcement for the ` +
+          `rebuild. Nothing was applied.`,
+        {
+          norm: this.__runtime.name,
+          subject: r.entityKey,
+          code: 'REBUILD_REFERENCED',
+        },
+      );
+    }
   }
 
   /** Execute a REBUILD_TABLE: drop old indexes → rename aside →
