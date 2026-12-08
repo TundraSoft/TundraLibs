@@ -541,6 +541,7 @@ export class Migrator {
     // CREATE is DDL of its own and would join (and on SQLite, be rolled
     // back with) the version's transaction.
     await this.__ensureHistory();
+    this.__refuseReferencedRebuilds(step.queries);
 
     if (ex.capabilities.transactionalDdl) {
       // CREATE_SCHEMA is deliberately left outside the transaction. It
@@ -670,6 +671,7 @@ export class Migrator {
   ): Promise<void> {
     const ex = this.__runtime.executor;
     await this.__ensureHistory();
+    this.__refuseReferencedRebuilds(actions);
     if (ex.capabilities.transactionalDdl) {
       const fks = await this.__suspendForeignKeys(actions);
       try {
@@ -797,14 +799,15 @@ export class Migrator {
     }
     const read = async (pragma: string): Promise<number> =>
       Number((await ex.raw(`PRAGMA ${pragma}`)).data[0]?.[pragma] ?? 0);
-    // Enforcement already off: nothing to suspend, and a check would
-    // refuse violations this migration did not cause.
-    if (await read('foreign_keys') !== 1) return null;
+    const enforced = await read('foreign_keys') === 1;
     const legacy = await read('legacy_alter_table');
-    await ex.raw('PRAGMA foreign_keys = OFF');
+    if (enforced) await ex.raw('PRAGMA foreign_keys = OFF');
     await ex.raw('PRAGMA legacy_alter_table = ON');
     return {
       verify: async (txId) => {
+        // Enforcement was already off: a check would refuse violations
+        // this migration did not cause.
+        if (!enforced) return;
         const broken =
           (await ex.raw('PRAGMA foreign_key_check', undefined, txId))
             .data;
@@ -820,9 +823,35 @@ export class Migrator {
         await ex.raw(
           `PRAGMA legacy_alter_table = ${legacy === 1 ? 'ON' : 'OFF'}`,
         );
-        await ex.raw('PRAGMA foreign_keys = ON');
+        if (enforced) await ex.raw('PRAGMA foreign_keys = ON');
       },
     };
+  }
+
+  /** Refuse a rebuild of a table other tables reference on an engine
+   * that keeps no session between statements (Turso, D1): foreign-key
+   * enforcement cannot be suspended there, and the rebuild would fire
+   * the referencing tables' `ON DELETE` actions.
+   * @throws {NormMigrationError} `REBUILD_REFERENCED`, before any
+   *   statement of the version runs. */
+  private __refuseReferencedRebuilds(
+    actions: ReadonlyArray<MigrationAction>,
+  ): void {
+    if (this.__runtime.executor.capabilities.transactions) return;
+    for (const r of actions) {
+      if (!isRebuild(r) || r.referencedBy === undefined) continue;
+      throw new NormMigrationError(
+        `Rebuild of '${r.entityKey}' is refused: ` +
+          `${r.referencedBy.join(', ')} hold a foreign key to it, and ` +
+          `this engine cannot suspend foreign-key enforcement for the ` +
+          `rebuild. Nothing was applied.`,
+        {
+          norm: this.__runtime.name,
+          subject: r.entityKey,
+          code: 'REBUILD_REFERENCED',
+        },
+      );
+    }
   }
 
   /** Execute a REBUILD_TABLE: drop old indexes → rename aside →

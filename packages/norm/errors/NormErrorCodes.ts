@@ -125,6 +125,9 @@ export type NormErrorCode =
   /** A SQLite table rebuild left rows whose foreign key no longer
    * resolves. */
   | 'FOREIGN_KEY_VIOLATION'
+  /** A table rebuild was refused because other tables hold a foreign
+   * key to the table and the engine cannot suspend enforcement. */
+  | 'REBUILD_REFERENCED'
   /** An unsupported rename was requested (e.g. `renamedFrom` on a
    * VIEW). */
   | 'UNSUPPORTED_RENAME'

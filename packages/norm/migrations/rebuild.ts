@@ -43,6 +43,14 @@ export type RebuildTable = {
   /** Rows need per-row JS work (crypto flips / sibling backfill) —
    * otherwise a single INSERT…SELECT copies everything. */
   readonly transform: boolean;
+  /** FK aliases left off the new table's CREATE because they point at
+   * another table rebuilt in the same version; the diff adds them back
+   * once every rebuild is done. */
+  readonly deferredFks?: readonly string[];
+  /** Entity keys of OTHER tables holding a FK to this one, on dialects
+   * that cannot drop and re-add a constraint in place. The Migrator
+   * refuses the rebuild where it cannot suspend FK enforcement. */
+  readonly referencedBy?: readonly string[];
 };
 
 /** What a migration step may execute. */
@@ -107,7 +115,11 @@ export function rebuildDdlPlan(
     ...schema,
     renameTo: aside,
   });
-  const created = createTableAction(r.to, undefined, dialect);
+  const created = createTableAction(
+    r.to,
+    r.deferredFks !== undefined ? new Set(r.deferredFks) : undefined,
+    dialect,
+  );
   preCopy.push(created.action);
   preCopy.push(...indexActions(r.to));
 

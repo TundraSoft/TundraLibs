@@ -694,14 +694,21 @@ The row-count verification runs before the aside table is dropped. If
 the counts disagree, the rebuild throws and leaves the original in
 place as `<name>__pre_migrate` for recovery.
 
-On SQLite the Migrator switches foreign-key enforcement off for the
-version's transaction whenever the plan holds a rebuild, and back on
-afterwards. With enforcement on, renaming a table aside re-points every
-other table's foreign keys at the aside table, and dropping it then
-fires their `ON DELETE` actions. Before the transaction commits,
-`PRAGMA foreign_key_check` runs; any broken reference refuses the
-version with `FOREIGN_KEY_VIOLATION` and nothing is applied. Turso and
-D1 keep no session between statements, so this does not apply there.
+A rebuild renames its table aside and drops it, which would carry
+other tables' foreign keys along with it. Each engine family avoids
+that differently:
+
+- **Postgres, MariaDB:** every foreign key that points at a rebuilt
+  table is dropped before the rebuilds and added back after them. The
+  statements are part of the plan.
+- **SQLite:** the Migrator switches foreign-key enforcement off for the
+  version's transaction and back on afterwards. Before the commit it
+  runs `PRAGMA foreign_key_check`; a broken reference refuses the
+  version with `FOREIGN_KEY_VIOLATION` and nothing is applied.
+- **Turso, D1:** they keep no session between statements, so
+  enforcement cannot be suspended. A rebuild of a table that other
+  tables reference is refused with `REBUILD_REFERENCED` before any
+  statement runs.
 
 ### Caveats
 
