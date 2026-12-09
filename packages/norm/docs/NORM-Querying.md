@@ -315,6 +315,13 @@ await db.repo('Links').find({ '@Visits.@country': 'IN' }, {
 });
 ```
 
+A foreign key joined on columns that are not exactly the related
+entity's primary key or one of its `unique` groups is a relation only.
+No database can hold a constraint on it, so migrations create none:
+nothing checks that the related row exists, and the key's `onDelete`
+and `onUpdate` never run. See
+[Referential actions](NORM-Schema.md#referential-actions).
+
 To ask for the rows with no related row, test a primary-key column of
 the related entity for NULL. `{ $null: true }` on it returns the rows
 with no related row and `{ $null: false }` the rows with at least one.
@@ -944,7 +951,9 @@ await db.repo('Links').truncate({ cascade: true });
 `{ cascade: true }` also empties the tables that reference this one,
 through every level. Without it, a table that another table references
 is refused by PostgreSQL and MariaDB, and by SQLite while a referencing
-row exists.
+row exists. A table whose foreign key has
+[no database constraint](NORM-Schema.md#referential-actions) does not
+reference this one: it is left as it is.
 
 - **PostgreSQL** runs `TRUNCATE … CASCADE`, which reaches every
   referencing table in the database.

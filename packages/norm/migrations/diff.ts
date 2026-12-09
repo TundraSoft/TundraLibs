@@ -66,8 +66,9 @@ export type DiffOptions = {
  * constraint. Best-effort degrade, never throw, per OQL's compat-layer
  * philosophy (`packages/oql/docs/OQL-Compatibility.md`): MongoDB has no
  * physical FK enforcement at all, so every FK is skipped there.
- * A FK whose target is a VIEW is skipped on every dialect, before this
- * is asked: see {@linkcode withoutViewFks}.
+ * A FK whose target is a VIEW, or columns that are not unique, is
+ * skipped on every dialect, before this is asked: see
+ * {@linkcode withoutRelationOnlyFks}.
  *
  * SQLite is NOT a special case: `dbSchema` is folded into the physical
  * table name as a prefix (never a separate file), so a FK crossing a
@@ -98,24 +99,46 @@ function physId(e: SnapEntity): string {
   return e.dbSchema === undefined ? e.name : `${e.dbSchema}.${e.name}`;
 }
 
-/** `entities` without the foreign keys that point at a VIEW. No engine
- * holds a constraint against a view (SQLite accepts the DDL and then
- * fails every insert into the child), so such a key is a relation only
- * and no pass may create, drop or rebuild for it. `skipped` is called
- * with the entity key and alias of each one left out. */
-function withoutViewFks(
+/** Why no engine can hold `fk` as a constraint, or `undefined` when one
+ * can. A VIEW is no constraint target, and a table is one only through
+ * columns that are exactly its primary key or one declared `unique`
+ * group, in any order. `byPhys` maps a physical id to its entity. */
+function fkRelationOnlyReason(
+  fk: SnapForeignKey,
+  byPhys: ReadonlyMap<string, SnapEntity>,
+): string | undefined {
+  const target = byPhys.get(fkTarget(fk));
+  if (target === undefined) return undefined;
+  if (target.kind === 'VIEW') return 'its target is a VIEW';
+  const set = (cols: readonly string[]) => JSON.stringify([...cols].sort());
+  const referenced = set(fk.references.columns);
+  const keys = [
+    target.primaryKeys ?? [],
+    ...Object.values(target.uniques ?? {}),
+  ];
+  return keys.some((key) => set(key) === referenced)
+    ? undefined
+    : 'its target columns are not a primary key or unique group';
+}
+
+/** `entities` without the foreign keys no engine can hold as a
+ * constraint (see {@linkcode fkRelationOnlyReason}): SQLite accepts the
+ * DDL and then fails every insert into the child, Postgres refuses it.
+ * Such a key is a relation only and no pass may create, drop or rebuild
+ * for it. `skipped` is called with the entity key, alias and reason of
+ * each one left out. */
+function withoutRelationOnlyFks(
   entities: Record<string, SnapEntity>,
-  skipped: (entityKey: string, alias: string) => void,
+  skipped: (entityKey: string, alias: string, reason: string) => void,
 ): Record<string, SnapEntity> {
-  const views = new Set<string>();
-  for (const e of Object.values(entities)) {
-    if (e.kind === 'VIEW') views.add(physId(e));
-  }
+  const byPhys = new Map<string, SnapEntity>();
+  for (const e of Object.values(entities)) byPhys.set(physId(e), e);
   const out = { ...entities };
   for (const [key, e] of Object.entries(entities)) {
     const kept: Record<string, SnapForeignKey> = {};
     for (const [alias, fk] of Object.entries(e.foreignKeys ?? {})) {
-      if (views.has(fkTarget(fk))) skipped(key, alias);
+      const reason = fkRelationOnlyReason(fk, byPhys);
+      if (reason !== undefined) skipped(key, alias, reason);
       else kept[alias] = fk;
     }
     if (Object.keys(kept).length !== Object.keys(e.foreignKeys ?? {}).length) {
@@ -563,15 +586,15 @@ export function diffSnapshots(
   const warnings: string[] = [];
 
   const skippedBefore = new Set<string>();
-  const prevEntities = withoutViewFks(
+  const prevEntities = withoutRelationOnlyFks(
     prev?.entities ?? {},
     (key, alias) => skippedBefore.add(`${key}.${alias}`),
   );
   curr = {
     ...curr,
-    entities: withoutViewFks(curr.entities, (key, alias) => {
+    entities: withoutRelationOnlyFks(curr.entities, (key, alias, reason) => {
       if (skippedBefore.has(`${key}.${alias}`)) return;
-      warnings.push(fkSkipWarning(key, alias, 'its target is a VIEW'));
+      warnings.push(fkSkipWarning(key, alias, reason));
     }),
   };
 
@@ -776,6 +799,20 @@ export function diffSnapshots(
   }
   const pinsRebuilt = (owner: SnapEntity, fk: SnapForeignKey): boolean =>
     rebuiltPhys.has(fkTarget(fk)) && fkTarget(fk) !== physId(owner);
+  // A FK onto a `unique` group this version adds to an existing table
+  // needs that group's index, which the table's own pass 4 step creates:
+  // it waits for pass 4.5 as well.
+  const prevByPhys = new Map<string, SnapEntity>();
+  for (const [currKey, prevKey] of matched) {
+    prevByPhys.set(physId(curr.entities[currKey]!), prevEntities[prevKey]!);
+  }
+  const addsLate = (owner: SnapEntity, fk: SnapForeignKey): boolean => {
+    if (pinsRebuilt(owner, fk)) return true;
+    const before = prevByPhys.get(fkTarget(fk));
+    return inPlaceAlter && fkPhysicalSkipReason(dialect) === undefined &&
+      before !== undefined &&
+      fkRelationOnlyReason(fk, new Map([[fkTarget(fk), before]])) !== undefined;
+  };
   const fksAfterRebuilds: MigrationAction[] = [];
   const addAfterRebuilds = (
     e: SnapEntity,
@@ -1013,7 +1050,7 @@ export function diffSnapshots(
       // F5: a self-referential FK to a non-PK (unique) column — the index
       // does not exist yet at this table's own CREATE.
       const selfNonPk = refKey === k && nonPkTarget;
-      if (pinsRebuilt(e, fk)) {
+      if (addsLate(e, fk)) {
         deferred.add(alias);
         afterRebuilds[fkName(e.name, alias)] = fkConstraint(fk);
       } else if (refIsNewLater || selfNonPk) {
@@ -1096,7 +1133,7 @@ export function diffSnapshots(
     const afterRebuilds: Record<string, OqlFkConstraint> = {};
     for (const [alias, fk] of Object.entries(curFks)) {
       const old = preFks[alias];
-      if (pinsRebuilt(cur, fk)) {
+      if (addsLate(cur, fk)) {
         afterRebuilds[fkName(cur.name, alias)] = fkConstraint(fk);
       } else if (
         old === undefined || !sameFk(follow(old), fk) ||
@@ -1217,7 +1254,7 @@ export function diffSnapshots(
     addAfterRebuilds(cur, afterRebuilds);
     if (analysis.rebuild) {
       const deferredFks = Object.keys(curFks).filter((alias) =>
-        pinsRebuilt(cur, curFks[alias]!)
+        addsLate(cur, curFks[alias]!)
       );
       const referencedBy = inPlaceAlter ? [] : [
         ...Object.entries(curr.entities),

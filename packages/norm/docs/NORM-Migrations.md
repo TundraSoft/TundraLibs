@@ -246,10 +246,19 @@ const r = await mig.apply();
 same apply-time hazards `plan()`'s `PlannedStep.warnings` surfaces (see
 above), plus anything only known once DDL actually runs (e.g. a table
 `REBUILD_TABLE` needed on SQLite). One concrete case: any FK on
-MongoDB, or a FK from a TABLE to a VIEW on any dialect — the engine
-cannot physically enforce it, so the constraint is skipped (best-effort,
-never thrown) and named here; the relation itself still works for
-joins/eager projection. See [Referential actions](NORM-Schema.md#referential-actions).
+MongoDB, and on any dialect a FK from a TABLE to a VIEW or to columns
+that are not exactly the target's `pk` or one of its `unique` groups —
+the engine cannot physically enforce it, so the constraint is skipped
+(best-effort, never thrown) and named here; the relation itself still
+works for joins/eager projection. See [Referential actions](NORM-Schema.md#referential-actions).
+
+A database migrated by an earlier norm may already hold a constraint on
+columns that are not unique. No later version drops it. SQLite created
+it and then fails every write to either table with
+`foreign key mismatch`, until a version rebuilds the child table (a
+column type or nullability change does). MariaDB created it only when
+the target columns had an index, and there it stays enforced until you
+drop it yourself. PostgreSQL never created it.
 
 `apply()` refuses, before running anything, when:
 
