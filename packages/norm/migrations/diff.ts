@@ -180,6 +180,7 @@ function pairAndFlags(
   inPlaceAlter: boolean,
   currKey: string,
   reverse: boolean,
+  follow: (fk: SnapForeignKey) => SnapForeignKey,
 ): {
   pairs: Map<string, string>;
   renameColumns: Record<string, string>;
@@ -237,12 +238,17 @@ function pairAndFlags(
   }
   const pkChanged = JSON.stringify([...(cur.primaryKeys ?? [])]) !==
     JSON.stringify([...(pre.primaryKeys ?? [])]);
+  const preFks: Record<string, SnapForeignKey> = {};
+  for (const [alias, fk] of Object.entries(pre.foreignKeys ?? {})) {
+    preFks[alias] = follow(fk);
+  }
   const fkChanged = JSON.stringify(cur.foreignKeys ?? {}) !==
-    JSON.stringify(pre.foreignKeys ?? {});
-  // OQL has no statement that moves a table to another `dbSchema`; the
-  // rebuild creates it there and copies the rows across.
-  const moved = pre.dbSchema !== cur.dbSchema;
-  const rebuild = cryptoChanged || pkChanged || moved ||
+    JSON.stringify(preFks);
+  // OQL moves a table INTO a named schema in place. It has no statement
+  // for a move out of every schema; the rebuild creates the table there
+  // and copies the rows across.
+  const unnamed = pre.dbSchema !== undefined && cur.dbSchema === undefined;
+  const rebuild = cryptoChanged || pkChanged || unnamed ||
     (!inPlaceAlter && (alterNeeded || fkChanged));
   return { pairs, renameColumns, cryptoChanged, rebuild, typeChanged };
 }
@@ -660,19 +666,50 @@ export function diffSnapshots(
   // 0.5 / 2 / 4 for a matched TABLE pair (a rename's `from` IS
   // prevEntities[prevKey]) — compute it ONCE per matched table here.
   const tableAnalyses = new Map<string, ReturnType<typeof pairAndFlags>>();
+  // A table whose `dbSchema` changes is moved in place: old physical id
+  // → the entity it becomes. A FK that points at it follows the move on
+  // every engine, so it is compared as if it already named the new
+  // place. A table that is rebuilt anyway is not moved, the rebuild
+  // creates it in the new namespace, and a FK to it no longer follows.
+  // That can turn another table into a rebuild where FKs do not alter
+  // in place, hence the loop.
+  const movedTo = new Map<string, SnapEntity>();
   for (const [currKey, prevKey] of matched) {
     const cur = curr.entities[currKey]!;
-    if (cur.kind !== 'TABLE') continue;
-    tableAnalyses.set(
-      currKey,
-      pairAndFlags(
-        prevEntities[prevKey]!,
+    const pre = prevEntities[prevKey]!;
+    if (cur.kind === 'TABLE' && pre.dbSchema !== cur.dbSchema) {
+      movedTo.set(physId(pre), cur);
+    }
+  }
+  const follow = (fk: SnapForeignKey): SnapForeignKey => {
+    const to = movedTo.get(fkTarget(fk));
+    if (to === undefined) return fk;
+    return {
+      ...fk,
+      references: {
+        table: to.name,
+        ...(to.dbSchema !== undefined ? { schema: to.dbSchema } : {}),
+        columns: fk.references.columns,
+      },
+    };
+  };
+  for (let settled = false; !settled;) {
+    settled = true;
+    for (const [currKey, prevKey] of matched) {
+      const cur = curr.entities[currKey]!;
+      if (cur.kind !== 'TABLE') continue;
+      const pre = prevEntities[prevKey]!;
+      const analysis = pairAndFlags(
+        pre,
         cur,
         inPlaceAlter,
         currKey,
         opts.reverse === true,
-      ),
-    );
+        follow,
+      );
+      tableAnalyses.set(currKey, analysis);
+      if (analysis.rebuild && movedTo.delete(physId(pre))) settled = false;
+    }
   }
 
   // A view over a table that is rebuilt, or whose column changes type,
@@ -783,7 +820,8 @@ export function diffSnapshots(
       if (
         pinsRebuilt(pre, fk) ||
         (!rebuilt &&
-          (renamedInPlace(pre, cur) || now === undefined || !sameFk(now, fk)))
+          (renamedInPlace(pre, cur) || now === undefined ||
+            !sameFk(now, follow(fk))))
       ) {
         // Never emit a DROP for a constraint that was never physically
         // created in the first place (it was dialect-skip-worthy back
@@ -868,7 +906,10 @@ export function diffSnapshots(
     }
   }
 
-  // ── Pass 2: table renames (before alters reference new names) ─────
+  // ── Pass 2: table renames (before alters reference new names). A
+  //    move to another `dbSchema` waits for pass 3 to create the
+  //    namespace. ────────────────────────────────────────────────────
+  const moves: MigrationAction[] = [];
   for (const { currKey, from } of renames) {
     const cur = curr.entities[currKey]!;
     if (cur.kind === 'VIEW') {
@@ -882,14 +923,20 @@ export function diffSnapshots(
     // and drops the old, so pre-renaming here would strand pass 4's
     // `from.name` on a table that no longer exists.
     if (tableAnalyses.get(currKey)!.rebuild) continue;
-    actions.push(
-      {
-        type: 'ALTER_TABLE',
-        table: from.name,
-        ...(from.dbSchema !== undefined ? { schema: from.dbSchema } : {}),
-        renameTo: cur.name,
-      },
-    );
+    const source = {
+      type: 'ALTER_TABLE' as const,
+      table: from.name,
+      ...(from.dbSchema !== undefined ? { schema: from.dbSchema } : {}),
+    };
+    if (movedTo.has(physId(from))) {
+      moves.push({
+        ...source,
+        ...(from.name !== cur.name ? { renameTo: cur.name } : {}),
+        moveToSchema: cur.dbSchema!,
+      });
+    } else {
+      actions.push({ ...source, renameTo: cur.name });
+    }
   }
 
   // ── Pass 3: creates (namespaces → tables topo → indexes → deferred
@@ -916,6 +963,7 @@ export function diffSnapshots(
       actions.push({ type: 'CREATE_SCHEMA', schema });
     }
   }
+  actions.push(...moves);
 
   const newTables = newKeys.filter((k) => curr.entities[k]!.kind === 'TABLE');
   const createOrder = orderForCreate(newTables, curr.entities);
@@ -1042,7 +1090,8 @@ export function diffSnapshots(
       if (pinsRebuilt(cur, fk)) {
         afterRebuilds[fkName(cur.name, alias)] = fkConstraint(fk);
       } else if (
-        old === undefined || !sameFk(old, fk) || renamedInPlace(pre, cur)
+        old === undefined || !sameFk(follow(old), fk) ||
+        renamedInPlace(pre, cur)
       ) {
         const skipReason = fkPhysicalSkipReason(dialect);
         if (skipReason !== undefined) {
@@ -1094,6 +1143,8 @@ export function diffSnapshots(
     }
 
     // Index diffs (regular + unique — all plain indexes physically).
+    const stranded = dialect === 'sqlite' && pre.dbSchema !== cur.dbSchema;
+    const idxSchema = stranded ? pre.dbSchema : cur.dbSchema;
     const emitIdx = (
       kind: 'indexes' | 'uniques',
       namer: (t: string, k: string) => string,
@@ -1103,8 +1154,10 @@ export function diffSnapshots(
       const preIdx = pre[kind] ?? {};
       // Index physical names embed the table name; a table rename
       // strands them (indexes keep their names through RENAME TO), so
-      // force drop-under-old-name + create-under-new-name.
-      const tableRenamed = pre.name !== cur.name;
+      // force drop-under-old-name + create-under-new-name. SQLite also
+      // folds the `dbSchema` into the index name, so a move strands
+      // them there the same way.
+      const tableRenamed = pre.name !== cur.name || stranded;
       for (const [key, cols] of Object.entries(curIdx)) {
         const old = preIdx[key];
         const same = !tableRenamed && old !== undefined &&
@@ -1116,7 +1169,7 @@ export function diffSnapshots(
               type: 'DROP_INDEX',
               index: namer(pre.name, key),
               table: cur.name,
-              ...(cur.dbSchema !== undefined ? { schema: cur.dbSchema } : {}),
+              ...(idxSchema !== undefined ? { schema: idxSchema } : {}),
               ifExists: true,
             },
           );
@@ -1140,7 +1193,7 @@ export function diffSnapshots(
             type: 'DROP_INDEX',
             index: namer(pre.name, key),
             table: cur.name,
-            ...(cur.dbSchema !== undefined ? { schema: cur.dbSchema } : {}),
+            ...(idxSchema !== undefined ? { schema: idxSchema } : {}),
             ifExists: true,
           },
         );

@@ -3,7 +3,7 @@
  *
  * `REBUILD_TABLE` — the composite migration action for changes no
  * in-place ALTER can express: crypto-marker flips (decrypt/re-encrypt
- * data rewrite, every dialect), a move to another `dbSchema` (every
+ * data rewrite, every dialect), a move out of every `dbSchema` (every
  * dialect) and, on dialects without in-place
  * column/constraint ALTERs (SQLite), type/nullability/PK/FK changes.
  *
