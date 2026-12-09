@@ -58,7 +58,12 @@ import {
 import { coerceCount, makeResult, type NormResult, ulid } from './result.ts';
 import type { NormScope } from './scope.ts';
 import type { Executor, ExecutorQuery, NormDMLQuery } from './executor.ts';
-import { DATE_TYPES, isExpressionValue, validateRows } from './guardians.ts';
+import {
+  DATE_TYPES,
+  defaultIssues,
+  isExpressionValue,
+  validateRows,
+} from './guardians.ts';
 import {
   asUtc,
   isDateText,
@@ -120,6 +125,13 @@ function asData(value: unknown): unknown {
   return typeof value === 'string' && value.startsWith('@')
     ? { $eq: { $$_expression: 'LITERAL', args: value } }
     : value;
+}
+
+/** A filter value already in its stored form, such as the digest a row
+ * about to be written holds for a `Column.hash()` column. The filter
+ * compares it as it is, where a plain value would be digested first. */
+class Stored {
+  constructor(public readonly value: unknown) {}
 }
 
 /** Expressions whose result is a number. */
@@ -624,24 +636,32 @@ export class ReadRepo<
    * Always runs (independent of whether THIS entity is itself cacheable)
    * so a write to a table still invalidates views built over it.
    *
-   * @param cascading - Pass `true` from `delete()`/`truncate()`: the
-   *   database removes CASCADE-FK-dependent rows in OTHER tables too, so
-   *   their caches need pruning even though norm never called their own
-   *   write methods. `insert()`/`update()`/`upsert()` never cascade —
-   *   leave it `false` (the default).
+   * @param cascading - The database changes rows of OTHER tables with
+   *   this write, through foreign-key actions, and norm never calls their
+   *   write methods: `true` from `delete()`/`truncate()`, the columns set
+   *   from `update()`/`upsert()`. Their caches are pruned too.
+   * @param key - The written entity, when it is not this one.
    */
-  protected async _invalidateCache(cascading = false): Promise<void> {
+  protected async _invalidateCache(
+    cascading: boolean | readonly string[] = false,
+    key: string = this._compiled.key,
+  ): Promise<void> {
     const cache = this._runtime.cache;
     if (cache === undefined) return;
     if (this._txId !== undefined && this._txDirty !== undefined) {
-      this._txDirty.add(this._compiled.key);
-      if (cascading) this._txCascadeDirty?.add(this._compiled.key);
+      this._txDirty.add(key);
+      if (cascading === true) this._txCascadeDirty?.add(key);
+      else if (cascading !== false) {
+        for (const k of cache.dependents(key, cascading)) this._txDirty.add(k);
+      }
       return;
     }
-    if (cascading) {
-      await cache.invalidateCascading(this._compiled.key);
-    } else {
-      await cache.invalidate(this._compiled.key);
+    if (cascading === false) await cache.invalidate(key);
+    else {
+      await cache.invalidateCascading(
+        key,
+        cascading === true ? undefined : cascading,
+      );
     }
   }
 
@@ -988,9 +1008,9 @@ export class ReadRepo<
     //     back to `Date` (Postgres/MariaDB/Mongo already return one), and
     //     JSON columns it returned as their stored TEXT, and BIGINT / BOOLEAN
     //     columns a driver returned as an integer.
-    this._decodeDateColumns(rows);
-    this._decodeJsonColumns(rows);
-    this._decodeScalarColumns(rows);
+    this._decodeDateColumns(rows, plan);
+    this._decodeJsonColumns(rows, plan);
+    this._decodeScalarColumns(rows, plan);
 
     // 6. Decrypt encrypted result columns — top-level and inside
     //    relation values.
@@ -1317,6 +1337,10 @@ export class ReadRepo<
         Object.assign(out, range);
         continue;
       }
+      if (value instanceof Stored) {
+        out[key] = value.value;
+        continue;
+      }
       const lists = Array.isArray(value)
         ? { 'A list of values': value }
         : value !== null && typeof value === 'object'
@@ -1507,7 +1531,12 @@ export class ReadRepo<
     if (spec.filterable === false || spec.encrypt === true) {
       const hint = spec.encrypt === true && spec.hash !== true
         ? ` — declare .hash() to enable equality filtering`
-        : ` (unfilterable())`;
+        : spec.filterable === false
+        ? ` (unfilterable())`
+        // Hashed, yet no sibling: a VIEW that leaves `<col>_hash` out.
+        : ` — it is encrypted and '${target.key}' does not select its ` +
+          `'${col}_hash' digest; add that column to the view ` +
+          `and its query to filter by value`;
       throw new NormQueryError(
         `Column '${col}' on entity '${target.key}' is not filterable` +
           `${hint}.`,
@@ -1748,7 +1777,10 @@ export class ReadRepo<
           { entity: c.key, subject: alias, code: 'AGGREGATE_MISUSE' },
         );
       }
-      if (plan.oqlProjection[`@${alias}`] !== undefined) {
+      if (
+        plan.oqlProjection[`@${alias}`] !== undefined ||
+        plan.aliasMap.has(alias)
+      ) {
         throw new NormQueryError(
           `Aggregate alias '${alias}' collides with a projected key on ` +
             `'${c.key}'.`,
@@ -2115,6 +2147,18 @@ export class ReadRepo<
             );
           }
           const outName = typeof subVal === 'string' ? subVal : subCol;
+          if (outName in aggCols) {
+            throw new NormQueryError(
+              `Sub-projection under '@${name}' on '${compiled.key}' ` +
+                `returns two columns as '${outName}': give each its own ` +
+                `output key.`,
+              {
+                entity: compiled.key,
+                subject: `${name}.${outName}`,
+                code: 'INVALID_PROJECTION',
+              },
+            );
+          }
           aggCols[outName] = relCol(name, target, subCol);
           colFqns[outName] = `${targetKey}.${subCol}`;
           need.push(subCol);
@@ -2203,6 +2247,9 @@ export class ReadRepo<
         });
       }
     } else {
+      // Every key the rows will carry: two values under one would drop
+      // one of them, or fail in the engine.
+      const outputs = new Set<string>();
       for (const [key, value] of Object.entries(project)) {
         if (!key.startsWith('@')) {
           throw new NormQueryError(
@@ -2212,6 +2259,15 @@ export class ReadRepo<
           );
         }
         const name = key.slice(1);
+        const out = typeof value === 'string' ? value : name;
+        if (outputs.has(out)) {
+          throw new NormQueryError(
+            `Projection on '${compiled.key}' returns two values as ` +
+              `'${out}': give each its own output key.`,
+            { entity: compiled.key, subject: out, code: 'INVALID_PROJECTION' },
+          );
+        }
+        outputs.add(out);
 
         if (compiled.masks.has(name)) {
           if (value !== true && typeof value !== 'string') {
@@ -2278,11 +2334,21 @@ export class ReadRepo<
         let sourceOut = localOut.get(source);
         let strip = false;
         if (sourceOut === undefined) {
-          if (oqlProjection[`@${source}`] === undefined) {
-            oqlProjection[`@${source}`] = true;
-            aliasMap.set(source, myFqn(source));
+          const fetched = oqlProjection[`@${source}`];
+          if (fetched === undefined) {
+            // A source fetched only for the compute goes under a key no
+            // column or relation is returned as. A mask may take its own
+            // source's key: it replaces the value.
+            let free = source;
+            while (
+              aliasMap.has(free) || relations.some((r) => r.outputKey === free)
+            ) free = `_${free}`;
+            oqlProjection[`@${source}`] = free === source ? true : free;
+            aliasMap.set(free, myFqn(source));
+            sourceOut = free;
+          } else {
+            sourceOut = fetched === true ? source : fetched;
           }
-          sourceOut = source;
           strip = true;
         }
         masks.push({
@@ -2506,7 +2572,18 @@ export class ReadRepo<
    * AND-node share ONE subquery (a single related row must satisfy
    * all of them); refs inside `$or` branches become branch-local
    * EXISTS. Pure: shares unchanged subtrees, never mutates — the
-   * caller's original tree stays valid for join-based plans. */
+   * caller's original tree stays valid for join-based plans.
+   *
+   * `{ $null: true }` on a primary-key column of the related entity
+   * asks for base rows with NO related row, as it does on a joined
+   * to-one: it becomes `$nexists` on the relation. A value that is a
+   * column of the base row, compared by equality, joins the
+   * correlation: inside the subquery's own filter it would be read as
+   * text.
+   *
+   * @throws {@link NormQueryError} `INVALID_PROJECTION` when a value
+   *   reads a column of the base row other than by equality, or against
+   *   a column the relation already joins on: EXISTS cannot express it. */
   private __liftToExists(
     node: unknown,
     aliases: ReadonlyMap<string, readonly string[]>,
@@ -2523,7 +2600,25 @@ export class ReadRepo<
       (this._compiled.def as { foreignKeys?: Record<string, unknown> })
         .foreignKeys as Record<string, EmittedForeignKey> | undefined ?? {};
     const out: Row = {};
-    const perAlias = new Map<string, Row>();
+    const perAlias = new Map<
+      string,
+      { where: Row; outer: Record<string, string>; absent: boolean }
+    >();
+    const refuse = (alias: string, col: string): never => {
+      throw new NormQueryError(
+        `Filter '@${alias}.@${col}' on '${this._compiled.key}' compares ` +
+          `a column of relation '${alias}' with a column of this row. ` +
+          `The relation is not projected, so it runs as an EXISTS ` +
+          `subquery, which can match a column of this row by equality ` +
+          `only ('@${alias}.@${col}': '@column'), and once per related ` +
+          `column. Project '${alias}' (it then joins).`,
+        {
+          entity: this._compiled.key,
+          subject: `${alias}.${col}`,
+          code: 'INVALID_PROJECTION',
+        },
+      );
+    };
     for (const [key, value] of Object.entries(node as Row)) {
       if (key.startsWith('@')) {
         const stripped = key.slice(1);
@@ -2533,9 +2628,34 @@ export class ReadRepo<
           if (aliases.has(alias)) {
             // `_prepareWhere` already digest-rewrote the key/value —
             // only the alias prefix is stripped for the sub-scope.
-            const sub = perAlias.get(alias) ?? {};
-            sub[`@${stripped.slice(dotIdx + 2)}`] = value;
-            perAlias.set(alias, sub);
+            const col = stripped.slice(dotIdx + 2);
+            const lift = perAlias.get(alias) ??
+              { where: {}, outer: {}, absent: false };
+            perAlias.set(alias, lift);
+            const ops = value !== null && typeof value === 'object' &&
+                !Array.isArray(value) && !(value instanceof Date)
+              ? Object.entries(value as Row)
+              : [];
+            const [op, operand] = ops.length === 1 ? ops[0]! : [];
+            const target = this._runtime.compiled.get(
+              fks[alias]?.model ?? reverseEntries!.get(alias)!.sourceKey,
+            )!;
+            if (
+              op === '$null' && operand === true &&
+              (target.def as { primaryKeys?: readonly string[] }).primaryKeys
+                ?.includes(col)
+            ) {
+              lift.absent = true;
+              continue;
+            }
+            const equals = op === '$eq' ? operand : value;
+            if (typeof equals === 'string' && this.__readsBaseRow(equals)) {
+              lift.outer[`@${col}`] = equals;
+            } else if (this.__readsBaseRow(value)) {
+              refuse(alias, col);
+            } else {
+              lift.where[`@${col}`] = value;
+            }
             continue;
           }
         }
@@ -2546,7 +2666,7 @@ export class ReadRepo<
     }
     if (perAlias.size === 0) return out;
     const existsNodes: Row[] = [];
-    for (const [alias, sub] of perAlias) {
+    for (const [alias, lift] of perAlias) {
       const on: Record<string, string> = {};
       let table: string;
       let schema: string | undefined;
@@ -2570,21 +2690,56 @@ export class ReadRepo<
         }
       }
       const safe = aliases.get(alias)!.map((col) => `@${col}`);
-      existsNodes.push({
+      const related = {
         table,
         ...(schema !== undefined ? { schema } : {}),
         on,
         ...(safe.length > 0 ? { nullSafe: safe } : {}),
-        ...(Object.keys(sub).length > 0 ? { where: sub } : {}),
-      });
+      };
+      if (lift.absent) existsNodes.push({ $nexists: related });
+      const outer = Object.keys(lift.outer);
+      const taken = outer.find((ref) =>
+        ref in on && on[ref] !== lift.outer[ref]
+      );
+      if (taken !== undefined) refuse(alias, taken.slice(1));
+      const conditions = Object.keys(lift.where).length > 0;
+      if (!lift.absent || conditions || outer.length > 0) {
+        existsNodes.push({
+          $exists: {
+            ...related,
+            on: { ...on, ...lift.outer },
+            ...(conditions ? { where: lift.where } : {}),
+          },
+        });
+      }
     }
-    if (existsNodes.length === 1 && out['$exists'] === undefined) {
-      out['$exists'] = existsNodes[0];
+    const [[kind, only]] = Object.entries(existsNodes[0]!) as [[string, Row]];
+    if (existsNodes.length === 1 && out[kind] === undefined) {
+      out[kind] = only;
     } else {
       const and = Array.isArray(out['$and']) ? out['$and'] as unknown[] : [];
-      out['$and'] = [...and, ...existsNodes.map((e) => ({ $exists: e }))];
+      out['$and'] = [...and, ...existsNodes];
     }
     return out;
+  }
+
+  /** Whether a filter value reads a column of the base row: an `@name`
+   * string naming one of its columns or a column through a relation,
+   * alone or inside an operator bag, a list or an expression. A
+   * `LITERAL` is data whatever it spells. */
+  private __readsBaseRow(value: unknown): boolean {
+    if (typeof value === 'string') {
+      return value.startsWith('@') &&
+        (value.includes('.@') ||
+          this._compiled.columnNames.includes(value.slice(1)));
+    }
+    if (value === null || typeof value !== 'object' || value instanceof Date) {
+      return false;
+    }
+    if (isExpressionValue(value) && value.$$_expression === 'LITERAL') {
+      return false;
+    }
+    return Object.values(value).some((v) => this.__readsBaseRow(v));
   }
 
   /** On MongoDB, give each row the keys the read asked for: `null` for a
@@ -2677,6 +2832,26 @@ export class ReadRepo<
     }
   }
 
+  /** The top-level row keys to decode, each with the column whose type
+   * it holds. Without a plan, a RETURNING row: every column under its
+   * own name. With one: each projected column under its output key,
+   * then every column name the projection returned no column under,
+   * which keeps the by-name decode of an aggregate aliased to its
+   * column. */
+  private __decodeKeys(plan?: ProjectionPlan): Array<[string, string]> {
+    const names = Object.keys(this._compiled.def.columns);
+    if (plan === undefined) return names.map((name) => [name, name]);
+    const at = this._compiled.key.length + 1;
+    const keys = [...plan.aliasMap].map(([key, fqn]): [string, string] => [
+      key,
+      fqn.slice(at),
+    ]);
+    for (const name of names) {
+      if (!plan.aliasMap.has(name)) keys.push([name, name]);
+    }
+    return keys;
+  }
+
   /** Decode a raw driver value back to `Date` for every top-level
    * DATE_TYPES column that came back as a string — SQLite has no
    * native date/time storage class, so it returns the ISO string norm
@@ -2692,16 +2867,18 @@ export class ReadRepo<
    * date functions produce. Where norm stores the day itself (SQLite,
    * Mongo), a `DATE` value is reduced to UTC midnight — rows written
    * before that rule kept the full instant. A `TIME` value becomes its
-   * `HH:MM:SS` string on every engine. */
-  protected _decodeDateColumns(rows: Row[]): void {
+   * `HH:MM:SS` string on every engine. With a read's `plan`, a column
+   * is decoded under the key the projection returned it as. */
+  protected _decodeDateColumns(rows: Row[], plan?: ProjectionPlan): void {
     if (rows.length === 0) return;
     const c = this._compiled;
     const specs = c.def.columns as Record<string, ColumnSpec>;
     const dialect = this._executor.capabilities.dialect;
     const sqlite = dialect === 'sqlite';
     const storesDays = sqlite || dialect === 'mongo';
-    for (const [key, spec] of Object.entries(specs)) {
-      if (c.localEncrypted.has(key)) continue;
+    for (const [key, col] of this.__decodeKeys(plan)) {
+      const spec = specs[col]!;
+      if (c.localEncrypted.has(col)) continue;
       if (spec.type === 'TIME') {
         for (const row of rows) {
           if (row[key] != null) row[key] = readTimeOfDay(row[key]);
@@ -2750,16 +2927,18 @@ export class ReadRepo<
    * back as `abc` from Postgres), and parsing it again would be wrong.
    * Encrypted columns are skipped for the same reason as dates — their
    * type is restored by `decryptCell`. A value that does not parse is left
-   * as stored rather than failing the read. */
-  protected _decodeJsonColumns(rows: Row[]): void {
+   * as stored rather than failing the read. With a read's `plan`, a
+   * column is decoded under the key the projection returned it as. */
+  protected _decodeJsonColumns(rows: Row[], plan?: ProjectionPlan): void {
     if (rows.length === 0) return;
     if (this._executor.capabilities.dialect !== 'sqlite') return;
     const c = this._compiled;
     const specs = c.def.columns as Record<string, ColumnSpec>;
-    for (const [key, spec] of Object.entries(specs)) {
+    for (const [key, col] of this.__decodeKeys(plan)) {
+      const spec = specs[col]!;
       if (
         (spec.type !== 'JSON' && spec.type !== 'JSONB') ||
-        c.localEncrypted.has(key)
+        c.localEncrypted.has(col)
       ) continue;
       for (const row of rows) {
         const v = row[key];
@@ -2781,13 +2960,15 @@ export class ReadRepo<
    * BIGINT from a driver without native bigint. BOOLEAN: SQLite and
    * MariaDB store it as an integer and return `0`/`1`. Postgres and
    * Mongo already return the declared type (no-op). Encrypted columns
-   * are skipped — `decryptCell` restores them. */
-  protected _decodeScalarColumns(rows: Row[]): void {
+   * are skipped — `decryptCell` restores them. With a read's `plan`, a
+   * column is decoded under the key the projection returned it as. */
+  protected _decodeScalarColumns(rows: Row[], plan?: ProjectionPlan): void {
     if (rows.length === 0) return;
     const c = this._compiled;
     const specs = c.def.columns as Record<string, ColumnSpec>;
-    for (const [key, spec] of Object.entries(specs)) {
-      if (c.localEncrypted.has(key)) continue;
+    for (const [key, col] of this.__decodeKeys(plan)) {
+      const spec = specs[col]!;
+      if (c.localEncrypted.has(col)) continue;
       const decode = spec.type === 'BIGINT'
         ? toBigint
         : spec.type === 'BOOLEAN'
@@ -3735,8 +3916,7 @@ export class Repo<
         //    predicate selects exactly it — the current version in the
         //    common case). Skipped when the key has no version yet.
         if (close) {
-          const keyFilter: Row = {};
-          for (const col of t.key) keyFilter[`@${col}`] = asData(row[col]);
+          const keyFilter = this.__temporalKeyFilter(row);
           keyFilter[`@${t.asOf}`] = cutover;
           const closeWhere = await this._mergeScopeWhere(
             await this._prepareWhere(keyFilter),
@@ -3829,14 +4009,27 @@ export class Repo<
     return d;
   }
 
+  /** The temporal key of `row` as filter conditions. `row` is ready to
+   * store, so a `Column.hash()` key column already holds its digest and
+   * is matched as stored. */
+  private __temporalKeyFilter(row: Row): Row {
+    const c = this._compiled;
+    const filter: Row = {};
+    for (const col of c.temporal!.key) {
+      filter[`@${col}`] = c.digestColumns.has(col)
+        ? new Stored(row[col])
+        : asData(row[col]);
+    }
+    return filter;
+  }
+
   /** The version in force at `at` for `row`'s temporal key (via the `@AsOf`
    * predicate), or undefined when the key has no version yet. Runs
    * inside the caller's transaction when the repo is tx-scoped; otherwise
    * a committed read. */
   private async __versionAt(row: Row, at: Date): Promise<Row | undefined> {
     const t = this._compiled.temporal!;
-    const filter: Row = {};
-    for (const col of t.key) filter[`@${col}`] = asData(row[col]);
+    const filter = this.__temporalKeyFilter(row);
     filter[`@${t.asOf}`] = at;
     const res = await (this.find as (
       f?: QueryFilter,
@@ -4213,11 +4406,15 @@ export class Repo<
     } as Query<'UPSERT'>;
     // DO NOTHING returns no row for a conflict (Postgres/SQLite), and a
     // conflicted row must not reach the audit replica as a new version.
-    // Both need to know which rows already exist, read first.
+    // Both need to know which rows already exist, read first. A boolean
+    // is keyed as the 0/1 SQLite and MariaDB return it as, so the row
+    // passed in and the row read back share a key.
     const keyOf = (row: Row) =>
       JSON.stringify(conflictCols.map((col) => {
         const v = row[col];
-        return v instanceof Date ? v.toISOString() : String(v);
+        return v instanceof Date
+          ? v.toISOString()
+          : String(typeof v === 'boolean' ? Number(v) : v);
       }));
     const run = async (txId: string | undefined) => {
       const existing = doNothing
@@ -4248,7 +4445,10 @@ export class Repo<
       res = await run(undefined);
     }
     this._emitCall('UPSERT', res.time, res.isSlow, id);
-    await this._invalidateCache();
+    await this._invalidateCache([
+      ...copied,
+      ...Object.keys(updateSet ?? {}),
+    ]);
     // Rows in input order: each written row, or the existing row a
     // DO NOTHING conflict left in place.
     const byKey = new Map<string, Row>();
@@ -4489,7 +4689,7 @@ export class Repo<
     // An update that matched nothing changed nothing: the cache stays, and
     // a shared engine is spared a prune write (KV meters them per key).
     // An engine that reports no count (`undefined`) still prunes.
-    if (res.count !== 0) await this._invalidateCache();
+    if (res.count !== 0) await this._invalidateCache(setCols);
     return makeResult({
       id,
       op: 'UPDATE',
@@ -4757,8 +4957,10 @@ export class Repo<
     const res = steps.length > 1 ? await this._withTx(run) : await run();
     this._emitCall('TRUNCATE', res.time, res.isSlow, id);
     // Cascading — same reason as delete(); doubly so when `cascade:
-    // true` itself asked the database to cascade.
+    // true` itself asked the database to cascade, which empties every
+    // referencing table whatever its foreign key's action.
     await this._invalidateCache(true);
+    for (const e of referencing) await this._invalidateCache(true, e.key);
     return makeResult({
       id,
       op: 'TRUNCATE',
@@ -5135,10 +5337,26 @@ export class Repo<
     for (let i = 0; i < parsed.length; i++) {
       let row = parsed[i]!;
       if (markers[i] !== undefined) row = { ...row, ...markers[i] };
+      const issues: ValidationIssue[] = [];
       for (const [col, d] of postDefaults) {
         if (row[col] !== undefined) continue;
-        row[col] = typeof d === 'function' ? (d as () => unknown)() : d;
+        const v = typeof d === 'function' ? (d as () => unknown)() : d;
+        row[col] = v;
+        // The entity guardian never saw this column: hold the default
+        // to the column's own rules, as it would a written value.
+        const guard = c.defaultGuards.get(col);
+        if (guard !== undefined && v !== undefined && !isExpressionValue(v)) {
+          issues.push(
+            ...defaultIssues(
+              guard,
+              v,
+              { model: c.key, op },
+              (isBatch ? `[${i}].` : '') + col,
+            ),
+          );
+        }
       }
+      if (issues.length > 0) throw new NormValidationError({ issues });
       // Guardian-filled and post-injected defaults never saw the
       // caller-payload beforeWrite pass — normalize them now, or the
       // stored plaintext/hash sibling of a defaulted value would

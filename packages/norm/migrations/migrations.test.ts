@@ -27,11 +27,13 @@ import {
   dirSource,
   FileLock,
   isRebuild,
+  memorySource,
   type MigrationAction,
   type MigrationSnapshot,
   Migrator,
   renderPlan,
   type SnapEntity,
+  TableLock,
 } from './mod.ts';
 import { formatVersionFilename, parseVersion } from './version.ts';
 import { runtimeOf } from '../Norm.ts';
@@ -321,6 +323,83 @@ describe('norm.migrations (real SQLite end to end)', () => {
     asserts.assertStringIncludes(diff.warnings[0]!, 'no physical foreign-key');
   });
 
+  it('a FK to a VIEW gets no physical constraint: create, later add, and rebuild', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-viewfk-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-viewfk-db-' });
+    const engine2 = new SQLiteEngine('mig-viewfk', { path: dbDir2 });
+    await engine2.connect();
+    const Base = Entity('base', { id: Column.integer() }, { pk: ['id'] });
+    const Live = Entity('live_base', { id: Column.integer() }, {
+      type: 'VIEW',
+      query: {
+        type: 'SELECT',
+        table: 'base',
+        columns: ['id'],
+        projection: { '@id': true },
+      },
+    });
+    const child = (wide: boolean, linked = true) =>
+      Entity('child', {
+        id: Column.integer(),
+        baseId: wide ? Column.bigint() : Column.integer(),
+      }, {
+        pk: ['id'],
+        ...(linked
+          ? { fk: { Link: { model: 'Live', on: { baseId: 'id' } } } }
+          : {}),
+      });
+    const ts = '2026-01-01T00:00:00.000Z';
+    const snapOf = (c: ReturnType<typeof child>) =>
+      buildSnapshot({ Base, Live, Child: c }, ts);
+    try {
+      // The key added by ALTER on a later version is skipped too, and a
+      // version that only repeats it does not warn again.
+      const added = diffSnapshots(
+        snapOf(child(false, false)),
+        snapOf(child(false)),
+        {
+          dialect: 'postgres',
+        },
+      );
+      asserts.assertEquals(added.actions, []);
+      asserts.assertEquals(added.warnings.length, 1);
+      asserts.assertEquals(
+        diffSnapshots(snapOf(child(false)), snapOf(child(false))).warnings,
+        [],
+      );
+
+      const norm = normOn(engine2, SECRET);
+      const v1 = norm.use(
+        Schema('App', { Base, Live, Child: child(false) }),
+      );
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      const first = await m1.apply();
+      asserts.assertEquals(first.warnings.length, 1);
+      asserts.assertStringIncludes(
+        first.warnings[0]!,
+        "Entity('Child').fk.Link",
+      );
+      asserts.assertStringIncludes(first.warnings[0]!, 'VIEW');
+      await v1.repo('Base').insert({ id: 1 });
+      await v1.repo('Child').insert({ id: 1, baseId: 1 });
+
+      // INTEGER → BIGINT rebuilds the child on SQLite.
+      const v2 = norm.use(Schema('App', { Base, Live, Child: child(true) }));
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      const [step] = await m2.plan();
+      asserts.assertEquals(ddlTypes(step!.queries), ['REBUILD_TABLE']);
+      await m2.apply();
+      await v2.repo('Child').insert({ id: 2, baseId: 1 });
+      asserts.assertEquals((await v2.repo('Child').find()).data.length, 2);
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
   it('a FK crossing dbSchema is dropped via ALTER on SQLite too, like any other FK', () => {
     const ts = '2026-01-01T00:00:00.000Z';
     const Bots = Entity('job', { id: Column.integer() }, {
@@ -428,6 +507,19 @@ describe('norm.migrations (real SQLite end to end)', () => {
     // The flag participates in the drift hash (DDL-relevant).
     const plain = buildSnapshot({ Daily: mkView(false) }, ts);
     asserts.assertNotEquals(withMv.hash, plain.hash);
+
+    // Flipping the flag recreates the view; the DROP names the kind the
+    // view has today.
+    for (const [from, to] of [[plain, withMv], [withMv, plain]] as const) {
+      const flip = diffSnapshots(from, to).actions as Record<
+        string,
+        unknown
+      >[];
+      asserts.assertEquals(
+        flip.map((a) => [a.type, a.materialized === true]),
+        [['DROP_VIEW', from === withMv], ['CREATE_VIEW', to === withMv]],
+      );
+    }
   });
 
   it('logical and physical snapshot exporters agree on DDL-relevant facts', () => {
@@ -1020,6 +1112,57 @@ describe('norm.migrations (real SQLite end to end)', () => {
       await removeDir(dir, { recursive: true });
       await removeDir(dbDir4, { recursive: true });
     }
+  });
+
+  it('a renamed table takes its FK constraints to the new name, so a later drop finds them', () => {
+    const ts = '2026-01-01T00:00:00.000Z';
+    const Owners = Entity('owners', { id: Column.integer() }, { pk: ['id'] });
+    const pets = (name: string, linked = true) =>
+      Entity(name, { id: Column.integer(), ownerId: Column.integer() }, {
+        pk: ['id'],
+        ...(linked
+          ? { fk: { Owner: { model: 'Owners', on: { ownerId: 'id' } } } }
+          : {}),
+      });
+    const v1 = buildSnapshot({ Owners, Pets: pets('pets') }, ts);
+    const v2 = buildSnapshot({ Owners, Pets: pets('animals') }, ts);
+    const v3 = buildSnapshot({ Owners, Pets: pets('animals', false) }, ts);
+
+    asserts.assertEquals(
+      diffSnapshots(v1, v2, { dialect: 'postgres' }).actions,
+      [
+        {
+          type: 'ALTER_TABLE',
+          table: 'pets',
+          dropForeignKeys: ['fk_pets_Owner'],
+        },
+        { type: 'ALTER_TABLE', table: 'pets', renameTo: 'animals' },
+        {
+          type: 'ALTER_TABLE',
+          table: 'animals',
+          addForeignKeys: {
+            fk_animals_Owner: {
+              columns: ['ownerId'],
+              references: { table: 'owners', columns: ['id'] },
+            },
+          },
+        },
+      ],
+    );
+    asserts.assertEquals(
+      diffSnapshots(v2, v3, { dialect: 'postgres' }).actions,
+      [{
+        type: 'ALTER_TABLE',
+        table: 'animals',
+        dropForeignKeys: ['fk_animals_Owner'],
+      }],
+    );
+    // Without in-place constraint ALTER the rename stays a plain rename.
+    asserts.assertEquals(
+      diffSnapshots(v1, v2, { dialect: 'sqlite', inPlaceAlter: false })
+        .actions,
+      [{ type: 'ALTER_TABLE', table: 'pets', renameTo: 'animals' }],
+    );
   });
 
   it('crypto-marker flip REBUILDS: email decrypted to plaintext, data survives', async () => {
@@ -1692,6 +1835,44 @@ describe('norm.migrations lock lifecycle', () => {
     } finally {
       await engine.disconnect();
       await removeDir(dir, { recursive: true });
+      await removeDir(dbDir, { recursive: true });
+    }
+  });
+
+  it('a source Migrator on an SQL engine with no advisory lock takes a TableLock', async () => {
+    const dbDir = await makeTempDir({ prefix: 'norm-mig-srclock-db-' });
+    const engine = new SQLiteEngine('mig-srclock', { path: dbDir });
+    await engine.connect();
+    // Neon: Postgres dialect, no session, no advisory lock.
+    const neonLike = Object.create(engine, {
+      Dialect: { value: 'postgres' },
+      Capabilities: { value: { ...engine.Capabilities, transactions: false } },
+    });
+    try {
+      const db = normOn(neonLike).use(
+        Schema('App', {
+          Items: Entity('items', { id: Column.integer() }, { pk: ['id'] }),
+        }),
+      );
+      const source = memorySource({
+        snapshots: {
+          1: buildSnapshot(runtimeOf(db).registry, '2026-01-01T00:00:00.000Z'),
+        },
+      });
+      const other = new TableLock(db);
+      await other.acquire();
+      const err = await asserts.assertRejects(
+        () => new Migrator(db, { source }).apply({ lockTimeoutMs: 200 }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+      await other.release();
+      asserts.assertEquals(
+        (await new Migrator(db, { source }).apply()).applied,
+        [1],
+      );
+    } finally {
+      await engine.disconnect();
       await removeDir(dbDir, { recursive: true });
     }
   });

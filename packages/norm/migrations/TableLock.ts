@@ -3,10 +3,10 @@
  *
  * A migration lock stored IN the database: one row of
  * `_norm_migration_lock`, claimed by INSERTing its primary key. For a
- * Migrator with no migrations folder (a {@link memorySource}) on SQLite,
- * where there is no server-side advisory lock and no place for
- * `migrator.lock`. Same token + stale-reclaim contract as
- * {@link FileLock}.
+ * Migrator with no migrations folder (a {@link memorySource}) on an SQL
+ * engine with no server-side advisory lock (SQLite, Turso, D1, Neon),
+ * where there is no place for `migrator.lock` either. Same token +
+ * stale-reclaim contract as {@link FileLock}.
  *
  * @since 1.12.0
  */
@@ -56,7 +56,8 @@ function ownerLabel(): string {
 
 /**
  * A database-row migration lock. Pass it as `lock` to a Migrator built
- * from a `source`; on SQLite that Migrator uses one by default.
+ * from a `source`; on an SQL engine with no advisory lock that Migrator
+ * uses one by default.
  *
  * @example
  * ```ts ignore

@@ -649,6 +649,33 @@ const CASES: Case[] = [
     },
   },
   {
+    name: 'a LITERAL JSON object is bound whole, as one parameter',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id', 'meta'],
+      projection: { '@id': true },
+      where: {
+        '@meta': { $eq: { $$_expression: 'LITERAL', args: { k: '@id' } } },
+      },
+    },
+    expected: {
+      sqlite: {
+        sql: 'SELECT "id" AS "id" FROM "users" WHERE "meta" = :p_0:',
+        params: { p_0: { k: '@id' } },
+      },
+      postgres: {
+        sql: 'SELECT "id" AS "id" FROM "users" WHERE "meta" = :p_0:',
+        params: { p_0: { k: '@id' } },
+      },
+      maria: {
+        sql: 'SELECT `id` AS `id` FROM `users` WHERE `meta` = :p_0:',
+        params: { p_0: { k: '@id' } },
+      },
+    },
+  },
+  {
     name: 'UPDATE SET takes a LITERAL as data',
     method: 'update',
     query: {

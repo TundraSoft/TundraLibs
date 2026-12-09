@@ -1051,20 +1051,28 @@ describe('norm.runtime (compile + repos over mock executor)', () => {
     asserts.assertEquals(issues.some((i) => i.path === 'ghost'), true);
   });
 
-  it('commit failure is not a rollback event; a callback throw is', async () => {
+  it('every begun transaction ends with exactly one commit or rollback event', async () => {
     const { db, exec, events } = makeDb();
-    // COMMIT-time failure surfaces as an error but is NOT a rollback
-    // event — the data may even be on the wire.
+    const txEvents = () =>
+      events.splice(0).map((e) => e[0]).filter((n) =>
+        n.startsWith('transaction')
+      );
+
+    await db.transaction(() => Promise.resolve(1));
+    asserts.assertEquals(txEvents(), ['transactionBegin', 'transactionCommit']);
+
+    // The callback resolved and the COMMIT rejected: not committed as
+    // far as norm knows, so the transaction ends with a rollback event.
     exec.failCommit = true;
     await asserts.assertRejects(
       () => db.transaction(() => Promise.resolve(1)),
       Error,
       'commit-fail',
     );
-    asserts.assertEquals(
-      events.some((e) => e[0] === 'transactionRollback'),
-      false,
-    );
+    asserts.assertEquals(txEvents(), [
+      'transactionBegin',
+      'transactionRollback',
+    ]);
 
     // A callback throw → ROLLBACK (event fires). The driver swallows a
     // rollback failure so the ORIGINAL error surfaces unmasked — norm
@@ -1080,10 +1088,19 @@ describe('norm.runtime (compile + repos over mock executor)', () => {
       'original',
     );
     asserts.assertEquals((err as Error).cause, undefined);
-    asserts.assertEquals(
-      events.some((e) => e[0] === 'transactionRollback'),
-      true,
+    asserts.assertEquals(txEvents(), [
+      'transactionBegin',
+      'transactionRollback',
+    ]);
+
+    // The executor never opened a transaction: nothing begun, no events.
+    exec.transaction = () => Promise.reject(new Error('no-connection'));
+    await asserts.assertRejects(
+      () => db.transaction(() => Promise.resolve(1)),
+      Error,
+      'no-connection',
     );
+    asserts.assertEquals(txEvents(), []);
   });
 
   it('nested transaction() opens a SAVEPOINT via session.savepoint — no tx events', async () => {
