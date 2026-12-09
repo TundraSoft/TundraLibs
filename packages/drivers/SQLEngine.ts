@@ -1623,6 +1623,11 @@ export abstract class SQLEngine<
     return poolStatsSnapshot(this.__host);
   }
 
+  /** The resolved `pool.max`, or `1` when no `pool` option is set. */
+  public override get poolMax(): number {
+    return this._pool.max;
+  }
+
   /**
    * Establish the underlying connection pool.
    *

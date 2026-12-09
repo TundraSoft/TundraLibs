@@ -81,11 +81,49 @@ Do not register a model under that name either.
 Every snapshot carries a 64-bit FNV-1a rollup hash (16 hex chars) over
 its canonical, key-sorted JSON. `rename` hints are excluded from the
 hash, so a hinted snapshot and its steady-state equivalent hash
-identically. On apply, that hash is stored alongside the version; on
-every later run it is recomputed and compared. A mismatch means the
-applied snapshot file was edited or deleted after it was applied. That
-is drift, and the Migrator refuses to proceed rather than diff against
-a version that no longer means what the database recorded.
+identically. The file stores it in its `hash` field, and on apply it is
+recorded alongside the version. On every later run the hash of the
+applied head is recomputed from the file's content and compared with
+both: with the file's own `hash` field (a mismatch means the file was
+edited) and with the recorded one (a mismatch means the file was
+replaced). Either is drift, as is a deleted file, and the Migrator
+refuses to proceed rather than diff against a version that no longer
+means what the database recorded. The error message names which of the
+three it found.
+
+#### One-time repair
+
+The hash is taken over the snapshot's JSON form, so what is written
+always verifies. Versions up to 1.15 hashed the snapshot in memory
+instead. The two agree except for a VIEW whose `query` holds a `Date`
+(the file stores its ISO string) or a key whose value is `undefined`
+(the file drops it). A snapshot written by those versions with such a
+view reports drift once: nobody edited it, but its content never hashed
+to the stored value. Check with version control that the file is
+unchanged, then repair the stored hash in its two places. First the
+file:
+
+```typescript
+import { dirSource, snapshotHash } from '@tundralibs/norm/migrations';
+
+const version = 3; // the version the DRIFT error names
+const source = dirSource('./migrations');
+const snap = await source.snapshot(version);
+const hash = snapshotHash(snap.entities);
+await source.writeSnapshot(version, { ...snap, hash });
+console.log(hash);
+```
+
+Then, if that version is applied, set the same value in the `hash`
+column of its `_norm_migrations` row (on MongoDB, the `hash` field of
+the document with that `version`):
+
+```sql
+UPDATE _norm_migrations SET hash = '<printed hash>' WHERE version = 3;
+```
+
+There is no Migrator command for this. Do it only for this case: for
+any other drift, restore the file from version control.
 
 ## Importing the Migrator
 
@@ -162,8 +200,10 @@ const st = await mig.status();
 - `dbVersion`: highest applied version (`0` = fresh database).
 - `fsVersion`: highest snapshot on disk (`0` = none yet).
 - `pending`: versions on disk but not yet applied, ascending.
-- `hashOk`: `false` signals drift. The applied head snapshot no longer
-  matches the hash recorded when it was applied (edited or deleted).
+- `hashOk`: `false` signals drift. The applied head snapshot's content,
+  hashed again on every call, no longer matches the file's own `hash`
+  field or the hash recorded when it was applied (edited, replaced or
+  deleted).
 
 ### `plan()`
 

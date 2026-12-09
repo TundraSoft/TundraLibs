@@ -441,11 +441,19 @@ export class PostgresTranslator extends AbstractTranslator {
         );
       }
     }
-    if (q.renameTo) {
+    if (q.moveToSchema) {
       stmts.push(
-        `ALTER TABLE ${tableSql} RENAME TO ${
-          this._quoteIdentifier(q.renameTo)
+        `ALTER TABLE ${tableSql} SET SCHEMA ${
+          this._quoteIdentifier(q.moveToSchema)
         }`,
+      );
+    }
+    if (q.renameTo) {
+      // After a move the table answers to its new schema.
+      stmts.push(
+        `ALTER TABLE ${
+          this._qualifiedTable(q.table, q.moveToSchema ?? q.schema)
+        } RENAME TO ${this._quoteIdentifier(q.renameTo)}`,
       );
     }
     return stmts;

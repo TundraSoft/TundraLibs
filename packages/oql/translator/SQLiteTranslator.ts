@@ -460,7 +460,8 @@ export class SQLiteTranslator extends AbstractTranslator {
   }
 
   /**
-   * Covers rename-column, add-column, drop-column and rename-table only.
+   * Covers rename-column, add-column, drop-column, rename-table and
+   * move-to-schema only.
    *
    * @throws {@link DialectUnsupportedError} `ALTER COLUMN` when
    *   `alterColumns` is set, `ALTER CONSTRAINT` when foreign keys are
@@ -504,13 +505,17 @@ export class SQLiteTranslator extends AbstractTranslator {
         );
       }
     }
-    if (q.renameTo) {
-      // Stay within the same schema prefix — OQL has no "move to a
-      // different schema" op, and unprefixing on rename would silently
-      // strand the table outside its logical schema.
+    if (q.renameTo || q.moveToSchema) {
+      // A rename stays within the same schema prefix: unprefixing would
+      // silently strand the table outside its logical schema. Only
+      // `moveToSchema` changes the prefix. Indexes keep their names
+      // through RENAME TO, old prefix included.
       stmts.push(
         `ALTER TABLE ${tableSql} RENAME TO ${
-          this._qualifiedTable(q.renameTo, q.schema)
+          this._qualifiedTable(
+            q.renameTo ?? q.table,
+            q.moveToSchema ?? q.schema,
+          )
         }`,
       );
     }

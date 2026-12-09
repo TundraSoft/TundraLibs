@@ -859,6 +859,16 @@ export function hashSourceOf(sibling: string): string | null {
   return sibling.endsWith('_hash') ? sibling.slice(0, -'_hash'.length) : null;
 }
 
+/** Insert-default generators that throw on every call, with the reason
+ * — `Column.cuid2(length)` outside what `cuid2` supports. */
+const BROKEN_GENERATORS = new WeakMap<object, string>();
+
+/** Why the default `v` can never produce a value, when a `Column`
+ * factory found that out; `undefined` otherwise. */
+export function brokenGeneratorReason(v: unknown): string | undefined {
+  return typeof v === 'function' ? BROKEN_GENERATORS.get(v) : undefined;
+}
+
 /** `Column.json<Shape>()` — phantom-only, no schema given. */
 function columnJson<Shape extends Record<string, unknown>>(): ColumnBuilder<
   Shape
@@ -882,7 +892,8 @@ function columnJson(
 function columnEnum<const V extends readonly string[]>(
   values: V,
 ): EnumColumnBuilder<V[number]>;
-/** `Column.enum([1, 2, 3])` — INTEGER. */
+/** `Column.enum([1, 2, 3])` — INTEGER; DOUBLE when a value has a
+ * fraction (`Column.enum([1.5, 2.5])`). */
 function columnEnum<const V extends readonly number[]>(
   values: V,
 ): EnumColumnBuilder<V[number]>;
@@ -903,7 +914,8 @@ function columnEnum(
   }
   if (values.every((v) => typeof v === 'number')) {
     return new EnumColumnBuilder({
-      type: 'INTEGER',
+      // INTEGER drops a fraction; DOUBLE holds any JS number as it is.
+      type: values.every((v) => Number.isInteger(v)) ? 'INTEGER' : 'DOUBLE',
       guard: Guardian.enum(values) as never,
     });
   }
@@ -954,11 +966,19 @@ export const Column = {
       () => cuid(),
     ),
   /** `VARCHAR(length)` defaulted to a fresh {@link cuid2} per row
-   * (default length 24, matching `cuid2`'s own default). */
-  cuid2: (length: number = 24): StringColumnBuilder<string, true> =>
-    new StringColumnBuilder({ type: 'VARCHAR', length }).default(
-      () => cuid2(length),
-    ),
+   * (default length 24, matching `cuid2`'s own default). `Entity()`
+   * refuses a length `cuid2` cannot generate (it takes 24 to 32). */
+  cuid2: (length: number = 24): StringColumnBuilder<string, true> => {
+    const generate = () => cuid2(length);
+    try {
+      generate();
+    } catch (e) {
+      BROKEN_GENERATORS.set(generate, (e as Error).message);
+    }
+    return new StringColumnBuilder({ type: 'VARCHAR', length }).default(
+      generate,
+    );
+  },
   /** `VARCHAR(size)` defaulted to a fresh {@link nanoID} per row
    * (default size 21, matching `nanoID`'s own default). */
   nanoId: (size: number = 21): StringColumnBuilder<string, true> =>
@@ -1051,7 +1071,8 @@ export const Column = {
    * Restricts to the given literals AND narrows the TS type to their
    * union — no `as const` needed. `Column.enum(['active', 'banned'])`
    * → `VARCHAR`, width = the longest value; `Column.enum([1, 2, 3])` →
-   * `INTEGER`; `Column.enum([1n, 2n])` → `BIGINT`. `.guard()` is
+   * `INTEGER`, or `DOUBLE` when a value has a fraction;
+   * `Column.enum([1n, 2n])` → `BIGINT`. `.guard()` is
    * unavailable here — see {@linkcode EnumColumnBuilder}.
    */
   enum: columnEnum,
