@@ -24,6 +24,7 @@ import { isColumnIdentifier } from '../columnIdentifier.ts';
 import type { Expressions, StringExpressions } from '../../types/mod.ts';
 import { assertBaseExpression } from './base.ts';
 import { assertConditionalOperand } from './expression.ts';
+import { assertNumericExpression } from './numeric.ts';
 
 /**
  * Helper function to validate a single string argument expression.
@@ -1223,11 +1224,11 @@ function assertScalarArg(
 
 /**
  * Asserts that a value is a valid TO_STRING expression — the text form of
- * one column or scalar literal.
+ * one column, scalar literal, or numeric expression.
  *
  * @param x - The value to validate
  * @param columnList - Optional list of valid column names (without '@' prefix) for validation
- * @throws {TypeError} If `args` is missing or not a column, string, number, bigint, or boolean
+ * @throws {TypeError} If `args` is missing or not a column, string, number, bigint, boolean, or numeric expression
  *
  * @example
  * ```ts
@@ -1241,6 +1242,14 @@ export const assertToStringExpression: (
   x: unknown,
   columnList?: string[],
 ): asserts x is Extract<Expressions, { $$_expression: 'TO_STRING' }> => {
+  assertBaseExpression(x, 'TO_STRING');
+  if (
+    'args' in x && typeof x.args === 'object' && x.args !== null &&
+    '$$_expression' in x.args
+  ) {
+    assertNumericExpression(x.args, columnList);
+    return;
+  }
   assertScalarArg(x, 'TO_STRING', columnList, false);
 };
 
