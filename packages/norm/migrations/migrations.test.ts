@@ -321,6 +321,83 @@ describe('norm.migrations (real SQLite end to end)', () => {
     asserts.assertStringIncludes(diff.warnings[0]!, 'no physical foreign-key');
   });
 
+  it('a FK to a VIEW gets no physical constraint: create, later add, and rebuild', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-viewfk-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-viewfk-db-' });
+    const engine2 = new SQLiteEngine('mig-viewfk', { path: dbDir2 });
+    await engine2.connect();
+    const Base = Entity('base', { id: Column.integer() }, { pk: ['id'] });
+    const Live = Entity('live_base', { id: Column.integer() }, {
+      type: 'VIEW',
+      query: {
+        type: 'SELECT',
+        table: 'base',
+        columns: ['id'],
+        projection: { '@id': true },
+      },
+    });
+    const child = (wide: boolean, linked = true) =>
+      Entity('child', {
+        id: Column.integer(),
+        baseId: wide ? Column.bigint() : Column.integer(),
+      }, {
+        pk: ['id'],
+        ...(linked
+          ? { fk: { Link: { model: 'Live', on: { baseId: 'id' } } } }
+          : {}),
+      });
+    const ts = '2026-01-01T00:00:00.000Z';
+    const snapOf = (c: ReturnType<typeof child>) =>
+      buildSnapshot({ Base, Live, Child: c }, ts);
+    try {
+      // The key added by ALTER on a later version is skipped too, and a
+      // version that only repeats it does not warn again.
+      const added = diffSnapshots(
+        snapOf(child(false, false)),
+        snapOf(child(false)),
+        {
+          dialect: 'postgres',
+        },
+      );
+      asserts.assertEquals(added.actions, []);
+      asserts.assertEquals(added.warnings.length, 1);
+      asserts.assertEquals(
+        diffSnapshots(snapOf(child(false)), snapOf(child(false))).warnings,
+        [],
+      );
+
+      const norm = normOn(engine2, SECRET);
+      const v1 = norm.use(
+        Schema('App', { Base, Live, Child: child(false) }),
+      );
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      const first = await m1.apply();
+      asserts.assertEquals(first.warnings.length, 1);
+      asserts.assertStringIncludes(
+        first.warnings[0]!,
+        "Entity('Child').fk.Link",
+      );
+      asserts.assertStringIncludes(first.warnings[0]!, 'VIEW');
+      await v1.repo('Base').insert({ id: 1 });
+      await v1.repo('Child').insert({ id: 1, baseId: 1 });
+
+      // INTEGER → BIGINT rebuilds the child on SQLite.
+      const v2 = norm.use(Schema('App', { Base, Live, Child: child(true) }));
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      const [step] = await m2.plan();
+      asserts.assertEquals(ddlTypes(step!.queries), ['REBUILD_TABLE']);
+      await m2.apply();
+      await v2.repo('Child').insert({ id: 2, baseId: 1 });
+      asserts.assertEquals((await v2.repo('Child').find()).data.length, 2);
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
   it('a FK crossing dbSchema is dropped via ALTER on SQLite too, like any other FK', () => {
     const ts = '2026-01-01T00:00:00.000Z';
     const Bots = Entity('job', { id: Column.integer() }, {

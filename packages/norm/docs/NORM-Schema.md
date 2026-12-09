@@ -1079,7 +1079,11 @@ which FK was affected and why. See [Migrations](NORM-Migrations.md).
 Every SQL dialect — including SQLite, which has no native schema object
 and instead folds `dbSchema` into the physical table name as a prefix
 (see [Migrations § SQLite `dbSchema`](NORM-Migrations.md)) — enforces
-every FK physically, a `dbSchema` boundary included.
+every FK physically, a `dbSchema` boundary included. The one exception
+is a FK from a TABLE to a VIEW: no engine holds a constraint against a
+view, so migrations skip the constraint (and its `onDelete`/`onUpdate`)
+on every dialect and name it in the same warnings. The relation still
+works.
 
 ### Many-to-many through a view
 
