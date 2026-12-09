@@ -4198,6 +4198,64 @@ const CASES: Case[] = [
     },
   },
   {
+    name: 'ALTER_TABLE moveToSchema moves the table without a copy',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 't1',
+      schema: 's1',
+      moveToSchema: 's2',
+    } satisfies Query<'ALTER_TABLE'>,
+    expected: {
+      sqlite: [{ sql: 'ALTER TABLE "s1_t1" RENAME TO "s2_t1"' }],
+      postgres: [{ sql: 'ALTER TABLE "s1"."t1" SET SCHEMA "s2"' }],
+      maria: [{ sql: 'ALTER TABLE `s1`.`t1` RENAME TO `s2`.`t1`' }],
+    },
+  },
+  {
+    name: 'ALTER_TABLE moveToSchema from no schema',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 't1',
+      moveToSchema: 's2',
+    } satisfies Query<'ALTER_TABLE'>,
+    expected: {
+      sqlite: [{ sql: 'ALTER TABLE "t1" RENAME TO "s2_t1"' }],
+      postgres: [{ sql: 'ALTER TABLE "t1" SET SCHEMA "s2"' }],
+      maria: [{ sql: 'ALTER TABLE `t1` RENAME TO `s2`.`t1`' }],
+    },
+  },
+  {
+    // The move comes after every other change, and on Postgres the
+    // rename that follows it addresses the table in its new schema.
+    name: 'ALTER_TABLE moveToSchema with renameTo and a column change',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 't1',
+      schema: 's1',
+      dropColumns: ['legacy'],
+      renameTo: 't2',
+      moveToSchema: 's2',
+    } satisfies Query<'ALTER_TABLE'>,
+    expected: {
+      sqlite: [
+        { sql: 'ALTER TABLE "s1_t1" DROP COLUMN "legacy"' },
+        { sql: 'ALTER TABLE "s1_t1" RENAME TO "s2_t2"' },
+      ],
+      postgres: [
+        { sql: 'ALTER TABLE "s1"."t1" DROP COLUMN "legacy"' },
+        { sql: 'ALTER TABLE "s1"."t1" SET SCHEMA "s2"' },
+        { sql: 'ALTER TABLE "s2"."t1" RENAME TO "t2"' },
+      ],
+      maria: [
+        { sql: 'ALTER TABLE `s1`.`t1` DROP COLUMN `legacy`' },
+        { sql: 'ALTER TABLE `s1`.`t1` RENAME TO `s2`.`t2`' },
+      ],
+    },
+  },
+  {
     // Finding 6: MariaDB FULLTEXT is an index KIND (`CREATE FULLTEXT INDEX`),
     // never a `USING FULLTEXT` clause (a syntax error). SQLite/Postgres have
     // no FULLTEXT method and drop it.
