@@ -585,8 +585,9 @@ export class Migrator {
       try {
         await ex.transaction(async (session) => {
           for (const q of inTx) {
-            if (isRebuild(q)) await this.__rebuild(q, session.id, warnings);
-            else await ex.ddl(q, session.id);
+            if (isRebuild(q)) {
+              await this.__rebuild(q, inTx, session.id, warnings);
+            } else await ex.ddl(q, session.id);
           }
           await fks?.verify(session.id);
           await record(session.id);
@@ -616,7 +617,7 @@ export class Migrator {
     let done = await this.__readProgress(version, planHash, actions);
     for (let i = done; i < units.length; i++) {
       const q = units[i]!;
-      if (isRebuild(q)) await this.__rebuild(q, undefined, warnings);
+      if (isRebuild(q)) await this.__rebuild(q, units, undefined, warnings);
       else await this.__runtime.executor.ddl(q);
       await this.__writeProgress(version, planHash, i + 1, done > 0);
       // Re-stamp the file lock per statement: on advisory-lock-less
@@ -717,7 +718,7 @@ export class Migrator {
       try {
         await ex.transaction(async (session) => {
           for (const q of actions) {
-            if (isRebuild(q)) await this.__rebuild(q, session.id);
+            if (isRebuild(q)) await this.__rebuild(q, actions, session.id);
             else await ex.ddl(q, session.id);
           }
           await fks?.verify(session.id);
@@ -885,14 +886,16 @@ export class Migrator {
     }
   }
 
-  /** Execute a REBUILD_TABLE: drop old indexes → rename aside →
+  /** Execute a REBUILD_TABLE: on MariaDB, drop the table's own foreign
+   * keys → drop old indexes → rename aside →
    * create new shape (+ indexes) → copy rows → verify counts → drop
    * the aside table. Crypto flips stream rows through JS
    * (decrypt / re-encrypt / digest-backfill); structural rebuilds
    * copy with one INSERT…SELECT. NOT crash-safe on MariaDB (DDL
    * implicitly commits) — a failed run leaves `__pre_migrate` behind
-   * and the next apply fails the rename loudly; the per-statement
+   * and the next apply fails on it loudly; the per-statement
    * checkpoint cannot help mid-rebuild, so that case stays manual.
+   * @param actions - The version's actions `r` is one of.
    * @param txId - Transaction to run inside, on engines with
    *   transactional DDL (the whole rebuild then rolls back as one).
    * @param warnings - Accumulator for FK-physical-constraint-skipped
@@ -902,13 +905,14 @@ export class Migrator {
    *   where a skipped constraint is simply not re-dropped). */
   private async __rebuild(
     r: RebuildTable,
+    actions: ReadonlyArray<MigrationAction>,
     txId?: string,
     warnings?: string[],
   ): Promise<void> {
     const ex = this.__runtime.executor;
     // ONE shared plan builder feeds this loop AND the stored plan
     // artifacts — see rebuildDdlPlan.
-    const plan = rebuildDdlPlan(r, ex.capabilities.dialect);
+    const plan = rebuildDdlPlan(r, ex.capabilities.dialect, actions);
     warnings?.push(...plan.warnings);
     const aside = plan.aside;
     for (const q of plan.preCopy) await ex.ddl(q, txId);

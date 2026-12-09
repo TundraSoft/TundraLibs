@@ -343,8 +343,7 @@ database and is never created at all on Postgres and SQLite.
 > **Not covered:** a table rebuild (see
 > [The rebuild engine](#the-rebuild-engine)) that dies mid-flight on a
 > non-transactional dialect. Its `__pre_migrate` table survives and the
-> next apply refuses on the rename collision. That recovery is manual,
-> by design.
+> next apply fails on it. That recovery is manual, by design.
 
 **Dry run.** Compute and return the full plan without executing or
 recording anything; drift is still checked:
@@ -798,6 +797,12 @@ that differently:
 - **Postgres, MariaDB:** every foreign key that points at a rebuilt
   table is dropped before the rebuilds and added back after them. The
   statements are part of the plan.
+- **MariaDB:** the rebuilt table's own foreign keys are dropped as the
+  first step of its rebuild, before the old indexes. MariaDB refuses to
+  drop an index a foreign key needs, and an older server (11.4 does,
+  13.1 does not) refuses the new table's constraints while the aside
+  table still holds their names. The new table is created with them,
+  under the same names.
 - **SQLite:** the Migrator switches foreign-key enforcement off for the
   version's transaction and back on afterwards. Before the commit it
   runs `PRAGMA foreign_key_check`; a broken reference refuses the
@@ -820,9 +825,10 @@ Two more rules keep a rebuild from breaking what depends on the table:
 ### Caveats
 
 - **MariaDB is not crash-safe here.** MariaDB/MySQL implicitly commit on
-  DDL, so a crash mid-rebuild leaves `<name>__pre_migrate` behind. That
-  is deliberate: the next apply fails loudly on the rename collision
-  rather than guessing, and you recover the aside table manually.
+  DDL, so a crash mid-rebuild leaves `<name>__pre_migrate` behind,
+  without the foreign keys the rebuild dropped first. That is
+  deliberate: the next apply fails loudly rather than guessing, and you
+  recover the aside table manually.
 - **Digest-algorithm changes are rejected.** Changing a one-way digest's
   algorithm (`Column.hash('SHA-256')` to `Column.hash('SHA-512')`, say)
   throws at diff time, since a one-way digest has no plaintext to
