@@ -233,6 +233,12 @@ await orgDb.repo('Tickets').count(); // WHERE orgId = 42  (Tickets has orgId)
 await orgDb.repo('Countries').count(); // unscoped  (Countries has no orgId)
 ```
 
+norm does not check a scope key against the registry, because a key
+that most tables lack is normal. So a misspelled key
+(`'@orgID'` for `'@orgId'`) is skipped on every entity and the handle is
+unscoped, with no error. `result.scoped` shows what applied: it is
+absent when the scope did not.
+
 ## The `scoped` envelope field
 
 Every result from a scoped operation carries the scope that was
@@ -269,6 +275,12 @@ c.scoped; // undefined
   layer. `raw()` emits a `warning` event on every call, scoped or not,
   so an audit can see the escape hatch was used; `query()` does not and
   bypasses the scope silently.
+- **Related rows are not confined.** The scope is added to the entity
+  the repo reads, and to nothing it reaches through a relation: a
+  projected relation (`'@Tickets': true`), a filter through one
+  (`'@Tickets.@status'`), and a relation count all see the related
+  table unscoped. If a row links to a row of another scope, a scoped
+  read returns it. Keep links inside one scope when you write them.
 - **A QUERY entity is not confined.** It runs its stored `SELECT` as
   written and takes no filter, and norm cannot tell which of the tables
   it reads carry the scope column. A scoped handle returns every
