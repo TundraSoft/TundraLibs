@@ -236,8 +236,9 @@ separate override.
   slower.** It re-reads every row it is about to touch, since there is
   no `RETURNING` to mirror from otherwise. Scope the filter when the
   table is large.
-- **MongoDB is best-effort.** No transaction, no unique index; do not
-  rely on the one-current guarantee there under concurrency.
+- **MongoDB is best-effort.** No transaction, and the unique index
+  exists only once the Migrator has applied the schema; do not rely on
+  the one-current guarantee there under concurrency.
 - **"Where did `email` go after I dropped it from the source?"** It is
   still there, as `_email_`, forever, just not through `find()`. See
   [Schema evolution](#schema-evolution-dropping-a-source-column).

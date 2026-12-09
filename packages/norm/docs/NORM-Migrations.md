@@ -671,7 +671,8 @@ never guesses that a dropped-plus-added pair is a rename.
 
 Add `renamedFrom` to the new column. The diff pairs it to the old
 column and emits a `RENAME COLUMN`, so data survives, instead of a
-drop-plus-add:
+drop-plus-add. On MongoDB no document is touched, so the data stays
+under the old field name (see [Dialect notes](#dialect-notes)):
 
 ```typescript
 import { Column, Entity } from '@tundralibs/norm';
@@ -877,9 +878,22 @@ foreign keys in place, so those changes go through the rebuild engine.
 rebuild for crypto-marker flips (a data rewrite). ³ SQLite is a local
 file, so the `migrator.lock` file lock is sufficient. ⁴ MongoDB has no
 SQL surface, so no reviewable `.sql` is rendered and the artifact check
-is skipped. ⁵ MongoDB is schemaless, so the Migrator does not own its
-schema. Create indexes directly against the collection; do not run the
-Migrator against a Mongo engine. ⁶ An entity's `dbSchema` names a real
+is skipped. ⁵ The Migrator runs on MongoDB, with history, checkpoints
+and the drift check as on any engine, but it manages collections,
+indexes and views, never the fields of a document. A new table is a
+collection with a unique `_pk` index on its primary key; `index` and
+`unique` entries are created and dropped as indexes; a table rename
+renames the collection; a view is a MongoDB view, a plain one even
+when declared `materialized`; a dropped table drops the collection,
+behind `allowDrop`. Adding, dropping, retyping or renaming a column
+changes no document: `NOT NULL` is not enforced, a dropped column's
+field stays, and a renamed column reads `null` until you move the
+field yourself, because the data is still under the old name. A unique
+index counts a missing field as `null`, so building one over a field
+two or more documents lack fails with `DUPLICATE_KEY`. A crypto
+rebuild rewrites each document with the declared columns only, so any
+other field is discarded. Foreign keys are skipped and named in
+`warnings`. `rollback()` reverses the same subset. ⁶ An entity's `dbSchema` names a real
 namespace the Migrator provisions before any table placed in it on
 PostgreSQL (`CREATE SCHEMA`) and MariaDB/MySQL (`CREATE DATABASE`,
 where a schema is a database); SQLite has no such namespace to
