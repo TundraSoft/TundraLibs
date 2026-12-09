@@ -297,6 +297,13 @@ guard says (checked AFTER any transform, so `.trim()` shrinking a value
 below the cap is judged on the trimmed result), and `integer`/`int`/
 `tinyint`/`smallint`/`bit` always reject non-whole numbers.
 
+norm does not check the range of an integer type or the length of
+`binary(n)` / `varbinary(n)`; the engine does, where it can. SQLite
+cannot: it stores any integer in any integer column and any number of
+bytes in a binary column, so a `tinyint` holds `99999` and a
+`binary(2)` holds 5 bytes there. Where the limit matters on SQLite, add
+it to the column's `.guard()`.
+
 For a literal-value restriction that also narrows the TS type — the
 `.lov()` replacement — use `Column.enum(...)` instead of `.guard()`:
 
