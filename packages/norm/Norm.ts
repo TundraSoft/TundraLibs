@@ -78,6 +78,7 @@ import {
   type AnySQLEngine,
   bindTx,
   type Executor,
+  type ExecutorCapabilities,
   mongoExecutor,
   type NormDMLQuery,
   type Session,
@@ -443,6 +444,17 @@ export class Norm extends Options<NormConfig, NormEvents> {
     return new NormDb<ComposedSchema<S>>(runtime, this.__executor);
   }
 
+  /**
+   * What this instance's engine can do: transactions, transactional DDL,
+   * in-place ALTERs, advisory locks, and its SQL family. A read-only
+   * copy, known before {@link Norm.connect}.
+   *
+   * @since 1.16.0
+   */
+  public get capabilities(): ExecutorCapabilities {
+    return { ...this.__executor.capabilities };
+  }
+
   /** Open the underlying engine's connection pool. Idempotent. */
   public connect(): Promise<void> {
     return this.__executor.connect();
@@ -598,6 +610,17 @@ export class NormDb<R, Scope extends string = never> {
   /** Whether this handle is bound to a transaction. */
   public get inTransaction(): boolean {
     return this.__txId !== undefined;
+  }
+
+  /**
+   * What the engine behind this handle can do — the same read-only copy
+   * as {@link Norm.capabilities}. `capabilities.transactions` is `false`
+   * where {@link NormDb.transaction} throws.
+   *
+   * @since 1.16.0
+   */
+  public get capabilities(): ExecutorCapabilities {
+    return { ...this.__executor.capabilities };
   }
 
   /**

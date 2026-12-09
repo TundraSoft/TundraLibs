@@ -224,7 +224,8 @@ const norm = new Norm({
 ```
 
 `neon`, `turso`, and `d1` are one-shot fetch calls with no pooling and no
-transactions, as `executor.capabilities` reports. `postgres` and `maria`
+transactions; `norm.capabilities.transactions` (also on the handle, as
+`db.capabilities`) is `false` there. `postgres` and `maria`
 are real connections and carry no such limit. `mongo` is unverified on
 Workers, and `sqlite` cannot run there at all. A dialect whose module was
 never imported throws `ENGINE_NOT_REGISTERED` at construction and names
@@ -733,8 +734,9 @@ while the relation itself still works for joins/eager projection. See
 [Referential actions](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Schema#referential-actions).
 
 Neon speaks PostgreSQL's SQL and Turso and D1 speak SQLite's, each
-through its base dialect's translator, and `executor.capabilities`
-reports the two gaps above. See
+through its base dialect's translator, and `db.capabilities` reports
+the gaps above: `transactions`, `transactionalDdl` and `advisoryLock`
+are `false`. See
 [Browser / Worker compatibility](#browser--worker-compatibility) for
 where each dialect runs.
 

@@ -173,6 +173,34 @@ describe('norm.Norm (config + lifecycle + tx edges)', () => {
     await norm.disconnect();
   });
 
+  it('capabilities: readable on Norm and NormDb, and a caller cannot change them', async () => {
+    const neon = new Norm({
+      database: { dialect: 'neon', host: 'ep-x.neon.tech', token: 'tok' },
+    });
+    const db = neon.use(Schema('S', { Users }));
+    for (const caps of [neon.capabilities, db.capabilities]) {
+      asserts.assertEquals(caps, {
+        transactions: false,
+        transactionalDdl: false,
+        alterColumns: true,
+        alterConstraints: true,
+        advisoryLock: false,
+        dialect: 'postgres',
+      });
+    }
+    const sqlite = new Norm({ database: { dialect: 'sqlite', path: dir } });
+    asserts.assertEquals(sqlite.capabilities.transactions, true);
+    asserts.assertEquals(sqlite.capabilities.dialect, 'sqlite');
+
+    // A write to the returned object does not reach the engine seam.
+    (db.capabilities as { transactions: boolean }).transactions = true;
+    asserts.assertEquals(db.capabilities.transactions, false);
+    await asserts.assertRejects(
+      () => db.transaction(() => Promise.resolve(0)),
+      NormUnsupportedError,
+    );
+  });
+
   it('name: names the instance, stamps its errors, defaults to norm-<n>', async () => {
     const named = new Norm({
       name: 'billing',
