@@ -101,7 +101,7 @@ import { Column } from '@tundralibs/norm';
 | `Column.uuid()`                                | `UUID`         | `string`     | Native UUID type. Postgres and MariaDB check the format; SQLite, Turso, D1 and MongoDB store any string. Pair with `.default({ $$_expression: 'UUID' })` for a DB-side default.                                                                                                               |
 | `Column.ulid()`                                | `VARCHAR(26)`  | `string`     | Defaulted to a fresh [ULID](https://github.com/ulid/spec) per row, via `@tundralibs/id`.                                                                                                                                                                                                      |
 | `Column.cuid()`                                | `VARCHAR(25)`  | `string`     | Defaulted to a fresh CUID per row, via `@tundralibs/id`.                                                                                                                                                                                                                                      |
-| `Column.cuid2(length?)`                        | `VARCHAR(n)`   | `string`     | Defaulted to a fresh CUID2 per row (default length 24), via `@tundralibs/id`.                                                                                                                                                                                                                 |
+| `Column.cuid2(length?)`                        | `VARCHAR(n)`   | `string`     | Defaulted to a fresh CUID2 per row (default length 24), via `@tundralibs/id`. `length` must be 24 to 32, or `Entity()` refuses the column with `INVALID_COLUMN`.                                                                                                                              |
 | `Column.nanoId(size?)`                         | `VARCHAR(n)`   | `string`     | Defaulted to a fresh nanoID per row (default size 21), via `@tundralibs/id`.                                                                                                                                                                                                                  |
 | `Column.objectId()`                            | `VARCHAR(26)`  | `string`     | Defaulted to `@tundralibs/id`'s `ObjectID` — one counter/machine-id generator shared by every row of this column.                                                                                                                                                                             |
 | `Column.simpleId()`                            | `BIGINT`       | `bigint`     | Defaulted to `@tundralibs/id`'s `simpleID` — one shared counter/seed per column.                                                                                                                                                                                                              |
@@ -215,20 +215,20 @@ to a written value, exported for code that needs the same result.
 These chain on every builder kind; a few are overridden on
 [masks](#masked-columns):
 
-| Modifier                | Effect                                                                                                                                            |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.nullable()`           | Column accepts `NULL`; also makes it omittable on insert. Adds `\| null` to the TS type.                                                          |
-| `.default(v)`           | Insert default; see [Defaults](#defaults).                                                                                                        |
-| `.defaultOnUpdate(v)`   | Auto-touch on every update (e.g. `updatedAt`).                                                                                                    |
-| `.comment(text)`        | Documentation only: kept on the definition, never sent to the database.                                                                           |
-| `.insertOnly()`         | Written on insert, then fixed: `update()` rejects it, `UpdateOf` omits it, and an upsert conflict never changes it. For authorship (`CreatedBy`). |
-| `.hidden()`             | Exclude from default projections. `ReadRowOf` drops it, but it stays explicitly projectable and stays writable.                                   |
-| `.unfilterable()`       | Reject the column in `WHERE` / `ORDER BY`.                                                                                                        |
-| `.renamedFrom(oldName)` | Migration hint: emit `RENAME COLUMN` instead of a data-losing drop+add. Inert everywhere else; delete it once applied everywhere.                 |
-| `.beforeWrite(fn)`      | [Transform](#transforms) before validate/encrypt/write.                                                                                           |
-| `.afterRead(fn)`        | [Transform](#transforms) on the way back out.                                                                                                     |
-| `.guard(g)`             | [Value validation + transforms](#validation-and-transforms) — an already-built Guardian, pinned to the column's own concrete class. One-shot.     |
-| `.encrypt()`            | [Encrypt at rest](#encryption-and-hashing).                                                                                                       |
+| Modifier                | Effect                                                                                                                                                                                                                                             |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.nullable()`           | Column accepts `NULL`; also makes it omittable on insert. Adds `\| null` to the TS type.                                                                                                                                                           |
+| `.default(v)`           | Insert default; see [Defaults](#defaults).                                                                                                                                                                                                         |
+| `.defaultOnUpdate(v)`   | Auto-touch on every update (e.g. `updatedAt`).                                                                                                                                                                                                     |
+| `.comment(text)`        | Documentation only: kept on the definition, never sent to the database.                                                                                                                                                                            |
+| `.insertOnly()`         | Written on insert, then fixed: `update()` rejects it, `UpdateOf` omits it, and an upsert conflict never changes it. For authorship (`CreatedBy`). Cannot be combined with `.defaultOnUpdate()`: `Entity()` refuses the pair with `INVALID_COLUMN`. |
+| `.hidden()`             | Exclude from default projections. `ReadRowOf` drops it, but it stays explicitly projectable and stays writable.                                                                                                                                    |
+| `.unfilterable()`       | Reject the column in `WHERE` / `ORDER BY`.                                                                                                                                                                                                         |
+| `.renamedFrom(oldName)` | Migration hint: emit `RENAME COLUMN` instead of a data-losing drop+add. Inert everywhere else; delete it once applied everywhere.                                                                                                                  |
+| `.beforeWrite(fn)`      | [Transform](#transforms) before validate/encrypt/write.                                                                                                                                                                                            |
+| `.afterRead(fn)`        | [Transform](#transforms) on the way back out.                                                                                                                                                                                                      |
+| `.guard(g)`             | [Value validation + transforms](#validation-and-transforms) — an already-built Guardian, pinned to the column's own concrete class. One-shot.                                                                                                      |
+| `.encrypt()`            | [Encrypt at rest](#encryption-and-hashing).                                                                                                                                                                                                        |
 
 ```typescript
 import { Column } from '@tundralibs/norm';
@@ -651,7 +651,18 @@ Omit it for the default, `TABLE`.
 
 Physical, writable, DDL-emitting. `pk` is required; a composite key
 lists several columns. `fk` aliases drive joins and reverse relations;
-`index` and `unique` emit DDL indexes.
+`index` and `unique` emit DDL indexes. Each needs at least one column,
+and cannot name an `.encrypt()` column (name its
+[`<col>_hash` sibling](#hash-siblings) instead) or a salted `PBKDF2`
+column: those values differ on every write, so the index would never
+match. A [temporal](NORM-Temporal.md) table takes no `unique`. `Entity()`
+refuses each with `INVALID_INDEX`.
+
+A sized column that reaches the database needs a size it accepts: a
+`length` or `precision` that is a whole number of 1 or more, and a
+`scale` from 0 to the precision. `Entity()` refuses anything else with
+`INVALID_COLUMN`. An `.encrypt()` column is stored as text, so its
+declared size is not checked.
 
 ```typescript
 import { Column, Entity } from '@tundralibs/norm';
@@ -1071,6 +1082,8 @@ Two things follow from matching on NULL:
 constraint. Omitting them uses the database default (`RESTRICT`). They
 are TABLE-only: a VIEW's `fk` is a logical join with no physical
 constraint to act on, so an action there is rejected at construction.
+`SET_NULL` needs every local column of the FK to be `.nullable()`;
+on a NOT NULL column `Entity()` refuses it with `INVALID_FK`.
 
 **MongoDB can't physically enforce a FK at all, and degrades
 best-effort rather than throw** — the relation itself (joins, eager

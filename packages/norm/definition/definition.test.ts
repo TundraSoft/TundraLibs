@@ -11,7 +11,9 @@ import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { assertDefinition } from '../asserts/mod.ts';
 import { Guardian } from '@tundralibs/guardian';
+import { NormDefinitionError } from '../errors/mod.ts';
 import {
+  type AnyColumnBuilder,
   Column,
   Entity,
   type EntityViewOptions,
@@ -230,12 +232,12 @@ describe('norm.definition (builders + Entity)', () => {
           model: 'Users',
           on: { userId: 'id' },
           onDelete: 'CASCADE',
-          onUpdate: 'SET_NULL',
+          onUpdate: 'RESTRICT',
         },
       },
     });
     asserts.assertEquals(Profiles.foreignKeys?.User.onDelete, 'CASCADE');
-    asserts.assertEquals(Profiles.foreignKeys?.User.onUpdate, 'SET_NULL');
+    asserts.assertEquals(Profiles.foreignKeys?.User.onUpdate, 'RESTRICT');
 
     // Invalid action → loud.
     asserts.assertThrows(
@@ -1048,5 +1050,227 @@ describe('norm.definition (builders + Entity)', () => {
 
     // Runtime anchor so the test body isn't empty at runtime.
     asserts.assertEquals(Users.primaryKeys.length, 1);
+  });
+});
+
+describe('Entity() refuses definitions that can never work', () => {
+  const pk = { pk: ['id'] } as const;
+  const id = Column.integer();
+  const refused = (
+    build: () => unknown,
+    code: string,
+    path: string,
+    message: string,
+  ) => {
+    const err = asserts.assertThrows(build, NormDefinitionError, message);
+    asserts.assertEquals(err.code, code);
+    asserts.assertEquals(err.context.issues.map((i) => [i.path, i.code]), [[
+      path,
+      code,
+    ]]);
+  };
+
+  it('an index or unique on an encrypted or salted column', () => {
+    const plain = Column.varchar(50).encrypt();
+    const hashed = Column.varchar(50).encrypt().hash();
+    for (const kind of ['index', 'unique'] as const) {
+      refused(
+        () =>
+          Entity('t', { id, email: plain }, {
+            ...pk,
+            [kind]: { e: ['email'] },
+          }),
+        'INVALID_INDEX',
+        `${kind}.e`,
+        `Entity('t').${kind}.e: column 'email' is encrypted`,
+      );
+      refused(
+        () =>
+          Entity('t', { id, email: hashed }, {
+            ...pk,
+            [kind]: { e: ['id', 'email'] },
+          }),
+        'INVALID_INDEX',
+        `${kind}.e`,
+        "Name 'email_hash' instead.",
+      );
+      for (const pw of [Column.password('PBKDF2'), Column.hash('PBKDF2')]) {
+        refused(
+          () => Entity('t', { id, pw }, { ...pk, [kind]: { e: ['pw'] } }),
+          'INVALID_INDEX',
+          `${kind}.e`,
+          "column 'pw' is a salted PBKDF2 digest",
+        );
+      }
+    }
+  });
+
+  it('keeps the hash sibling and a deterministic digest indexable', () => {
+    const def = Entity('t', {
+      id,
+      email: Column.varchar(50).encrypt().hash(),
+      token: Column.hash('SHA-256'),
+      pw: Column.password(),
+    }, {
+      ...pk,
+      unique: { e: ['email_hash'], t: ['token'] },
+      index: { p: ['pw'] },
+    });
+    asserts.assertEquals(def.uniques, { e: ['email_hash'], t: ['token'] });
+  });
+
+  it('an index or unique that lists no column', () => {
+    for (const kind of ['index', 'unique'] as const) {
+      refused(
+        () => Entity('t', { id }, { ...pk, [kind]: { e: [] } }),
+        'INVALID_INDEX',
+        `${kind}.e`,
+        `Entity('t').${kind}.e: names no column`,
+      );
+    }
+  });
+
+  it('insertOnly() with defaultOnUpdate(), in either order', () => {
+    for (
+      const by of [
+        Column.varchar(9).insertOnly().defaultOnUpdate('x'),
+        Column.varchar(9).defaultOnUpdate('x').insertOnly(),
+      ]
+    ) {
+      refused(
+        () => Entity('t', { id, by }, pk),
+        'INVALID_COLUMN',
+        'columns.by.default.update',
+        "Entity('t').columns.by: insertOnly() and defaultOnUpdate() contradict",
+      );
+    }
+    // A column outside the update pick-list still auto-touches.
+    const def = Entity('t', {
+      id,
+      note: Column.varchar(9),
+      at: Column.integer().defaultOnUpdate(1),
+    }, { ...pk, update: ['note'] });
+    asserts.assertEquals(def.columns.at.default, { update: 1 });
+  });
+
+  it('SET_NULL on a foreign key whose local column is NOT NULL', () => {
+    for (const slot of ['onDelete', 'onUpdate'] as const) {
+      refused(
+        () =>
+          Entity('t', { id, parent: Column.integer() }, {
+            ...pk,
+            fk: { P: { model: 'P', on: { parent: 'id' }, [slot]: 'SET_NULL' } },
+          }),
+        'INVALID_FK',
+        `fk.P.${slot}`,
+        `Entity('t').fk.P: ${slot} 'SET_NULL' cannot clear column 'parent'`,
+      );
+    }
+    const def = Entity('t', { id, parent: Column.integer().nullable() }, {
+      ...pk,
+      fk: { P: { model: 'P', on: { parent: 'id' }, onDelete: 'SET_NULL' } },
+    });
+    asserts.assertEquals(def.foreignKeys?.P.onDelete, 'SET_NULL');
+  });
+
+  it('a size no database accepts', () => {
+    const cases: Array<[string, () => AnyColumnBuilder, string, string]> = [
+      ['varchar(0)', () => Column.varchar(0), 'length', 'got 0'],
+      ['char(0)', () => Column.char(0), 'length', 'got 0'],
+      ['varchar(-1)', () => Column.varchar(-1), 'length', 'got -1'],
+      ['varchar(2.5)', () => Column.varchar(2.5), 'length', 'got 2.5'],
+      ['binary(0)', () => Column.binary(0), 'length', 'got 0'],
+      ['nanoId(0)', () => Column.nanoId(0), 'length', 'got 0'],
+      ['decimal(0, 0)', () => Column.decimal(0, 0), 'precision', 'got 0'],
+      ['decimal(5.5, 1)', () => Column.decimal(5.5, 1), 'precision', 'got 5.5'],
+      ['decimal(2, 5)', () => Column.decimal(2, 5), 'scale', 'got 5'],
+      ['numeric(5, -1)', () => Column.numeric(5, -1), 'scale', 'got -1'],
+    ];
+    for (const [label, v, field, got] of cases) {
+      const err = asserts.assertThrows(
+        () => Entity('t', { id, v: v() }, pk),
+        NormDefinitionError,
+        `Entity('t').columns.v: ${field} must be`,
+        label,
+      );
+      asserts.assertStringIncludes(err.message, got, label);
+      asserts.assertEquals(err.code, 'INVALID_COLUMN', label);
+      asserts.assertEquals(err.context.issues[0]!.path, `columns.v.${field}`);
+    }
+  });
+
+  it('leaves alone a size that never reaches the database', () => {
+    // An encrypted column is TEXT at rest; a VIEW emits no column DDL.
+    const def = Entity('t', { id, v: Column.decimal(2, 5).encrypt() }, pk);
+    asserts.assertEquals(def.columns.v.scale, 5);
+    const view = Entity('v', { v: Column.varchar(0) }, {
+      type: 'VIEW',
+      query: { type: 'SELECT', table: 't', columns: ['v'] } as never,
+    });
+    asserts.assertEquals(view.columns.v.length, 0);
+  });
+
+  it('a cuid2 length the generator does not support', () => {
+    for (const length of [10, 23, 33]) {
+      refused(
+        () => Entity('t', { id: Column.cuid2(length) }, pk),
+        'INVALID_COLUMN',
+        'columns.id.default.insert',
+        `Entity('t').columns.id: its generated default can never produce a value`,
+      );
+    }
+    for (const length of [24, 32]) {
+      const def = Entity('t', { id: Column.cuid2(length) }, pk);
+      asserts.assertEquals(def.columns.id.length, length);
+    }
+    // Replacing the generator replaces the problem.
+    const own = Entity('t', { id: Column.cuid2(10).default('abcdefghij') }, pk);
+    asserts.assertEquals(own.columns.id.default, { insert: 'abcdefghij' });
+  });
+
+  it('a unique on a temporal table, keeping the one norm generates', () => {
+    const cols = {
+      id: Column.ulid(),
+      k: Column.integer(),
+      email: Column.varchar(9),
+    };
+    const temporal = { key: ['k'] } as const;
+    for (const e of [['email'], ['email', 'EffectiveTo']]) {
+      refused(
+        () => Entity('t', cols, { ...pk, temporal, unique: { e: e as never } }),
+        'INVALID_INDEX',
+        'unique.e',
+        `Entity('t').unique.e: a unique on (${e.join(', ')}) is not ` +
+          `allowed on a temporal table`,
+      );
+    }
+    const def = Entity('t', cols, { ...pk, temporal, index: { e: ['email'] } });
+    asserts.assertEquals(def.uniques as unknown, {
+      t_temporal_current: ['k', 'EffectiveTo'],
+    });
+    // An audit replica keeps its own generated unique too.
+    const audited = Entity('a', { id, n: Column.integer() }, {
+      ...pk,
+      audit: { name: 'AAudit' },
+    });
+    asserts.assertEquals(audited.audit.definition.uniques, {
+      a_audit_current: ['id', 'EffectiveTo'],
+    });
+  });
+
+  it('reports every finding at once, each with its code', () => {
+    const err = asserts.assertThrows(
+      () =>
+        Entity('t', { id, v: Column.varchar(0), s: Column.text().encrypt() }, {
+          ...pk,
+          index: { s: ['s'] },
+        }),
+      NormDefinitionError,
+    );
+    asserts.assertEquals(err.code, 'INVALID_COLUMN');
+    asserts.assertEquals(err.context.issues.map((i) => i.code), [
+      'INVALID_COLUMN',
+      'INVALID_INDEX',
+    ]);
   });
 });
