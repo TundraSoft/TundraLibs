@@ -426,6 +426,11 @@ const updatedAt = Column.timestamp()
   .defaultOnUpdate(() => new Date());
 ```
 
+A literal or generated default is held to the column's own rules (its
+declared width, its `.guard()`) like a written value, whether or not the
+column is in the entity's `insert` / `update` pick-list. One that breaks
+them fails the write with a `NormValidationError`.
+
 An `ExpressionDefault` is `{ $$_expression: string, args?: unknown }`.
 It is never validated as a JS value and is passed through to the query
 as given, except on a `date()` column where norm stores the day (SQLite

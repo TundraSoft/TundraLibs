@@ -29,6 +29,7 @@ import type {
 import { type DigestAlgorithm, hashSiblingOf } from './definition/Column.ts';
 import { isComposedRegistry } from './definition/schema.ts';
 import {
+  buildCellGuardian,
   buildWriteGuardians,
   isExpressionValue,
   rehydrateDefault,
@@ -52,6 +53,7 @@ import {
   VALID_ENCRYPT_ALGORITHMS,
   verifyKeyId,
 } from './crypto.ts';
+import type { FinishedGuardian } from '@tundralibs/guardian';
 import type { Executor } from './executor.ts';
 import { assertRegistry } from './asserts/registry.ts';
 import { buildCachePlan, type NormCacheConfig, QueryCache } from './cache.ts';
@@ -327,6 +329,10 @@ export type CompiledEntity = {
    */
   readonly postInsertDefaults: ReadonlyMap<string, unknown>;
   readonly postUpdateDefaults: ReadonlyMap<string, unknown>;
+  /** Cell guardian per column with a JS default in either map above:
+   * the entity guardian excludes these columns, so the repo checks the
+   * filled default against the column's own rules. */
+  readonly defaultGuards: ReadonlyMap<string, FinishedGuardian<unknown>>;
   /**
    * Columns a CALLER may write per operation — exactly the generated
    * guardian's shape keys. Expression markers are validated against
@@ -739,6 +745,7 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
   const keyedDigests = new Set<string>();
   const postInsertDefaults = new Map<string, unknown>();
   const postUpdateDefaults = new Map<string, unknown>();
+  const defaultGuards = new Map<string, FinishedGuardian<unknown>>();
   const beforeWrite = new Map<string, (v: unknown) => unknown>();
   const afterRead = new Map<string, (v: unknown) => unknown>();
   const projected: string[] = [];
@@ -765,6 +772,7 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
       if (isExpressionValue(ins)) postInsertDefaults.set(name, ins);
       else if (spec.disableInsert === true) {
         postInsertDefaults.set(name, rehydrateDefault(spec, ins));
+        defaultGuards.set(name, buildCellGuardian(spec));
       }
     }
     const upd = spec.default?.update;
@@ -772,6 +780,7 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
       if (isExpressionValue(upd)) postUpdateDefaults.set(name, upd);
       else if (spec.disableUpdate === true) {
         postUpdateDefaults.set(name, rehydrateDefault(spec, upd));
+        defaultGuards.set(name, buildCellGuardian(spec));
       }
     }
     if (spec.transforms?.beforeWrite !== undefined) {
@@ -817,6 +826,7 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
     joinTargets,
     postInsertDefaults,
     postUpdateDefaults,
+    defaultGuards,
     insertableColumns,
     updatableColumns,
     beforeWrite,

@@ -58,7 +58,12 @@ import {
 import { coerceCount, makeResult, type NormResult, ulid } from './result.ts';
 import type { NormScope } from './scope.ts';
 import type { Executor, ExecutorQuery, NormDMLQuery } from './executor.ts';
-import { DATE_TYPES, isExpressionValue, validateRows } from './guardians.ts';
+import {
+  DATE_TYPES,
+  defaultIssues,
+  isExpressionValue,
+  validateRows,
+} from './guardians.ts';
 import {
   asUtc,
   isDateText,
@@ -5088,10 +5093,26 @@ export class Repo<
     for (let i = 0; i < parsed.length; i++) {
       let row = parsed[i]!;
       if (markers[i] !== undefined) row = { ...row, ...markers[i] };
+      const issues: ValidationIssue[] = [];
       for (const [col, d] of postDefaults) {
         if (row[col] !== undefined) continue;
-        row[col] = typeof d === 'function' ? (d as () => unknown)() : d;
+        const v = typeof d === 'function' ? (d as () => unknown)() : d;
+        row[col] = v;
+        // The entity guardian never saw this column: hold the default
+        // to the column's own rules, as it would a written value.
+        const guard = c.defaultGuards.get(col);
+        if (guard !== undefined && v !== undefined && !isExpressionValue(v)) {
+          issues.push(
+            ...defaultIssues(
+              guard,
+              v,
+              { model: c.key, op },
+              (isBatch ? `[${i}].` : '') + col,
+            ),
+          );
+        }
       }
+      if (issues.length > 0) throw new NormValidationError({ issues });
       // Guardian-filled and post-injected defaults never saw the
       // caller-payload beforeWrite pass — normalize them now, or the
       // stored plaintext/hash sibling of a defaulted value would
