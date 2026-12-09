@@ -30,6 +30,7 @@ import type {
 // graph of every norm consumer — see the note on `Norm.ts`'s imports.
 import type { MongoEngine } from '@tundralibs/drivers/mongo';
 import type { Query } from '@tundralibs/oql/types';
+import { type Context, createContext } from '@tundralibs/ambient';
 import { NormAdvisoryLockError, NormUnsupportedError } from './errors/mod.ts';
 
 /**
@@ -217,10 +218,41 @@ function effectivePoolMax(engine: AnySQLEngine): number {
   return typeof max === 'number' && Number.isFinite(max) && max > 1 ? max : 1;
 }
 
+/** Marks the async context of one transaction callback; `open` until
+ * that transaction settles. */
+type HeldConnection = { open: boolean };
+
+/**
+ * The context that follows a transaction callback through its awaits,
+ * for an engine with ONE connection (no pool, transactions on: SQLite).
+ * There an open transaction holds that connection for its whole
+ * callback, so a call the callback makes without the transaction id can
+ * never be served. `undefined` for a pooled engine, and on a runtime
+ * with no `AsyncLocalStorage` — the call then waits, as it always did.
+ */
+function heldConnectionContext(
+  engine: AnySQLEngine,
+): Context<HeldConnection> | undefined {
+  const caps = engine.Capabilities;
+  if (caps.transactions !== true || caps.pooledConnections !== false) {
+    return undefined;
+  }
+  try {
+    return createContext<HeldConnection>();
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Adapter for SQL engines (Postgres / MariaDB / SQLite). Owns the
  * `q.type` → engine-method dispatch in exactly one place.
  *
+ * @throws {@link NormUnsupportedError} From the returned executor's
+ *   `execute` / `raw` / `ddl` / `transaction` when a single-connection
+ *   engine is called without a transaction id from inside the callback
+ *   of a transaction that is still open: that transaction holds the only
+ *   connection. Calls from any other async context wait for it.
  * @throws {@link NormUnsupportedError} From the returned executor's
  *   `withAdvisoryLock` when the engine reports no advisory-lock capability.
  * @throws {@link NormAdvisoryLockError} From the returned executor's
@@ -234,6 +266,20 @@ export function sqlExecutor(engine: AnySQLEngine): Executor {
   // defaults, and there is no silent 'sqlite' fallback for an unknown
   // engine label.
   const dialect = engine.Dialect;
+  const held = heldConnectionContext(engine);
+  /** Refuse a call made off the `tx` handle by the callback of the open
+   * transaction that holds the engine's one connection. */
+  const assertConnectionFree = (txId?: string): void => {
+    if (txId === undefined && held?.get()?.open === true) {
+      throw new NormUnsupportedError({
+        feature:
+          'a call on the outer handle from inside a transaction callback: ' +
+          "the transaction holds the engine's only connection, so the call " +
+          'could never run. Use the `tx` handle the callback receives',
+        dialect,
+      });
+    }
+  };
   return {
     capabilities: {
       transactions: engine.Capabilities.transactions === true,
@@ -364,12 +410,13 @@ export function sqlExecutor(engine: AnySQLEngine): Executor {
         await handle.commit().catch(() => handle.rollback().catch(() => {}));
       }
     },
-    raw<R extends Record<string, unknown>>(
+    async raw<R extends Record<string, unknown>>(
       sql: string,
       params?: Record<string, unknown>,
       txId?: string,
     ): Promise<EngineQueryResult<R>> {
-      return engine.execute<R>({
+      assertConnectionFree(txId);
+      return await engine.execute<R>({
         sql,
         ...(params !== undefined ? { params } : {}),
         ...(txId !== undefined ? { transactionId: txId } : {}),
@@ -379,6 +426,7 @@ export function sqlExecutor(engine: AnySQLEngine): Executor {
       q: ExecutorQuery,
       txId?: string,
     ): Promise<EngineQueryResult<R>> {
+      assertConnectionFree(txId);
       switch (q.type) {
         case 'SELECT':
           return await engine.select<R>(q, txId);
@@ -411,6 +459,7 @@ export function sqlExecutor(engine: AnySQLEngine): Executor {
       }
     },
     async ddl(q: DdlQuery, txId?: string): Promise<void> {
+      assertConnectionFree(txId);
       switch (q.type) {
         case 'CREATE_SCHEMA':
           await engine.createSchema(q, txId);
@@ -444,17 +493,33 @@ export function sqlExecutor(engine: AnySQLEngine): Executor {
         }
       }
     },
-    transaction<T>(
+    async transaction<T>(
       fn: (session: Session) => Promise<T>,
       options?: EngineTransactionOptions,
     ): Promise<T> {
       // The driver's callback form owns the whole lifecycle: reserve the
       // connection, COMMIT on resolve / ROLLBACK on throw, release the
       // connection, and drive nested savepoints. Norm just runs work.
-      return engine.transaction(
-        (scope) => fn(toSession(scope)),
-        options,
-      );
+      if (held === undefined) {
+        return await engine.transaction(
+          (scope) => fn(toSession(scope)),
+          options,
+        );
+      }
+      // One connection: a second transaction opened by the callback of an
+      // open one would wait on it for ever.
+      assertConnectionFree();
+      const mark: HeldConnection = { open: true };
+      try {
+        return await engine.transaction(
+          (scope) => held.run(mark, () => fn(toSession(scope))),
+          options,
+        );
+      } finally {
+        // Settled: timers and other work the callback left behind carry
+        // the mark but no longer compete with this transaction.
+        mark.open = false;
+      }
     },
     connect: () => engine.connect(),
     disconnect: () => engine.disconnect(),

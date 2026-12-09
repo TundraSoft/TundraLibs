@@ -814,6 +814,12 @@ export class NormDb<R, Scope extends string = never> {
    * (a savepoint cannot change isolation mid-flight) and are ignored on
    * the nested path.
    *
+   * Inside `fn`, use `tx`. On an engine with a single connection
+   * (SQLite) the transaction holds it, so a call on this outer handle
+   * from inside `fn` rejects at once with a {@link NormUnsupportedError}
+   * instead of waiting for a connection that cannot come free. Calls
+   * from other async contexts wait their turn as usual.
+   *
    * Events: `transactionBegin` / `Commit` / `Rollback` fire for a REAL
    * engine transaction only — savepoints emit none. `Rollback` means the
    * callback threw and the tx was rolled back; a COMMIT-time failure

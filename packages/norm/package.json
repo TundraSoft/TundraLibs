@@ -42,6 +42,7 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@tundralibs/ambient": "workspace:*",
     "@tundralibs/cacher": "workspace:*",
     "@tundralibs/compat": "workspace:*",
     "@tundralibs/crypt": "workspace:*",

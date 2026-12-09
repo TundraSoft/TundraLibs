@@ -390,6 +390,12 @@ usable.
 MongoDB and the fetch-only dialects have no transaction support and
 reject `transaction()` with `NormUnsupportedError`.
 
+**Use `tx` inside the callback, not `db`.** SQLite has one connection
+and the open transaction holds it, so a call on the outer `db` from
+inside the callback could never run: it is rejected at once with a
+`NormUnsupportedError`. A call from other concurrent code is not
+affected; it waits for the transaction to end.
+
 ## 10. Testing your app
 
 Test against a real SQLite database. It is fast enough to be the
