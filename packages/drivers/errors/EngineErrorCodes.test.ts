@@ -42,6 +42,7 @@ const EXPECTED_ERROR_CODES: EngineErrorCode[] = [
   'SERIALIZATION_FAILURE',
   'TRANSACTION_NOT_FOUND',
   'TRANSACTION_OPERATION_ERROR',
+  'SAVEPOINT_ROLLED_BACK',
 ];
 
 // =============================================================================

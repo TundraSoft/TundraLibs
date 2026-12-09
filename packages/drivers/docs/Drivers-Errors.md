@@ -92,7 +92,7 @@ All `EngineError` instances include:
 
 ### EngineErrorCode
 
-Union of the **30** standardized error-code strings accepted by the `EngineError` constructor and exposed on `EngineError.code`. Every one of them is listed in the [Code Reference](#code-reference) below.
+Union of the **31** standardized error-code strings accepted by the `EngineError` constructor and exposed on `EngineError.code`. Every one of them is listed in the [Code Reference](#code-reference) below.
 
 ```typescript ignore
 import type { EngineErrorCode } from '@tundralibs/drivers/errors';
@@ -127,7 +127,8 @@ type EngineErrorCode =
   | 'LOCK_TIMEOUT'
   | 'SERIALIZATION_FAILURE'
   | 'TRANSACTION_NOT_FOUND'
-  | 'TRANSACTION_OPERATION_ERROR';
+  | 'TRANSACTION_OPERATION_ERROR'
+  | 'SAVEPOINT_ROLLED_BACK';
 ```
 
 Each code is documented under [Error Codes](#error-codes) below.
@@ -194,7 +195,7 @@ try {
 
 ### Code Reference
 
-All **30** codes in `EngineErrorCode`, grouped the way `EngineErrorCodes.ts` groups them. Every `EngineError` carries `instanceId` (`"<Engine>::<Name>"`); the **Metadata** column lists the _additional_ variables that code's message template consumes. Each code links to its detail section below.
+All **31** codes in `EngineErrorCode`, grouped the way `EngineErrorCodes.ts` groups them. Every `EngineError` carries `instanceId` (`"<Engine>::<Name>"`); the **Metadata** column lists the _additional_ variables that code's message template consumes. Each code links to its detail section below.
 
 | Code                                                          | Group         | Raised when                                                                                                                                                                                                                                             | Metadata                     |
 | ------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
@@ -227,6 +228,7 @@ All **30** codes in `EngineErrorCode`, grouped the way `EngineErrorCodes.ts` gro
 | [`SERIALIZATION_FAILURE`](#serialization_failure)             | Concurrency   | An MVCC conflict under `SERIALIZABLE` — SQLSTATE `40001`. **Retry it.**                                                                                                                                                                                 | —                            |
 | [`TRANSACTION_NOT_FOUND`](#transaction_not_found)             | Transaction   | A `transactionId` was passed that the engine does not know — usually already committed or rolled back.                                                                                                                                                  | `transactionId`              |
 | [`TRANSACTION_OPERATION_ERROR`](#transaction_operation_error) | Transaction   | `begin` / `commit` / `rollback` itself failed.                                                                                                                                                                                                          | `operation`, `transactionId` |
+| [`SAVEPOINT_ROLLED_BACK`](#savepoint_rolled_back)             | Transaction   | A nested `tx.transaction()` block caught a statement failure and resolved, after the failure rolled back statements that ran before it in the block.                                                                                                    | `transactionId`, `savepoint` |
 | [`UNKNOWN_ERROR`](#unknown_error)                             | Fallback      | The `EngineError` constructor received a code that is not in `EngineErrorCodes`. It coerces to this and preserves the original.                                                                                                                         | `reason`, `originalCode`     |
 
 The table, column or constraint in a message is the name the server's error reports, as it writes it. A missing table on Postgres is `public.users` or `users`, as the server's message has it, and on MariaDB always carries its database, `app.users`. SQLite names no constraint for a foreign-key failure.
@@ -900,6 +902,23 @@ try {
   throw err;
 }
 ```
+
+#### SAVEPOINT_ROLLED_BACK
+
+A nested `tx.transaction()` block caught a statement failure and resolved, but
+the failure had already rolled back the statements that ran before it in the
+block. The block is rolled back whole and the outer transaction stays usable.
+The failed statement's error is the `cause`. Not raised when nothing but
+`SELECT`s ran before the failure. See
+[Nested transactions = savepoints](Drivers-SQLEngine.md#nested-transactions--savepoints).
+
+**Template:** `A statement failed inside a nested transaction on ${instanceId} (txn ${transactionId}) and rolled back the statements before it; the nested block was rolled back`
+
+**Metadata:**
+
+- `instanceId` - Engine instance identifier
+- `transactionId` - Transaction identifier
+- `savepoint` - Name of the nested block's savepoint
 
 ### Unknown Errors
 

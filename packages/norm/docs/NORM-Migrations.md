@@ -333,6 +333,8 @@ Replays the reverse diff back down to a target version, deleting the
 reverted rows from `_norm_migrations`. Rolling back a `CREATE` is a
 `DROP`, so drops are implied and always allowed here; that is the point
 of a rollback.
+A rename made with `renamedFrom` is rolled back as a rename, for a
+column and for a table, so the data moves back with the name.
 
 ```typescript ignore
 await mig.rollback({ to: 2 }); // revert down to v2
