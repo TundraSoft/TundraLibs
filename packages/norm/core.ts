@@ -104,6 +104,8 @@ export {
   type AdvisoryLockErrorMeta,
   type CryptoErrorMeta,
   type DefinitionIssue,
+  EngineError,
+  type EngineErrorCode,
   NormAdvisoryLockError,
   NormCryptoError,
   NormDefinitionError,
