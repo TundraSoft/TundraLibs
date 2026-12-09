@@ -228,6 +228,13 @@ Pruning one table never disturbs another table's cache or another app
 sharing the same server. Workers KV writes a new namespace version, like
 Memcached.
 
+`norm.disconnect()` and `db.disconnect()` also close the cacher
+instances norm opened: that releases their Redis or Memcached connection
+and empties a `MEMORY` cache. After `connect()`, the next cached read
+opens them again. The instances live in cacher's process-wide registry
+under their namespace names, so code that fetches `<name>__Entity` from
+`Cacher` itself shares the instance and finds it closed too.
+
 ### Workers KV
 
 `WORKERS_KV` suits read-mostly entities in a Worker. Its limits change
