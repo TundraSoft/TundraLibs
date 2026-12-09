@@ -692,6 +692,139 @@ describe('norm read cache', () => {
     });
   });
 
+  describe('foreign-key actions', () => {
+    const Parents = Entity('parents', {
+      id: Column.integer(),
+      code: Column.varchar(10),
+      name: Column.varchar(40),
+    }, { pk: ['id'], unique: { code: ['code'] } });
+    const kids = (
+      onDelete: 'CASCADE' | 'SET_NULL' | 'RESTRICT',
+      onUpdate = onDelete,
+    ) =>
+      Entity('kids', {
+        id: Column.integer(),
+        parentCode: Column.varchar(10).nullable(),
+      }, {
+        pk: ['id'],
+        cache: 5,
+        fk: {
+          Parent: {
+            model: 'Parents',
+            on: { parentCode: 'code' },
+            onDelete,
+            onUpdate,
+          },
+        },
+      });
+    /** Prime the Kids cache, run `write`, and report whether it pruned. */
+    const prunes = async (
+      Kids: ReturnType<typeof kids>,
+      write: (db: NormDb<{ Parents: typeof Parents }>) => Promise<unknown>,
+    ) => {
+      const { db, exec } = setup({ Parents, Kids }, { engine: 'MEMORY' });
+      exec.selectRows = [{ id: 1, parentCode: 'a' }];
+      await db.repo('Kids').find();
+      await write(db as unknown as NormDb<{ Parents: typeof Parents }>);
+      await db.repo('Kids').find();
+      return exec.selects() === 2;
+    };
+
+    for (const action of ['CASCADE', 'SET_NULL'] as const) {
+      it(`a parent delete prunes a child with onDelete ${action}`, async () => {
+        asserts.assert(
+          await prunes(
+            kids(action),
+            (db) => db.repo('Parents').delete({ '@id': 1 }),
+          ),
+        );
+      });
+      it(`an update of the referenced column prunes a child with onUpdate ${action}`, async () => {
+        asserts.assert(
+          await prunes(
+            kids(action),
+            (db) => db.repo('Parents').update({ code: 'b' }, { '@id': 1 }),
+          ),
+        );
+      });
+    }
+
+    it('an upsert that sets the referenced column prunes the child', async () => {
+      asserts.assert(
+        await prunes(
+          kids('CASCADE'),
+          (db) =>
+            db.repo('Parents').upsert({ id: 1, code: 'b', name: 'n' }, {
+              conflictKeys: ['id'],
+            }),
+        ),
+      );
+    });
+
+    it('an update inside a transaction prunes the child at commit', async () => {
+      asserts.assert(
+        await prunes(
+          kids('CASCADE'),
+          (db) =>
+            db.transaction((tx) =>
+              tx.repo('Parents').update({ code: 'b' }, { '@id': 1 })
+            ),
+        ),
+      );
+    });
+
+    it('leaves the child alone when the write cannot reach it', async () => {
+      asserts.assertFalse(
+        await prunes(
+          kids('CASCADE'),
+          (db) => db.repo('Parents').update({ name: 'z' }, { '@id': 1 }),
+        ),
+        'an update of an unreferenced column',
+      );
+      asserts.assertFalse(
+        await prunes(
+          kids('RESTRICT'),
+          (db) => db.repo('Parents').update({ code: 'b' }, { '@id': 1 }),
+        ),
+        'a foreign key with no action',
+      );
+    });
+
+    it('follows the chain: a cascading delete nulls a grandchild key', async () => {
+      const Kids = Entity('kids', {
+        id: Column.integer(),
+        parentId: Column.integer(),
+      }, {
+        pk: ['id'],
+        fk: {
+          Parent: {
+            model: 'Parents',
+            on: { parentId: 'id' },
+            onDelete: 'CASCADE',
+          },
+        },
+      });
+      const Toys = Entity('toys', {
+        id: Column.integer(),
+        kidId: Column.integer().nullable(),
+      }, {
+        pk: ['id'],
+        cache: 5,
+        fk: {
+          Kid: { model: 'Kids', on: { kidId: 'id' }, onDelete: 'SET_NULL' },
+        },
+      });
+      const { db, exec } = setup({ Parents, Kids, Toys }, {
+        engine: 'MEMORY',
+      });
+      exec.selectRows = [{ id: 1, kidId: 1 }];
+      await db.repo('Toys').find();
+      await db.repo('Parents').delete({ '@id': 1 });
+      await db.repo('Toys').find();
+      asserts.assertEquals(exec.selects(), 2);
+    });
+  });
+
   describe('count / getByPK', () => {
     it('caches count and invalidates it on write', async () => {
       const { db, exec } = setup({ Users }, {
@@ -821,6 +954,37 @@ describe('norm read cache', () => {
       await db.repo('Users').find();
       await db.repo('Other').find();
       asserts.assertEquals(exec.selects(), 4, 'all dropped');
+    });
+  });
+
+  describe('disconnect', () => {
+    it('closes the cacher instances it opened; a later read opens them again', async () => {
+      const name = nextConn();
+      const { db, exec } = setup({ Users }, { engine: 'MEMORY' }, { name });
+      const kept = setup({ Users }, { engine: 'MEMORY' });
+      exec.selectRows = kept.exec.selectRows = [{ id: 1, name: 'a' }];
+      await db.repo('Users').find();
+      await kept.db.repo('Users').find();
+      asserts.assert(Cacher.hasInstance(`${name}__Users`));
+
+      await db.disconnect();
+      asserts.assertFalse(Cacher.hasInstance(`${name}__Users`));
+      await kept.db.repo('Users').find();
+      asserts.assertEquals(kept.exec.selects(), 1, 'another Norm still hits');
+
+      await db.connect();
+      await db.repo('Users').find();
+      await db.repo('Users').find();
+      asserts.assertEquals(exec.selects(), 2, 'one miss, then cached again');
+    });
+
+    it('a failing engine disconnect still closes the cache', async () => {
+      const name = nextConn();
+      const { db, exec } = setup({ Users }, { engine: 'MEMORY' }, { name });
+      await db.repo('Users').find();
+      exec.disconnect = () => Promise.reject(new Error('pool stuck'));
+      await asserts.assertRejects(() => db.disconnect(), Error, 'pool stuck');
+      asserts.assertFalse(Cacher.hasInstance(`${name}__Users`));
     });
   });
 

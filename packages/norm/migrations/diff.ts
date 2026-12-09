@@ -66,6 +66,8 @@ export type DiffOptions = {
  * constraint. Best-effort degrade, never throw, per OQL's compat-layer
  * philosophy (`packages/oql/docs/OQL-Compatibility.md`): MongoDB has no
  * physical FK enforcement at all, so every FK is skipped there.
+ * A FK whose target is a VIEW is skipped on every dialect, before this
+ * is asked: see {@linkcode withoutViewFks}.
  *
  * SQLite is NOT a special case: `dbSchema` is folded into the physical
  * table name as a prefix (never a separate file), so a FK crossing a
@@ -94,6 +96,33 @@ function fkSkipWarning(
 /** Physical identity of an entity ("schema.name" | "name"). */
 function physId(e: SnapEntity): string {
   return e.dbSchema === undefined ? e.name : `${e.dbSchema}.${e.name}`;
+}
+
+/** `entities` without the foreign keys that point at a VIEW. No engine
+ * holds a constraint against a view (SQLite accepts the DDL and then
+ * fails every insert into the child), so such a key is a relation only
+ * and no pass may create, drop or rebuild for it. `skipped` is called
+ * with the entity key and alias of each one left out. */
+function withoutViewFks(
+  entities: Record<string, SnapEntity>,
+  skipped: (entityKey: string, alias: string) => void,
+): Record<string, SnapEntity> {
+  const views = new Set<string>();
+  for (const e of Object.values(entities)) {
+    if (e.kind === 'VIEW') views.add(physId(e));
+  }
+  const out = { ...entities };
+  for (const [key, e] of Object.entries(entities)) {
+    const kept: Record<string, SnapForeignKey> = {};
+    for (const [alias, fk] of Object.entries(e.foreignKeys ?? {})) {
+      if (views.has(fkTarget(fk))) skipped(key, alias);
+      else kept[alias] = fk;
+    }
+    if (Object.keys(kept).length !== Object.keys(e.foreignKeys ?? {}).length) {
+      out[key] = { ...e, foreignKeys: kept };
+    }
+  }
+  return out;
 }
 
 /** OQL's per-type column definition (discriminated: DECIMAL carries
@@ -210,7 +239,10 @@ function pairAndFlags(
     JSON.stringify([...(pre.primaryKeys ?? [])]);
   const fkChanged = JSON.stringify(cur.foreignKeys ?? {}) !==
     JSON.stringify(pre.foreignKeys ?? {});
-  const rebuild = cryptoChanged || pkChanged ||
+  // OQL has no statement that moves a table to another `dbSchema`; the
+  // rebuild creates it there and copies the rows across.
+  const moved = pre.dbSchema !== cur.dbSchema;
+  const rebuild = cryptoChanged || pkChanged || moved ||
     (!inPlaceAlter && (alterNeeded || fkChanged));
   return { pairs, renameColumns, cryptoChanged, rebuild, typeChanged };
 }
@@ -524,8 +556,17 @@ export function diffSnapshots(
   const blockedDrops: string[] = [];
   const warnings: string[] = [];
 
-  const prevEntities: Record<string, SnapEntity> = {
-    ...(prev?.entities ?? {}),
+  const skippedBefore = new Set<string>();
+  const prevEntities = withoutViewFks(
+    prev?.entities ?? {},
+    (key, alias) => skippedBefore.add(`${key}.${alias}`),
+  );
+  curr = {
+    ...curr,
+    entities: withoutViewFks(curr.entities, (key, alias) => {
+      if (skippedBefore.has(`${key}.${alias}`)) return;
+      warnings.push(fkSkipWarning(key, alias, 'its target is a VIEW'));
+    }),
   };
 
   // ── Pass 0: matching — key, physical identity, renamedFrom ────────
@@ -656,9 +697,11 @@ export function diffSnapshots(
     if (cur.kind !== 'VIEW') continue;
     const pre = prevEntities[prevKey]!;
     if (
+      cur.materialized !== pre.materialized ||
       JSON.stringify(cur.query) !== JSON.stringify(pre.query) ||
       JSON.stringify(Object.keys(cur.columns).sort()) !==
         JSON.stringify(Object.keys(pre.columns).sort()) ||
+      physId(cur) !== physId(pre) ||
       [...viewReads(pre)].some((ref) => reshaped.has(ref))
     ) {
       changedViews.push(currKey);
@@ -710,6 +753,15 @@ export function diffSnapshots(
     });
   };
 
+  // A constraint keeps its name through RENAME TO, and that name embeds
+  // the table name. A renamed table's FKs are therefore dropped under
+  // the old name and added back under the new one, as its indexes are,
+  // so a later version finds each constraint under the name it derives.
+  // Without in-place constraint ALTER the name is never used again: a
+  // later FK change rebuilds the table.
+  const renamedInPlace = (pre: SnapEntity, cur: SnapEntity): boolean =>
+    inPlaceAlter && pre.name !== cur.name;
+
   // ── Pass 0.5: FK constraint DROPS come first — a surviving child's
   //    constraint must release a parent before DROP TABLE, and a
   //    replaced constraint must vacate its name before re-ADD. Uses
@@ -730,7 +782,8 @@ export function diffSnapshots(
       const now = curFks[alias];
       if (
         pinsRebuilt(pre, fk) ||
-        (!rebuilt && (now === undefined || !sameFk(now, fk)))
+        (!rebuilt &&
+          (renamedInPlace(pre, cur) || now === undefined || !sameFk(now, fk)))
       ) {
         // Never emit a DROP for a constraint that was never physically
         // created in the first place (it was dialect-skip-worthy back
@@ -851,8 +904,8 @@ export function diffSnapshots(
     if (e.dbSchema !== undefined) prevSchemas.add(e.dbSchema);
   }
   const newSchemas = new Set<string>();
-  for (const k of newKeys) {
-    const s = curr.entities[k]!.dbSchema;
+  for (const e of Object.values(curr.entities)) {
+    const s = e.dbSchema;
     if (s !== undefined && !prevSchemas.has(s)) newSchemas.add(s);
   }
   // SQLite has no schema object to provision — `dbSchema` is folded into
@@ -988,7 +1041,9 @@ export function diffSnapshots(
       const old = preFks[alias];
       if (pinsRebuilt(cur, fk)) {
         afterRebuilds[fkName(cur.name, alias)] = fkConstraint(fk);
-      } else if (old === undefined || !sameFk(old, fk)) {
+      } else if (
+        old === undefined || !sameFk(old, fk) || renamedInPlace(pre, cur)
+      ) {
         const skipReason = fkPhysicalSkipReason(dialect);
         if (skipReason !== undefined) {
           warnings.push(fkSkipWarning(currKey, alias, skipReason));

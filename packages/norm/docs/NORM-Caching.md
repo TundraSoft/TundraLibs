@@ -100,6 +100,14 @@ await db.repo('Users').insert({ id: 2, name: 'Bo' }); // prunes the cache
 await db.repo('Users').find(); // miss again → database
 ```
 
+A write also prunes the tables the database changes with it through a
+foreign key. A `delete` or `truncate` prunes every table that references
+this one with `onDelete: 'CASCADE'` or `'SET_NULL'`. An `update` or
+`upsert` that sets a referenced column prunes every table that references
+that column with `onUpdate: 'CASCADE'` or `'SET_NULL'`. Both follow the
+chain through the tables that reference those in turn.
+`truncate({ cascade: true })` prunes every table it empties.
+
 Inside a transaction the prune is deferred to commit. A rollback prunes
 nothing, since nothing changed, and the pruned entries never carry a
 transaction's uncommitted view.
@@ -254,6 +262,13 @@ Redis deletes `name:*`, Memcached bumps a per-namespace version counter
 Pruning one table never disturbs another table's cache or another app
 sharing the same server. Workers KV writes a new namespace version, like
 Memcached.
+
+`norm.disconnect()` and `db.disconnect()` also close the cacher
+instances norm opened: that releases their Redis or Memcached connection
+and empties a `MEMORY` cache. After `connect()`, the next cached read
+opens them again. The instances live in cacher's process-wide registry
+under their namespace names, so code that fetches `<name>__Entity` from
+`Cacher` itself shares the instance and finds it closed too.
 
 ### Workers KV
 
