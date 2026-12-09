@@ -39,6 +39,7 @@ const ALTER_TABLE_PROPS = new Set([
   'addForeignKeys',
   'dropForeignKeys',
   'renameTo',
+  'moveToSchema',
 ]);
 
 const DROP_TABLE_PROPS = new Set([
@@ -291,7 +292,8 @@ export const isCreateTable = (
  * Asserts a value is a valid `ALTER_TABLE` query: `table` is a valid
  * identifier, optional `schema` is a valid identifier, and at least one
  * modification operation (addColumns / alterColumns / dropColumns /
- * renameColumns / addForeignKeys / dropForeignKeys / renameTo) is present.
+ * renameColumns / addForeignKeys / dropForeignKeys / renameTo /
+ * moveToSchema) is present.
  *
  * For `addForeignKeys`, the FK columns aren't checked against any column
  * list — they may be added in the same statement, so existence is enforced
@@ -321,6 +323,7 @@ export const assertAlterTable: (
     'addForeignKeys',
     'dropForeignKeys',
     'renameTo',
+    'moveToSchema',
   ] as const;
   if (ops.every((op) => !(op in query) || query[op] === undefined)) {
     throw new TypeError(
@@ -491,6 +494,20 @@ export const assertAlterTable: (
       query.renameTo,
       'table',
       'ALTER_TABLE query (renameTo)',
+    );
+  }
+
+  if ('moveToSchema' in query && query.moveToSchema !== undefined) {
+    if (typeof query.moveToSchema !== 'string') {
+      throw new TypeError(
+        `Invalid ALTER_TABLE query: moveToSchema must be a string, got ${typeof query
+          .moveToSchema}`,
+      );
+    }
+    validateIdentifierName(
+      query.moveToSchema,
+      'schema',
+      'ALTER_TABLE query (moveToSchema)',
     );
   }
 

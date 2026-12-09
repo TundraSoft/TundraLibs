@@ -188,6 +188,7 @@ State machine: `CLOSED → CONNECTING → READY → CLOSED`. There is no
 | `ping()`       | Returns `false` (rather than throws) when the engine is `CLOSED` or the underlying ping fails. Acquires/releases internally.      |
 | `status`       | Read-only getter.                                                                                                                 |
 | `poolStats`    | `{ total, active, idle, waiting }` snapshot.                                                                                      |
+| `poolMax`      | Read-only getter: the resolved `pool.max`; `1` with no `pool` option; `0` without the built-in pool (Neon, Turso, D1, Mongo).     |
 
 ## Pool semantics
 

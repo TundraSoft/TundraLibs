@@ -28,7 +28,12 @@ import { digestOf, type Runtime } from '../compile.ts';
 import { NormAdvisoryLockError, NormMigrationError } from '../errors/mod.ts';
 import { hashSourceOf } from '../definition/mod.ts';
 import { coerceCount } from '../result.ts';
-import { buildSnapshot, fnv1a64, type MigrationSnapshot } from './snapshot.ts';
+import {
+  buildSnapshot,
+  fnv1a64,
+  type MigrationSnapshot,
+  snapshotHash,
+} from './snapshot.ts';
 import { diffSnapshots } from './diff.ts';
 import {
   isRebuild,
@@ -154,7 +159,8 @@ export type MigratorStatus = {
   fsVersion: number;
   /** On disk but not applied, ascending. */
   pending: ReadonlyArray<number>;
-  /** Applied head snapshot still matches its recorded hash. */
+  /** Applied head snapshot's content still hashes to both its own
+   * `hash` field and the hash recorded when it was applied. */
   hashOk: boolean;
 };
 
@@ -306,7 +312,7 @@ export class Migrator {
     const head = versions.at(-1);
     if (head !== undefined) {
       const headSnap = await this.__readSnapshot(head);
-      if (headSnap.hash === current.hash) {
+      if (snapshotHash(headSnap.entities) === current.hash) {
         return {
           version: head,
           path: source.snapshotPath(head),
@@ -362,27 +368,43 @@ export class Migrator {
 
   /** Where the database stands relative to the snapshots on disk:
    * applied head vs. filesystem head, the pending versions between
-   * them, and whether the applied head still matches its recorded
-   * hash (`hashOk: false` means the definitions drifted after apply). */
+   * them, and whether the applied head still hashes to what was
+   * recorded (`hashOk: false` means the snapshot file was edited,
+   * replaced or deleted after apply). The hash is recomputed from the
+   * file's content on every call. */
   async status(): Promise<MigratorStatus> {
     const versions = await this.__fsVersions();
     const fsVersion = versions.at(-1) ?? 0;
     const dbVersion = await this.__dbHeadVersion();
     const pending = versions.filter((v) => v > dbVersion);
-    let hashOk = true;
-    if (dbVersion > 0) {
-      const row = await this.__historyRow(dbVersion);
-      if (row !== undefined) {
-        if (!versions.includes(dbVersion)) {
-          // Applied snapshot file is GONE — nothing to verify against.
-          hashOk = false;
-        } else {
-          const snap = await this.__readSnapshot(dbVersion);
-          hashOk = snap.hash === row.hash;
-        }
-      }
-    }
+    const hashOk = (await this.__headDrift(dbVersion)) === undefined;
     return { dbVersion, fsVersion, pending, hashOk };
+  }
+
+  /** Why the applied head fails its hash check, as the tail of the
+   * DRIFT message; `undefined` when it holds. */
+  private async __headDrift(dbVersion: number): Promise<string | undefined> {
+    if (dbVersion === 0) return undefined;
+    const row = await this.__historyRow(dbVersion);
+    if (row === undefined) return undefined;
+    if (!(await this.__fsVersions()).includes(dbVersion)) {
+      return `is missing from ${this.__source.location} — was the file ` +
+        `deleted after application?`;
+    }
+    const snap = await this.__readSnapshot(dbVersion);
+    const computed = snapshotHash(snap.entities);
+    if (computed !== snap.hash) {
+      return `no longer matches its own hash (file says ${snap.hash}, ` +
+        `content hashes to ${computed}) — was the file edited? A snapshot ` +
+        `from norm 1.15 or earlier whose view query holds a Date needs ` +
+        `the one-time repair in NORM-Migrations.md.`;
+    }
+    if (computed !== row.hash) {
+      return `no longer matches its recorded hash (recorded ${row.hash}, ` +
+        `file ${computed}) — the file and ${HISTORY_TABLE_NAME} disagree: ` +
+        `was the file replaced after application?`;
+    }
+    return undefined;
   }
 
   /** The DDL each pending version would run, oldest first. Throws
@@ -448,16 +470,15 @@ export class Migrator {
    *   column; `lockTimeoutMs` bounds the lock wait (default 30s).
    * @returns The applied versions and elapsed time (plus the planned
    *   queries when `dryRun`).
-   * @throws {NormMigrationError} `DRIFT` when the applied head no longer
-   *   matches its recorded hash, `BLOCKED_DROPS` when drops are
-   *   suppressed, `LOCK_TIMEOUT` when either lock cannot be taken, or
-   *   `PLAN_CHANGED` when a checkpointed version's plan has moved.
+   * @throws {NormMigrationError} `DRIFT` when the applied head's content
+   *   no longer hashes to its own or its recorded hash, `BLOCKED_DROPS`
+   *   when drops are suppressed, `LOCK_TIMEOUT` when either lock cannot
+   *   be taken, or `PLAN_CHANGED` when a checkpointed version's plan has moved.
    */
   async apply(opts: ApplyOptions = {}): Promise<ApplyResult> {
     const started = Date.now();
     if (opts.dryRun === true) {
-      const status = await this.status();
-      if (!status.hashOk) this.__throwDrift(status.dbVersion);
+      await this.__refuseDrift();
       const steps = await this.plan({ allowDrop: opts.allowDrop });
       return {
         applied: [],
@@ -482,8 +503,7 @@ export class Migrator {
       // executor pins acquire+release to one connection and releases on
       // every exit path (see __withAdvisoryLock).
       await this.__withAdvisoryLock(opts.lockTimeoutMs ?? 30_000, async () => {
-        const status = await this.status();
-        if (!status.hashOk) this.__throwDrift(status.dbVersion);
+        await this.__refuseDrift();
         const steps = await this.plan({ allowDrop: opts.allowDrop });
         const blocked = steps.flatMap((s) =>
           s.blockedDrops.map((b) => `v${s.version}: ${b}`)
@@ -1137,10 +1157,12 @@ export class Migrator {
     }
   }
 
-  private __throwDrift(version: number): never {
+  private async __refuseDrift(): Promise<void> {
+    const version = await this.__dbHeadVersion();
+    const drift = await this.__headDrift(version);
+    if (drift === undefined) return;
     throw new NormMigrationError(
-      `Applied snapshot ${version} no longer matches its recorded ` +
-        `hash — was the file edited (or deleted) after application?`,
+      `Applied snapshot ${version} ${drift}`,
       {
         norm: this.__runtime.name,
         dir: this.__source.location,

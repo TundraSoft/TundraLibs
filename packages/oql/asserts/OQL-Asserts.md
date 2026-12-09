@@ -327,13 +327,14 @@ const valid = isAlterTable(query);
 **Validates:**
 
 - `type` is `'ALTER_TABLE'`; `table` (and optional `schema`) are valid identifiers
-- At least one modification operation (`addColumns`, `alterColumns`, `dropColumns`, `renameColumns`, `addForeignKeys`, `dropForeignKeys`, `renameTo`) is present — an empty ALTER throws
+- At least one modification operation (`addColumns`, `alterColumns`, `dropColumns`, `renameColumns`, `addForeignKeys`, `dropForeignKeys`, `renameTo`, `moveToSchema`) is present — an empty ALTER throws
 - `addColumns` / `alterColumns`, if present, are **non-empty** column-definition maps (each key a valid column identifier, each value a valid `ColumnDefinition`)
 - **`alterColumns` entries MUST set `nullable` explicitly (a boolean).** The definition _replaces_ the column, and the dialects disagree on the default for an omitted `nullable`: MariaDB's `MODIFY COLUMN` resets omitted attributes (silently clearing `NOT NULL`) while Postgres preserves them — so a missing `nullable` would mean opposite outcomes per dialect. A missing or non-boolean `nullable` throws `Invalid ALTER_TABLE query: alterColumns.<col> must set nullable explicitly (boolean) — dialects disagree on the default.`
 - `dropColumns` / `dropForeignKeys`, if present, are **non-empty** arrays of plain (non-`@`-prefixed) identifier strings
 - `renameColumns`, if present, is a **non-empty** map of `oldName → newName`, both valid column identifiers
 - `addForeignKeys`, if present, is a **non-empty** object of valid FK constraints — an empty object throws `Invalid ALTER_TABLE query: addForeignKeys cannot be empty`. The FK columns are **not** checked against a column list (they may be added in the same statement, so existence is enforced at execution)
 - Optional `renameTo` is a valid table-name identifier
+- Optional `moveToSchema` is a valid schema-name identifier
 - No unexpected properties
 
 ### CREATE INDEX

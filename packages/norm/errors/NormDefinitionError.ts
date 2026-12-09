@@ -25,12 +25,15 @@ export type DefinitionIssue = {
   model: string;
   path: string;
   message: string;
+  /** Stable code of this finding, when its rule has one. */
+  code?: NormErrorCode;
 };
 
 /** Metadata carried by {@link NormDefinitionError}. */
 export type DefinitionErrorMeta = {
   issues: ReadonlyArray<DefinitionIssue>;
-  /** Stable machine-readable code — read it as `error.code`. */
+  /** Stable machine-readable code — read it as `error.code`. Defaults
+   * to the code of the first issue that carries one. */
   code?: NormErrorCode;
 };
 import { NormError } from './Base.ts';
@@ -60,6 +63,7 @@ export class NormDefinitionError extends NormError<DefinitionErrorMeta> {
    * all of its faults in a single throw rather than one per compile.
    */
   constructor(meta: DefinitionErrorMeta, cause?: Error) {
+    const code = meta.code ?? meta.issues.find((i) => i.code)?.code;
     const summary = meta.issues
       .map((i) => `  - ${i.model}.${i.path}: ${i.message}`)
       .join('\n');
@@ -69,7 +73,7 @@ export class NormDefinitionError extends NormError<DefinitionErrorMeta> {
       } (${meta.issues.length} issue${
         meta.issues.length > 1 ? 's' : ''
       }):\n${summary}`,
-      meta,
+      code !== undefined ? { ...meta, code } : meta,
       cause,
     );
   }

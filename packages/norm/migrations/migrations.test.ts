@@ -33,6 +33,7 @@ import {
   Migrator,
   renderPlan,
   type SnapEntity,
+  snapshotHash,
   TableLock,
 } from './mod.ts';
 import { formatVersionFilename, parseVersion } from './version.ts';
@@ -1735,6 +1736,180 @@ describe('norm.migrations (error branches)', () => {
     );
     asserts.assertEquals(err.code, 'UNSUPPORTED_RENAME');
     asserts.assertStringIncludes(err.message, 'not supported on views');
+  });
+});
+
+// ── Drift: the hash is recomputed from the snapshot's content ────────
+describe('norm.migrations drift check recomputes the hash', () => {
+  const Events = Entity('events', {
+    id: Column.integer(),
+    at: Column.varchar(32),
+  }, { pk: ['id'] });
+  /** A VIEW whose filter holds a `Date` — a Date and its JSON form (an
+   * ISO string) are different values to a hash taken in memory. */
+  const Recent = Entity('recent_events', { id: Column.integer() }, {
+    type: 'VIEW',
+    query: {
+      type: 'SELECT',
+      table: 'events',
+      columns: ['id', 'at'],
+      projection: { '@id': true },
+      where: { '@at': { $gt: new Date('2026-01-01T00:00:00.000Z') } },
+    },
+  });
+  /** What 1.15 and earlier wrote as the hash of `{ Events, Recent }`:
+   * taken over the in-memory snapshot, the Date hashed as `{}`. */
+  const DATE_VIEW_HASH_PRE_JSON_FORM = 'e41423c78efe2b47';
+
+  async function withDb(
+    tag: string,
+    run: (norm: Norm, dir: string) => Promise<void>,
+  ): Promise<void> {
+    const dir = await makeTempDir({ prefix: `norm-mig-${tag}-` });
+    const dbDir = await makeTempDir({ prefix: `norm-mig-${tag}-db-` });
+    const engine = new SQLiteEngine(`mig-${tag}`, { path: dbDir });
+    await engine.connect();
+    try {
+      await run(normOn(engine, SECRET), dir);
+    } finally {
+      await engine.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir, { recursive: true });
+    }
+  }
+  const hashOk = async (db: object, dir: string): Promise<boolean> =>
+    (await new Migrator(db, { dir }).status()).hashOk;
+
+  it('a schema with no Date or undefined in a view query hashes as it always has', () => {
+    const Posts = Entity('posts', {
+      id: Column.integer(),
+      userId: Column.integer(),
+      title: Column.varchar(200).renamedFrom('heading'),
+      price: Column.decimal(10, 2).nullable(),
+    }, {
+      pk: ['id'],
+      dbSchema: 'blog',
+      fk: {
+        Author: { model: 'Users', on: { userId: 'id' }, onDelete: 'CASCADE' },
+      },
+      index: { byTitle: ['title'] },
+    });
+    const Titles = Entity('post_titles', { title: Column.varchar(200) }, {
+      type: 'VIEW',
+      materialized: true,
+      query: {
+        type: 'SELECT',
+        table: 'posts',
+        columns: ['title', 'price'],
+        projection: { '@title': true },
+        where: { '@price': { $gt: 10 } },
+      },
+    });
+    const snap = buildSnapshot(
+      { Users: UsersV1, Posts, Titles },
+      '2026-01-01T00:00:00.000Z',
+    );
+    // Pinned from the 1.15.1 hash function: snapshots already on disk
+    // and in _norm_migrations must keep verifying.
+    asserts.assertEquals(snap.hash, 'fa74bc2f95fbec41');
+  });
+
+  it('an edited applied snapshot is drift and apply() refuses', async () => {
+    await withDb('edited', async (norm, dir) => {
+      const db = norm.use(Schema('App', { Users: UsersV1 }));
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      await mig.apply();
+      asserts.assertEquals(await hashOk(db, dir), true);
+
+      // Edit the content, leave the file's `hash` field alone.
+      const path = `${dir}/0001.json`;
+      const original = await readTextFile(path);
+      const edited = JSON.parse(original) as MigrationSnapshot;
+      (edited.entities.Users!.columns.displayName as { length: number })
+        .length = 60;
+      await writeTextFile(path, JSON.stringify(edited, null, 2));
+
+      asserts.assertEquals(await hashOk(db, dir), false);
+      const err = await asserts.assertRejects(
+        () => new Migrator(db, { dir }).apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'DRIFT');
+      asserts.assertStringIncludes(err.message, 'was the file edited?');
+      const dry = await asserts.assertRejects(
+        () => new Migrator(db, { dir }).apply({ dryRun: true }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(dry.code, 'DRIFT');
+
+      // A file that agrees with itself but not with the database is
+      // told apart from an edit.
+      await writeTextFile(
+        path,
+        JSON.stringify({ ...edited, hash: snapshotHash(edited.entities) }),
+      );
+      const replaced = await asserts.assertRejects(
+        () => new Migrator(db, { dir }).apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(replaced.code, 'DRIFT');
+      asserts.assertStringIncludes(replaced.message, 'disagree');
+
+      await writeTextFile(path, original);
+      asserts.assertEquals(await hashOk(db, dir), true);
+    });
+  });
+
+  it('a view whose filter holds a Date verifies after a reload from disk', async () => {
+    await withDb('dateview', async (norm, dir) => {
+      const db = norm.use(Schema('App', { Events, Recent }));
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      await mig.apply();
+
+      const onDisk = await dirSource(dir).snapshot(1);
+      asserts.assertEquals(snapshotHash(onDisk.entities), onDisk.hash);
+      const fresh = new Migrator(db, { dir });
+      asserts.assertEquals((await fresh.status()).hashOk, true);
+      asserts.assertEquals((await fresh.snapshot()).written, false);
+      asserts.assertEquals((await fresh.apply()).applied, []);
+    });
+  });
+
+  it('a Date-holding view snapshot written before the JSON-form hash drifts once, and the documented repair clears it', async () => {
+    await withDb('olddate', async (norm, dir) => {
+      const db = norm.use(Schema('App', { Events, Recent }));
+      await new Migrator(db, { dir }).snapshot();
+      // Rewrite the file the way 1.15 wrote it, then apply: the old
+      // hash lands in both the file and _norm_migrations.
+      const source = dirSource(dir);
+      const written = await source.snapshot(1);
+      await source.writeSnapshot(1, {
+        ...written,
+        hash: DATE_VIEW_HASH_PRE_JSON_FORM,
+      });
+      await new Migrator(db, { dir }).apply();
+
+      const old = new Migrator(db, { dir });
+      asserts.assertEquals((await old.status()).hashOk, false);
+      const err = await asserts.assertRejects(
+        () => old.apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'DRIFT');
+      // The schema did not change, so no new version is minted.
+      asserts.assertEquals((await old.snapshot()).written, false);
+
+      // The repair in NORM-Migrations.md.
+      const snap = await source.snapshot(1);
+      const hash = snapshotHash(snap.entities);
+      await source.writeSnapshot(1, { ...snap, hash });
+      await db.raw(
+        `UPDATE _norm_migrations SET hash = '${hash}' WHERE version = 1`,
+      );
+      asserts.assertEquals(await hashOk(db, dir), true);
+    });
   });
 });
 

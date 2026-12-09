@@ -51,6 +51,7 @@
 
 import type { Query } from '@tundralibs/oql/types';
 import { assertDefinition } from '../asserts/definition.ts';
+import { NormDefinitionError } from '../errors/mod.ts';
 import { ulid } from '../result.ts';
 import {
   type AnyColumnBuilder,
@@ -1083,8 +1084,9 @@ export function Entity<
  * @throws {Error} When `name` is empty, when `columns` is empty, when an
  *   `insert`/`update` scope names a column that does not exist, or when a
  *   `hash` column collides with the `<column>_hash` sibling norm synthesises.
- * @throws {@link NormDefinitionError} When the emitted definition fails
- *   structural validation (delegated to {@link assertDefinition}).
+ * @throws {@link NormDefinitionError} When a column chains both
+ *   `insertOnly()` and `defaultOnUpdate()`, or when the emitted definition
+ *   fails structural validation (delegated to {@link assertDefinition}).
  */
 export function Entity(
   name: string,
@@ -1139,6 +1141,25 @@ export function Entity(
   // pk validity (missing / empty) is enforced by assertDefinition on the
   // emitted result below — no separate early check.
   const specs = collectSpecs('TABLE', name, columns);
+
+  // Checked on the builders: the pick-list below stamps the same
+  // disableUpdate flag on columns a defaultOnUpdate may still touch.
+  const frozen = Object.entries(columns).filter(([, b]) =>
+    b.spec.disableUpdate === true && b.spec.default?.update !== undefined
+  );
+  if (frozen.length > 0) {
+    throw new NormDefinitionError({
+      issues: frozen.map(([col]) => ({
+        model: name,
+        path: `columns.${col}.default.update`,
+        message: `Entity('${name}').columns.${col}: insertOnly() and ` +
+          `defaultOnUpdate() contradict each other — an insert-only ` +
+          `column is never rewritten, and defaultOnUpdate() rewrites it ` +
+          `on every update. Remove one of the two.`,
+        code: 'INVALID_COLUMN',
+      })),
+    });
+  }
 
   // Insert/update pick-lists: listed columns must be real author
   // columns; everything OUTSIDE a declared scope becomes norm-owned
