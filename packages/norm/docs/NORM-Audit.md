@@ -192,11 +192,12 @@ separate override.
 - **MongoDB** and the fetch-only dialects (Neon, Turso, D1) have no
   transactions, so the mirror is best-effort, the same caveat as
   [temporal](NORM-Temporal.md#cross-engine-notes).
-- **Encryption** carries over unchanged: an `.encrypt()` column's
-  ciphertext (and key-id envelope) is copied into the replica as-is,
-  never decrypted and never re-encrypted. Old versions decrypt through
-  the replica's own read path after `rotateKey()`, exactly like the
-  source.
+- **Encryption** carries over unchanged: a write copies an `.encrypt()`
+  column's ciphertext (and key-id envelope) into the replica as-is,
+  without decrypting it. [`rotateKey()`](NORM-Security.md#key-rotation--rotatekey)
+  re-encrypts the replica's cells in place along with the source's, so
+  old versions decrypt under the new secret. It opens no new version,
+  and the replica has its own entry in the rotation report.
 - The replica declares no foreign keys. A row is a specific version,
   not a stable identity, and the history must survive the source row's
   own deletion. It can never be an FK target either; norm rejects that

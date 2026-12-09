@@ -46,6 +46,12 @@
  * (`k2`). That is the migration a Cloudflare Workers deployment runs,
  * from a runtime that still allows PBKDF2, before serving from Workers.
  *
+ * ## Audit replicas rotate too
+ * An `audit` replica stores its own copy of every version's ciphertext
+ * and sibling digest. Rotation walks it like any other table, by its
+ * `auditId` key, and rewrites those cells in place: no version is
+ * opened or closed, and the replica has its own entry in the report.
+ *
  * @example
  * ```ts ignore
  * import { rotateKey } from '@tundralibs/norm';
@@ -215,9 +221,11 @@ export async function rotateKey(
       dbSchema?: string;
       primaryKeys?: readonly string[];
     };
-    // Only base tables carry encrypted cells and can be UPDATE-d;
-    // views/queries are derived and skipped.
-    if (def.type !== 'TABLE') continue;
+    // Only stored tables carry encrypted cells and can be UPDATE-d;
+    // views/queries are derived and skipped. An audit replica is a stored
+    // table: its versions hold their own copies of the ciphertext, so each
+    // is rewritten in place by `auditId`, opening no new version.
+    if (def.type !== 'TABLE' && def.type !== 'AUDIT') continue;
     const encCols = [...ce.localEncrypted];
     if (encCols.length === 0) continue;
 

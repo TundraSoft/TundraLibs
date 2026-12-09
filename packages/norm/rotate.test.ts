@@ -238,3 +238,122 @@ describe('norm.rotateKey — in-place key rotation', () => {
     asserts.assertEquals(asA.data[0]!.secret as string | null, null);
   });
 });
+
+const PEPPER = 'rotate-pepper-0123456789abcdef0123456';
+
+const Ledgers = Entity('ledgers', {
+  id: Column.integer(),
+  secret: Column.varchar(255).encrypt().hash(),
+}, { pk: ['id'], audit: { name: 'LedgerAudit' } });
+
+/** As {@link norm}, over an audited entity. */
+function audited(secret: string, hashPepper?: string) {
+  const stock = resolveEngineFactory('sqlite');
+  registerEngine('sqlite', () => sharedEngine as never);
+  try {
+    return new Norm({
+      database: { dialect: 'sqlite', path: dir },
+      secret,
+      ...(hashPepper !== undefined ? { hashPepper } : {}),
+    }).use(Schema('App', { Ledgers }));
+  } finally {
+    registerEngine('sqlite', stock as never);
+  }
+}
+
+/** The replica as stored, read past norm's decrypt, oldest version first. */
+async function storedVersions() {
+  const res = await audited(KEY_A).raw<Record<string, string>>(
+    'SELECT * FROM "ledger_audit" ORDER BY "id", "EffectiveFrom"',
+  );
+  return res.data;
+}
+
+describe('norm.rotateKey — audit replicas', () => {
+  beforeEach(async () => {
+    dir = await makeTempDir({ prefix: 'norm-rotate-audit-db-' });
+    migDir = await makeTempDir({ prefix: 'norm-rotate-audit-mig-' });
+    sharedEngine = new SQLiteEngine('rotate-audit', { path: dir });
+    await sharedEngine.connect();
+    const db = audited(KEY_A);
+    await new Migrator(db, { dir: migDir }).snapshot();
+    await new Migrator(db, { dir: migDir }).apply();
+    // Row 1 has two versions; row 2 has one, closed by its delete, so its
+    // only ciphertext lives in the replica.
+    await db.repo('Ledgers').insert([
+      { id: 1, secret: 'first' },
+      { id: 2, secret: 'gone' },
+    ]);
+    await db.repo('Ledgers').update({ secret: 'second' }, { '@id': 1 });
+    await db.repo('Ledgers').delete({ '@id': 2 });
+  });
+  afterEach(async () => {
+    await sharedEngine.disconnect();
+    await removeDir(dir, { recursive: true });
+    await removeDir(migDir, { recursive: true });
+  });
+
+  it('re-encrypts every stored version in place, opening no new one', async () => {
+    const before = await storedVersions();
+    asserts.assertEquals(before.length, 3);
+
+    const report = await rotateKey(audited(KEY_A), {
+      oldKey: KEY_A,
+      newKey: KEY_B,
+      chunkSize: 2, // three versions: the replica pages
+    });
+    const tally = report.entities.find((e) => e.entity === 'LedgerAudit');
+    asserts.assertEquals(tally?.table, 'ledger_audit');
+    asserts.assertEquals(tally?.rows, 3);
+    asserts.assertEquals(tally?.rotatedCells, 3);
+    asserts.assertEquals(report.rotatedCells, 4); // + the one live source row
+
+    const after = await storedVersions();
+    asserts.assertEquals(after.length, 3);
+    for (const [i, row] of after.entries()) {
+      asserts.assertNotEquals(row.secret, before[i]!.secret);
+      asserts.assertEquals(
+        { ...row, secret: '' },
+        { ...before[i]!, secret: '' },
+      );
+    }
+
+    const audit = audited(KEY_B).repo('LedgerAudit');
+    const history = await audit.find(undefined, {
+      orderBy: { '@id': 'ASC', '@EffectiveFrom': 'ASC' },
+    });
+    asserts.assertEquals(history.data.map((r) => r.secret), [
+      'first',
+      'second',
+      'gone',
+    ]);
+    const asOf = await audit.find({
+      '@id': 1,
+      '@AsOf': new Date(before[0]!.EffectiveFrom!),
+    });
+    asserts.assertEquals(asOf.data.map((r) => r.secret), ['first']);
+  });
+
+  it('a dry run counts the replica and writes nothing', async () => {
+    const before = await storedVersions();
+    const preview = await rotateKey(audited(KEY_A), {
+      oldKey: KEY_A,
+      newKey: KEY_B,
+      dryRun: true,
+    });
+    asserts.assertEquals(preview.rotatedCells, 4);
+    asserts.assertEquals(await storedVersions(), before);
+  });
+
+  it('rehash re-digests the replica siblings: an old version is found under the pepper', async () => {
+    const peppered = audited(KEY_A, PEPPER);
+    const report = await rotateKey(peppered, {
+      oldKey: KEY_A,
+      newKey: KEY_A,
+      rehash: true,
+    });
+    asserts.assertEquals(report.rehashedCells, 4);
+    const hit = await peppered.repo('LedgerAudit').find({ '@secret': 'first' });
+    asserts.assertEquals(hit.data.map((r) => r.secret), ['first']);
+  });
+});

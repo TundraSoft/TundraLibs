@@ -750,6 +750,13 @@ digests are derived from plaintext, not ciphertext, so rotation never
 touches them unless `rehash` asks it to; hashed-equality filters keep
 working across a rotation with no reindex.
 
+**Audit replicas rotate too.** An [audit](NORM-Audit.md) replica stores
+its own copy of every version's ciphertext and sibling digest, so
+rotation walks it like any other table, by its `auditId` key, and
+`rehash` re-digests its siblings. Cells are rewritten in place: no
+version is opened or closed. The replica has its own entry in the
+report, under its registry name.
+
 Rotation reports a tally per entity (`rows`, `rotatedRows`,
 `rotatedCells`, `skippedCells`, `unknownCells`, `rehashedCells`) plus
 grand totals. It
