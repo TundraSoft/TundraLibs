@@ -631,24 +631,32 @@ export class ReadRepo<
    * Always runs (independent of whether THIS entity is itself cacheable)
    * so a write to a table still invalidates views built over it.
    *
-   * @param cascading - Pass `true` from `delete()`/`truncate()`: the
-   *   database removes CASCADE-FK-dependent rows in OTHER tables too, so
-   *   their caches need pruning even though norm never called their own
-   *   write methods. `insert()`/`update()`/`upsert()` never cascade —
-   *   leave it `false` (the default).
+   * @param cascading - The database changes rows of OTHER tables with
+   *   this write, through foreign-key actions, and norm never calls their
+   *   write methods: `true` from `delete()`/`truncate()`, the columns set
+   *   from `update()`/`upsert()`. Their caches are pruned too.
+   * @param key - The written entity, when it is not this one.
    */
-  protected async _invalidateCache(cascading = false): Promise<void> {
+  protected async _invalidateCache(
+    cascading: boolean | readonly string[] = false,
+    key: string = this._compiled.key,
+  ): Promise<void> {
     const cache = this._runtime.cache;
     if (cache === undefined) return;
     if (this._txId !== undefined && this._txDirty !== undefined) {
-      this._txDirty.add(this._compiled.key);
-      if (cascading) this._txCascadeDirty?.add(this._compiled.key);
+      this._txDirty.add(key);
+      if (cascading === true) this._txCascadeDirty?.add(key);
+      else if (cascading !== false) {
+        for (const k of cache.dependents(key, cascading)) this._txDirty.add(k);
+      }
       return;
     }
-    if (cascading) {
-      await cache.invalidateCascading(this._compiled.key);
-    } else {
-      await cache.invalidate(this._compiled.key);
+    if (cascading === false) await cache.invalidate(key);
+    else {
+      await cache.invalidateCascading(
+        key,
+        cascading === true ? undefined : cascading,
+      );
     }
   }
 
@@ -4235,7 +4243,10 @@ export class Repo<
       res = await run(undefined);
     }
     this._emitCall('UPSERT', res.time, res.isSlow, id);
-    await this._invalidateCache();
+    await this._invalidateCache([
+      ...copied,
+      ...Object.keys(updateSet ?? {}),
+    ]);
     // Rows in input order: each written row, or the existing row a
     // DO NOTHING conflict left in place.
     const byKey = new Map<string, Row>();
@@ -4467,7 +4478,7 @@ export class Repo<
     // An update that matched nothing changed nothing: the cache stays, and
     // a shared engine is spared a prune write (KV meters them per key).
     // An engine that reports no count (`undefined`) still prunes.
-    if (res.count !== 0) await this._invalidateCache();
+    if (res.count !== 0) await this._invalidateCache(setCols);
     return makeResult({
       id,
       op: 'UPDATE',
@@ -4733,8 +4744,10 @@ export class Repo<
     const res = steps.length > 1 ? await this._withTx(run) : await run();
     this._emitCall('TRUNCATE', res.time, res.isSlow, id);
     // Cascading — same reason as delete(); doubly so when `cascade:
-    // true` itself asked the database to cascade.
+    // true` itself asked the database to cascade, which empties every
+    // referencing table whatever its foreign key's action.
     await this._invalidateCache(true);
+    for (const e of referencing) await this._invalidateCache(true, e.key);
     return makeResult({
       id,
       op: 'TRUNCATE',

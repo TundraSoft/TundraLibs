@@ -100,6 +100,14 @@ await db.repo('Users').insert({ id: 2, name: 'Bo' }); // prunes the cache
 await db.repo('Users').find(); // miss again → database
 ```
 
+A write also prunes the tables the database changes with it through a
+foreign key. A `delete` or `truncate` prunes every table that references
+this one with `onDelete: 'CASCADE'` or `'SET_NULL'`. An `update` or
+`upsert` that sets a referenced column prunes every table that references
+that column with `onUpdate: 'CASCADE'` or `'SET_NULL'`. Both follow the
+chain through the tables that reference those in turn.
+`truncate({ cascade: true })` prunes every table it empties.
+
 Inside a transaction the prune is deferred to commit. A rollback prunes
 nothing, since nothing changed, and the pruned entries never carry a
 transaction's uncommitted view.
