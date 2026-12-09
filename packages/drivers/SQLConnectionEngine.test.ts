@@ -232,6 +232,7 @@ describe('SQLConnectionEngine (pool-free)', () => {
       // Never configured a pool.
       asserts.assertStrictEquals(readOption(engine, 'pool'), undefined);
       asserts.assertEquals(engine.poolStats, EMPTY_POOL_STATS);
+      asserts.assertStrictEquals(engine.poolMax, 0);
     });
   });
 
