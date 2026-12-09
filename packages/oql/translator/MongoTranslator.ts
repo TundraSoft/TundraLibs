@@ -312,6 +312,9 @@ export type MongoAction =
  */
 const EXISTS_FIELD = '__exists_';
 
+/** The `$map` variable one joined row is bound to inside `$expr`. */
+const JOINED_ROW = 'joined';
+
 /**
  * Mongo escape for a value to be inlined inside a regex pattern. Mongo's
  * `$regex` operator interprets the value as a JS regex source.
@@ -1392,15 +1395,9 @@ export class MongoTranslator {
           pipeline.push({ $match: { [alias]: { $ne: [] } } });
         }
       }
-      // Joined fields land under `<alias>: [docs...]`. For
-      // `belongsTo` / `hasOne`-style joins, we'd ideally `$unwind`
-      // here so callers can match on `Alias.field` as if it were a
-      // single document — but unwind drops parent rows that lack the
-      // join, breaking LEFT JOIN semantics. Mongo's array-path
-      // matching (`'Alias.field': value` matches if any element has
-      // that field-value) handles the common case fine, so we skip
-      // the unwind. If the caller needs single-row semantics they
-      // can post-process.
+      // Joined rows stay under `<alias>: [docs...]`, not unwound: a
+      // result row is a base document. `__translateFilter` matches a
+      // condition on a joined column against the rows of that array.
     }
     if (q.expressions) {
       const addFields: Record<string, unknown> = {};
@@ -2318,6 +2315,13 @@ export class MongoTranslator {
     // `$expr` clauses (column-to-column comparisons) are top-level siblings,
     // not per-field specs, so collect and combine them under one `$expr`.
     const exprs: unknown[] = [];
+    // Conditions on joined columns, by join alias.
+    const joined = new Map<string, {
+      match: Record<string, unknown>;
+      and: Record<string, unknown>[];
+      exprs: unknown[];
+      absent: boolean;
+    }>();
     for (const [key, value] of Object.entries(filter)) {
       if (key === '$exists' || key === '$nexists') {
         // OQL's `$exists` is a correlated EXISTS *subquery* — not
@@ -2367,11 +2371,59 @@ export class MongoTranslator {
       // native dotted-path syntax; JSON paths additionally get the
       // restricted operator set policed.
       const fieldPath = this.__filterFieldPath(key, value, columns);
+      const dot = fieldPath.indexOf('.');
+      const alias = dot === -1 ? '' : fieldPath.slice(0, dot);
+      if (alias !== '' && this.__isJoinAlias(alias, columns)) {
+        const column = fieldPath.slice(dot + 1);
+        const rows = joined.get(alias) ??
+          { match: {}, and: [], exprs: [], absent: true };
+        joined.set(alias, rows);
+        const condition = this.__translateColumnCondition(
+          column,
+          value as Operators,
+          columns,
+          `$$${JOINED_ROW}.${column}`,
+        );
+        Object.assign(rows.match, condition.spec);
+        rows.and.push(...condition.clashes);
+        rows.exprs.push(...condition.exprs);
+        const ops = this.__conditionOps(value);
+        rows.absent &&= Object.keys(ops).length === 1 && ops.$null === true;
+        continue;
+      }
       const { spec, exprs: colExprs, clashes } = this
         .__translateColumnCondition(fieldPath, value as Operators, columns);
       merged = { ...merged, ...spec };
       exprs.push(...colExprs);
       conditions.push(...clashes);
+    }
+    // `$lookup` leaves the joined rows in an array under the alias. The
+    // conditions of one alias hold for a base document when one joined row
+    // meets them all. A document with no joined row stands for the row a
+    // LEFT join fills with NULLs, which only `$null: true` conditions meet.
+    for (const [alias, rows] of joined) {
+      const row = rows.and.length > 0
+        ? { ...rows.match, $and: rows.and }
+        : rows.match;
+      const some = { [alias]: { $elemMatch: row } };
+      if (rows.absent) {
+        conditions.push({ $or: [{ [alias]: { $size: 0 } }, some] });
+      } else if (Object.keys(row).length > 0) {
+        conditions.push(some);
+      }
+      if (rows.exprs.length > 0) {
+        exprs.push({
+          $anyElementTrue: [{
+            $map: {
+              input: `$${alias}`,
+              as: JOINED_ROW,
+              in: rows.exprs.length === 1
+                ? rows.exprs[0]
+                : { $and: rows.exprs },
+            },
+          }],
+        });
+      }
     }
     if (exprs.length > 0) {
       merged = {
@@ -2384,6 +2436,14 @@ export class MongoTranslator {
       return conditions[0]!;
     }
     return { ...merged, $and: conditions };
+  }
+
+  /** Whether `alias` names a join of the query whose columns `columns` holds. */
+  private __isJoinAlias(alias: string, columns: ReadonlySet<string>): boolean {
+    for (const column of columns) {
+      if (column.startsWith(`${alias}.`)) return true;
+    }
+    return false;
   }
 
   /**
@@ -2449,12 +2509,14 @@ export class MongoTranslator {
    * column references (`@otherCol`), and `clashes`: per-field specs kept
    * out of `spec` because two OQL operators translate to the same Mongo
    * key, each to be ANDed beside it. A column reference, and for the
-   * pattern operators an Expression, compares inside `$expr`.
+   * pattern operators an Expression, compares inside `$expr`, where
+   * `lhs` reads the column.
    */
   private __translateColumnCondition(
     fieldPath: string,
     rhs: Operators,
     columns: ReadonlySet<string>,
+    lhs: string = `$${fieldPath}`,
   ): {
     spec: Record<string, unknown>;
     exprs: unknown[];
@@ -2462,7 +2524,6 @@ export class MongoTranslator {
   } {
     const exprs: unknown[] = [];
     const clashes: Record<string, unknown>[] = [];
-    const lhs = `$${fieldPath}`;
     if (rhs === null) return { spec: { [fieldPath]: null }, exprs, clashes };
     this.__refuseJoinedValue(rhs, columns);
     if (this.__namesExpression(rhs, columns)) {
