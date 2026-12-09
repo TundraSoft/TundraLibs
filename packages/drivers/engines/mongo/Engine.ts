@@ -13,11 +13,19 @@
  * Public API exposes typed helpers for the common CRUD operations plus the
  * `client`, `db`, and `collection` getters for full driver access.
  *
- * **TLS:** the engine-level `ssl` / `ssl.enforce` fields are **ignored**.
- * Mongo's `npm:mongodb` driver configures TLS via the connection URI —
- * use `host: 'mongodb+srv://…/?tls=true'` or the per-host URI flags
- * (`tlsCAFile`, `tlsCertificateKeyFile`, `tlsAllowInvalidCertificates`,
- * etc.). The engine wraps the resulting URI as-is.
+ * **TLS:** `ssl: true | { … }` turns TLS on in the `npm:mongodb` driver and
+ * hands it the CA, client certificate and key (inline PEM or file paths),
+ * `rejectUnauthorized` and `servername`. The driver has no plaintext
+ * fallback, so `ssl.enforce: false` is rejected at construction. With `ssl`
+ * unset or `false` the connection URI alone decides (`mongodb+srv://`,
+ * `?tls=true`, `tlsCAFile`, …); `ssl` set next to a `uri` that says
+ * `tls=false` / `ssl=false` is rejected at construction.
+ *
+ * **Pool:** `pool.min` / `max` / `idleTimeoutSeconds` /
+ * `acquireTimeoutSeconds` size the driver's own pool (`minPoolSize`,
+ * `maxPoolSize`, `maxIdleTimeMS`, `waitQueueTimeoutMS`). A field left unset
+ * keeps the driver's default, not the socket-pool default of the other
+ * engines.
  *
  * @module
  *
@@ -53,6 +61,7 @@ import {
 import type { EventOptionKeys } from '@tundralibs/utils';
 import { type MongoAction, MongoTranslator } from '@tundralibs/oql/translator';
 import type { Query } from '@tundralibs/oql/types';
+import { validateTLS } from '@tundralibs/compat/common';
 import { ConnectionEngine } from '../../ConnectionEngine.ts';
 import { CONNECT_TIMEOUT_MS } from '../../deadline.ts';
 import { EngineError } from '../../errors/mod.ts';
@@ -138,7 +147,8 @@ export class MongoEngine
    * into a connection string.
    *
    * @throws {@link EngineError} `MISSING_CONFIG_VALUE` if neither `uri` nor
-   *   `host` is set.
+   *   `host` is set; `INVALID_CONFIG_VALUE` for `ssl.enforce: false`, or for
+   *   `ssl` set next to a `uri` that turns TLS off.
    */
   constructor(
     name: string,
@@ -155,6 +165,23 @@ export class MongoEngine
         instanceId: this.instanceId,
         option: 'host or uri',
       });
+    }
+    const ssl = this._getOption('ssl');
+    if (ssl) {
+      // Neither can be honoured, and a connection that quietly runs without
+      // the TLS the caller asked for is the failure to avoid.
+      const reason = typeof ssl === 'object' && ssl.enforce === false
+        ? 'enforce: false is not supported: the MongoDB driver has no plaintext fallback'
+        : /[?&](?:tls|ssl)=false(?:&|$)/i.test(this._getOption('uri') ?? '')
+        ? 'contradicts the uri, which turns TLS off; keep one'
+        : undefined;
+      if (reason !== undefined) {
+        throw new EngineError('INVALID_CONFIG_VALUE', {
+          instanceId: this.instanceId,
+          option: 'ssl',
+          reason,
+        });
+      }
     }
   }
 
@@ -214,9 +241,12 @@ export class MongoEngine
   /**
    * The options passed to `MongoClient.connect`: `driverOptions`, with
    * `appName` defaulted to `applicationName`, else the engine's `Name`, and
-   * `connectTimeoutMS` to `connectTimeoutMs`. Options override the
-   * connection string, so the `Name` default is skipped when `uri` already
-   * carries an `appName`.
+   * `connectTimeoutMS` to `connectTimeoutMs`, under the `pool` and `ssl`
+   * options in the driver's names. Options override the connection string,
+   * so the `Name` default is skipped when `uri` already carries an `appName`.
+   *
+   * @throws A `compat` TLS error when the `ssl` PEM material is malformed, a
+   *   file is missing, or inline and file forms are mixed.
    */
   private __clientOptions(): Record<string, unknown> {
     const driverOptions = this._getOption('driverOptions') ?? {};
@@ -226,9 +256,49 @@ export class MongoEngine
         : this.Name);
     const connectTimeoutMS = this._getOption('connectTimeoutMs') ??
       CONNECT_TIMEOUT_MS;
-    return appName === undefined
-      ? { connectTimeoutMS, ...driverOptions }
-      : { appName, connectTimeoutMS, ...driverOptions };
+    return {
+      ...(appName !== undefined && { appName }),
+      connectTimeoutMS,
+      ...this.__poolOptions(),
+      ...this.__tlsOptions(),
+      ...driverOptions,
+    };
+  }
+
+  /** The `pool` option as the driver's own pool settings; unset fields are left out. */
+  private __poolOptions(): Record<string, number> {
+    const pool = this._getOption('pool') ?? {};
+    const out: Record<string, number> = {};
+    if (pool.min !== undefined) out.minPoolSize = pool.min;
+    if (pool.max !== undefined) out.maxPoolSize = pool.max;
+    if (pool.idleTimeoutSeconds !== undefined) {
+      out.maxIdleTimeMS = pool.idleTimeoutSeconds * 1000;
+    }
+    if (pool.acquireTimeoutSeconds !== undefined) {
+      out.waitQueueTimeoutMS = pool.acquireTimeoutSeconds * 1000;
+    }
+    return out;
+  }
+
+  /**
+   * The `ssl` option as the driver's TLS settings: nothing when unset or
+   * `false`, so the connection string alone decides. `compat`'s
+   * {@link validateTLS} turns either presentation, inline PEM or file paths,
+   * into PEM content.
+   */
+  private __tlsOptions(): Record<string, unknown> {
+    const ssl = this._getOption('ssl');
+    if (!ssl) return {};
+    if (ssl === true) return { tls: true };
+    const { cert, key, ca } = validateTLS(ssl);
+    return {
+      tls: true,
+      ...(ca !== undefined && { ca }),
+      ...(cert !== undefined && { cert, key }),
+      ...(ssl.rejectUnauthorized !== undefined &&
+        { tlsAllowInvalidCertificates: !ssl.rejectUnauthorized }),
+      ...(ssl.servername !== undefined && { servername: ssl.servername }),
+    };
   }
 
   /**

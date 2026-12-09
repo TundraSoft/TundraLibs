@@ -13,7 +13,7 @@ scratch; the official driver already handles it (and its own pool).
 - Wraps the official `mongodb` driver
 - BaseEngine pool is **bypassed** — `MongoClient` manages its own pool
   internally; the driver holds exactly one client
-- TLS / SSL via `driverOptions.tls`
+- TLS / SSL via the `ssl` option, or the connection URI
 - Direct access to `client()`, `db()`, `collection()` for full
   driver-native operations
 - Native helper methods: `insertOne`, `insertMany`, `findOne`, `find`,
@@ -62,9 +62,44 @@ Extends [`EngineOptions`](../../docs/Drivers-BaseEngine.md#configuration).
 
 ## Pool
 
-Configure connection-pool size via `driverOptions.maxPoolSize` —
-not `pool.max`. The driver's `BaseEngine.pool` is bypassed and the
-`pool` option is ignored for Mongo.
+`MongoClient` pools internally, and the `pool` option sizes that pool:
+
+| `pool` field            | Driver option        |
+| ----------------------- | -------------------- |
+| `min`                   | `minPoolSize`        |
+| `max`                   | `maxPoolSize`        |
+| `idleTimeoutSeconds`    | `maxIdleTimeMS`      |
+| `acquireTimeoutSeconds` | `waitQueueTimeoutMS` |
+
+A field left unset keeps the driver's default (`maxPoolSize` 100, no idle or
+wait limit), not the socket-pool default of the other engines. `maxIdle` is
+rejected: the driver has no such cap. The same keys in `driverOptions` win.
+
+## TLS
+
+`ssl: true` turns TLS on against the runtime's trust store. The object form
+adds a private CA, a client certificate, `rejectUnauthorized` and
+`servername`, as inline PEM or as file paths:
+
+```typescript
+import { MongoEngine } from '@tundralibs/drivers/mongo';
+
+const m = new MongoEngine('app', {
+  host: 'db.internal',
+  database: 'myapp',
+  ssl: { caFile: '/etc/ssl/mongo-ca.pem' },
+});
+```
+
+- With `ssl` unset or `false`, the connection URI alone decides
+  (`mongodb+srv://`, `?tls=true`, `tlsCAFile`, …).
+- `ssl` set next to a `uri` carrying `tls=false` or `ssl=false` throws
+  `INVALID_CONFIG_VALUE` at construction. Otherwise an `ssl` field overrides
+  the same setting in the URI, and `driverOptions` overrides both.
+- `ssl.enforce: false` throws `INVALID_CONFIG_VALUE` at construction: the
+  driver cannot fall back to plaintext. A TLS failure always fails the
+  connect.
+- A malformed PEM or a missing file fails `connect()`.
 
 `connect()` is idempotent and concurrency-safe: a fan-out of first
 operations at startup (e.g. `Promise.all([m.findOne(...), m.insertOne(...)])`
