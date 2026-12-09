@@ -299,7 +299,9 @@ export type CompiledEntity = {
   /** Locally non-filterable columns (`filterable:false` or encrypted). */
   readonly nonFilterable: ReadonlySet<string>;
   readonly localEncrypted: ReadonlySet<string>;
-  /** Encrypted column → hash-sibling column. */
+  /** Encrypted column → hash-sibling column. Holds only siblings the
+   * entity really has: every `.encrypt().hash()` column of a TABLE, and
+   * those of a VIEW that declares `<col>_hash` itself. */
   readonly hashSiblings: ReadonlyMap<string, string>;
   /** One-way digest columns (`Column.hash(algo)`) → their algorithm.
    * The write path digests the validated plaintext in place. */
@@ -594,9 +596,11 @@ export function compileRuntime(
       ) {
         nonFilterableFqn.add(`${key}.${col}`);
       }
+      // A VIEW gets no synthesized sibling: it has one only when it
+      // declares (and so selects) `<col>_hash` itself.
       if (
         spec.encrypt === true && spec.hash === true &&
-        spec.filterable !== false
+        spec.filterable !== false && hashSiblingOf(col) in def.columns
       ) {
         hashedFqn.set(`${key}.${col}`, {
           column: hashSiblingOf(col),
@@ -750,7 +754,11 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
     }
     if (isEncrypted) {
       localEncrypted.add(name);
-      if (spec.hash === true) hashSiblings.set(name, hashSiblingOf(name));
+      // Entity() synthesizes the sibling for a TABLE; a VIEW has one only
+      // when its own columns (and so its query) carry `<col>_hash`.
+      if (spec.hash === true && hashSiblingOf(name) in columns) {
+        hashSiblings.set(name, hashSiblingOf(name));
+      }
     }
     if (spec.hashed !== undefined) {
       digestColumns.set(name, spec.hashed as DigestAlgorithm);
