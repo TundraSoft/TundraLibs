@@ -673,7 +673,7 @@ const CASES: Case[] = [
             },
           },
           { $match: { profile: { $ne: [] } } },
-          { $match: { 'profile.name': 'bob' } },
+          { $match: { profile: { $elemMatch: { name: 'bob' } } } },
           { $project: { id: 1 } },
         ],
       },
@@ -2178,9 +2178,9 @@ const CASES: Case[] = [
     },
   },
   {
-    // A to-many join is an array on the base document, so a condition on
-    // it holds when any joined row meets it.
-    name: 'SELECT a to-many join → the filter matches any joined row',
+    // A to-many join is an array on the base document. Its conditions
+    // hold when one joined row meets them all.
+    name: 'SELECT a to-many join → the filter matches one joined row',
     method: 'select',
     query: {
       type: 'SELECT',
@@ -2211,8 +2211,126 @@ const CASES: Case[] = [
               as: 'o',
             },
           },
-          { $match: { 'o.sku': 'A', 'o.amount': { $gt: 5 } } },
+          { $match: { o: { $elemMatch: { sku: 'A', amount: { $gt: 5 } } } } },
           { $project: { id: 1, 'o.sku': 1 } },
+        ],
+      },
+    },
+  },
+  {
+    // A base document with no joined row is the row a LEFT join fills
+    // with NULLs: it meets `$null: true` and no other condition.
+    name: 'SELECT a LEFT join → $null on a joined column counts a missing row',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id'],
+      joins: {
+        o: {
+          table: 'orders',
+          columns: ['userId', 'sku'],
+          type: 'LEFT',
+          on: { '@o.@userId': '@id' },
+        },
+      },
+      projection: { '@id': true },
+      where: {
+        $or: [
+          { '@o.@sku': { $null: true } },
+          { '@o.@sku': { $null: false } },
+          { '@o.@sku': { $ne: 'A' } },
+          { '@o.@sku': { $null: true }, '@o.@userId': 1 },
+        ],
+      },
+    },
+    expected: {
+      sql: 'aggregate',
+      params: {
+        collection: 'users',
+        pipeline: [
+          {
+            $lookup: {
+              from: 'orders',
+              localField: 'id',
+              foreignField: 'userId',
+              pipeline: [{ $match: { userId: { $ne: null } } }],
+              as: 'o',
+            },
+          },
+          {
+            $match: {
+              $or: [
+                {
+                  $or: [
+                    { o: { $size: 0 } },
+                    { o: { $elemMatch: { sku: null } } },
+                  ],
+                },
+                { o: { $elemMatch: { sku: { $ne: null } } } },
+                { o: { $elemMatch: { sku: { $nin: ['A', null] } } } },
+                { o: { $elemMatch: { sku: null, userId: 1 } } },
+              ],
+            },
+          },
+          { $project: { id: 1 } },
+        ],
+      },
+    },
+  },
+  {
+    // A base column as the value compares with each joined row in turn.
+    name: 'SELECT a join → a joined column compared with a base column',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id', 'name'],
+      joins: {
+        o: {
+          table: 'orders',
+          columns: ['userId', 'sku'],
+          type: 'LEFT',
+          on: { '@o.@userId': '@id' },
+        },
+      },
+      projection: { '@id': true },
+      where: { '@o.@sku': '@name' },
+    },
+    expected: {
+      sql: 'aggregate',
+      params: {
+        collection: 'users',
+        pipeline: [
+          {
+            $lookup: {
+              from: 'orders',
+              localField: 'id',
+              foreignField: 'userId',
+              pipeline: [{ $match: { userId: { $ne: null } } }],
+              as: 'o',
+            },
+          },
+          {
+            $match: {
+              $expr: {
+                $anyElementTrue: [{
+                  $map: {
+                    input: '$o',
+                    as: 'joined',
+                    in: {
+                      $and: [
+                        { $eq: ['$$joined.sku', '$name'] },
+                        { $gt: ['$$joined.sku', null] },
+                        { $gt: ['$name', null] },
+                      ],
+                    },
+                  },
+                }],
+              },
+            },
+          },
+          { $project: { id: 1 } },
         ],
       },
     },
@@ -2361,7 +2479,11 @@ const CASES: Case[] = [
               as: 'I',
             },
           },
-          { $match: { 'I.id': null } },
+          {
+            $match: {
+              $or: [{ I: { $size: 0 } }, { I: { $elemMatch: { id: null } } }],
+            },
+          },
           {
             $addFields: {
               Items: { $map: { input: '$I', as: 'r', in: { sku: '$$r.sku' } } },
