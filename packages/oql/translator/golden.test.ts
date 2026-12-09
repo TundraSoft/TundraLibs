@@ -649,6 +649,33 @@ const CASES: Case[] = [
     },
   },
   {
+    name: 'a LITERAL JSON object is bound whole, as one parameter',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id', 'meta'],
+      projection: { '@id': true },
+      where: {
+        '@meta': { $eq: { $$_expression: 'LITERAL', args: { k: '@id' } } },
+      },
+    },
+    expected: {
+      sqlite: {
+        sql: 'SELECT "id" AS "id" FROM "users" WHERE "meta" = :p_0:',
+        params: { p_0: { k: '@id' } },
+      },
+      postgres: {
+        sql: 'SELECT "id" AS "id" FROM "users" WHERE "meta" = :p_0:',
+        params: { p_0: { k: '@id' } },
+      },
+      maria: {
+        sql: 'SELECT `id` AS `id` FROM `users` WHERE `meta` = :p_0:',
+        params: { p_0: { k: '@id' } },
+      },
+    },
+  },
+  {
     name: 'UPDATE SET takes a LITERAL as data',
     method: 'update',
     query: {
@@ -3681,6 +3708,37 @@ const CASES: Case[] = [
     },
   },
   {
+    // MariaDB's grammar is `DROP INDEX index_name ON tbl_name`: only the
+    // table takes the schema. Postgres qualifies the index itself.
+    name: 'DROP_INDEX with schema qualifies only the table on MariaDB',
+    method: 'dropIndex',
+    query: {
+      type: 'DROP_INDEX',
+      table: 'users',
+      schema: 'tenant_a',
+      index: 'idx_email',
+    } satisfies Query<'DROP_INDEX'>,
+    expected: {
+      sqlite: { sql: 'DROP INDEX "tenant_a_idx_email"' },
+      postgres: { sql: 'DROP INDEX "tenant_a"."idx_email"' },
+      maria: { sql: 'DROP INDEX `idx_email` ON `tenant_a`.`users`' },
+    },
+  },
+  {
+    name: 'DROP_INDEX without schema',
+    method: 'dropIndex',
+    query: {
+      type: 'DROP_INDEX',
+      table: 'users',
+      index: 'idx_email',
+    } satisfies Query<'DROP_INDEX'>,
+    expected: {
+      sqlite: { sql: 'DROP INDEX "idx_email"' },
+      postgres: { sql: 'DROP INDEX "idx_email"' },
+      maria: { sql: 'DROP INDEX `idx_email` ON `users`' },
+    },
+  },
+  {
     name: 'ALTER_TABLE: add + drop + rename emits multiple statements',
     method: 'alterTable',
     query: {
@@ -4137,6 +4195,64 @@ const CASES: Case[] = [
       sqlite: [{ sql: 'ALTER TABLE "s1_t1" RENAME TO "s1_t2"' }],
       postgres: [{ sql: 'ALTER TABLE "s1"."t1" RENAME TO "t2"' }],
       maria: [{ sql: 'ALTER TABLE `s1`.`t1` RENAME TO `s1`.`t2`' }],
+    },
+  },
+  {
+    name: 'ALTER_TABLE moveToSchema moves the table without a copy',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 't1',
+      schema: 's1',
+      moveToSchema: 's2',
+    } satisfies Query<'ALTER_TABLE'>,
+    expected: {
+      sqlite: [{ sql: 'ALTER TABLE "s1_t1" RENAME TO "s2_t1"' }],
+      postgres: [{ sql: 'ALTER TABLE "s1"."t1" SET SCHEMA "s2"' }],
+      maria: [{ sql: 'ALTER TABLE `s1`.`t1` RENAME TO `s2`.`t1`' }],
+    },
+  },
+  {
+    name: 'ALTER_TABLE moveToSchema from no schema',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 't1',
+      moveToSchema: 's2',
+    } satisfies Query<'ALTER_TABLE'>,
+    expected: {
+      sqlite: [{ sql: 'ALTER TABLE "t1" RENAME TO "s2_t1"' }],
+      postgres: [{ sql: 'ALTER TABLE "t1" SET SCHEMA "s2"' }],
+      maria: [{ sql: 'ALTER TABLE `t1` RENAME TO `s2`.`t1`' }],
+    },
+  },
+  {
+    // The move comes after every other change, and on Postgres the
+    // rename that follows it addresses the table in its new schema.
+    name: 'ALTER_TABLE moveToSchema with renameTo and a column change',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 't1',
+      schema: 's1',
+      dropColumns: ['legacy'],
+      renameTo: 't2',
+      moveToSchema: 's2',
+    } satisfies Query<'ALTER_TABLE'>,
+    expected: {
+      sqlite: [
+        { sql: 'ALTER TABLE "s1_t1" DROP COLUMN "legacy"' },
+        { sql: 'ALTER TABLE "s1_t1" RENAME TO "s2_t2"' },
+      ],
+      postgres: [
+        { sql: 'ALTER TABLE "s1"."t1" DROP COLUMN "legacy"' },
+        { sql: 'ALTER TABLE "s1"."t1" SET SCHEMA "s2"' },
+        { sql: 'ALTER TABLE "s2"."t1" RENAME TO "t2"' },
+      ],
+      maria: [
+        { sql: 'ALTER TABLE `s1`.`t1` DROP COLUMN `legacy`' },
+        { sql: 'ALTER TABLE `s1`.`t1` RENAME TO `s2`.`t2`' },
+      ],
     },
   },
   {

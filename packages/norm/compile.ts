@@ -29,6 +29,7 @@ import type {
 import { type DigestAlgorithm, hashSiblingOf } from './definition/Column.ts';
 import { isComposedRegistry } from './definition/schema.ts';
 import {
+  buildCellGuardian,
   buildWriteGuardians,
   isExpressionValue,
   rehydrateDefault,
@@ -52,6 +53,7 @@ import {
   VALID_ENCRYPT_ALGORITHMS,
   verifyKeyId,
 } from './crypto.ts';
+import type { FinishedGuardian } from '@tundralibs/guardian';
 import type { Executor } from './executor.ts';
 import { assertRegistry } from './asserts/registry.ts';
 import { buildCachePlan, type NormCacheConfig, QueryCache } from './cache.ts';
@@ -113,8 +115,13 @@ export type NormEvents = {
    * no `call` fires for it (nothing executed). `id` is the SAME ULID in
    * the returned NormResult envelope. Metadata only. */
   cacheHit: (entity: string, op: string, id: string) => void;
+  /** A real engine transaction opened (savepoints emit nothing). Exactly
+   * one of `transactionCommit` / `transactionRollback` follows it. */
   transactionBegin: (txId: string) => void;
   transactionCommit: (txId: string) => void;
+  /** The transaction did not end in a confirmed commit: the callback
+   * threw, the engine ended it under the callback (timeout, lost
+   * connection), or the COMMIT itself failed. */
   transactionRollback: (txId: string) => void;
   /** A hazardous-but-legal operation ran: an update/delete with the
    * filter OMITTED (full-table write), an unbounded read on an entity
@@ -299,7 +306,9 @@ export type CompiledEntity = {
   /** Locally non-filterable columns (`filterable:false` or encrypted). */
   readonly nonFilterable: ReadonlySet<string>;
   readonly localEncrypted: ReadonlySet<string>;
-  /** Encrypted column → hash-sibling column. */
+  /** Encrypted column → hash-sibling column. Holds only siblings the
+   * entity really has: every `.encrypt().hash()` column of a TABLE, and
+   * those of a VIEW that declares `<col>_hash` itself. */
   readonly hashSiblings: ReadonlyMap<string, string>;
   /** One-way digest columns (`Column.hash(algo)`) → their algorithm.
    * The write path digests the validated plaintext in place. */
@@ -327,6 +336,10 @@ export type CompiledEntity = {
    */
   readonly postInsertDefaults: ReadonlyMap<string, unknown>;
   readonly postUpdateDefaults: ReadonlyMap<string, unknown>;
+  /** Cell guardian per column with a JS default in either map above:
+   * the entity guardian excludes these columns, so the repo checks the
+   * filled default against the column's own rules. */
+  readonly defaultGuards: ReadonlyMap<string, FinishedGuardian<unknown>>;
   /**
    * Columns a CALLER may write per operation — exactly the generated
    * guardian's shape keys. Expression markers are validated against
@@ -594,9 +607,11 @@ export function compileRuntime(
       ) {
         nonFilterableFqn.add(`${key}.${col}`);
       }
+      // A VIEW gets no synthesized sibling: it has one only when it
+      // declares (and so selects) `<col>_hash` itself.
       if (
         spec.encrypt === true && spec.hash === true &&
-        spec.filterable !== false
+        spec.filterable !== false && hashSiblingOf(col) in def.columns
       ) {
         hashedFqn.set(`${key}.${col}`, {
           column: hashSiblingOf(col),
@@ -739,6 +754,7 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
   const keyedDigests = new Set<string>();
   const postInsertDefaults = new Map<string, unknown>();
   const postUpdateDefaults = new Map<string, unknown>();
+  const defaultGuards = new Map<string, FinishedGuardian<unknown>>();
   const beforeWrite = new Map<string, (v: unknown) => unknown>();
   const afterRead = new Map<string, (v: unknown) => unknown>();
   const projected: string[] = [];
@@ -750,7 +766,11 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
     }
     if (isEncrypted) {
       localEncrypted.add(name);
-      if (spec.hash === true) hashSiblings.set(name, hashSiblingOf(name));
+      // Entity() synthesizes the sibling for a TABLE; a VIEW has one only
+      // when its own columns (and so its query) carry `<col>_hash`.
+      if (spec.hash === true && hashSiblingOf(name) in columns) {
+        hashSiblings.set(name, hashSiblingOf(name));
+      }
     }
     if (spec.hashed !== undefined) {
       digestColumns.set(name, spec.hashed as DigestAlgorithm);
@@ -765,6 +785,7 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
       if (isExpressionValue(ins)) postInsertDefaults.set(name, ins);
       else if (spec.disableInsert === true) {
         postInsertDefaults.set(name, rehydrateDefault(spec, ins));
+        defaultGuards.set(name, buildCellGuardian(spec));
       }
     }
     const upd = spec.default?.update;
@@ -772,6 +793,7 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
       if (isExpressionValue(upd)) postUpdateDefaults.set(name, upd);
       else if (spec.disableUpdate === true) {
         postUpdateDefaults.set(name, rehydrateDefault(spec, upd));
+        defaultGuards.set(name, buildCellGuardian(spec));
       }
     }
     if (spec.transforms?.beforeWrite !== undefined) {
@@ -817,6 +839,7 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
     joinTargets,
     postInsertDefaults,
     postUpdateDefaults,
+    defaultGuards,
     insertableColumns,
     updatableColumns,
     beforeWrite,

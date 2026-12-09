@@ -26,7 +26,7 @@ parsing a message.
 
 ## The hierarchy
 
-Every error norm throws extends `NormError`, which extends `BaseError`
+Every error norm itself raises extends `NormError`, which extends `BaseError`
 from `@tundralibs/utils`. That shared base supplies the typed
 `context`, the `cause` chain, and JSON serialization; `NormError` adds
 the `code` getter that reads `context.code`.
@@ -48,6 +48,13 @@ The class tells you the category and the code tells you the exact
 failure. Catch on the class when the whole category gets one reaction
 (a `NormValidationError` is a 400), and read the code when one call can
 fail several ways that deserve different handling.
+
+What the database refuses is not a `NormError`. A duplicate key, a
+foreign-key violation, a NOT NULL violation, a lost connection or a
+timeout reaches the caller as the `EngineError` of `@tundralibs/drivers`,
+unchanged. norm re-exports the class and its `EngineErrorCode` type, so
+you can catch it without importing the drivers package; see
+[Handling errors](#handling-errors).
 
 Classes and codes come from the `errors` sub-path:
 
@@ -104,14 +111,14 @@ in one process are told apart without parsing anything. Definition
 errors from `Entity()` / `Schema()` are raised before any instance
 exists and carry no `norm`.
 
-There are 35 codes in the `NormErrorCode` union, grouped below by the
+There are 42 codes in the `NormErrorCode` union, grouped below by the
 surface that raises them.
 
 ## Query surface codes
 
-Ten codes, all carried by `NormQueryError` and all raised before the
+Thirteen codes, all carried by `NormQueryError` and all raised before the
 engine is touched. They describe a shape the repository cannot execute,
-never a database failure. Two of the ten (`TEMPORAL_PAST`,
+never a database failure. Two of them (`TEMPORAL_PAST`,
 `TEMPORAL_OVERLAP`) apply only to a `temporal` entity's `insert()`.
 
 | Code                    | Raised when                                                                                                                                                                                                                                                             | What to do                                                                                                                                                               |
@@ -126,6 +133,9 @@ never a database failure. Two of the ten (`TEMPORAL_PAST`,
 | `UNKNOWN_RELATION`      | A relation alias in a filter, `orderBy`, projection, or `nullSafe` option resolves to neither a foreign key nor a reverse relation.                                                                                                                                     | Use a declared FK alias or the reverse name (`reverseAs`, or the derived default) on that entity.                                                                        |
 | `TEMPORAL_PAST`         | A `temporal` entity's `insert({ EffectiveFrom })` supplied a value that does not parse, or is in the past beyond a small clock-skew tolerance. History is immutable.                                                                                                    | Omit `EffectiveFrom` (norm stamps "now") or pass a value at/after now. See [Temporal](NORM-Temporal.md).                                                                 |
 | `TEMPORAL_OVERLAP`      | A `temporal` entity's `insert({ EffectiveFrom })` falls at or before the currently active version's own `EffectiveFrom`. A new version must start strictly after the one it supersedes.                                                                                 | Pass a later `EffectiveFrom`, or omit it to use "now". See [Temporal](NORM-Temporal.md).                                                                                 |
+| `INVALID_FILTER`        | A filter passes an empty list of values (`$in: []`, `$nin: []`, or `[]` as the value), or an `update()` / `delete()` filter key reads through a relation (`'@Alias.@col'`). Those two filter on the entity's own columns only.                                          |                                                                                                                                                                          |
+| `INVALID_PAGING`        | A `limit` or `offset` passed to `find()` / `findOne()` is not a whole number, zero or more.                                                                                                                                                                             |                                                                                                                                                                          |
+| `EMPTY_PAYLOAD`         | `insert()` or `upsert()` was given an empty array, or `update()` was left with no column to set once validation and `defaultOnUpdate` ran.                                                                                                                              |                                                                                                                                                                          |
 
 Three refusals reuse an existing code rather than getting one of their
 own: ordering by, or supplying a filter value from, an unprojected
@@ -190,18 +200,22 @@ time no calendar has, raises `INVALID_DATE` as a `NormQueryError`; see
 
 ## Definition and registry codes
 
-All five are carried by `NormDefinitionError`, whose `context.issues`
+All seven are carried by `NormDefinitionError`, whose `context.issues`
 array holds one `{ model, path, message }` entry per finding. The code
 identifies the first structural violation that stopped the pass;
-`issues` is where the detail lives.
+`issues` is where the detail lives. `Entity()` reports every finding of
+one definition together, and there each issue of a coded rule carries
+its own `code`; `error.code` is the first of them.
 
-| Code                | Raised when                                                                                                                    | What to do                                                                                                |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `DUPLICATE_ENTITY`  | Two registry keys map to the same qualified database object, or a key is provided by more than one composed schema.            | Rename one entity (or its `dbSchema`), or stop composing the duplicate schema.                            |
-| `UNRESOLVED_FK`     | A foreign key references an entity key that is not registered.                                                                 | Compose the schema that provides the target, or fix the `model` on the FK.                                |
-| `INVALID_FK`        | A foreign key's target column does not exist, or the join runs over an encrypted column.                                       | Point at a real column; never join over `encrypt()`, since IV-randomized ciphertexts never compare equal. |
-| `REVERSE_COLLISION` | A reverse-relation name (explicit `reverseAs` or the derived default) collides with a column, an FK alias, or another reverse. | Set an explicit `reverseAs` on the offending foreign key.                                                 |
-| `TERMINAL_JOIN`     | A foreign key targets a `QUERY` entity, or a stored `SELECT` reads from / joins one. `QUERY` entities are terminal.            | Reference a `TABLE` or `VIEW` instead.                                                                    |
+| Code                | Raised when                                                                                                                                                                       | What to do                                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DUPLICATE_ENTITY`  | Two registry keys map to the same qualified database object, or a key is provided by more than one composed schema.                                                               | Rename one entity (or its `dbSchema`), or stop composing the duplicate schema.                                                                                         |
+| `UNRESOLVED_FK`     | A foreign key references an entity key that is not registered.                                                                                                                    | Compose the schema that provides the target, or fix the `model` on the FK.                                                                                             |
+| `INVALID_FK`        | A foreign key's target column does not exist, the join runs over an encrypted column, or `onDelete` / `onUpdate` is `SET_NULL` on a NOT NULL column.                              | Point at a real column; never join over `encrypt()`, since IV-randomized ciphertexts never compare equal. Make the local column `.nullable()`, or pick another action. |
+| `REVERSE_COLLISION` | A reverse-relation name (explicit `reverseAs` or the derived default) collides with a column, an FK alias, or another reverse.                                                    | Set an explicit `reverseAs` on the offending foreign key.                                                                                                              |
+| `TERMINAL_JOIN`     | A foreign key targets a `QUERY` entity, or a stored `SELECT` reads from / joins one. `QUERY` entities are terminal.                                                               | Reference a `TABLE` or `VIEW` instead.                                                                                                                                 |
+| `INVALID_COLUMN`    | A column can never work: a `length` / `precision` / `scale` no database accepts, a `Column.cuid2(length)` outside 24 to 32, or `.insertOnly()` chained with `.defaultOnUpdate()`. | Declare a valid size or length; keep only one of the two modifiers.                                                                                                    |
+| `INVALID_INDEX`     | An `index` / `unique` can never work: it lists no column, names an `.encrypt()` or salted `PBKDF2` column, or is a `unique` on a `temporal` table.                                | Name the `<col>_hash` sibling of an `.encrypt().hash()` column; drop the salted column; use `index` on a temporal table.                                               |
 
 ## Migration codes
 
@@ -211,7 +225,7 @@ snapshot chain.
 
 | Code                     | Raised when                                                                                                                                                                        | What to do                                                                                                            |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `DRIFT`                  | The applied head no longer matches its recorded snapshot hash: the snapshot file was edited or deleted after it was applied.                                                       | Restore the snapshot from version control. Never "fix" drift by editing an applied snapshot.                          |
+| `DRIFT`                  | The applied head's content no longer hashes to its own `hash` field or the recorded one: the file was edited, replaced or deleted after it was applied.                            | Restore the snapshot from version control, or see the [one-time repair](NORM-Migrations.md#one-time-repair).          |
 | `BLOCKED_DROPS`          | `apply()` would DROP a table or column and `allowDrop` is not set. `context.dir` is set; the blocked list is in the message.                                                       | Pass `allowDrop: true` once you have reviewed the list, or add `renamedFrom` hints if these are renames.              |
 | `PLAN_HASH_MISMATCH`     | A reviewed `.sql` plan artifact's hash no longer matches the plan `apply()` would execute.                                                                                         | Re-run `renderPlans()`, get the new diff reviewed, then apply. Production must execute exactly what was reviewed.     |
 | `PLAN_CHANGED`           | A version left a partial-apply checkpoint (engines without transactional DDL), but its plan hash has since changed.                                                                | Reconcile the schema by hand, then delete the checkpoint row from the progress table. Resuming would skip statements. |
@@ -242,6 +256,7 @@ on the code when one call fails several ways:
 ```typescript
 import {
   Column,
+  EngineError,
   Entity,
   Norm,
   NormCryptoError,
@@ -281,6 +296,10 @@ async function createUser(email: string): Promise<number> {
     }
     if (err instanceof NormCryptoError && err.code === 'MISSING_SECRET') {
       throw err; // configuration bug — `new Norm({ secret })` was skipped
+    }
+    // The database refused the row: the driver's error, with its own code.
+    if (err instanceof EngineError && err.code === 'DUPLICATE_KEY') {
+      return 409;
     }
     // Anything else that is still ours: log the code and context.
     if (err instanceof NormError) {

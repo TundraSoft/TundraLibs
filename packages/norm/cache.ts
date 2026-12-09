@@ -36,6 +36,7 @@ import type { AbstractEngine, CacherOptions } from '@tundralibs/cacher';
 import { digest } from '@tundralibs/crypt/digest';
 import type { AnyDefinition, EmittedForeignKey } from './definition/mod.ts';
 import { NormError } from './errors/mod.ts';
+import { ulid } from './result.ts';
 
 /** Namespace separator between the Norm's name and the entity key.
  * Distinct from cacher's reserved `:` (which separates namespace from
@@ -62,6 +63,44 @@ const RENEW_ON_READ_ENGINES: ReadonlySet<string> = new Set([
   'REDIS',
   'MEMCACHED',
 ]);
+
+/** Engines whose write stamps stay in the process: `MEMORY` has no other
+ * process to tell, and Workers KV would pay a second metered write per
+ * prune for a stamp other data centres read up to a minute late. Every
+ * other engine keeps them in the backend, where each process on it sees
+ * a write. */
+const LOCAL_STAMP_ENGINES: ReadonlySet<string> = new Set([
+  'MEMORY',
+  'WORKERS_KV',
+]);
+
+/** The entity-key slot of the namespace that holds the write stamps on a
+ * shared engine. No entity may be cached under this key. */
+const STAMPS_KEY = '.writes';
+
+/** Process-local write stamps, by cache namespace. Module-wide, like
+ * cacher's registry: every `QueryCache` on a namespace must see them. */
+const LOCAL_STAMPS = new Map<string, number>();
+
+/** Norm name → the cacher instances opened under it, for
+ * {@link closeCaches}. Module-wide: every `use()` handle of a Norm has
+ * its own {@link QueryCache}, and `disconnect()` closes for all of them. */
+const OPENED = new Map<string, Set<string>>();
+
+/**
+ * Close every cacher instance norm opened under a Norm's name, releasing
+ * its backend connection. cacher drops a closed instance from its
+ * registry, so the next cached read or prune opens a fresh one.
+ *
+ * @param normName - The owning `Norm`'s `name`.
+ */
+export async function closeCaches(normName: string): Promise<void> {
+  const instances = OPENED.get(normName);
+  OPENED.delete(normName);
+  await Promise.all(
+    [...instances ?? []].map((instance) => Cacher.removeInstance(instance)),
+  );
+}
 
 /**
  * Enable read caching on a `Norm`. Passed as `cache` to the
@@ -97,13 +136,27 @@ export type CachePlan = {
    * it (directly or transitively through composed views). A write to
    * the source prunes each dependent's namespace. */
   readonly invalidates: ReadonlyMap<string, readonly string[]>;
-  /** Parent entity key → every entity key whose rows the DATABASE
-   * removes when a parent row is deleted/truncated, via a chain of
-   * `onDelete: 'CASCADE'` foreign keys (direct or transitive — a
-   * cascade-child's own cascade-children are included). A delete /
-   * truncate on the parent prunes each of these too, since the DB
-   * mutates their rows without norm ever calling their `delete()`. */
-  readonly cascadeDependents: ReadonlyMap<string, readonly string[]>;
+  /** Parent entity key → every other entity key whose rows the DATABASE
+   * changes when a parent row is deleted or truncated: through an
+   * `onDelete` of `'CASCADE'` or `'SET_NULL'`, and onward through the
+   * foreign keys that reference what those rows lose or change. norm
+   * never calls a write method on them, so the parent's write prunes
+   * each of these too. */
+  readonly deleteDependents: ReadonlyMap<string, readonly string[]>;
+  /** Parent entity key → referenced column → the same, for an update
+   * that sets that column: through an `onUpdate` of `'CASCADE'` or
+   * `'SET_NULL'`. Only columns a foreign key references appear. */
+  readonly updateDependents: ReadonlyMap<
+    string,
+    ReadonlyMap<string, readonly string[]>
+  >;
+};
+
+/** A missed read's claim on its cache entry: the key, and the entity's
+ * write stamp as it stood before the read queried the database. */
+export type CacheSlot = {
+  readonly key: string;
+  readonly stamp: string | number | undefined;
 };
 
 const TAG = '$$normEnc';
@@ -219,7 +272,8 @@ export class QueryCache {
    * @param name - The owning `Norm`'s `name`: the namespace root and the
    *   isolation boundary between Norms sharing a cache engine.
    * @throws {NormError} `INVALID_CACHE_CONFIG` when `name` is missing or
-   *   contains a reserved separator.
+   *   contains a reserved separator, or an entity keyed `.writes` is
+   *   cached.
    */
   public constructor(
     name: string | undefined,
@@ -245,6 +299,13 @@ export class QueryCache {
         { code: 'INVALID_CACHE_CONFIG' },
       );
     }
+    if (plan.cacheable.has(STAMPS_KEY)) {
+      throw new NormError(
+        `new Norm({ cache }): the entity key '${STAMPS_KEY}' cannot be ` +
+          `cached; norm keeps the cache's write stamps under it.`,
+        { code: 'INVALID_CACHE_CONFIG' },
+      );
+    }
     this.__name = trimmed;
     this.engineName = (cfg.engine ?? 'MEMORY').trim().toUpperCase();
     this.__options = { ...(cfg.options ?? {}) };
@@ -259,11 +320,32 @@ export class QueryCache {
 
   /** The cacher instance backing one entity's namespace (get-or-create). */
   private __engineFor(entityKey: string): AbstractEngine {
-    return Cacher.create(
-      this.engineName,
-      `${this.__name}${NS_SEP}${entityKey}`,
-      this.__options,
-    );
+    const instance = `${this.__name}${NS_SEP}${entityKey}`;
+    const engine = Cacher.create(this.engineName, instance, this.__options);
+    const opened = OPENED.get(this.__name) ?? new Set();
+    OPENED.set(this.__name, opened.add(instance));
+    return engine;
+  }
+
+  /** The entity's write stamp: a value every prune of its namespace
+   * replaces (`renew`) with one it never held before. On a shared engine
+   * the stamps have a namespace of their own ({@link STAMPS_KEY}), since
+   * a prune clears the entity's. It comes from {@link __engineFor} like
+   * every other instance this cache opens. */
+  private async __stamp(
+    entityKey: string,
+    renew = false,
+  ): Promise<string | number | undefined> {
+    if (LOCAL_STAMP_ENGINES.has(this.engineName)) {
+      const ns = `${this.__name}${NS_SEP}${entityKey}`;
+      if (renew) LOCAL_STAMPS.set(ns, (LOCAL_STAMPS.get(ns) ?? 0) + 1);
+      return LOCAL_STAMPS.get(ns);
+    }
+    const stamps = this.__engineFor(STAMPS_KEY);
+    if (!renew) return await stamps.get<string>(entityKey);
+    const stamp = ulid();
+    await stamps.set(entityKey, stamp, { expiry: 0, window: false });
+    return stamp;
   }
 
   /** Hash a query IR (plus the read's `decrypt` mode, which changes the
@@ -300,24 +382,56 @@ export class QueryCache {
     }
   }
 
+  /**
+   * Claim the entry for a read that missed. Call it BEFORE the read
+   * queries the database: it notes the entity's write stamp, and
+   * {@link set} stores only while that stamp still stands.
+   *
+   * @returns The slot, or `undefined` when the stamp cannot be read
+   *   (the read is then not cached).
+   */
+  public async slot(
+    entityKey: string,
+    key: string,
+  ): Promise<CacheSlot | undefined> {
+    try {
+      return { key, stamp: await this.__stamp(entityKey) };
+    } catch (e) {
+      this.__warn(entityKey, `cache write failed (not cached): ${msg(e)}`);
+      return undefined;
+    }
+  }
+
   /** Store a value under this entity's windowed TTL (each read resets
    * the clock), or a fixed TTL on an engine in {@link FIXED_TTL_ENGINES}.
+   * Nothing is stored when the entity was written since `slot` was
+   * taken: the value predates that write, and its prune has already run.
    * No-op if the entity is not cacheable; a backend failure is swallowed
    * (the read already succeeded — it just was not cached). */
   public async set(
     entityKey: string,
-    key: string,
+    slot: CacheSlot,
     value: unknown,
   ): Promise<void> {
     const ttl = this.__plan.ttlSeconds.get(entityKey);
     if (ttl === undefined) return;
+    let stored: AbstractEngine | undefined;
     try {
-      await this.__engineFor(entityKey).set(key, encodeForCache(value), {
+      if (await this.__stamp(entityKey) !== slot.stamp) return;
+      const engine = this.__engineFor(entityKey);
+      await engine.set(slot.key, encodeForCache(value), {
         expiry: ttl,
         window: !FIXED_TTL_ENGINES.has(this.engineName),
       });
+      stored = engine;
+      // The check and the store are two steps. A write that pruned
+      // between them replaced the stamp first, so this sees it.
+      if (await this.__stamp(entityKey) !== slot.stamp) {
+        await engine.delete(slot.key);
+      }
     } catch (e) {
       this.__warn(entityKey, `cache write failed (not cached): ${msg(e)}`);
+      await stored?.delete(slot.key).catch(() => {});
     }
   }
 
@@ -338,20 +452,41 @@ export class QueryCache {
   }
 
   /**
-   * Like {@link invalidate}, plus every entity a DELETE/TRUNCATE on
-   * `entityKey` cascades into via `onDelete: 'CASCADE'` foreign keys —
-   * the database removes their rows without norm ever calling their
-   * `delete()`, so their caches (and any VIEW/QUERY built over them)
-   * would otherwise sit stale for the full TTL. Use for `delete()` and
-   * `truncate()`; a plain `insert()`/`update()` never cascades and
-   * should call {@link invalidate} instead.
+   * Like {@link invalidate}, plus every entity whose rows the database
+   * changes with this write through a foreign-key action (see
+   * {@link CachePlan.deleteDependents}). Their caches, and any VIEW /
+   * QUERY built over them, would otherwise sit stale for the full TTL.
+   *
+   * @param updated - For an update: the columns it sets. Omit for a
+   *   delete or truncate.
    */
-  public async invalidateCascading(entityKey: string): Promise<void> {
-    const targets = [
+  public async invalidateCascading(
+    entityKey: string,
+    updated?: readonly string[],
+  ): Promise<void> {
+    const targets = new Set([
       entityKey,
-      ...(this.__plan.cascadeDependents.get(entityKey) ?? []),
-    ];
-    await Promise.all(targets.map((k) => this.invalidate(k)));
+      ...this.dependents(entityKey, updated),
+    ]);
+    await Promise.all([...targets].map((k) => this.invalidate(k)));
+  }
+
+  /** The entities {@link invalidateCascading} prunes besides `entityKey`. */
+  public dependents(
+    entityKey: string,
+    updated?: readonly string[],
+  ): readonly string[] {
+    if (updated === undefined) {
+      return this.__plan.deleteDependents.get(entityKey) ?? [];
+    }
+    const byColumn = this.__plan.updateDependents.get(entityKey);
+    if (byColumn === undefined) return [];
+    return updated.flatMap((col) => byColumn.get(col) ?? []);
+  }
+
+  /** {@link closeCaches} for the owning Norm. */
+  public close(): Promise<void> {
+    return closeCaches(this.__name);
   }
 
   /** Clear every cacheable entity's namespace for this connection. */
@@ -362,6 +497,13 @@ export class QueryCache {
   }
 
   private async __clear(entityKey: string): Promise<void> {
+    try {
+      // The stamp changes before the clear, so a read that stores after
+      // the clear has passed its entry finds the stamp changed.
+      await this.__stamp(entityKey, true);
+    } catch (e) {
+      this.__warn(entityKey, `cache prune failed (may be stale): ${msg(e)}`);
+    }
     try {
       await this.__engineFor(entityKey).clear();
     } catch (e) {
@@ -510,52 +652,78 @@ export function buildCachePlan(
     }
   }
 
-  // CASCADE FK graph: invert child→parents into parent→direct children,
-  // then close it transitively (a cascade-child's own cascade-children
-  // are removed too when the top parent is deleted).
-  const childToParents = directCascadeParents(registry);
-  const directChildren = new Map<string, Set<string>>();
-  for (const [child, parents] of childToParents) {
-    for (const parent of parents) {
-      const kids = directChildren.get(parent) ?? new Set<string>();
-      kids.add(child);
-      directChildren.set(parent, kids);
-    }
-  }
-  const cascadeDependents = new Map<string, string[]>();
-  for (const parent of directChildren.keys()) {
-    const seen = new Set<string>();
-    const stack = [...(directChildren.get(parent) ?? [])];
-    while (stack.length > 0) {
-      const child = stack.pop()!;
-      if (seen.has(child)) continue;
-      seen.add(child);
-      for (const grandchild of directChildren.get(child) ?? []) {
-        if (!seen.has(grandchild)) stack.push(grandchild);
-      }
-    }
-    if (seen.size > 0) cascadeDependents.set(parent, [...seen]);
-  }
-
-  return { ttlSeconds, cacheable, invalidates, cascadeDependents };
+  return {
+    ttlSeconds,
+    cacheable,
+    invalidates,
+    ...foreignKeyDependents(registry),
+  };
 }
 
-/** Direct CASCADE FK edges: child entity key → the parent entity keys
- * (`fk.model`) it declares an `onDelete: 'CASCADE'` foreign key to. */
-function directCascadeParents(
+/** Which tables the database changes, through foreign-key actions, when
+ * a row of another is deleted or has a referenced column updated. */
+function foreignKeyDependents(
   registry: Record<string, AnyDefinition>,
-): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  for (const [childKey, def] of Object.entries(registry)) {
+): Pick<CachePlan, 'deleteDependents' | 'updateDependents'> {
+  const acts = (action?: string) =>
+    action === 'CASCADE' || action === 'SET_NULL';
+  const incoming = new Map<
+    string,
+    Array<{ child: string; fk: EmittedForeignKey }>
+  >();
+  for (const [child, def] of Object.entries(registry)) {
+    // A VIEW's foreign keys are join-only: the database acts on none.
+    if (def.type !== 'TABLE') continue;
     const fks = (def as { foreignKeys?: Record<string, EmittedForeignKey> })
       .foreignKeys;
-    if (fks === undefined) continue;
-    for (const fk of Object.values(fks)) {
-      if (fk.onDelete !== 'CASCADE') continue;
-      const parents = out.get(childKey) ?? new Set<string>();
-      parents.add(fk.model);
-      out.set(childKey, parents);
+    for (const fk of Object.values(fks ?? {})) {
+      if (!acts(fk.onDelete) && !acts(fk.onUpdate)) continue;
+      const list = incoming.get(fk.model) ?? [];
+      list.push({ child, fk });
+      incoming.set(fk.model, list);
     }
   }
-  return out;
+  // Collect the tables changed by deleting rows of `key` (`cols`
+  // undefined) or by changing its `cols`. A cascading delete deletes in
+  // turn; every other action changes the child's own foreign-key columns,
+  // which a third table may reference.
+  const reach = (
+    key: string,
+    cols: readonly string[] | undefined,
+    out: Set<string>,
+    seen: Set<string>,
+  ): Set<string> => {
+    for (const { child, fk } of incoming.get(key) ?? []) {
+      const action = cols === undefined ? fk.onDelete : fk.onUpdate;
+      if (!acts(action)) continue;
+      if (
+        cols !== undefined &&
+        !Object.values(fk.on).some((col) => cols.includes(col))
+      ) continue;
+      const next = cols === undefined && action === 'CASCADE'
+        ? undefined
+        : Object.keys(fk.on);
+      const id = `${child} ${next?.join(' ') ?? ''}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.add(child);
+      reach(child, next, out, seen);
+    }
+    return out;
+  };
+  const deleteDependents = new Map<string, string[]>();
+  const updateDependents = new Map<string, Map<string, string[]>>();
+  for (const [parent, fks] of incoming) {
+    const onDelete = reach(parent, undefined, new Set(), new Set());
+    onDelete.delete(parent);
+    if (onDelete.size > 0) deleteDependents.set(parent, [...onDelete]);
+    const byColumn = new Map<string, string[]>();
+    for (const col of new Set(fks.flatMap(({ fk }) => Object.values(fk.on)))) {
+      const onUpdate = reach(parent, [col], new Set(), new Set());
+      onUpdate.delete(parent);
+      if (onUpdate.size > 0) byColumn.set(col, [...onUpdate]);
+    }
+    if (byColumn.size > 0) updateDependents.set(parent, byColumn);
+  }
+  return { deleteDependents, updateDependents };
 }

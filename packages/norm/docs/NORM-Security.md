@@ -251,7 +251,8 @@ import { Guardian } from '@tundralibs/guardian';
 const Users = Entity('users', {
   id: Column.uuid().default({ $$_expression: 'UUID' }),
   email: Column.varchar(255)
-    .guard(Guardian.string().trim().toLowerCase().pattern(/^\S+@\S+\.\S+$/))
+    .beforeWrite((v) => v.trim().toLowerCase())
+    .guard(Guardian.string().pattern(/^\S+@\S+\.\S+$/))
     .encrypt().hash(), // → ciphertext `email` + digest `email_hash`
   apiKey: Column.varchar(256).encrypt(), // encrypted, NOT hashed → not filterable
 }, {
@@ -265,7 +266,9 @@ const Users = Entity('users', {
 An encrypted column with no `.hash()` (like `apiKey` above) is readable
 but not filterable. Random-IV ciphertext never equals itself, so
 `where email = <ciphertext>` can never match, uniqueness cannot be
-enforced, and you cannot group, order, or join on it. Filtering one
+enforced, and you cannot group, order, or join on it. For the same
+reason `Entity()` refuses an `index` or `unique` that names an encrypted
+column (`INVALID_INDEX`); name its `<col>_hash` sibling. Filtering one
 throws with a pointed hint:
 
 ```
@@ -278,7 +281,10 @@ Column 'apiKey' on entity 'Users' is not filterable
 With `.hash()` declared, all of these work transparently: you always
 speak plaintext, and norm rewrites to the digest sibling.
 Equality-class operators only (`$eq`, `$ne`, `$in`, `$nin`, `$null`);
-ordering by a digest is meaningless and stays rejected.
+ordering by a digest is meaningless and stays rejected. Only
+`.beforeWrite()` runs on a filter value; a transform inside `.guard()`,
+such as `Guardian.string().toLowerCase()`, runs on writes alone, so a
+lookup has to pass the value as it was stored.
 
 ```typescript ignore
 // Equality — rewritten to email_hash = sha256('ada@shortly.dev').
@@ -413,8 +419,9 @@ algorithm:
   when you need to look a row up by the credential.
 - `'PBKDF2'`: a salted hash, the correct choice for real login
   passwords. Every hash is unique even for the same plaintext, so the
-  column is not filterable. `Column.hash('PBKDF2')` carries the same
-  restriction, since it is the identical call. Read the row and verify
+  column is not filterable, and `Entity()` refuses an `index` or
+  `unique` on it (`INVALID_INDEX`). `Column.hash('PBKDF2')` carries the
+  same restrictions, since it is the identical call. Read the row and verify
   the candidate instead:
 
 ```typescript ignore
@@ -613,6 +620,14 @@ Because sibling digests and `db.hash()` both route through
 `Column.hash()` columns consistently, and plaintext-filter rewrites use
 the same callback, so lookups still match.
 
+With a `hashPepper` set as well, the pepper wins for every keyed
+digest: `.encrypt().hash()` siblings, `Column.hash(algo, { keyed: true
+})` columns and `db.hash(value)` with no algorithm store the pepper's
+HMAC, and the `hash` override is not called for them. The override then
+applies only to digests that are not keyed. To key the searchable
+digests your own way, leave `hashPepper` unset and do it in the
+override.
+
 ## Migrations and crypto
 
 The Migrator derives crypto changes from your definitions. The encrypt,
@@ -765,10 +780,32 @@ version is opened or closed. The replica has its own entry in the
 report, under its registry name.
 
 Rotation reports a tally per entity (`rows`, `rotatedRows`,
-`rotatedCells`, `skippedCells`, `unknownCells`, `rehashedCells`) plus
-grand totals. It
+`rotatedCells`, `skippedCells`, `unknownCells`, `rehashedCells`,
+`undecryptableCells`) plus grand totals. It
 throws a `NormCryptoError` naming the entity, column, and pk if a cell
 will not decrypt with `oldKey`, having written nothing for that row.
+
+**A cell that will not decrypt** (corrupted, tampered with, or an
+un-stamped cell under some other key) stops every run at the same row.
+`skipUndecryptable: true` gets past it: the cell and its sibling digest
+are left exactly as stored, everything else rotates, and the report
+lists what was left, by entity, column and which key failed:
+
+```typescript ignore
+const report = await rotateKey(db, {
+  oldKey,
+  newKey,
+  skipUndecryptable: true,
+});
+for (const u of report.undecryptable) {
+  console.warn(
+    `${u.entity}.${u.column}: ${u.cells} cells not readable with ${u.key}`,
+  );
+}
+```
+
+Those cells stay unreadable under either key; later runs report them
+again. A dry run decrypts nothing, so it reports none.
 
 **Sizing the window.** What a cell costs depends on the envelope it
 carries ([Per-cell cost](#per-cell-cost)). A cell already on the

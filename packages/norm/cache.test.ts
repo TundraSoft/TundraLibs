@@ -202,6 +202,78 @@ function setup<R extends Record<string, AnyDefinition>>(
   return { exec, events, db };
 }
 
+/** Run `write` while `read` waits on its SELECT, which then answers
+ * with the rows as they were before the write. */
+async function readAcross(
+  exec: MockExec,
+  read: () => Promise<unknown>,
+  write: () => Promise<unknown>,
+): Promise<void> {
+  const execute = exec.execute.bind(exec);
+  let atSelect!: () => void;
+  let written!: () => void;
+  const reached = new Promise<void>((r) => atSelect = r);
+  const released = new Promise<void>((r) => written = r);
+  exec.execute = ((q, txId) => {
+    const res = execute(q, txId);
+    if (q.type !== 'SELECT') return res;
+    exec.execute = execute;
+    atSelect();
+    return released.then(() => res);
+  }) as typeof execute;
+  const reading = read();
+  await reached;
+  await write();
+  written();
+  await reading;
+}
+
+type BackendOp = { op: string; ns: string; key?: string; opt?: unknown };
+
+/** Stand in for a Redis or Memcached server: one in-process store behind
+ * every instance of `Engine`, with each call recorded. `ns` is the
+ * instance name after the Norm's name. */
+function fakeBackend(Engine: typeof RedisCacher | typeof MemCacher) {
+  const ops: BackendOp[] = [];
+  const store = new Map<string, unknown>();
+  const hooks: { beforeSet?: () => Promise<unknown>; fail?: string } = {};
+  const proto = Engine.prototype as unknown as Record<string, unknown>;
+  const patch = (
+    op: string,
+    run: (id: string, ...args: unknown[]) => unknown,
+  ) => {
+    proto[op] = async function (
+      this: { name: string },
+      key?: string,
+      ...args: unknown[]
+    ) {
+      const ns = this.name.replace(/^normcachetest\d+/, '');
+      ops.push({ op, ns, key, ...(op === 'get' ? { opt: args[0] } : {}) });
+      if (hooks.fail === ns) throw new Error('backend down');
+      if (op === 'set') await hooks.beforeSet?.();
+      return run(`${this.name}:${key}`, ...args);
+    };
+  };
+  patch('get', (id) => store.get(id));
+  patch('set', (id, value) => void store.set(id, value));
+  patch('delete', (id) => void store.delete(id));
+  proto.clear = function (this: { name: string }) {
+    const ns = this.name.replace(/^normcachetest\d+/, '');
+    ops.push({ op: 'clear', ns });
+    if (hooks.fail === ns) return Promise.reject(new Error('backend down'));
+    for (const id of [...store.keys()]) {
+      if (id.startsWith(`${this.name}:`)) store.delete(id);
+    }
+    return Promise.resolve();
+  };
+  // The engines inherit these from AbstractEngine: deleting the patches
+  // uncovers the real methods again.
+  const restore = () => {
+    for (const op of ['get', 'set', 'delete', 'clear']) delete proto[op];
+  };
+  return { ops, hooks, restore };
+}
+
 const Users = Entity('users', {
   id: Column.integer(),
   name: Column.varchar(40),
@@ -579,6 +651,180 @@ describe('norm read cache', () => {
     });
   });
 
+  describe('a read in flight during a write', () => {
+    const fresh = [{ id: 1, name: 'new' }];
+    it('find stores nothing, so the next read is not stale', async () => {
+      const { db, exec } = setup({ Users }, { engine: 'MEMORY' });
+      const users = db.repo('Users');
+      exec.selectRows = [{ id: 1, name: 'old' }];
+      await readAcross(exec, () => users.find(), async () => {
+        await users.update({ name: 'new' }, { '@id': 1 });
+        exec.selectRows = fresh;
+      });
+      asserts.assertEquals((await users.find()).data, fresh);
+      await users.find();
+      asserts.assertEquals(exec.selects(), 2, 'and that read is cached');
+    });
+
+    it('a write committed by a transaction counts at commit', async () => {
+      const { db, exec } = setup({ Users }, { engine: 'MEMORY' });
+      const users = db.repo('Users');
+      exec.selectRows = [{ id: 1, name: 'old' }];
+      await readAcross(exec, () => users.find(), async () => {
+        await db.transaction((tx) =>
+          tx.repo('Users').update({ name: 'new' }, { '@id': 1 })
+        );
+        exec.selectRows = fresh;
+      });
+      asserts.assertEquals((await users.find()).data, fresh);
+    });
+
+    it('a read with no write in between is stored', async () => {
+      const { db, exec } = setup({ Users }, { engine: 'MEMORY' });
+      exec.selectRows = fresh;
+      await readAcross(
+        exec,
+        () => db.repo('Users').find(),
+        () => Promise.resolve(),
+      );
+      await db.repo('Users').find();
+      asserts.assertEquals(exec.selects(), 1);
+    });
+  });
+
+  describe('foreign-key actions', () => {
+    const Parents = Entity('parents', {
+      id: Column.integer(),
+      code: Column.varchar(10),
+      name: Column.varchar(40),
+    }, { pk: ['id'], unique: { code: ['code'] } });
+    const kids = (
+      onDelete: 'CASCADE' | 'SET_NULL' | 'RESTRICT',
+      onUpdate = onDelete,
+    ) =>
+      Entity('kids', {
+        id: Column.integer(),
+        parentCode: Column.varchar(10).nullable(),
+      }, {
+        pk: ['id'],
+        cache: 5,
+        fk: {
+          Parent: {
+            model: 'Parents',
+            on: { parentCode: 'code' },
+            onDelete,
+            onUpdate,
+          },
+        },
+      });
+    /** Prime the Kids cache, run `write`, and report whether it pruned. */
+    const prunes = async (
+      Kids: ReturnType<typeof kids>,
+      write: (db: NormDb<{ Parents: typeof Parents }>) => Promise<unknown>,
+    ) => {
+      const { db, exec } = setup({ Parents, Kids }, { engine: 'MEMORY' });
+      exec.selectRows = [{ id: 1, parentCode: 'a' }];
+      await db.repo('Kids').find();
+      await write(db as unknown as NormDb<{ Parents: typeof Parents }>);
+      await db.repo('Kids').find();
+      return exec.selects() === 2;
+    };
+
+    for (const action of ['CASCADE', 'SET_NULL'] as const) {
+      it(`a parent delete prunes a child with onDelete ${action}`, async () => {
+        asserts.assert(
+          await prunes(
+            kids(action),
+            (db) => db.repo('Parents').delete({ '@id': 1 }),
+          ),
+        );
+      });
+      it(`an update of the referenced column prunes a child with onUpdate ${action}`, async () => {
+        asserts.assert(
+          await prunes(
+            kids(action),
+            (db) => db.repo('Parents').update({ code: 'b' }, { '@id': 1 }),
+          ),
+        );
+      });
+    }
+
+    it('an upsert that sets the referenced column prunes the child', async () => {
+      asserts.assert(
+        await prunes(
+          kids('CASCADE'),
+          (db) =>
+            db.repo('Parents').upsert({ id: 1, code: 'b', name: 'n' }, {
+              conflictKeys: ['id'],
+            }),
+        ),
+      );
+    });
+
+    it('an update inside a transaction prunes the child at commit', async () => {
+      asserts.assert(
+        await prunes(
+          kids('CASCADE'),
+          (db) =>
+            db.transaction((tx) =>
+              tx.repo('Parents').update({ code: 'b' }, { '@id': 1 })
+            ),
+        ),
+      );
+    });
+
+    it('leaves the child alone when the write cannot reach it', async () => {
+      asserts.assertFalse(
+        await prunes(
+          kids('CASCADE'),
+          (db) => db.repo('Parents').update({ name: 'z' }, { '@id': 1 }),
+        ),
+        'an update of an unreferenced column',
+      );
+      asserts.assertFalse(
+        await prunes(
+          kids('RESTRICT'),
+          (db) => db.repo('Parents').update({ code: 'b' }, { '@id': 1 }),
+        ),
+        'a foreign key with no action',
+      );
+    });
+
+    it('follows the chain: a cascading delete nulls a grandchild key', async () => {
+      const Kids = Entity('kids', {
+        id: Column.integer(),
+        parentId: Column.integer(),
+      }, {
+        pk: ['id'],
+        fk: {
+          Parent: {
+            model: 'Parents',
+            on: { parentId: 'id' },
+            onDelete: 'CASCADE',
+          },
+        },
+      });
+      const Toys = Entity('toys', {
+        id: Column.integer(),
+        kidId: Column.integer().nullable(),
+      }, {
+        pk: ['id'],
+        cache: 5,
+        fk: {
+          Kid: { model: 'Kids', on: { kidId: 'id' }, onDelete: 'SET_NULL' },
+        },
+      });
+      const { db, exec } = setup({ Parents, Kids, Toys }, {
+        engine: 'MEMORY',
+      });
+      exec.selectRows = [{ id: 1, kidId: 1 }];
+      await db.repo('Toys').find();
+      await db.repo('Parents').delete({ '@id': 1 });
+      await db.repo('Toys').find();
+      asserts.assertEquals(exec.selects(), 2);
+    });
+  });
+
   describe('count / getByPK', () => {
     it('caches count and invalidates it on write', async () => {
       const { db, exec } = setup({ Users }, {
@@ -657,6 +903,24 @@ describe('norm read cache', () => {
       await db.repo('QOwners').find();
       asserts.assertEquals(exec.selects(), 4, 'base write pruned view + query');
     });
+
+    for (const key of ['VOwners', 'QOwners'] as const) {
+      it(`a ${key} read in flight during a source-table write stores nothing`, async () => {
+        const { db, exec } = setup({ Owners, VOwners, QOwners }, {
+          engine: 'MEMORY',
+        });
+        exec.selectRows = [{ id: 1, name: 'old' }];
+        const find = () =>
+          key === 'VOwners'
+            ? db.repo('VOwners').find()
+            : db.repo('QOwners').find();
+        await readAcross(exec, find, async () => {
+          await db.repo('Owners').update({ name: 'new' }, { '@id': 1 });
+          exec.selectRows = [{ id: 1, name: 'new' }];
+        });
+        asserts.assertEquals((await find()).data[0]!.name, 'new');
+      });
+    }
   });
 
   describe('manual clear', () => {
@@ -690,6 +954,37 @@ describe('norm read cache', () => {
       await db.repo('Users').find();
       await db.repo('Other').find();
       asserts.assertEquals(exec.selects(), 4, 'all dropped');
+    });
+  });
+
+  describe('disconnect', () => {
+    it('closes the cacher instances it opened; a later read opens them again', async () => {
+      const name = nextConn();
+      const { db, exec } = setup({ Users }, { engine: 'MEMORY' }, { name });
+      const kept = setup({ Users }, { engine: 'MEMORY' });
+      exec.selectRows = kept.exec.selectRows = [{ id: 1, name: 'a' }];
+      await db.repo('Users').find();
+      await kept.db.repo('Users').find();
+      asserts.assert(Cacher.hasInstance(`${name}__Users`));
+
+      await db.disconnect();
+      asserts.assertFalse(Cacher.hasInstance(`${name}__Users`));
+      await kept.db.repo('Users').find();
+      asserts.assertEquals(kept.exec.selects(), 1, 'another Norm still hits');
+
+      await db.connect();
+      await db.repo('Users').find();
+      await db.repo('Users').find();
+      asserts.assertEquals(exec.selects(), 2, 'one miss, then cached again');
+    });
+
+    it('a failing engine disconnect still closes the cache', async () => {
+      const name = nextConn();
+      const { db, exec } = setup({ Users }, { engine: 'MEMORY' }, { name });
+      await db.repo('Users').find();
+      exec.disconnect = () => Promise.reject(new Error('pool stuck'));
+      await asserts.assertRejects(() => db.disconnect(), Error, 'pool stuck');
+      asserts.assertFalse(Cacher.hasInstance(`${name}__Users`));
     });
   });
 
@@ -786,6 +1081,13 @@ describe('norm read cache', () => {
         NormError,
       );
     });
+    it("rejects a cached entity under the write stamps' key", () => {
+      asserts.assertThrows(
+        () => setup({ '.writes': Users }, { engine: 'MEMORY' }),
+        NormError,
+        'cannot be cached',
+      );
+    });
     it('rejects a non-integer / out-of-range per-entity cache TTL', () => {
       const Bad = Entity('bad', { id: Column.integer() }, {
         pk: ['id'],
@@ -814,32 +1116,123 @@ describe('norm read cache on Redis and Memcached', () => {
       ['MEMCACHED', MemCacher],
     ] as const
   ) {
+    const open = () => {
+      const backend = fakeBackend(Engine);
+      const made = setup({ Users }, {
+        engine,
+        options: { host: 'cache.test' },
+      });
+      made.exec.selectRows = [{ id: 1, name: 'old' }];
+      return { ...made, ...backend, users: made.db.repo('Users') };
+    };
+
     it(`${engine}: a hit renews the entity TTL in the read itself`, async () => {
-      const reads: unknown[] = [];
-      const store = new Map<string, unknown>();
-      const proto = Engine.prototype as unknown as Record<string, unknown>;
-      const { get, set } = proto;
-      proto.get = (key: string, opt?: unknown) => {
-        reads.push(opt);
-        return Promise.resolve(store.get(key));
-      };
-      proto.set = (key: string, value: unknown) =>
-        Promise.resolve(void store.set(key, value));
+      const { users, exec, ops, restore } = open();
       try {
-        const { db, exec } = setup({ Users }, {
-          engine,
-          options: { host: 'cache.test' },
-        });
-        exec.selectRows = [{ id: 1, name: 'a' }];
-        await db.repo('Users').find();
-        await db.repo('Users').find();
+        await users.find();
+        await users.find();
         asserts.assertEquals(exec.selects(), 1, 'second read must hit');
-        asserts.assertEquals(reads, [{ expiry: 300 }, { expiry: 300 }]);
+        asserts.assertEquals(
+          ops.filter((o) => o.op === 'get' && o.ns === '__Users').map((o) =>
+            o.opt
+          ),
+          [{ expiry: 300 }, { expiry: 300 }],
+        );
       } finally {
-        Object.assign(proto, { get, set });
+        restore();
+      }
+    });
+
+    it(`${engine}: the write stamp lives in the backend; a hit never reads it`, async () => {
+      const { users, ops, restore } = open();
+      const calls = () => ops.splice(0).map((o) => `${o.op} ${o.ns}`);
+      try {
+        await users.find();
+        asserts.assertEquals(calls(), [
+          'get __Users',
+          'get __.writes',
+          'get __.writes',
+          'set __Users',
+          'get __.writes',
+        ], 'a miss');
+        await users.find();
+        asserts.assertEquals(calls(), ['get __Users'], 'a hit');
+        await users.update({ name: 'new' }, { '@id': 1 });
+        asserts.assertEquals(
+          calls(),
+          ['set __.writes', 'clear __Users'],
+          'a write',
+        );
+      } finally {
+        restore();
+      }
+    });
+
+    it(`${engine}: a read in flight during a write stores nothing`, async () => {
+      const { users, exec, ops, restore } = open();
+      try {
+        await readAcross(exec, () => users.find(), async () => {
+          await users.update({ name: 'new' }, { '@id': 1 });
+          exec.selectRows = [{ id: 1, name: 'new' }];
+        });
+        asserts.assertEquals(
+          ops.filter((o) => o.op === 'set' && o.ns === '__Users'),
+          [],
+        );
+        asserts.assertEquals((await users.find()).data[0]!.name, 'new');
+      } finally {
+        restore();
+      }
+    });
+
+    it(`${engine}: a write between the check and the store removes the entry`, async () => {
+      const { users, exec, hooks, restore } = open();
+      try {
+        hooks.beforeSet = () => { // the read's store: the only set so far
+          hooks.beforeSet = undefined;
+          exec.selectRows = [{ id: 1, name: 'new' }];
+          return users.update({ name: 'new' }, { '@id': 1 });
+        };
+        await users.find();
+        asserts.assertEquals((await users.find()).data[0]!.name, 'new');
+      } finally {
+        restore();
+      }
+    });
+
+    it(`${engine}: with the stamp unreachable, reads come from the database uncached`, async () => {
+      const { users, exec, events, ops, hooks, restore } = open();
+      try {
+        hooks.fail = '__.writes';
+        await users.find();
+        const again = await users.find();
+        asserts.assertEquals(again.data, [{ id: 1, name: 'old' }]);
+        asserts.assertEquals(exec.selects(), 2);
+        asserts.assertEquals(ops.filter((o) => o.op === 'set'), []);
+        await users.update({ name: 'new' }, { '@id': 1 }); // still prunes
+        asserts.assertEquals(ops.at(-1), { op: 'clear', ns: '__Users' });
+        asserts.assert(
+          events.some((e) =>
+            e.event === 'warning' && e.args[2] === 'cache-error'
+          ),
+        );
+      } finally {
+        restore();
       }
     });
   }
+
+  it('the stand-in leaves the real engines as they were', () => {
+    for (const Engine of [RedisCacher, MemCacher]) {
+      asserts.assertEquals(
+        ['get', 'set', 'delete', 'clear'].filter((op) =>
+          Object.hasOwn(Engine.prototype, op)
+        ),
+        [],
+        Engine.name,
+      );
+    }
+  });
 });
 
 describe('norm read cache on Workers KV', () => {

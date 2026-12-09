@@ -39,7 +39,8 @@ export type NormErrorCode =
    * row out of its scope. */
   | 'SCOPE_VIOLATION'
   /** A projection is malformed — a bad key, a sub-projection on a
-   * non-relation, an unknown target, or a relation-only projection. */
+   * non-relation, an unknown target, two values under one output key,
+   * or a relation-only projection. */
   | 'INVALID_PROJECTION'
   /** A relation alias in a filter/orderBy/projection resolves to
    * neither a foreign key nor a reverse relation. */
@@ -51,6 +52,15 @@ export type NormErrorCode =
    * start of the version it would supersede (it must fall strictly
    * inside the open period). */
   | 'TEMPORAL_OVERLAP'
+  /** A filter cannot be run as written — an empty list of values, or
+   * an `update()` / `delete()` filter key that reads through a
+   * relation. */
+  | 'INVALID_FILTER'
+  /** A `limit` or `offset` is not a whole number, zero or more. */
+  | 'INVALID_PAGING'
+  /** A write was given nothing to write — `insert()` / `upsert()` with
+   * no rows, or `update()` with no column to set. */
+  | 'EMPTY_PAYLOAD'
   // ── Crypto surface ({@link NormCryptoError}) ───────────────────────
   /** Encryption / decryption was requested but no `secret` was
    * supplied to `new Norm({ secret })`. */
@@ -83,9 +93,16 @@ export type NormErrorCode =
   | 'DUPLICATE_ENTITY'
   /** A foreign key references an entity key that is not registered. */
   | 'UNRESOLVED_FK'
-  /** A foreign key is structurally invalid — missing target column, or
-   * a join over an encrypted column. */
+  /** A foreign key is structurally invalid — missing target column, a
+   * join over an encrypted column, or `SET_NULL` on a NOT NULL column. */
   | 'INVALID_FK'
+  /** A column is declared in a way that can never work — a size no
+   * database accepts, an id generator length out of range, or
+   * `insertOnly()` together with `defaultOnUpdate()`. */
+  | 'INVALID_COLUMN'
+  /** An `index` / `unique` can never work — it names no column, an
+   * encrypted or salted column, or is a `unique` on a temporal table. */
+  | 'INVALID_INDEX'
   /** A derived reverse-relation name collides with a column, a foreign-key
    * alias, or another reverse on the target entity. */
   | 'REVERSE_COLLISION'

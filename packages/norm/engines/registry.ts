@@ -136,8 +136,8 @@ export function resolveEngineFactory(dialect: string): NormEngineFactory {
     `new Norm({ database }): dialect '${dialect}' has no registered ` +
       `engine — import '${
         ENGINE_MODULES[dialect as NormDialect]
-      }' (or the root '@tundralibs/norm' barrel, which registers every ` +
-      `dialect) before constructing Norm.`,
+      }' before constructing Norm. The root '@tundralibs/norm' barrel ` +
+      `registers every dialect except sqlite.`,
     { code: 'ENGINE_NOT_REGISTERED', dialect },
   );
 }

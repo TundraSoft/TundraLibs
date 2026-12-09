@@ -52,8 +52,14 @@ const Contacts = Entity('contacts', {
   Email: Column.varchar(255).encrypt().hash(),
 }, { pk: ['Id'] });
 
+const Flags = Entity('flags', {
+  Id: Column.integer(),
+  Grp: Column.varchar(10),
+  On: Column.boolean(),
+}, { pk: ['Id'], unique: { grpOn: ['Grp', 'On'] } });
+
 function registry() {
-  return use(Schema('UpsertConflict', { Links, Hooked, Contacts }));
+  return use(Schema('UpsertConflict', { Links, Hooked, Contacts, Flags }));
 }
 
 describe('norm.upsert conflict semantics (live sqlite)', () => {
@@ -70,7 +76,7 @@ describe('norm.upsert conflict semantics (live sqlite)', () => {
       database: { dialect: 'sqlite', path: dbDir },
       secret: 'upsert-conflict-live-secret',
     });
-    db = norm.use(Schema('UpsertConflict', { Links, Hooked, Contacts }));
+    db = norm.use(Schema('UpsertConflict', { Links, Hooked, Contacts, Flags }));
     await norm.connect();
     const mig = new Migrator(db, { dir: migDir });
     await mig.snapshot();
@@ -161,6 +167,20 @@ describe('norm.upsert conflict semantics (live sqlite)', () => {
     asserts.assertEquals(again.count, 0, 'nothing was written');
     asserts.assertEquals(again.data[0]!.Target, 'kept');
     asserts.assertEquals(again.data[0]!.UpdatedOn, null, 'no touch');
+  });
+
+  it('a boolean conflict key returns the row a conflict left alone', async () => {
+    const flags = db.repo('Flags');
+    await flags.insert({ Id: 1, Grp: 'g', On: true });
+    const again = await flags.upsert(
+      [{ Id: 2, Grp: 'g', On: true }, { Id: 3, Grp: 'g', On: false }],
+      { conflictKeys: ['Grp', 'On'], updateOnConflict: [] },
+    );
+    asserts.assertEquals(again.count, 1, 'only the new row was written');
+    asserts.assertEquals(again.data, [
+      { Id: 1, Grp: 'g', On: true },
+      { Id: 3, Grp: 'g', On: false },
+    ]);
   });
 
   it('update() takes an expression per column, typed without a cast', async () => {

@@ -17,11 +17,16 @@
 
 import { asUtc, isDateText, rollsOver } from '../calendar.ts';
 import {
+  brokenGeneratorReason,
   type ColumnSpec,
   DIGEST_LENGTHS,
   isExpressionValue,
 } from '../definition/Column.ts';
-import { type DefinitionIssue, NormDefinitionError } from '../errors/mod.ts';
+import {
+  type DefinitionIssue,
+  NormDefinitionError,
+  type NormErrorCode,
+} from '../errors/mod.ts';
 import { DATE_TYPES } from '../guardians.ts';
 
 /** The first `@column` reference anywhere inside `v`, as oql reads one. */
@@ -43,8 +48,8 @@ export function columnSpecIssues(
   spec: ColumnSpec,
 ): DefinitionIssue[] {
   const issues: DefinitionIssue[] = [];
-  const at = (path: string, message: string) =>
-    issues.push({ model, path, message });
+  const at = (path: string, message: string, code?: NormErrorCode) =>
+    issues.push({ model, path, message, ...(code ? { code } : {}) });
 
   if (typeof spec.type !== 'string' || spec.type.trim() === '') {
     at(`columns.${colName}.type`, `column type must be a non-empty string`);
@@ -162,6 +167,17 @@ export function columnSpecIssues(
       `columns.${colName}.default.insert`,
       `an insert default cannot read a column of the row being inserted ` +
         `(it reads '${ref}'). Compute the value in a beforeInsert hook.`,
+    );
+  }
+
+  const broken = brokenGeneratorReason(insertDefault);
+  if (broken !== undefined) {
+    at(
+      `columns.${colName}.default.insert`,
+      `Entity('${model}').columns.${colName}: its generated default can ` +
+        `never produce a value — ${broken}. Pass a length the generator ` +
+        `supports, or declare Column.varchar(n) with your own default.`,
+      'INVALID_COLUMN',
     );
   }
 

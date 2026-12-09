@@ -941,8 +941,9 @@ export class MongoTranslator {
 
   /**
    * Translate an `ALTER_TABLE`. Only `renameTo` produces anything; column
-   * and constraint changes are silently dropped, so a request that only
-   * adds columns returns an empty array rather than throwing.
+   * and constraint changes and `moveToSchema` are silently dropped, so a
+   * request that only adds columns returns an empty array rather than
+   * throwing.
    *
    * @throws {TypeError} When `q` is not a valid `ALTER_TABLE` query.
    */
@@ -953,7 +954,8 @@ export class MongoTranslator {
     // Mongo collections are schemaless; addColumns/dropColumns are
     // no-ops at the DB level (the change is whatever you write/unset
     // in subsequent updates). We honour `renameTo` since Mongo has
-    // `renameCollection`.
+    // `renameCollection`. `moveToSchema` has nothing to act on: a
+    // table's `schema` never reaches a collection name.
     const out: MongoRenameCollectionAction[] = [];
     if (q.renameTo) {
       out.push({

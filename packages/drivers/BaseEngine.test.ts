@@ -238,6 +238,14 @@ describe('drivers.BaseEngine', () => {
       await e.disconnect();
     });
 
+    it('poolMax is the resolved pool ceiling', () => {
+      asserts.assertStrictEquals(new FakeEngine('pm1').poolMax, 1);
+      asserts.assertStrictEquals(
+        new FakeEngine('pm2', { pool: { min: 2, max: 5 } }).poolMax,
+        5,
+      );
+    });
+
     it('should report empty pool stats before connect', () => {
       const e = new FakeEngine('po2');
       const s = e.poolStats;

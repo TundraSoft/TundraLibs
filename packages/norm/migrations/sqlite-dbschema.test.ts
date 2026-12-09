@@ -14,7 +14,8 @@ import * as asserts from '@std/asserts';
 import { makeTempDir, readTextFile, removeDir } from '@tundralibs/compat/file';
 import '@tundralibs/norm/engines/sqlite';
 import { Column, Entity, Norm, Schema } from '../mod.ts';
-import { Migrator } from './mod.ts';
+import { diffSnapshots, dirSource, isRebuild, Migrator } from './mod.ts';
+import { runtimeOf } from '../Norm.ts';
 
 const SECRET = 'sqlite-dbschema-secret-abcdef0123456789';
 
@@ -89,5 +90,92 @@ describe('norm.migrations — SQLite dbSchema is a physical name prefix', () => 
     await asserts.assertRejects(() =>
       db.repo('Account').insert({ Id: 2, Email: 'x@y.z', JobId: 999 })
     );
+  });
+
+  it('a table moved to another dbSchema keeps its rows, index and referencing FK', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-dbschema-move-' });
+    const db = await makeTempDir({ prefix: 'norm-dbschema-move-db-' });
+    const norm = new Norm({
+      database: { dialect: 'sqlite', path: db },
+      secret: SECRET,
+    });
+    const shelf = (dbSchema: string) =>
+      Entity('Shelf', { Id: Column.integer(), Tag: Column.varchar(9) }, {
+        pk: ['Id'],
+        dbSchema,
+        index: { byTag: ['Tag'] },
+      });
+    const Book = Entity('Book', {
+      Id: Column.integer(),
+      ShelfId: Column.integer(),
+    }, {
+      pk: ['Id'],
+      fk: { Shelf: { model: 'Shelf', on: { ShelfId: 'Id' } } },
+    });
+    const shelves = (dbSchema: string) =>
+      Entity('Shelves', { Id: Column.integer() }, {
+        type: 'VIEW',
+        dbSchema,
+        query: {
+          type: 'SELECT',
+          table: 'Book',
+          columns: ['Id'],
+          projection: { '@Id': true },
+        },
+      });
+    const schema = (s: string) =>
+      Schema('Lib', { Shelf: shelf(s), Book, Shelves: shelves(s) });
+    try {
+      const v1 = norm.use(schema('Old'));
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      await m1.apply();
+      await v1.repo('Shelf').insert({ Id: 1, Tag: 'a' });
+      await v1.repo('Book').insert({ Id: 1, ShelfId: 1 });
+
+      const v2 = norm.use(schema('New'));
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+
+      // Where constraints alter in place: the new namespace is created,
+      // the referencing FK steps aside for the rebuild, the view follows.
+      const moved = diffSnapshots(
+        await dirSource(dir).snapshot(1),
+        await dirSource(dir).snapshot(2),
+        { dialect: 'postgres' },
+      );
+      asserts.assertEquals(
+        moved.actions.map((a) => isRebuild(a) ? a.kind : a.type),
+        [
+          'ALTER_TABLE',
+          'DROP_VIEW',
+          'CREATE_SCHEMA',
+          'REBUILD_TABLE',
+          'ALTER_TABLE',
+          'CREATE_VIEW',
+        ],
+      );
+
+      await m2.apply();
+      asserts.assertEquals((await v2.repo('Shelf').find()).data, [
+        { Id: 1, Tag: 'a' },
+      ]);
+      asserts.assertEquals((await v2.repo('Shelves').find()).data.length, 1);
+      await asserts.assertRejects(() =>
+        v2.repo('Book').insert({ Id: 2, ShelfId: 99 })
+      );
+      const names = (await runtimeOf(v2).executor.raw(
+        `SELECT name FROM sqlite_master WHERE name LIKE '%Shel%' ORDER BY name`,
+      )).data.map((r) => r.name);
+      asserts.assertEquals(names, [
+        'New_Shelf',
+        'New_Shelves',
+        'New_ix_Shelf_byTag',
+      ]);
+    } finally {
+      await norm.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(db, { recursive: true });
+    }
   });
 });

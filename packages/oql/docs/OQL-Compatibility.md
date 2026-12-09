@@ -139,14 +139,15 @@ method here and drop the flag (no `USING` emitted).
 ### ALTER TABLE
 
 Per-operation emission. The four column-shape ops (`addColumns`,
-`dropColumns`, `renameColumns`, `renameTo`) translate on every SQL
-dialect; the in-place **column redefinition** and **foreign-key** ops
+`dropColumns`, `renameColumns`, `renameTo`) and `moveToSchema` translate
+on every SQL dialect; the in-place **column redefinition** and **foreign-key** ops
 diverge.
 
 | Operation                                | Postgres                                                   | MariaDB                             | SQLite                              | MongoDB               |
 | ---------------------------------------- | ---------------------------------------------------------- | ----------------------------------- | ----------------------------------- | --------------------- |
 | addColumns / dropColumns / renameColumns | ✅ `ADD` / `DROP` / `RENAME COLUMN`                        | ✅ `ADD` / `DROP` / `RENAME COLUMN` | ✅ `ADD` / `DROP` / `RENAME COLUMN` | no-op (schemaless)    |
 | renameTo                                 | ✅ `RENAME TO`                                             | ✅ `RENAME TO`                      | ✅ `RENAME TO`                      | ✅ `renameCollection` |
+| moveToSchema                             | ✅ `SET SCHEMA`                                            | ✅ `RENAME TO` across databases     | ✅ `RENAME TO` (prefix change)      | no-op                 |
 | alterColumns                             | ✅ `ALTER COLUMN … TYPE … USING` + `SET` / `DROP NOT NULL` | ✅ `MODIFY COLUMN`                  | ❌ throws                           | no-op                 |
 | addForeignKeys                           | ✅ `ADD CONSTRAINT … FOREIGN KEY`                          | ✅ `ADD CONSTRAINT … FOREIGN KEY`   | ❌ throws                           | no-op                 |
 | dropForeignKeys                          | ✅ `DROP CONSTRAINT`                                       | ✅ `DROP FOREIGN KEY`               | ❌ throws                           | no-op                 |
@@ -176,6 +177,32 @@ MariaDB/MySQL an unqualified`RENAME` target resolves against the session
 **default database**, so a bare target would silently relocate the object
 into the default DB (or fail 1046). Postgres and SQLite keep the object in
 its schema by grammar and emit an unqualified target.
+
+`moveToSchema` moves the table into another schema without copying its
+rows. Its statement comes after every other change in the same query,
+and it may be combined with `renameTo`:
+
+- **Postgres** emits `ALTER TABLE "s"."t" SET SCHEMA "s2"`, then the
+  rename as a second statement addressed to `"s2"."t"`, so the old name
+  must be free in the target schema. Indexes, constraints and owned
+  sequences move with the table, and foreign keys from other tables keep
+  pointing at it.
+- **MariaDB** emits one `ALTER TABLE s.t RENAME TO s2.t2` (identifiers
+  backtick-quoted). Indexes and constraints stay with the table and
+  foreign keys from other tables follow it. A view that reads the table
+  does **not** follow: it keeps the old qualified name and fails until it
+  is created again.
+- **SQLite** has no schema object: the move renames the
+  `<schema>_<table>` prefix. Foreign keys in other tables are rewritten
+  to the new name, but the table's **indexes keep their old-prefix
+  names**, so a later `DROP_INDEX` under the new schema would not find
+  them. Drop them before the move and create them again after it.
+- **MongoDB** never puts a table's `schema` into a collection name, so
+  there is nothing to move and no action is emitted.
+
+The target schema must exist and must be named: a query cannot move a
+table to "no schema". A source without a `schema` is whatever the
+engine resolves an unqualified name to.
 
 Because MariaDB's `MODIFY COLUMN` re-derives the whole column from the
 supplied definition — a dropped `nullable` silently clears `NOT NULL` —

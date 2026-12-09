@@ -260,13 +260,21 @@ export function fnv1a64(s: string): string {
   return h.toString(16).padStart(16, '0');
 }
 
-/** Rollup hash over hint-stripped entities. */
+/** Rollup hash over hint-stripped entities, taken in their JSON form
+ * (a `Date` as its ISO string, an `undefined` key absent) so the hash
+ * of a snapshot in memory equals the hash of the file it is written
+ * to. A VIEW's verbatim `query` is the one place the two forms can
+ * differ. */
 export function snapshotHash(
   entities: Record<string, SnapEntity>,
 ): string {
+  const json = JSON.parse(JSON.stringify(entities)) as Record<
+    string,
+    SnapEntity
+  >;
   const canonical: Record<string, unknown> = {};
-  for (const k of Object.keys(entities).sort()) {
-    canonical[k] = stripHints(entities[k]!);
+  for (const k of Object.keys(json).sort()) {
+    canonical[k] = stripHints(json[k]!);
   }
   return fnv1a64(canonicalJson(canonical));
 }

@@ -775,6 +775,40 @@ describe('oql.asserts.Query.DDL.Table', () => {
       );
     });
 
+    it('valid: moveToSchema alone is a modification', () => {
+      assertAlterTable({
+        type: 'ALTER_TABLE',
+        table: 'users',
+        moveToSchema: 'archive',
+      });
+    });
+
+    it('invalid: moveToSchema not a string', () => {
+      asserts.assertThrows(
+        () =>
+          assertAlterTable({
+            type: 'ALTER_TABLE',
+            table: 'users',
+            moveToSchema: null as any,
+          }),
+        TypeError,
+        'moveToSchema must be a string',
+      );
+    });
+
+    it('invalid: bad moveToSchema identifier', () => {
+      asserts.assertThrows(
+        () =>
+          assertAlterTable({
+            type: 'ALTER_TABLE',
+            table: 'users',
+            moveToSchema: 'bad-name',
+          }),
+        TypeError,
+        'must start with a letter or underscore',
+      );
+    });
+
     it('invalid: extra properties', () => {
       asserts.assertThrows(
         () =>

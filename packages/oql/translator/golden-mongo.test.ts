@@ -1187,6 +1187,35 @@ const CASES: Case[] = [
     },
   },
   {
+    name: 'a LITERAL JSON object compares as a document',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id', 'meta'],
+      projection: { '@id': true },
+      where: {
+        '@meta': { $eq: { $$_expression: 'LITERAL', args: { k: '@id' } } },
+      },
+    },
+    expected: {
+      sql: 'find',
+      params: {
+        collection: 'users',
+        filter: {
+          $expr: {
+            $and: [
+              { $eq: ['$meta', { $literal: { k: '@id' } }] },
+              { $gt: ['$meta', null] },
+              { $gt: [{ $literal: { k: '@id' } }, null] },
+            ],
+          },
+        },
+        options: { projection: { id: 1 } },
+      },
+    },
+  },
+  {
     name: 'LITERAL compares as data where the bare string reads a field',
     method: 'select',
     query: {
@@ -4326,6 +4355,29 @@ const CASES: Case[] = [
       addColumns: { phone: { type: 'VARCHAR', length: 20 } },
       dropColumns: ['legacy'],
     },
+    expected: [],
+  },
+  {
+    // A table's schema never reaches a collection name, so a move has
+    // nothing to act on; a rename given with it still runs.
+    name: 'ALTER_TABLE moveToSchema is dropped, renameTo kept',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 'users',
+      schema: 's1',
+      renameTo: 'app_users',
+      moveToSchema: 's2',
+    },
+    expected: [{
+      sql: 'renameCollection',
+      params: { collection: 'users', target: 'app_users' },
+    }],
+  },
+  {
+    name: 'ALTER_TABLE moveToSchema alone → no actions',
+    method: 'alterTable',
+    query: { type: 'ALTER_TABLE', table: 'users', moveToSchema: 's2' },
     expected: [],
   },
   {

@@ -49,6 +49,11 @@ norm injects and manages two columns, `EffectiveFrom` and `EffectiveTo`
 (names configurable), and emits a `UNIQUE(Name, EffectiveTo)`
 constraint so exactly one version per key is ever "current".
 
+That is the only unique set a temporal table has. Every version of a
+record is a row, so a `unique` of your own would reject a record's
+second version; `Entity()` refuses any `unique` on a temporal table
+with `INVALID_INDEX`. Use `index` for lookups.
+
 ## How the data looks
 
 After inserting the "Gold" template three times (100, then 120, then
@@ -132,7 +137,7 @@ await repo.find({ '@Name': 'Gold', '@EffectiveTo': sentinel });
 // The version in force at an instant — the virtual @AsOf column rewrites
 // to `EffectiveFrom <= T AND EffectiveTo > T`:
 await repo.find({ '@Name': 'Gold', '@AsOf': new Date('2026-04-01') });
-await repo.find({ '@Name': 'Gold', '@AsOf': new Date() }); // = current
+await repo.find({ '@Name': 'Gold', '@AsOf': new Date() }); // in force now
 
 // The full history, oldest first:
 await repo.find({ '@Name': 'Gold' }, { orderBy: { '@EffectiveFrom': 'ASC' } });
@@ -180,6 +185,13 @@ filter value matches no row, because a filter reads it as UTC.
   `find({ '@Name': x })` returns all versions. Add
   `'@EffectiveTo': sentinel` for the current one, or `'@AsOf': someDate`
   for a point in time.
+- **`'@AsOf': new Date()` misses a version just written.** Every write
+  is stamped at least 1 ms after the one before it, so that two
+  versions of a key never share an instant. A burst of writes therefore
+  runs the stamp ahead of the wall clock by about 1 ms per write, and
+  until the clock catches up `'@AsOf': new Date()` returns the version
+  before the newest. For the latest version filter on
+  `'@EffectiveTo': sentinel`.
 - **The pk is not the identity.** `Id` identifies a version (a fresh
   value per insert); the record is identified by the temporal key. FKs
   from other tables point at a specific version's pk, which is

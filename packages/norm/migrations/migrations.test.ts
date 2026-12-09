@@ -27,13 +27,18 @@ import {
   dirSource,
   FileLock,
   isRebuild,
+  memorySource,
   type MigrationAction,
   type MigrationSnapshot,
   Migrator,
   renderPlan,
   type SnapEntity,
+  snapshotHash,
+  TableLock,
 } from './mod.ts';
 import { formatVersionFilename, parseVersion } from './version.ts';
+import { checkpointUnits } from './progress.ts';
+import { fnv1a64 } from './snapshot.ts';
 import { runtimeOf } from '../Norm.ts';
 import type { Executor } from '../executor.ts';
 
@@ -321,6 +326,83 @@ describe('norm.migrations (real SQLite end to end)', () => {
     asserts.assertStringIncludes(diff.warnings[0]!, 'no physical foreign-key');
   });
 
+  it('a FK to a VIEW gets no physical constraint: create, later add, and rebuild', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-viewfk-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-viewfk-db-' });
+    const engine2 = new SQLiteEngine('mig-viewfk', { path: dbDir2 });
+    await engine2.connect();
+    const Base = Entity('base', { id: Column.integer() }, { pk: ['id'] });
+    const Live = Entity('live_base', { id: Column.integer() }, {
+      type: 'VIEW',
+      query: {
+        type: 'SELECT',
+        table: 'base',
+        columns: ['id'],
+        projection: { '@id': true },
+      },
+    });
+    const child = (wide: boolean, linked = true) =>
+      Entity('child', {
+        id: Column.integer(),
+        baseId: wide ? Column.bigint() : Column.integer(),
+      }, {
+        pk: ['id'],
+        ...(linked
+          ? { fk: { Link: { model: 'Live', on: { baseId: 'id' } } } }
+          : {}),
+      });
+    const ts = '2026-01-01T00:00:00.000Z';
+    const snapOf = (c: ReturnType<typeof child>) =>
+      buildSnapshot({ Base, Live, Child: c }, ts);
+    try {
+      // The key added by ALTER on a later version is skipped too, and a
+      // version that only repeats it does not warn again.
+      const added = diffSnapshots(
+        snapOf(child(false, false)),
+        snapOf(child(false)),
+        {
+          dialect: 'postgres',
+        },
+      );
+      asserts.assertEquals(added.actions, []);
+      asserts.assertEquals(added.warnings.length, 1);
+      asserts.assertEquals(
+        diffSnapshots(snapOf(child(false)), snapOf(child(false))).warnings,
+        [],
+      );
+
+      const norm = normOn(engine2, SECRET);
+      const v1 = norm.use(
+        Schema('App', { Base, Live, Child: child(false) }),
+      );
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      const first = await m1.apply();
+      asserts.assertEquals(first.warnings.length, 1);
+      asserts.assertStringIncludes(
+        first.warnings[0]!,
+        "Entity('Child').fk.Link",
+      );
+      asserts.assertStringIncludes(first.warnings[0]!, 'VIEW');
+      await v1.repo('Base').insert({ id: 1 });
+      await v1.repo('Child').insert({ id: 1, baseId: 1 });
+
+      // INTEGER → BIGINT rebuilds the child on SQLite.
+      const v2 = norm.use(Schema('App', { Base, Live, Child: child(true) }));
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      const [step] = await m2.plan();
+      asserts.assertEquals(ddlTypes(step!.queries), ['REBUILD_TABLE']);
+      await m2.apply();
+      await v2.repo('Child').insert({ id: 2, baseId: 1 });
+      asserts.assertEquals((await v2.repo('Child').find()).data.length, 2);
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
   it('a FK crossing dbSchema is dropped via ALTER on SQLite too, like any other FK', () => {
     const ts = '2026-01-01T00:00:00.000Z';
     const Bots = Entity('job', { id: Column.integer() }, {
@@ -428,6 +510,19 @@ describe('norm.migrations (real SQLite end to end)', () => {
     // The flag participates in the drift hash (DDL-relevant).
     const plain = buildSnapshot({ Daily: mkView(false) }, ts);
     asserts.assertNotEquals(withMv.hash, plain.hash);
+
+    // Flipping the flag recreates the view; the DROP names the kind the
+    // view has today.
+    for (const [from, to] of [[plain, withMv], [withMv, plain]] as const) {
+      const flip = diffSnapshots(from, to).actions as Record<
+        string,
+        unknown
+      >[];
+      asserts.assertEquals(
+        flip.map((a) => [a.type, a.materialized === true]),
+        [['DROP_VIEW', from === withMv], ['CREATE_VIEW', to === withMv]],
+      );
+    }
   });
 
   it('logical and physical snapshot exporters agree on DDL-relevant facts', () => {
@@ -1022,6 +1117,57 @@ describe('norm.migrations (real SQLite end to end)', () => {
     }
   });
 
+  it('a renamed table takes its FK constraints to the new name, so a later drop finds them', () => {
+    const ts = '2026-01-01T00:00:00.000Z';
+    const Owners = Entity('owners', { id: Column.integer() }, { pk: ['id'] });
+    const pets = (name: string, linked = true) =>
+      Entity(name, { id: Column.integer(), ownerId: Column.integer() }, {
+        pk: ['id'],
+        ...(linked
+          ? { fk: { Owner: { model: 'Owners', on: { ownerId: 'id' } } } }
+          : {}),
+      });
+    const v1 = buildSnapshot({ Owners, Pets: pets('pets') }, ts);
+    const v2 = buildSnapshot({ Owners, Pets: pets('animals') }, ts);
+    const v3 = buildSnapshot({ Owners, Pets: pets('animals', false) }, ts);
+
+    asserts.assertEquals(
+      diffSnapshots(v1, v2, { dialect: 'postgres' }).actions,
+      [
+        {
+          type: 'ALTER_TABLE',
+          table: 'pets',
+          dropForeignKeys: ['fk_pets_Owner'],
+        },
+        { type: 'ALTER_TABLE', table: 'pets', renameTo: 'animals' },
+        {
+          type: 'ALTER_TABLE',
+          table: 'animals',
+          addForeignKeys: {
+            fk_animals_Owner: {
+              columns: ['ownerId'],
+              references: { table: 'owners', columns: ['id'] },
+            },
+          },
+        },
+      ],
+    );
+    asserts.assertEquals(
+      diffSnapshots(v2, v3, { dialect: 'postgres' }).actions,
+      [{
+        type: 'ALTER_TABLE',
+        table: 'animals',
+        dropForeignKeys: ['fk_animals_Owner'],
+      }],
+    );
+    // Without in-place constraint ALTER the rename stays a plain rename.
+    asserts.assertEquals(
+      diffSnapshots(v1, v2, { dialect: 'sqlite', inPlaceAlter: false })
+        .actions,
+      [{ type: 'ALTER_TABLE', table: 'pets', renameTo: 'animals' }],
+    );
+  });
+
   it('crypto-marker flip REBUILDS: email decrypted to plaintext, data survives', async () => {
     const PlainEmail = Entity('users', {
       id: Column.integer(),
@@ -1593,6 +1739,180 @@ describe('norm.migrations (error branches)', () => {
   });
 });
 
+// ── Drift: the hash is recomputed from the snapshot's content ────────
+describe('norm.migrations drift check recomputes the hash', () => {
+  const Events = Entity('events', {
+    id: Column.integer(),
+    at: Column.varchar(32),
+  }, { pk: ['id'] });
+  /** A VIEW whose filter holds a `Date` — a Date and its JSON form (an
+   * ISO string) are different values to a hash taken in memory. */
+  const Recent = Entity('recent_events', { id: Column.integer() }, {
+    type: 'VIEW',
+    query: {
+      type: 'SELECT',
+      table: 'events',
+      columns: ['id', 'at'],
+      projection: { '@id': true },
+      where: { '@at': { $gt: new Date('2026-01-01T00:00:00.000Z') } },
+    },
+  });
+  /** What 1.15 and earlier wrote as the hash of `{ Events, Recent }`:
+   * taken over the in-memory snapshot, the Date hashed as `{}`. */
+  const DATE_VIEW_HASH_PRE_JSON_FORM = 'e41423c78efe2b47';
+
+  async function withDb(
+    tag: string,
+    run: (norm: Norm, dir: string) => Promise<void>,
+  ): Promise<void> {
+    const dir = await makeTempDir({ prefix: `norm-mig-${tag}-` });
+    const dbDir = await makeTempDir({ prefix: `norm-mig-${tag}-db-` });
+    const engine = new SQLiteEngine(`mig-${tag}`, { path: dbDir });
+    await engine.connect();
+    try {
+      await run(normOn(engine, SECRET), dir);
+    } finally {
+      await engine.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir, { recursive: true });
+    }
+  }
+  const hashOk = async (db: object, dir: string): Promise<boolean> =>
+    (await new Migrator(db, { dir }).status()).hashOk;
+
+  it('a schema with no Date or undefined in a view query hashes as it always has', () => {
+    const Posts = Entity('posts', {
+      id: Column.integer(),
+      userId: Column.integer(),
+      title: Column.varchar(200).renamedFrom('heading'),
+      price: Column.decimal(10, 2).nullable(),
+    }, {
+      pk: ['id'],
+      dbSchema: 'blog',
+      fk: {
+        Author: { model: 'Users', on: { userId: 'id' }, onDelete: 'CASCADE' },
+      },
+      index: { byTitle: ['title'] },
+    });
+    const Titles = Entity('post_titles', { title: Column.varchar(200) }, {
+      type: 'VIEW',
+      materialized: true,
+      query: {
+        type: 'SELECT',
+        table: 'posts',
+        columns: ['title', 'price'],
+        projection: { '@title': true },
+        where: { '@price': { $gt: 10 } },
+      },
+    });
+    const snap = buildSnapshot(
+      { Users: UsersV1, Posts, Titles },
+      '2026-01-01T00:00:00.000Z',
+    );
+    // Pinned from the 1.15.1 hash function: snapshots already on disk
+    // and in _norm_migrations must keep verifying.
+    asserts.assertEquals(snap.hash, 'fa74bc2f95fbec41');
+  });
+
+  it('an edited applied snapshot is drift and apply() refuses', async () => {
+    await withDb('edited', async (norm, dir) => {
+      const db = norm.use(Schema('App', { Users: UsersV1 }));
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      await mig.apply();
+      asserts.assertEquals(await hashOk(db, dir), true);
+
+      // Edit the content, leave the file's `hash` field alone.
+      const path = `${dir}/0001.json`;
+      const original = await readTextFile(path);
+      const edited = JSON.parse(original) as MigrationSnapshot;
+      (edited.entities.Users!.columns.displayName as { length: number })
+        .length = 60;
+      await writeTextFile(path, JSON.stringify(edited, null, 2));
+
+      asserts.assertEquals(await hashOk(db, dir), false);
+      const err = await asserts.assertRejects(
+        () => new Migrator(db, { dir }).apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'DRIFT');
+      asserts.assertStringIncludes(err.message, 'was the file edited?');
+      const dry = await asserts.assertRejects(
+        () => new Migrator(db, { dir }).apply({ dryRun: true }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(dry.code, 'DRIFT');
+
+      // A file that agrees with itself but not with the database is
+      // told apart from an edit.
+      await writeTextFile(
+        path,
+        JSON.stringify({ ...edited, hash: snapshotHash(edited.entities) }),
+      );
+      const replaced = await asserts.assertRejects(
+        () => new Migrator(db, { dir }).apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(replaced.code, 'DRIFT');
+      asserts.assertStringIncludes(replaced.message, 'disagree');
+
+      await writeTextFile(path, original);
+      asserts.assertEquals(await hashOk(db, dir), true);
+    });
+  });
+
+  it('a view whose filter holds a Date verifies after a reload from disk', async () => {
+    await withDb('dateview', async (norm, dir) => {
+      const db = norm.use(Schema('App', { Events, Recent }));
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      await mig.apply();
+
+      const onDisk = await dirSource(dir).snapshot(1);
+      asserts.assertEquals(snapshotHash(onDisk.entities), onDisk.hash);
+      const fresh = new Migrator(db, { dir });
+      asserts.assertEquals((await fresh.status()).hashOk, true);
+      asserts.assertEquals((await fresh.snapshot()).written, false);
+      asserts.assertEquals((await fresh.apply()).applied, []);
+    });
+  });
+
+  it('a Date-holding view snapshot written before the JSON-form hash drifts once, and the documented repair clears it', async () => {
+    await withDb('olddate', async (norm, dir) => {
+      const db = norm.use(Schema('App', { Events, Recent }));
+      await new Migrator(db, { dir }).snapshot();
+      // Rewrite the file the way 1.15 wrote it, then apply: the old
+      // hash lands in both the file and _norm_migrations.
+      const source = dirSource(dir);
+      const written = await source.snapshot(1);
+      await source.writeSnapshot(1, {
+        ...written,
+        hash: DATE_VIEW_HASH_PRE_JSON_FORM,
+      });
+      await new Migrator(db, { dir }).apply();
+
+      const old = new Migrator(db, { dir });
+      asserts.assertEquals((await old.status()).hashOk, false);
+      const err = await asserts.assertRejects(
+        () => old.apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'DRIFT');
+      // The schema did not change, so no new version is minted.
+      asserts.assertEquals((await old.snapshot()).written, false);
+
+      // The repair in NORM-Migrations.md.
+      const snap = await source.snapshot(1);
+      const hash = snapshotHash(snap.entities);
+      await source.writeSnapshot(1, { ...snap, hash });
+      await db.raw(
+        `UPDATE _norm_migrations SET hash = '${hash}' WHERE version = 1`,
+      );
+      asserts.assertEquals(await hashOk(db, dir), true);
+    });
+  });
+});
+
 // ── Lock lifecycle: a failure NEVER strands migrator.lock ────────────
 //
 // apply()/rollback() take the on-disk file lock and THEN the server-side
@@ -1692,6 +2012,44 @@ describe('norm.migrations lock lifecycle', () => {
     } finally {
       await engine.disconnect();
       await removeDir(dir, { recursive: true });
+      await removeDir(dbDir, { recursive: true });
+    }
+  });
+
+  it('a source Migrator on an SQL engine with no advisory lock takes a TableLock', async () => {
+    const dbDir = await makeTempDir({ prefix: 'norm-mig-srclock-db-' });
+    const engine = new SQLiteEngine('mig-srclock', { path: dbDir });
+    await engine.connect();
+    // Neon: Postgres dialect, no session, no advisory lock.
+    const neonLike = Object.create(engine, {
+      Dialect: { value: 'postgres' },
+      Capabilities: { value: { ...engine.Capabilities, transactions: false } },
+    });
+    try {
+      const db = normOn(neonLike).use(
+        Schema('App', {
+          Items: Entity('items', { id: Column.integer() }, { pk: ['id'] }),
+        }),
+      );
+      const source = memorySource({
+        snapshots: {
+          1: buildSnapshot(runtimeOf(db).registry, '2026-01-01T00:00:00.000Z'),
+        },
+      });
+      const other = new TableLock(db);
+      await other.acquire();
+      const err = await asserts.assertRejects(
+        () => new Migrator(db, { source }).apply({ lockTimeoutMs: 200 }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+      await other.release();
+      asserts.assertEquals(
+        (await new Migrator(db, { source }).apply()).applied,
+        [1],
+      );
+    } finally {
+      await engine.disconnect();
       await removeDir(dbDir, { recursive: true });
     }
   });
@@ -1812,6 +2170,8 @@ class FlakySQLiteEngine extends SQLiteEngine {
   public failAlterOf: string | null = null;
   /** Physical table whose INSERT should blow up (null = none). */
   public failInsertOf: string | null = null;
+  /** Column whose ADD COLUMN statement should blow up (null = none). */
+  public failAddColumn: string | null = null;
 
   public override insert<
     R extends Record<string, unknown> = Record<string, unknown>,
@@ -1835,12 +2195,24 @@ class FlakySQLiteEngine extends SQLiteEngine {
     return super.createTable(q, transactionId);
   }
 
-  public override alterTable(
+  public override async alterTable(
     q: Parameters<SQLiteEngine['alterTable']>[0],
     transactionId?: string,
   ): ReturnType<SQLiteEngine['alterTable']> {
     if (q.table === this.failAlterOf) {
-      return Promise.reject(new Error(`injected ALTER failure: ${q.table}`));
+      throw new Error(`injected ALTER failure: ${q.table}`);
+    }
+    const adds = Object.keys(q.addColumns ?? {});
+    const at = adds.indexOf(this.failAddColumn ?? '');
+    if (at >= 0) {
+      // As the engine does: the statements before the failing one land.
+      for (const col of adds.slice(0, at)) {
+        await super.alterTable({
+          ...q,
+          addColumns: { [col]: q.addColumns![col]! },
+        }, transactionId);
+      }
+      throw new Error(`injected ADD COLUMN failure: ${this.failAddColumn}`);
     }
     return super.alterTable(q, transactionId);
   }
@@ -2060,6 +2432,138 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
       await removeDir(dir, { recursive: true });
       await removeDir(dbDir, { recursive: true });
     }
+  });
+
+  it('resumes at the statement that failed inside one action; an action-count checkpoint still resumes', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-stmt-' });
+    const dbDir = await makeTempDir({ prefix: 'norm-mig-stmt-db-' });
+    const engine = new FlakySQLiteEngine('mig-stmt', { path: dbDir });
+    await engine.connect();
+    // v2: one statement on `accounts`, then TWO in one action on `ledger`.
+    const LedgerWide = Entity('ledger', {
+      id: Column.integer(),
+      note: Column.varchar(80).nullable(),
+      amount: Column.integer().nullable(),
+      memo: Column.varchar(80).nullable(),
+    }, { pk: ['id'] });
+    try {
+      const db = normOn(engine, SECRET).use(
+        Schema('App', { Accounts: AccountsV1, Ledger: LedgerV1 }),
+      );
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      await mig.apply();
+
+      const db2 = normOn(engine, SECRET).use(
+        Schema('App', { Accounts: AccountsV2, Ledger: LedgerWide }),
+      );
+      const rt = runtimeOf(db2) as { executor: Executor };
+      rt.executor = {
+        ...rt.executor,
+        capabilities: { ...rt.executor.capabilities, transactionalDdl: false },
+      };
+      const mig2 = new Migrator(db2, { dir });
+      await mig2.snapshot();
+      const [step] = await mig2.plan();
+      asserts.assertEquals(
+        step!.queries.map((q) =>
+          Object.keys((q as { addColumns: object }).addColumns)
+        ),
+        [['currency'], ['amount', 'memo']],
+      );
+      const progress = async () =>
+        (await db2.raw(
+          `SELECT "planHash", "completed" FROM "_norm_migration_progress"`,
+        )).data.map((r) => [String(r.planHash), Number(r.completed)]);
+      const ledgerSql = async () =>
+        String(
+          (await db2.raw(
+            `SELECT "sql" FROM sqlite_master WHERE name = 'ledger'`,
+          )).data[0]!.sql,
+        );
+
+      // `amount` lands, `memo` fails: the checkpoint counts statements.
+      engine.failAddColumn = 'memo';
+      await asserts.assertRejects(() => mig2.apply());
+      engine.failAddColumn = null;
+      asserts.assertStringIncludes(await ledgerSql(), '"amount"');
+      const unitsHash = fnv1a64(JSON.stringify(checkpointUnits(step!.queries)));
+      asserts.assertEquals(await progress(), [[unitsHash, 2]]);
+
+      // A checkpoint from before statements were counted: the hash of the
+      // action list, one whole action done. `amount` had landed too, and
+      // that format could not say so.
+      const actionsHash = fnv1a64(JSON.stringify(step!.queries));
+      await db2.raw(
+        `UPDATE "_norm_migration_progress" SET "completed" = 1, ` +
+          `"planHash" = '${actionsHash}'`,
+      );
+      // The retry starts at the action's first statement and the engine
+      // refuses the repeat: nothing is skipped, nothing recorded.
+      const err = await asserts.assertRejects(() => mig2.apply());
+      asserts.assertStringIncludes(String(err), 'amount');
+      asserts.assertEquals((await mig2.status()).dbVersion, 1);
+      asserts.assertEquals(await progress(), [[actionsHash, 1]]);
+
+      // Undone by hand, the same checkpoint resumes and finishes.
+      await db2.raw(`ALTER TABLE "ledger" DROP COLUMN "amount"`);
+      asserts.assertEquals((await mig2.apply()).applied, [2]);
+      asserts.assertStringIncludes(await ledgerSql(), '"amount"');
+      asserts.assertStringIncludes(await ledgerSql(), '"memo"');
+      asserts.assertEquals(await progress(), []);
+    } finally {
+      await engine.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir, { recursive: true });
+    }
+  });
+
+  it('checkpoint units are the statements of the plan, in the same order, on every SQL dialect', () => {
+    const column = { type: 'INTEGER', nullable: true } as const;
+    const fk = {
+      columns: ['a'],
+      references: { table: 'p', columns: ['id'] },
+    };
+    const actions: MigrationAction[] = [
+      { type: 'DROP_INDEX', index: 'ix_t_x', table: 't', ifExists: true },
+      {
+        type: 'ALTER_TABLE',
+        table: 't',
+        schema: 's',
+        dropForeignKeys: ['fk_t_Old', 'fk_t_Older'],
+        renameColumns: { was: 'now', old: 'young' },
+        alterColumns: { wide: column, wider: column },
+        addColumns: { a: column, b: column },
+        dropColumns: ['gone', 'goner'],
+        addForeignKeys: { fk_t_A: fk, fk_t_B: fk },
+        renameTo: 't2',
+      },
+      { type: 'ALTER_TABLE', table: 'u', addColumns: { only: column } },
+    ];
+    const units = checkpointUnits(actions);
+    asserts.assertEquals(units.length, 1 + 13 + 1);
+    // An action that is one statement already is kept as it is, so its
+    // checkpoint hash does not move.
+    asserts.assertStrictEquals(units[0], actions[0]);
+    asserts.assertStrictEquals(units.at(-1), actions[2]);
+    for (const dialect of ['postgres', 'maria'] as const) {
+      asserts.assertEquals(
+        renderPlan(1, dialect, units).statements,
+        renderPlan(1, dialect, actions).statements,
+      );
+    }
+    // SQLite has no in-place column or constraint ALTER.
+    const {
+      dropForeignKeys: _d,
+      alterColumns: _a,
+      addForeignKeys: _f,
+      ...lite
+    } = actions[1] as Record<string, unknown>;
+    asserts.assertEquals(
+      renderPlan(1, 'sqlite', checkpointUnits([lite as MigrationAction]))
+        .statements,
+      renderPlan(1, 'sqlite', [lite as MigrationAction]).statements,
+    );
   });
 
   it('refuses to resume when the plan changed under a checkpoint', async () => {

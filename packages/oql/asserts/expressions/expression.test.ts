@@ -175,8 +175,14 @@ describe('oql.asserts.Expressions.mod', () => {
       }
     });
 
-    it('invalid: missing args, an object or an array', () => {
-      for (const x of [{}, { args: {} }, { args: ['@id'] }]) {
+    it('valid: a JSON object or array, whatever its strings spell', () => {
+      for (const args of [{ k: '@id' }, ['@id'], { $$_expression: 'NOW' }]) {
+        assertExpression({ $$_expression: 'LITERAL', args }, ['id']);
+      }
+    });
+
+    it('invalid: missing args, a function or a symbol', () => {
+      for (const x of [{}, { args: () => 1 }, { args: Symbol('x') }]) {
         asserts.assertThrows(
           () => assertExpression({ $$_expression: 'LITERAL', ...x }),
           TypeError,

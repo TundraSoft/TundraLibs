@@ -321,3 +321,30 @@ export function validateRows(
   }
   return parsed;
 }
+
+/**
+ * Check one system-filled default against its column's cell guardian.
+ * A default on a column outside the write pick-list never passes
+ * through the entity guardian, so the repo checks it here. The value is
+ * only checked, never replaced.
+ *
+ * @returns One issue per failed rule, at `path`; empty when valid.
+ */
+export function defaultIssues(
+  guard: FinishedGuardian<unknown>,
+  value: unknown,
+  meta: { model: string; op: 'insert' | 'update' | 'upsert' },
+  path: string,
+): ValidationIssue[] {
+  try {
+    guard.parse(value);
+    return [];
+  } catch (e) {
+    if (!(e instanceof GuardianError)) throw e;
+    return [...e.leafErrors()].map(({ path: leaf, error }) => ({
+      ...meta,
+      path: [path, ...leaf].join('.'),
+      message: error.message,
+    }));
+  }
+}

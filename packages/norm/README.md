@@ -200,7 +200,9 @@ const norm = new Norm({ database: { dialect: 'sqlite', path: './data' } });
 
 **`@tundralibs/norm/core`** is the edge and serverless entry point. It
 has identical exports with nothing registered: you import the one engine
-you need and no other driver enters the bundle. Verified on workerd:
+you need and no other database driver enters the bundle. The cache
+backends of `@tundralibs/cacher`, Redis and Memcached included, are
+imported either way. Verified on workerd:
 `core` with `engines/d1` (fetch-only, no pooling); `core` with
 `engines/postgres` (a real TCP connection through `compat/net`'s
 `cloudflare:sockets` backend, with pooling and transactions working);
@@ -224,7 +226,8 @@ const norm = new Norm({
 ```
 
 `neon`, `turso`, and `d1` are one-shot fetch calls with no pooling and no
-transactions, as `executor.capabilities` reports. `postgres` and `maria`
+transactions; `norm.capabilities.transactions` (also on the handle, as
+`db.capabilities`) is `false` there. `postgres` and `maria`
 are real connections and carry no such limit. `mongo` is unverified on
 Workers, and `sqlite` cannot run there at all. A dialect whose module was
 never imported throws `ENGINE_NOT_REGISTERED` at construction and names
@@ -631,6 +634,9 @@ The surface:
 - `decryptError`, when an encrypted cell fails to decrypt on read. It is
   a data-integrity or key-rotation signal and carries metadata only.
 - `transactionBegin`, `transactionCommit`, and `transactionRollback`.
+  Every begin is followed by exactly one of the other two; a rollback
+  means the transaction did not end in a confirmed commit (the callback
+  threw, the engine ended it, or the COMMIT failed).
 - The engine's own events, proxied from the driver: `connect`,
   `disconnect`, `connectionFailed`, `error`, `transactionTimeout`,
   `query`, and `slowQuery`.
@@ -711,7 +717,7 @@ walkthrough.
 | ----------------------------- | ---------- | ---- | ------------- | ------ | ----- | --- | ------- |
 | CRUD, filters, projections    | ✅         | ✅   | ✅            | ✅     | ✅    | ✅  | ✅      |
 | Relations (join / `$lookup`)  | ✅         | ✅   | ✅            | ✅     | ✅    | ✅  | ✅      |
-| FK constraint enforcement     | ✅         | ✅   | ✅            | ✅     | ✅    | ✅  | ❌⁷     |
+| FK constraint enforcement     | ✅         | ✅   | ✅            | ✅     | ⚠️⁸   | ✅  | ❌⁷     |
 | At-rest encryption + digests  | ✅         | ✅   | ✅            | ✅     | ✅    | ✅  | ✅      |
 | Aggregates (GROUP BY)         | ✅         | ✅   | ✅            | ✅     | ✅    | ✅  | ✅      |
 | Migrations                    | ✅         | ⚠️⁵  | ✅            | ✅     | ⚠️⁵   | ⚠️⁵ | ⚠️¹     |
@@ -731,10 +737,14 @@ writes are best-effort. ⁷ MongoDB has no FK constraint concept at all — the 
 skipped and named in `Migrator.apply()`'s `warnings`, never thrown —
 while the relation itself still works for joins/eager projection. See
 [Referential actions](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Schema#referential-actions).
+⁸ The constraint is created, and the server decides whether it is
+enforced: a Turso cloud database enforces foreign keys, a self-hosted
+`sqld` follows SQLite's compile-time default, which is usually off.
 
 Neon speaks PostgreSQL's SQL and Turso and D1 speak SQLite's, each
-through its base dialect's translator, and `executor.capabilities`
-reports the two gaps above. See
+through its base dialect's translator, and `db.capabilities` reports
+the gaps above: `transactions`, `transactionalDdl` and `advisoryLock`
+are `false`. See
 [Browser / Worker compatibility](#browser--worker-compatibility) for
 where each dialect runs.
 

@@ -315,6 +315,36 @@ await db.repo('Links').find({ '@Visits.@country': 'IN' }, {
 });
 ```
 
+To ask for the rows with no related row, test a primary-key column of
+the related entity for NULL. `{ $null: true }` on it returns the rows
+with no related row and `{ $null: false }` the rows with at least one.
+`$null` on any other related column stays a condition on the related
+rows. On the SQL engines a relation the read joins instead (a to-one
+that matches one row at most, or a relation the same read projects)
+answers the same way, as the missing row reads as NULL. On MongoDB only
+a lifted relation does: through a joined one, `{ $null: true }` matches
+no row.
+
+```typescript ignore
+// Links nobody visited:
+await db.repo('Links').find({ '@Visits.@id': { $null: true } });
+
+// Links with a visit that recorded no referrer:
+await db.repo('Links').find({ '@Visits.@referrer': { $null: true } });
+```
+
+A [value that names a column](#a-string-value-that-names-a-column) of
+the row itself compares the related column with that column. Through a
+lifted relation only equality can, since the pair becomes part of the
+subquery's correlation; any other operator throws `NormQueryError`
+(`INVALID_PROJECTION`) before the query is built. Project the relation,
+which then joins, to use one:
+
+```typescript ignore
+// Owners with an item labelled with the owner's own name:
+await db.repo('Owners').find({ '@Items.@label': '@name' });
+```
+
 A relation column may also appear in value position, as the right-hand
 side of an operator, for a cross-column comparison. That plans the join
 for a belongsTo or hasOne alias. An unprojected to-many cannot supply a
@@ -397,7 +427,8 @@ Digests support equality only: `$eq`, `$ne`, `$in`, `$nin`, `$null`.
 
 ```typescript ignore
 // Filter by plaintext — rewritten to email_hash = sha256('ada@...').
-// beforeWrite trims + lowercases, so this matches regardless of case:
+// A `.beforeWrite()` that trims + lowercases runs on the value here too,
+// so this matches regardless of case. A transform in `.guard()` does not:
 const one = await db.repo('Users').findOne({
   '@email': '  Ada@Shortly.Dev  ',
 });
@@ -435,6 +466,33 @@ filtering, model a VIEW with the extraction baked into its stored
 `SELECT`, or drop to `db.query()` with a hand-built IR (see
 [Escape hatches](#escape-hatches)).
 
+**A JSON column is filtered as a whole value.** An object given for a
+JSON column is the value to compare with, under `$eq`, `$ne`, `$in`,
+`$nin`, or on its own:
+
+```ts ignore
+await db.repo('Accounts').find({ '@settings': { plan: 'pro', seats: 3 } });
+await db.repo('Accounts').find({
+  '@settings': { $in: [{ plan: 'pro' }, { plan: 'team' }] },
+});
+```
+
+An object whose every key starts with `$` is read as operators; to
+match such a value, put it under `$eq`. `$in` and `$nin` run as one
+`$eq` or `$ne` per value. The value is sent the way a write sends it,
+and each engine compares in its own way:
+
+| Engine     | Stored as | Two values match when                                      |
+| ---------- | --------- | ---------------------------------------------------------- |
+| PostgreSQL | `jsonb`   | they are the same JSON value, whatever the key order       |
+| MariaDB    | text      | the text is the same, so the keys are in the written order |
+| SQLite     | text      | the text is the same, so the keys are in the written order |
+| MongoDB    | document  | the documents are the same, key order included             |
+
+A column declared with a shape, `Column.json<Shape>()`, has no
+whole-value key in the filter type yet, so the filter above needs a
+cast there.
+
 ## Projections
 
 `project` reshapes result rows. Every key is a `@`-prefixed name: a
@@ -458,6 +516,12 @@ const renamed = await db.repo('Links').find(undefined, {
 });
 renamed.data[0]; // { slug: string; url: string }
 ```
+
+Each output key holds one value. A rename onto a key another projected
+column, mask or relation already returns, in a relation sub-projection
+too, throws `NormQueryError` (`INVALID_PROJECTION`) before the query is
+built; an aggregate alias that is also a projected key throws
+`AGGREGATE_MISUSE`.
 
 Columns marked `hidden()` are excluded from default reads but remain
 projectable: name one explicitly to include it.
