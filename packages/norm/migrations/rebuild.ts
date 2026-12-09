@@ -7,7 +7,8 @@
  * dialect) and, on dialects without in-place
  * column/constraint ALTERs (SQLite), type/nullability/PK/FK changes.
  *
- * The Migrator executes it as: drop old indexes → rename the table
+ * The Migrator executes it as: on MariaDB, drop the table's own
+ * foreign keys → drop old indexes → rename the table
  * aside (`<name>__pre_migrate`) → create the new shape (+ indexes) →
  * copy rows (single `INSERT … SELECT` when structural; streamed
  * decrypt/re-encrypt/digest-backfill when crypto changes) → verify
@@ -15,7 +16,7 @@
  *
  * NOT crash-safe on MariaDB (DDL implicitly commits); a failed run
  * leaves `<name>__pre_migrate` behind for manual recovery — the next
- * apply refuses on the rename collision rather than guessing.
+ * apply fails on it rather than guessing.
  *
  * @since 1.0.0
  */
@@ -25,6 +26,7 @@ import type { DdlQuery } from '../executor.ts';
 import type { SnapEntity } from './snapshot.ts';
 import {
   createTableAction,
+  fkName,
   indexActions,
   indexName,
   uniqueIndexName,
@@ -68,8 +70,9 @@ export function isRebuild(a: MigrationAction): a is RebuildTable {
  * plan-artifact renderer (they must never drift). */
 export type RebuildPlan = {
   readonly aside: string;
-  /** Drop old indexes (names embed the OLD table name) → rename the
-   * table aside → create the new shape → create its indexes. */
+  /** On MariaDB, drop the table's own foreign keys → drop old indexes
+   * (names embed the OLD table name) → rename the table aside → create
+   * the new shape → create its indexes. */
   readonly preCopy: DdlQuery[];
   /** Single INSERT…SELECT for structural rebuilds; null when the
    * copy needs per-row JS (crypto transform). */
@@ -84,16 +87,46 @@ export type RebuildPlan = {
 
 /** Expand a rebuild into its ordered DDL: rename the old table aside,
  * create the new shape, copy, then drop the aside. The single spelling
- * shared by the executor loop and the stored plan artifact. */
+ * shared by the executor loop and the stored plan artifact.
+ * @param actions - The version's actions `r` is one of. A foreign key
+ *   of the table that one of them already drops is not dropped again. */
 export function rebuildDdlPlan(
   r: RebuildTable,
   dialect?: 'sqlite' | 'postgres' | 'maria' | 'mongo',
+  actions: ReadonlyArray<MigrationAction> = [],
 ): RebuildPlan {
   const aside = `${r.to.name}__pre_migrate`;
   const schema = r.from.dbSchema !== undefined
     ? { schema: r.from.dbSchema }
     : {};
   const preCopy: DdlQuery[] = [];
+  // MariaDB refuses to drop an index a foreign key of the table needs,
+  // and an older server (11.4 does, 13.1 does not) refuses the new
+  // table's constraints while the aside table still holds their names.
+  // The table's own foreign keys go first; the new table's CREATE
+  // brings them back.
+  if (dialect === 'maria') {
+    const dropped = new Set<string>();
+    for (const a of actions) {
+      if (
+        !isRebuild(a) && a.type === 'ALTER_TABLE' && a.table === r.from.name &&
+        a.schema === r.from.dbSchema
+      ) {
+        for (const name of a.dropForeignKeys ?? []) dropped.add(name);
+      }
+    }
+    const dropForeignKeys = Object.keys(r.from.foreignKeys ?? {})
+      .map((alias) => fkName(r.from.name, alias))
+      .filter((name) => !dropped.has(name));
+    if (dropForeignKeys.length > 0) {
+      preCopy.push({
+        type: 'ALTER_TABLE',
+        table: r.from.name,
+        ...schema,
+        dropForeignKeys,
+      });
+    }
+  }
   for (
     const [kind, namer] of [
       ['indexes', indexName],
