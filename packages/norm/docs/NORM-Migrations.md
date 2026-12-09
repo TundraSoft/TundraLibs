@@ -642,10 +642,17 @@ the Migrator matches the two by physical identity and it costs zero
 DDL, a pure registry re-key. Use `renamedFrom` on the entity when the
 physical table name changes and you cannot rely on a stable key.
 
+Changing a table's `dbSchema` moves it, and a move is a
+[rebuild](#the-rebuild-engine), not a rename: the table is created in
+the new namespace, its rows are copied across, and the old table is
+dropped. The namespace is created first if no table used it before, and
+the move costs a full copy of the table. A view whose name or `dbSchema`
+changes is dropped and created again.
+
 ## The rebuild engine
 
 Some changes cannot be expressed as an in-place `ALTER`. For those, the
-Migrator emits a composite `REBUILD_TABLE` action. Two categories
+Migrator emits a composite `REBUILD_TABLE` action. Three categories
 trigger it:
 
 1. On every dialect, a crypto-marker flip (`encrypt` or `hash` turned
@@ -654,6 +661,7 @@ trigger it:
 2. On dialects without in-place ALTER (SQLite, Turso, D1): type,
    nullability, primary-key, or foreign-key changes. Primary-key changes
    force a rebuild on all dialects.
+3. On every dialect, a table that moves to another `dbSchema`.
 
 The rebuild runs as an ordered sequence, keeping the original data safe
 until the very end:
