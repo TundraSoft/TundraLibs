@@ -7,7 +7,8 @@
 
 import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
-import { CockroachEngine } from '@tundralibs/drivers/postgres';
+import { MariaEngine } from '@tundralibs/drivers/maria';
+import { CockroachEngine, PostgresEngine } from '@tundralibs/drivers/postgres';
 import type { MongoEngine } from '@tundralibs/drivers/mongo';
 import {
   type AnySQLEngine,
@@ -162,7 +163,8 @@ describe('norm.executor (seam adapters)', () => {
       data: [opts.answers[Math.min(i++, opts.answers.length - 1)]],
     });
     const engine = {
-      _poolMax: opts.poolMax,
+      // The public member the real engines expose, checked against their type.
+      ...({ poolMax: opts.poolMax } satisfies Pick<AnySQLEngine, 'poolMax'>),
       Capabilities: {
         transactions: true,
         advisoryLock: opts.advisoryLock ??
@@ -275,6 +277,44 @@ describe('norm.executor (seam adapters)', () => {
     });
     const nCalls = nowait.calls.filter((c) => c.sql.includes('GET_LOCK'));
     asserts.assertStringIncludes(nCalls[0]!.sql, ', 0)');
+  });
+
+  it('advisory locks: a real engine class with a pool above one pins, with one connection it does not', async () => {
+    // Real driver engines, never connected: only the two calls that would
+    // reach a server are replaced, so the pool ceiling the executor reads
+    // is the one the engine class itself reports.
+    const lockTxIds = async (engine: AnySQLEngine) => {
+      const txIds: Array<string | undefined> = [];
+      Object.assign(engine, {
+        execute: (q: { transactionId?: string }) => {
+          txIds.push(q.transactionId);
+          return Promise.resolve({ ...RESULT, data: [{ locked: true }] });
+        },
+        transaction: () =>
+          Promise.resolve({
+            id: 'reserved',
+            commit: () => Promise.resolve(),
+            rollback: () => Promise.resolve(),
+          }),
+      });
+      await sqlExecutor(engine).withAdvisoryLock(
+        'norm:migrator',
+        1_000,
+        () => Promise.resolve(),
+      );
+      return txIds;
+    };
+    const conn = { host: 'localhost', username: 'u', database: 'd' };
+    for (const Engine of [PostgresEngine, MariaEngine]) {
+      asserts.assertEquals(
+        await lockTxIds(new Engine('pooled', { ...conn, pool: { max: 4 } })),
+        ['reserved', 'reserved'],
+      );
+      asserts.assertEquals(
+        await lockTxIds(new Engine('single', conn)),
+        [undefined, undefined],
+      );
+    }
   });
 
   it('advisory locks: the pinned connection DISARMS the auto-rollback timer (regression)', async () => {
