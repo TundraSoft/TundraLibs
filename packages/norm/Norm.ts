@@ -66,7 +66,7 @@ import {
   type Runtime,
   type Witness,
 } from './compile.ts';
-import type { NormCacheConfig } from './cache.ts';
+import { closeCaches, type NormCacheConfig } from './cache.ts';
 import {
   type CryptoOverrides,
   type EncryptAlgorithm,
@@ -449,9 +449,14 @@ export class Norm extends Options<NormConfig, NormEvents> {
   }
 
   /** Close the underlying engine's connection pool — shared by every
-   * `use()` handle. Idempotent. */
-  public disconnect(): Promise<void> {
-    return this.__executor.disconnect();
+   * `use()` handle — and the read cache's backend connections.
+   * Idempotent. */
+  public async disconnect(): Promise<void> {
+    try {
+      await this.__executor.disconnect();
+    } finally {
+      await closeCaches(this.name);
+    }
   }
 }
 
@@ -1006,10 +1011,15 @@ export class NormDb<R, Scope extends string = never> {
     return this.__executor.connect();
   }
 
-  /** Close the underlying engine's connection pool. Affects every
-   * handle derived from this Norm. */
-  public disconnect(): Promise<void> {
-    return this.__executor.disconnect();
+  /** Close the underlying engine's connection pool and the read
+   * cache's backend connections. Affects every handle derived from this
+   * Norm. */
+  public async disconnect(): Promise<void> {
+    try {
+      await this.__executor.disconnect();
+    } finally {
+      await this.__runtime.cache?.close();
+    }
   }
 }
 

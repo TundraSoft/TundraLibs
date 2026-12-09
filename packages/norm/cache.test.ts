@@ -693,6 +693,37 @@ describe('norm read cache', () => {
     });
   });
 
+  describe('disconnect', () => {
+    it('closes the cacher instances it opened; a later read opens them again', async () => {
+      const name = nextConn();
+      const { db, exec } = setup({ Users }, { engine: 'MEMORY' }, { name });
+      const kept = setup({ Users }, { engine: 'MEMORY' });
+      exec.selectRows = kept.exec.selectRows = [{ id: 1, name: 'a' }];
+      await db.repo('Users').find();
+      await kept.db.repo('Users').find();
+      asserts.assert(Cacher.hasInstance(`${name}__Users`));
+
+      await db.disconnect();
+      asserts.assertFalse(Cacher.hasInstance(`${name}__Users`));
+      await kept.db.repo('Users').find();
+      asserts.assertEquals(kept.exec.selects(), 1, 'another Norm still hits');
+
+      await db.connect();
+      await db.repo('Users').find();
+      await db.repo('Users').find();
+      asserts.assertEquals(exec.selects(), 2, 'one miss, then cached again');
+    });
+
+    it('a failing engine disconnect still closes the cache', async () => {
+      const name = nextConn();
+      const { db, exec } = setup({ Users }, { engine: 'MEMORY' }, { name });
+      await db.repo('Users').find();
+      exec.disconnect = () => Promise.reject(new Error('pool stuck'));
+      await asserts.assertRejects(() => db.disconnect(), Error, 'pool stuck');
+      asserts.assertFalse(Cacher.hasInstance(`${name}__Users`));
+    });
+  });
+
   describe('multi-connection isolation', () => {
     it('two Norms sharing MEMORY do not cross-populate or cross-prune', async () => {
       const a = setup({ Users }, { engine: 'MEMORY' });

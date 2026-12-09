@@ -63,6 +63,26 @@ const RENEW_ON_READ_ENGINES: ReadonlySet<string> = new Set([
   'MEMCACHED',
 ]);
 
+/** Norm name → the cacher instances opened under it, for
+ * {@link closeCaches}. Module-wide: every `use()` handle of a Norm has
+ * its own {@link QueryCache}, and `disconnect()` closes for all of them. */
+const OPENED = new Map<string, Set<string>>();
+
+/**
+ * Close every cacher instance norm opened under a Norm's name, releasing
+ * its backend connection. cacher drops a closed instance from its
+ * registry, so the next cached read or prune opens a fresh one.
+ *
+ * @param normName - The owning `Norm`'s `name`.
+ */
+export async function closeCaches(normName: string): Promise<void> {
+  const instances = OPENED.get(normName);
+  OPENED.delete(normName);
+  await Promise.all(
+    [...instances ?? []].map((instance) => Cacher.removeInstance(instance)),
+  );
+}
+
 /**
  * Enable read caching on a `Norm`. Passed as `cache` to the
  * constructor; the `Norm`'s `name` roots the namespace (explicit on an
@@ -259,11 +279,11 @@ export class QueryCache {
 
   /** The cacher instance backing one entity's namespace (get-or-create). */
   private __engineFor(entityKey: string): AbstractEngine {
-    return Cacher.create(
-      this.engineName,
-      `${this.__name}${NS_SEP}${entityKey}`,
-      this.__options,
-    );
+    const instance = `${this.__name}${NS_SEP}${entityKey}`;
+    const engine = Cacher.create(this.engineName, instance, this.__options);
+    const opened = OPENED.get(this.__name) ?? new Set();
+    OPENED.set(this.__name, opened.add(instance));
+    return engine;
   }
 
   /** Hash a query IR (plus the read's `decrypt` mode, which changes the
@@ -352,6 +372,11 @@ export class QueryCache {
       ...(this.__plan.cascadeDependents.get(entityKey) ?? []),
     ];
     await Promise.all(targets.map((k) => this.invalidate(k)));
+  }
+
+  /** {@link closeCaches} for the owning Norm. */
+  public close(): Promise<void> {
+    return closeCaches(this.__name);
   }
 
   /** Clear every cacheable entity's namespace for this connection. */
