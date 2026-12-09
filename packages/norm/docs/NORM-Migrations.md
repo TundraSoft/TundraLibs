@@ -637,6 +637,12 @@ const Folks = Entity('people', {
 //       DROP INDEX ix_folks_byTag; CREATE INDEX ix_people_byTag …
 ```
 
+Foreign-key constraint names embed the table name too. On Postgres and
+MariaDB the renamed table's own foreign keys are dropped before the
+rename and added back under the new name, so a later version that
+changes or drops one finds it. Adding a constraint back makes the
+database check the existing rows again.
+
 If instead you rename the entity key but keep the same physical table,
 the Migrator matches the two by physical identity and it costs zero
 DDL, a pure registry re-key. Use `renamedFrom` on the entity when the
