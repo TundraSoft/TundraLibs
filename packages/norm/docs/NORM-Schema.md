@@ -1111,9 +1111,9 @@ are the exception, on every dialect:
 - a FK whose target columns are not exactly the target's `pk` or one of
   its `unique` groups, in any order: a constraint needs a unique target.
   A column set that only contains a key, the `pk` plus one more column
-  for example, does not count. MariaDB also needs the `on` pairs in the
-  key's own column order, and refuses the constraint when the migration
-  runs if they are in another.
+  for example, does not count. The `on` pairs may be written in any order:
+  the migration lists them in the key's own column order, which MariaDB
+  needs, and each column still pairs with the same target column.
 
 Migrations skip the constraint for both and name the FK in the same
 warnings, in the version that introduces it. The relation still works

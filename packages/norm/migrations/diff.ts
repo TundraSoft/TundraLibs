@@ -471,6 +471,73 @@ function fkConstraint(fk: SnapForeignKey): OqlFkConstraint {
   };
 }
 
+/** `fk` with its column pairs listed in the order of the target key
+ * they reference. A foreign key pairs its columns by position, so
+ * moving both lists together keeps its meaning; MariaDB refuses a
+ * referenced list that is not in the order of the key's index. Left as
+ * declared when a primary key or unique group already has that order,
+ * or when none covers the columns. */
+function fkInKeyOrder<
+  F extends {
+    readonly columns: readonly string[];
+    readonly references: { readonly columns: readonly string[] };
+  },
+>(fk: F, target: SnapEntity | undefined): F {
+  const refs = fk.references.columns;
+  const keys = [
+    target?.primaryKeys ?? [],
+    ...Object.values(target?.uniques ?? {}),
+  ].filter((key) =>
+    key.length === refs.length && key.every((c) => refs.includes(c))
+  );
+  if (
+    keys.length === 0 || keys.some((key) => key.every((c, i) => c === refs[i]))
+  ) return fk;
+  const order = keys[0]!.map((c) => refs.indexOf(c));
+  return {
+    ...fk,
+    columns: order.map((i) => fk.columns[i]!),
+    references: { ...fk.references, columns: order.map((i) => refs[i]!) },
+  };
+}
+
+/** `actions` with every foreign key they create in the column order of
+ * its target key in `entities` (see {@linkcode fkInKeyOrder}). Only the
+ * emitted statements change: snapshots, and so every comparison between
+ * two versions, keep the declared order. */
+function withFksInKeyOrder(
+  actions: MigrationAction[],
+  entities: Record<string, SnapEntity>,
+): MigrationAction[] {
+  const byPhys = new Map<string, SnapEntity>();
+  for (const e of Object.values(entities)) byPhys.set(physId(e), e);
+  const ordered = <
+    F extends {
+      readonly columns: readonly string[];
+      readonly references: SnapForeignKey['references'];
+    },
+  >(fks: Record<string, F>): Record<string, F> =>
+    Object.fromEntries(
+      Object.entries(fks).map((
+        [name, fk],
+      ) => [name, fkInKeyOrder(fk, byPhys.get(fkTarget(fk)))]),
+    );
+  return actions.map((a): MigrationAction => {
+    if ('kind' in a) {
+      return a.to.foreignKeys === undefined
+        ? a
+        : { ...a, to: { ...a.to, foreignKeys: ordered(a.to.foreignKeys) } };
+    }
+    if (a.type === 'CREATE_TABLE' && a.foreignKeys !== undefined) {
+      return { ...a, foreignKeys: ordered(a.foreignKeys) };
+    }
+    if (a.type === 'ALTER_TABLE' && a.addForeignKeys !== undefined) {
+      return { ...a, addForeignKeys: ordered(a.addForeignKeys) };
+    }
+    return a;
+  });
+}
+
 export function indexActions(e: SnapEntity): DdlQuery[] {
   const out: DdlQuery[] = [];
   const base = {
@@ -1305,5 +1372,9 @@ export function diffSnapshots(
     actions.push(createViewAction(curr.entities[k]!));
   }
 
-  return { actions, blockedDrops, warnings };
+  return {
+    actions: withFksInKeyOrder(actions, curr.entities),
+    blockedDrops,
+    warnings,
+  };
 }
