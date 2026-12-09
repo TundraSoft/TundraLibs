@@ -536,13 +536,6 @@ describe('drivers.MongoEngine - ssl it cannot honour is refused at construction'
     return err.message;
   };
 
-  it('rejects enforce: false, which has no plaintext fallback here', () => {
-    asserts.assertStringIncludes(
-      reason({ host: 'db', ssl: { enforce: false } }),
-      'enforce: false is not supported',
-    );
-  });
-
   it('rejects ssl next to a uri that turns TLS off', () => {
     for (const flag of ['tls=false', 'SSL=false&retryWrites=true']) {
       asserts.assertStringIncludes(
@@ -555,7 +548,146 @@ describe('drivers.MongoEngine - ssl it cannot honour is refused at construction'
   it('accepts ssl next to a uri that agrees or says nothing, and ssl: false next to any uri', () => {
     new MongoEngine('ok', { uri: 'mongodb://db/app?tls=true', ssl: true });
     new MongoEngine('ok', { uri: 'mongodb://db/app', ssl: { enforce: true } });
+    new MongoEngine('ok', { host: 'db', ssl: { enforce: false } });
     new MongoEngine('ok', { uri: 'mongodb://db/app?tls=false', ssl: false });
+  });
+});
+
+// `ssl.enforce: false` — which connect failures retry in plaintext. A fake
+// client stands in for the driver: it reports a server's monitoring error the
+// way `MongoClient` does, then fails or succeeds its `connect()`.
+describe('drivers.MongoEngine - ssl.enforce: false fallback (offline)', () => {
+  type Attempt = {
+    /** What the server's monitoring handshake failed with, if it failed. */
+    serverError?: Error;
+    /** What `connect()` rejects with; left out, it resolves. */
+    connectError?: Error;
+  };
+
+  /** Connects an engine over scripted attempts; reports what the engine did. */
+  const run = async (ssl: MongoEngineOptions['ssl'], attempts: Attempt[]) => {
+    const built: Record<string, unknown>[] = [];
+    const closed: number[] = [];
+    const notices: string[] = [];
+    class Scripted extends MongoEngine {
+      // deno-lint-ignore no-explicit-any
+      protected override _newClient(options: Record<string, unknown>): any {
+        const n = built.push(options) - 1;
+        const { serverError, connectError } = attempts[n]!;
+        let report: (event: unknown) => void = () => {};
+        return {
+          on: (_event: string, listener: (event: unknown) => void) => {
+            report = listener;
+          },
+          async connect() {
+            await Promise.resolve();
+            if (serverError !== undefined) {
+              report({
+                newDescription: {
+                  servers: new Map([['db:27017', { error: serverError }]]),
+                },
+              });
+            }
+            // The driver gives up on server selection long after it reports.
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            if (connectError !== undefined) throw connectError;
+            return this;
+          },
+          close: () => {
+            closed.push(n);
+            return Promise.resolve();
+          },
+        };
+      }
+    }
+    const engine = new Scripted('fallback', {
+      host: 'db',
+      ssl,
+      _onnotice: (_id: string, message: string) => notices.push(message),
+    });
+    let error: EngineError | undefined;
+    try {
+      await engine.connect();
+    } catch (e) {
+      error = e as EngineError;
+    }
+    return { built, closed, notices, error };
+  };
+
+  const TLS_ERROR = new Error(
+    'Client network socket disconnected before secure TLS connection was established',
+  );
+  const SELECTION_TIMEOUT = new Error('Server selection timed out');
+
+  it('retries without the ssl settings when the server fails at the TLS layer, and says so', async () => {
+    const { built, closed, notices, error } = await run(
+      { enforce: false, rejectUnauthorized: true },
+      [{ serverError: TLS_ERROR, connectError: SELECTION_TIMEOUT }, {}],
+    );
+    asserts.assertEquals(error, undefined);
+    asserts.assertEquals(built.map((o) => o.tls), [true, undefined]);
+    asserts.assertEquals(built[1]!.tlsAllowInvalidCertificates, undefined);
+    asserts.assertEquals(closed, [0]);
+    asserts.assertEquals(notices, [
+      `WARNING: TLS failed (${TLS_ERROR.message}); falling back to plaintext per ssl.enforce=false`,
+    ]);
+  });
+
+  it('recognises a TLS failure wrapped as the cause of a driver error', async () => {
+    const wrapped = new Error('connection failed', {
+      cause: new Error('self-signed certificate in certificate chain'),
+    });
+    const { built, notices } = await run({ enforce: false }, [
+      { serverError: wrapped, connectError: SELECTION_TIMEOUT },
+      {},
+    ]);
+    asserts.assertEquals(built.length, 2);
+    asserts.assertEquals(notices.length, 1);
+  });
+
+  it('surfaces a failure that is not TLS, without a plaintext attempt', async () => {
+    for (
+      const attempt of [
+        // Wrong password: the server is healthy, `connect()` rejects.
+        { connectError: new Error('Authentication failed.') },
+        // Refused port: the server failed, but not at the TLS layer.
+        {
+          serverError: new Error('connect ECONNREFUSED 10.0.0.1:27017'),
+          connectError: SELECTION_TIMEOUT,
+        },
+      ]
+    ) {
+      const { built, closed, notices, error } = await run(
+        { enforce: false },
+        [attempt],
+      );
+      asserts.assertStringIncludes(
+        error!.message,
+        attempt.connectError.message,
+      );
+      asserts.assertEquals(built.length, 1);
+      asserts.assertEquals(closed, []);
+      asserts.assertEquals(notices, []);
+    }
+  });
+
+  it("surfaces the plaintext attempt's own failure after a fallback", async () => {
+    const { built, error } = await run({ enforce: false }, [
+      { serverError: TLS_ERROR, connectError: SELECTION_TIMEOUT },
+      { connectError: new Error('Authentication failed.') },
+    ]);
+    asserts.assertEquals(built.length, 2);
+    asserts.assertStringIncludes(error!.message, 'Authentication failed.');
+  });
+
+  it('does not fall back when enforce is unset: the TLS failure fails the connect', async () => {
+    const { built, notices, error } = await run({}, [
+      { serverError: TLS_ERROR, connectError: SELECTION_TIMEOUT },
+      {},
+    ]);
+    asserts.assertStringIncludes(error!.message, SELECTION_TIMEOUT.message);
+    asserts.assertEquals(built.length, 1);
+    asserts.assertEquals(notices, []);
   });
 });
 

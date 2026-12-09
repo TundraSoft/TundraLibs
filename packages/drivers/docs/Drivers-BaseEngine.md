@@ -163,18 +163,18 @@ class MyEngine extends BaseEngine<MyConnection, MyOptions> {
 | `idGenerator` | `(prefix?: string) => string`                                                                      | ULID with prefix    | Used for query / transaction ids.                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 > `enforce: false` ("fall back to plaintext on TLS failure") is **not**
-> uniform across engines — it only works where the engine owns its wire
-> protocol and can retry the socket itself:
+> uniform across engines — it only works where the engine can tell a TLS
+> failure apart and connect again:
 >
 > | Engine                       | `enforce: false` behavior                            |
 > | ---------------------------- | ---------------------------------------------------- |
 > | Postgres / Redis / Memcached | Retries the connection in plaintext, emits `notice`. |
 > | MariaDB                      | **Ignored** — `npm:mariadb` has no downgrade path.   |
-> | MongoDB                      | **Rejected** at construction — no downgrade path.    |
+> | MongoDB                      | Reconnects in plaintext, emits `notice`.             |
 > | SQLite                       | **Ignored** — embedded, no network.                  |
 >
 > Setting `enforce: false` against MariaDB/SQLite silently does
-> nothing, and MongoDB refuses it; `enforce: true` (the default) throws on TLS failure everywhere.
+> nothing; `enforce: true` (the default) throws on TLS failure everywhere.
 
 ## Lifecycle
 

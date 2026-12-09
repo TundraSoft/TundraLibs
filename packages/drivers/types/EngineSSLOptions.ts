@@ -37,15 +37,16 @@ import type { ClientTLSOptions } from '@tundralibs/compat/net';
  * | Redis     | TLS failure throws                   | Retries the connection plaintext, emits `notice`           |
  * | Memcached | TLS failure throws                   | Retries the connection plaintext, emits `notice`           |
  * | MariaDB   | TLS failure throws                   | **Ignored** — `npm:mariadb` has no auto-downgrade path     |
- * | MongoDB   | TLS failure throws                   | **Rejected** at construction — `npm:mongodb` has no downgrade path |
+ * | MongoDB   | TLS failure throws                   | Reconnects without the `ssl` settings, emits `notice`      |
  * | SQLite    | Field ignored — embedded, no network |                                                            |
  *
  * Engines that own their wire protocol (Postgres, Redis, Memcached) can
  * actually fall back to plaintext on TLS failure because they manage
  * the socket themselves. MariaDB delegates to `npm:mariadb`, which
- * rejects on TLS failure with no retry shim, and so does `npm:mongodb`:
- * MongoDB refuses `enforce: false` rather than accept a fallback it
- * cannot perform. SQLite is in-process — `ssl` has no meaning there.
+ * rejects on TLS failure with no retry shim. `npm:mongodb` has none
+ * either, but reports each server's handshake error, so the MongoDB
+ * engine closes that client and connects a second one without the TLS
+ * settings `ssl` added. SQLite is in-process — `ssl` has no meaning there.
  *
  * `servername` (Postgres, MariaDB, MongoDB, Redis, Memcached) verifies the server
  * as that DNS name instead of `host` — for a database reached by an

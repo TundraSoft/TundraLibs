@@ -15,11 +15,12 @@
  *
  * **TLS:** `ssl: true | { … }` turns TLS on in the `npm:mongodb` driver and
  * hands it the CA, client certificate and key (inline PEM or file paths),
- * `rejectUnauthorized` and `servername`. The driver has no plaintext
- * fallback, so `ssl.enforce: false` is rejected at construction. With `ssl`
- * unset or `false` the connection URI alone decides (`mongodb+srv://`,
- * `?tls=true`, `tlsCAFile`, …); `ssl` set next to a `uri` that says
- * `tls=false` / `ssl=false` is rejected at construction.
+ * `rejectUnauthorized` and `servername`. A TLS failure fails the connect,
+ * unless `ssl.enforce` is `false`: then the engine connects once more
+ * without the TLS settings `ssl` added, in plaintext, and emits a `notice`.
+ * With `ssl` unset or `false` the connection URI alone decides
+ * (`mongodb+srv://`, `?tls=true`, `tlsCAFile`, …); `ssl` set next to a `uri`
+ * that says `tls=false` / `ssl=false` is rejected at construction.
  *
  * **Pool:** `pool.min` / `max` / `idleTimeoutSeconds` /
  * `acquireTimeoutSeconds` size the driver's own pool (`minPoolSize`,
@@ -57,6 +58,7 @@ import {
   type Document,
   type Filter,
   MongoClient,
+  type TopologyDescription,
 } from '$mongo';
 import type { EventOptionKeys } from '@tundralibs/utils';
 import { type MongoAction, MongoTranslator } from '@tundralibs/oql/translator';
@@ -65,6 +67,7 @@ import { validateTLS } from '@tundralibs/compat/common';
 import { ConnectionEngine } from '../../ConnectionEngine.ts';
 import { CONNECT_TIMEOUT_MS } from '../../deadline.ts';
 import { EngineError } from '../../errors/mod.ts';
+import { looksLikeTlsRuntimeError } from '../../tls.ts';
 import type {
   EngineCapabilities,
   EngineQueryResult,
@@ -85,6 +88,23 @@ const MONGO_DEFAULTS: Partial<MongoEngineOptions> = {
  */
 const HOST_PATTERN =
   /^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)$/;
+
+/**
+ * The TLS-layer error shared by every server of a topology description, when
+ * each one failed that way: the server does not speak TLS, the handshake was
+ * aborted, or the certificate was refused. `undefined` when any server is
+ * healthy, still unknown, or failed some other way.
+ */
+function tlsFailureOf(
+  description: TopologyDescription | undefined,
+): Error | undefined {
+  const errors = [...description?.servers?.values() ?? []].map((s) => s.error);
+  const isTls = (e: unknown): boolean =>
+    e instanceof Error && (looksLikeTlsRuntimeError(e) || isTls(e.cause));
+  return errors.length > 0 && errors.every(isTls)
+    ? errors[0] ?? undefined
+    : undefined;
+}
 
 /**
  * MongoDB engine. Wraps `npm:mongodb`'s `MongoClient`.
@@ -147,8 +167,8 @@ export class MongoEngine
    * into a connection string.
    *
    * @throws {@link EngineError} `MISSING_CONFIG_VALUE` if neither `uri` nor
-   *   `host` is set; `INVALID_CONFIG_VALUE` for `ssl.enforce: false`, or for
-   *   `ssl` set next to a `uri` that turns TLS off.
+   *   `host` is set; `INVALID_CONFIG_VALUE` for `ssl` set next to a `uri`
+   *   that turns TLS off.
    */
   constructor(
     name: string,
@@ -166,22 +186,15 @@ export class MongoEngine
         option: 'host or uri',
       });
     }
-    const ssl = this._getOption('ssl');
-    if (ssl) {
-      // Neither can be honoured, and a connection that quietly runs without
-      // the TLS the caller asked for is the failure to avoid.
-      const reason = typeof ssl === 'object' && ssl.enforce === false
-        ? 'enforce: false is not supported: the MongoDB driver has no plaintext fallback'
-        : /[?&](?:tls|ssl)=false(?:&|$)/i.test(this._getOption('uri') ?? '')
-        ? 'contradicts the uri, which turns TLS off; keep one'
-        : undefined;
-      if (reason !== undefined) {
-        throw new EngineError('INVALID_CONFIG_VALUE', {
-          instanceId: this.instanceId,
-          option: 'ssl',
-          reason,
-        });
-      }
+    if (
+      this._getOption('ssl') &&
+      /[?&](?:tls|ssl)=false(?:&|$)/i.test(this._getOption('uri') ?? '')
+    ) {
+      throw new EngineError('INVALID_CONFIG_VALUE', {
+        instanceId: this.instanceId,
+        option: 'ssl',
+        reason: 'contradicts the uri, which turns TLS off; keep one',
+      });
     }
   }
 
@@ -235,7 +248,53 @@ export class MongoEngine
    * the connect-race behaviour can be unit-tested without a live server.
    */
   protected _connectClient(): Promise<MongoClient> {
-    return MongoClient.connect(this.__buildUri(), this.__clientOptions());
+    const ssl = this._getOption('ssl');
+    return typeof ssl === 'object' && ssl.enforce === false
+      ? this.__connectOrFallBack()
+      : this._newClient(this.__clientOptions()).connect();
+  }
+
+  /** Build an unconnected `MongoClient`. A seam, so tests can supply a fake. */
+  protected _newClient(options: Record<string, unknown>): MongoClient {
+    return new MongoClient(this.__buildUri(), options);
+  }
+
+  /**
+   * The `ssl.enforce: false` connect: with TLS first and, when every server
+   * the driver knows failed its monitoring handshake at the TLS layer, once
+   * more without the TLS settings `ssl` added. The driver reports that
+   * failure per server long before `connect()` gives up on server selection
+   * (30 s by default), so the fallback does not wait for it. Any other
+   * failure (authentication, DNS, a refused port) surfaces untouched.
+   *
+   * @emits notice - When TLS failed and the plaintext connect is tried.
+   */
+  private async __connectOrFallBack(): Promise<MongoClient> {
+    const client = this._newClient(this.__clientOptions());
+    let failure: Error | undefined;
+    const tlsFailed = new Promise<void>((resolve) => {
+      client.on('topologyDescriptionChanged', (event) => {
+        failure ??= tlsFailureOf(event.newDescription);
+        if (failure !== undefined) resolve();
+      });
+    });
+    const connecting = client.connect();
+    try {
+      await Promise.race([connecting, tlsFailed]);
+    } catch (e) {
+      failure ??= tlsFailureOf((e as { reason?: TopologyDescription }).reason);
+      if (failure === undefined) throw e;
+    }
+    if (failure === undefined) return client;
+    // The abandoned attempt rejects once its client is closed.
+    connecting.catch(() => {});
+    await client.close().catch(() => {});
+    this._emit(
+      'notice',
+      this.instanceId,
+      `WARNING: TLS failed (${failure.message}); falling back to plaintext per ssl.enforce=false`,
+    );
+    return await this._newClient(this.__clientOptions(false)).connect();
   }
 
   /**
@@ -245,10 +304,11 @@ export class MongoEngine
    * options in the driver's names. Options override the connection string,
    * so the `Name` default is skipped when `uri` already carries an `appName`.
    *
+   * @param tls - `false` leaves out what `ssl` adds: the plaintext fallback.
    * @throws A `compat` TLS error when the `ssl` PEM material is malformed, a
    *   file is missing, or inline and file forms are mixed.
    */
-  private __clientOptions(): Record<string, unknown> {
+  private __clientOptions(tls = true): Record<string, unknown> {
     const driverOptions = this._getOption('driverOptions') ?? {};
     const appName = this._getOption('applicationName') ??
       (/[?&]appname=/i.test(this._getOption('uri') ?? '')
@@ -260,7 +320,7 @@ export class MongoEngine
       ...(appName !== undefined && { appName }),
       connectTimeoutMS,
       ...this.__poolOptions(),
-      ...this.__tlsOptions(),
+      ...(tls && this.__tlsOptions()),
       ...driverOptions,
     };
   }
