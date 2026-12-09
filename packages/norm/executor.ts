@@ -219,15 +219,50 @@ function effectivePoolMax(engine: AnySQLEngine): number {
 }
 
 /**
+ * MariaDB looks up a bare `REFERENCES` name in the database of the table
+ * that holds the foreign key, not in the session's. So a table in a
+ * named schema that references a table in the default one must say
+ * which database that is; every other bare name resolves against the
+ * session and is left alone.
+ */
+function inDefaultSchema<
+  Q extends Query<'CREATE_TABLE'> | Query<'ALTER_TABLE'>,
+>(
+  q: Q,
+  database: string,
+): Q {
+  const key = q.type === 'CREATE_TABLE' ? 'foreignKeys' : 'addForeignKeys';
+  const fks = (q as Record<string, unknown>)[key] as
+    | Record<string, { references: { schema?: string } }>
+    | undefined;
+  if (q.schema === undefined || fks === undefined) return q;
+  const named = Object.fromEntries(
+    Object.entries(fks).map(([name, fk]) => [
+      name,
+      fk.references.schema !== undefined
+        ? fk
+        : { ...fk, references: { ...fk.references, schema: database } },
+    ]),
+  );
+  return { ...q, [key]: named };
+}
+
+/**
  * Adapter for SQL engines (Postgres / MariaDB / SQLite). Owns the
  * `q.type` → engine-method dispatch in exactly one place.
  *
+ * @param database The database the connection was configured with.
+ *   Read on MariaDB only, where it is the default schema: see
+ *   {@link inDefaultSchema}.
  * @throws {@link NormUnsupportedError} From the returned executor's
  *   `withAdvisoryLock` when the engine reports no advisory-lock capability.
  * @throws {@link NormAdvisoryLockError} From the returned executor's
  *   `withAdvisoryLock` when the lock is not acquired within `timeoutMs`.
  */
-export function sqlExecutor(engine: AnySQLEngine): Executor {
+export function sqlExecutor(
+  engine: AnySQLEngine,
+  database?: string,
+): Executor {
   // Capabilities and dialect are read from the ENGINE (self-describing),
   // NOT switched on its identity string. A wire-compatible alias engine
   // (e.g. CockroachEngine — dialect 'postgres', advisoryLock off) is
@@ -235,6 +270,12 @@ export function sqlExecutor(engine: AnySQLEngine): Executor {
   // defaults, and there is no silent 'sqlite' fallback for an unknown
   // engine label.
   const dialect = engine.Dialect;
+  const defaultSchema = <
+    Q extends Query<'CREATE_TABLE'> | Query<'ALTER_TABLE'>,
+  >(q: Q): Q =>
+    dialect === 'maria' && database !== undefined
+      ? inDefaultSchema(q, database)
+      : q;
   return {
     capabilities: {
       transactions: engine.Capabilities.transactions === true,
@@ -417,10 +458,10 @@ export function sqlExecutor(engine: AnySQLEngine): Executor {
           await engine.createSchema(q, txId);
           return;
         case 'CREATE_TABLE':
-          await engine.createTable(q, txId);
+          await engine.createTable(defaultSchema(q), txId);
           return;
         case 'ALTER_TABLE':
-          await engine.alterTable(q, txId);
+          await engine.alterTable(defaultSchema(q), txId);
           return;
         case 'DROP_TABLE':
           await engine.dropTable(q, txId);
