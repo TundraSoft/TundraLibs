@@ -53,6 +53,10 @@ export type DiffOptions = {
    * to skip no FK (matches historical behavior). See
    * {@linkcode fkPhysicalSkipReason}. */
   readonly dialect?: 'sqlite' | 'postgres' | 'maria' | 'mongo';
+  /** The diff runs backwards, as a rollback does: a `renamedFrom` hint
+   * on the PREVIOUS side is undone as a rename, so the data moves back
+   * with the name instead of being dropped. Default false. */
+  readonly reverse?: boolean;
 };
 
 /**
@@ -146,6 +150,7 @@ function pairAndFlags(
   cur: SnapEntity,
   inPlaceAlter: boolean,
   currKey: string,
+  reverse: boolean,
 ): {
   pairs: Map<string, string>;
   renameColumns: Record<string, string>;
@@ -165,6 +170,16 @@ function pairAndFlags(
     ) {
       pairs.set(col, c.renamedFrom);
       renameColumns[c.renamedFrom] = col;
+    }
+  }
+  if (reverse) {
+    for (const [col, p] of Object.entries(pre.columns)) {
+      const back = p.renamedFrom;
+      if (back === undefined || cur.columns[col] !== undefined) continue;
+      if (cur.columns[back] !== undefined && !pairs.has(back)) {
+        pairs.set(back, col);
+        renameColumns[col] = back;
+      }
     }
   }
   let cryptoChanged = false;
@@ -547,6 +562,25 @@ export function diffSnapshots(
       }
     }
   }
+  // A rollback undoes a hinted rename: the hint sits on the PREVIOUS
+  // side and names the table this side still has.
+  if (opts.reverse === true) {
+    for (const [pk, pe] of Object.entries(prevEntities)) {
+      if (prevTaken.has(pk) || pe.renamedFrom === undefined) continue;
+      const hinted = pe.renamedFrom.includes('.') || pe.dbSchema === undefined
+        ? pe.renamedFrom
+        : `${pe.dbSchema}.${pe.renamedFrom}`;
+      for (const [key, cur] of Object.entries(curr.entities)) {
+        if (matched.has(key) || cur.kind !== pe.kind) continue;
+        if (physId(cur) === hinted) {
+          matched.set(key, pk);
+          prevTaken.add(pk);
+          renames.push({ currKey: key, from: pe });
+          break;
+        }
+      }
+    }
+  }
   // Physical-identity re-keys (zero DDL).
   for (const [key, cur] of Object.entries(curr.entities)) {
     if (matched.has(key)) continue;
@@ -619,7 +653,13 @@ export function diffSnapshots(
     if (cur.kind !== 'TABLE') continue;
     tableAnalyses.set(
       currKey,
-      pairAndFlags(prevEntities[prevKey]!, cur, inPlaceAlter, currKey),
+      pairAndFlags(
+        prevEntities[prevKey]!,
+        cur,
+        inPlaceAlter,
+        currKey,
+        opts.reverse === true,
+      ),
     );
   }
 
