@@ -4177,11 +4177,15 @@ export class Repo<
     } as Query<'UPSERT'>;
     // DO NOTHING returns no row for a conflict (Postgres/SQLite), and a
     // conflicted row must not reach the audit replica as a new version.
-    // Both need to know which rows already exist, read first.
+    // Both need to know which rows already exist, read first. A boolean
+    // is keyed as the 0/1 SQLite and MariaDB return it as, so the row
+    // passed in and the row read back share a key.
     const keyOf = (row: Row) =>
       JSON.stringify(conflictCols.map((col) => {
         const v = row[col];
-        return v instanceof Date ? v.toISOString() : String(v);
+        return v instanceof Date
+          ? v.toISOString()
+          : String(typeof v === 'boolean' ? Number(v) : v);
       }));
     const run = async (txId: string | undefined) => {
       const existing = doNothing
