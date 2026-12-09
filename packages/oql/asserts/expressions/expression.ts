@@ -261,11 +261,12 @@ export const assertExpression: (
 
   if (type === 'LITERAL') {
     const args = (x as { args?: unknown }).args;
-    const scalar = args === null || args instanceof Date ||
-      ['string', 'number', 'bigint', 'boolean'].includes(typeof args);
-    if (!scalar) {
+    // An object or array is a JSON value: data, like the scalars.
+    const data = args === null ||
+      ['string', 'number', 'bigint', 'boolean', 'object'].includes(typeof args);
+    if (!data) {
       throw new TypeError(
-        `Invalid Expression definition: args must be a string, number, bigint, boolean, Date, or null in LITERAL expression, got ${typeof args}`,
+        `Invalid Expression definition: args must be a string, number, bigint, boolean, Date, null, or a JSON object or array in LITERAL expression, got ${typeof args}`,
       );
     }
     return;
