@@ -882,7 +882,8 @@ function columnJson(
 function columnEnum<const V extends readonly string[]>(
   values: V,
 ): EnumColumnBuilder<V[number]>;
-/** `Column.enum([1, 2, 3])` — INTEGER. */
+/** `Column.enum([1, 2, 3])` — INTEGER; DOUBLE when a value has a
+ * fraction (`Column.enum([1.5, 2.5])`). */
 function columnEnum<const V extends readonly number[]>(
   values: V,
 ): EnumColumnBuilder<V[number]>;
@@ -903,7 +904,8 @@ function columnEnum(
   }
   if (values.every((v) => typeof v === 'number')) {
     return new EnumColumnBuilder({
-      type: 'INTEGER',
+      // INTEGER drops a fraction; DOUBLE holds any JS number as it is.
+      type: values.every((v) => Number.isInteger(v)) ? 'INTEGER' : 'DOUBLE',
       guard: Guardian.enum(values) as never,
     });
   }
@@ -1051,7 +1053,8 @@ export const Column = {
    * Restricts to the given literals AND narrows the TS type to their
    * union — no `as const` needed. `Column.enum(['active', 'banned'])`
    * → `VARCHAR`, width = the longest value; `Column.enum([1, 2, 3])` →
-   * `INTEGER`; `Column.enum([1n, 2n])` → `BIGINT`. `.guard()` is
+   * `INTEGER`, or `DOUBLE` when a value has a fraction;
+   * `Column.enum([1n, 2n])` → `BIGINT`. `.guard()` is
    * unavailable here — see {@linkcode EnumColumnBuilder}.
    */
   enum: columnEnum,

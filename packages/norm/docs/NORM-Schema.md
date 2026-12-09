@@ -312,11 +312,13 @@ import { Column } from '@tundralibs/norm';
 
 const status = Column.enum(['active', 'banned']); // VARCHAR(6), TS: 'active' | 'banned'
 const priority = Column.enum([1, 2, 3]); // INTEGER, TS: 1 | 2 | 3
+const rate = Column.enum([1.5, 2.5]); // DOUBLE, TS: 1.5 | 2.5
 const bits = Column.enum([1n, 2n]); // BIGINT, TS: 1n | 2n
 ```
 
 Width/kind is derived from the values (VARCHAR sized to the longest
-string, or INTEGER/BIGINT); mixed-type value lists are rejected.
+string, INTEGER, DOUBLE when a number has a fraction, or BIGINT);
+mixed-type value lists are rejected.
 `.guard()` is unavailable on a `Column.enum(...)` column — the values
 already generated its `EnumGuardian`, which `.guard()`'s type pinning
 can't accept (an `EnumGuardian` isn't a `StringGuardian`/`NumberGuardian`
