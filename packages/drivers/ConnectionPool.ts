@@ -199,6 +199,11 @@ export class ConnectionPool<T> {
 
   //#region Introspection (used by the owning engine)
 
+  /** The resolved `max`: the most resources this pool will hold. */
+  public get max(): number {
+    return this.__max;
+  }
+
   /** Whether the pool is draining. Set by the engine on disconnect / reconnect. */
   public get draining(): boolean {
     return this.__draining;

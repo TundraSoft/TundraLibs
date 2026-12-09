@@ -304,6 +304,18 @@ class TransportFailSQLEngine extends FakeSQLEngine {
 
 describe('SQLEngine', () => {
   describe('Constructor', () => {
+    it('poolMax is the resolved pool ceiling', () => {
+      asserts.assertStrictEquals(new FakeSQLEngine('no-pool').poolMax, 1);
+      asserts.assertStrictEquals(
+        new FakeSQLEngine('default-max', { pool: {} }).poolMax,
+        10,
+      );
+      asserts.assertStrictEquals(
+        new FakeSQLEngine('max-4', { pool: { max: 4 } }).poolMax,
+        4,
+      );
+    });
+
     it('should initialize with default options', async () => {
       const engine = new FakeSQLEngine('test');
 

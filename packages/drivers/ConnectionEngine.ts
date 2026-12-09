@@ -174,6 +174,15 @@ export abstract class ConnectionEngine<
   }
 
   /**
+   * The most connections this engine will hold open at once: the resolved
+   * `pool.max`, or `1` when no `pool` option is set. The pool-free root
+   * holds no pool and reports `0`: Neon, Turso, D1 and Mongo.
+   */
+  public get poolMax(): number {
+    return 0;
+  }
+
+  /**
    * Establish the underlying connection.
    *
    * Idempotent: returns immediately if not `CLOSED`. On failure, status is
@@ -642,6 +651,11 @@ export abstract class PooledConnectionEngine<
   /** Snapshot of pool statistics. */
   public override get poolStats(): EnginePoolStats {
     return poolStatsSnapshot(this.__host);
+  }
+
+  /** The resolved `pool.max`, or `1` when no `pool` option is set. */
+  public override get poolMax(): number {
+    return this._pool.max;
   }
 
   /**
