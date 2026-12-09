@@ -1129,6 +1129,12 @@ export abstract class AbstractTranslator {
         unit,
       );
     }
+    // Its value is data whatever it spells: bound, never resolved.
+    if (expr.$$_expression === 'LITERAL') {
+      return expr.args === null
+        ? 'NULL'
+        : this._parameterize(expr.args, params);
+    }
     // CASE conditions are filters, not args: translate each `when` the
     // way a WHERE clause is translated.
     if (expr.$$_expression === 'CASE') {

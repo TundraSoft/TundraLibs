@@ -1927,6 +1927,8 @@ export class MongoTranslator {
           : Math.floor(now.getTime() / 1000);
       case 'UUID':
         return crypto.randomUUID();
+      case 'LITERAL':
+        return expr.args;
       default:
         throw new DialectUnsupportedError(
           this.Dialect,
@@ -3266,6 +3268,8 @@ export class MongoTranslator {
       // unchanged (caller is responsible for any client-side crypto).
       case 'UUID':
         return crypto.randomUUID();
+      case 'LITERAL':
+        return { $literal: args };
       // HASH's arg is the value itself; ENCRYPT/DECRYPT wrap it in
       // `{ secret, data }`. Degrade by passing the underlying value
       // through — never index it as an array (it is neither).

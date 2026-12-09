@@ -591,6 +591,62 @@ const CASES: Case[] = [
     },
   },
   {
+    name: 'LITERAL is bound as data where the bare string reads a column',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id', 'name'],
+      projection: { '@id': true },
+      where: {
+        '@name': { $eq: { $$_expression: 'LITERAL', args: '@name' } },
+        '@id': { $ne: '@name' },
+      },
+    },
+    expected: {
+      sqlite: {
+        sql:
+          'SELECT "id" AS "id" FROM "users" WHERE "name" = :p_0: AND "id" <> "name"',
+        params: { p_0: '@name' },
+      },
+      postgres: {
+        sql:
+          'SELECT "id" AS "id" FROM "users" WHERE "name" = :p_0: AND "id" <> "name"',
+        params: { p_0: '@name' },
+      },
+      maria: {
+        sql:
+          'SELECT `id` AS `id` FROM `users` WHERE `name` = :p_0: AND `id` <> `name`',
+        params: { p_0: '@name' },
+      },
+    },
+  },
+  {
+    name: 'UPDATE SET takes a LITERAL as data',
+    method: 'update',
+    query: {
+      type: 'UPDATE',
+      table: 'users',
+      columns: ['id', 'name'],
+      data: { name: { $$_expression: 'LITERAL', args: '@name' } },
+      where: { '@id': 1 },
+    },
+    expected: {
+      sqlite: {
+        sql: 'UPDATE "users" SET "name" = :p_0: WHERE "id" = :p_1:',
+        params: { p_0: '@name', p_1: 1 },
+      },
+      postgres: {
+        sql: 'UPDATE "users" SET "name" = :p_0: WHERE "id" = :p_1:',
+        params: { p_0: '@name', p_1: 1 },
+      },
+      maria: {
+        sql: 'UPDATE `users` SET `name` = :p_0: WHERE `id` = :p_1:',
+        params: { p_0: '@name', p_1: 1 },
+      },
+    },
+  },
+  {
     name: 'SELECT COALESCE, NULLIF and CASE',
     method: 'select',
     query: {
