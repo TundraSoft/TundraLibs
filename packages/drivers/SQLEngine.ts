@@ -74,6 +74,10 @@ const SQL_DEFAULTS: Partial<SQLEngineOptions> = {
   autoRollbackOnFailure: true,
 };
 
+/** A statement that reads only. Anything else may have written, so its
+ * loss to a savepoint rollback must not pass silently. */
+const READ_ONLY_STATEMENT = /^\s*SELECT\b/i;
+
 /** Internal record for a tracked transaction. */
 type TxRecord<T> = {
   client: T;
@@ -84,6 +88,12 @@ type TxRecord<T> = {
   savepoints: string[];
   /** Per-transaction monotonic counter for savepoint names. */
   spCounter: number;
+  /** Savepoints holding statements that may have written since they were
+   * opened or last rolled back to. */
+  spDirty: Set<string>;
+  /** Savepoints whose earlier statements a failed statement's automatic
+   * rollback undid, each with that statement's error. */
+  spUndone: Map<string, EngineError>;
   /** True while a wire operation is in flight on this transaction's
    * single reserved connection. A transaction cannot multiplex statements,
    * so a second overlapping op (e.g. `Promise.all` of two `tx.execute`s) is
@@ -267,6 +277,10 @@ export abstract class SQLConnectionEngine<
 
     try {
       const raw = await this._execute<R>(standardized, client);
+      const open = txTurn?.savepoints[txTurn.savepoints.length - 1];
+      if (open !== undefined && !READ_ONLY_STATEMENT.test(standardized.sql)) {
+        txTurn!.spDirty.add(open);
+      }
       return this._finishQuery<R>(
         id,
         standardized,
@@ -292,6 +306,11 @@ export abstract class SQLConnectionEngine<
               { sql: `ROLLBACK TO SAVEPOINT ${savepoint}` },
               tx.client,
             );
+            // Earlier statements of the block went with it. Remember that,
+            // so a block that catches this error and resolves is refused.
+            if (tx.spDirty.delete(savepoint) && !tx.spUndone.has(savepoint)) {
+              tx.spUndone.set(savepoint, wrapped);
+            }
           } catch {
             // The savepoint is gone (e.g. a MariaDB deadlock rolled back
             // the WHOLE tx and destroyed every savepoint). Fall back to a
@@ -403,6 +422,8 @@ export abstract class SQLConnectionEngine<
       timer: null,
       savepoints: [],
       spCounter: 0,
+      spDirty: new Set(),
+      spUndone: new Map(),
       busy: false,
     };
     this._transactions.set(id, record);
@@ -556,7 +577,12 @@ export abstract class SQLConnectionEngine<
       // the DB may have already discarded (which would misdirect a
       // later auto-rollback).
       const idx = tx.savepoints.lastIndexOf(name);
-      if (idx >= 0) tx.savepoints.length = idx;
+      if (idx >= 0) {
+        // Its statements now belong to the savepoint around it.
+        const dirty = this.__forgetSavepoints(tx, idx);
+        tx.savepoints.length = idx;
+        if (dirty && idx > 0) tx.spDirty.add(tx.savepoints[idx - 1]!);
+      }
     }
   }
 
@@ -588,8 +614,24 @@ export abstract class SQLConnectionEngine<
       // keeping the target itself — whether or not the statement
       // reached the server, so the stack cannot drift ahead of the DB.
       const idx = tx.savepoints.lastIndexOf(name);
-      if (idx >= 0) tx.savepoints.length = idx + 1;
+      if (idx >= 0) {
+        this.__forgetSavepoints(tx, idx + 1);
+        tx.savepoints.length = idx + 1;
+        tx.spDirty.delete(name);
+      }
     }
+  }
+
+  /** Drop the write tracking of every savepoint from stack index `from`
+   * inward. Returns whether any of them held statements that may have
+   * written. */
+  private __forgetSavepoints(tx: TxRecord<T>, from: number): boolean {
+    let dirty = false;
+    for (const name of tx.savepoints.slice(from)) {
+      if (tx.spDirty.delete(name)) dirty = true;
+      tx.spUndone.delete(name);
+    }
+    return dirty;
   }
 
   /** Fetch a transaction that must be ACTIVE, or throw. */
@@ -769,15 +811,28 @@ export abstract class SQLConnectionEngine<
 
   /** Callback savepoint: SAVEPOINT → fn → RELEASE / ROLLBACK-TO+RELEASE.
    * The engine's savepoint-aware auto-rollback already unwinds a failed
-   * SQL statement to `name`, so on a JS throw this is what unwinds it. */
+   * SQL statement to `name`, so on a JS throw this is what unwinds it.
+   * A block that resolves after that auto-rollback undid its earlier
+   * statements is rolled back whole and rejected with
+   * `SAVEPOINT_ROLLED_BACK`: releasing it would commit a block with a
+   * hole in it. */
   private async __runInSavepoint<T>(
     txId: string,
     fn: (tx: TransactionScope) => Promise<T>,
   ): Promise<T> {
     const name = await this.createSavepoint(txId);
+    const tx = this._transactions.get(txId);
     let result: T;
     try {
       result = await fn(this.__scope(txId));
+      const undoneBy = tx?.spUndone.get(name);
+      if (undoneBy) {
+        throw new EngineError('SAVEPOINT_ROLLED_BACK', {
+          instanceId: this.instanceId,
+          transactionId: txId,
+          savepoint: name,
+        }, undoneBy);
+      }
     } catch (err) {
       try {
         await this.rollbackToSavepoint(txId, name);
