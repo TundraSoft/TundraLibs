@@ -725,7 +725,8 @@ Note that many operations are **emulated** rather than rejected — e.g.
 CREATE_TABLE/SELECT/etc. is folded into the identifier as a
 `<schema>_<name>` prefix rather than dot-qualified. `CREATE_SCHEMA` /
 `DROP_SCHEMA` on SQLite specifically DO throw — there is no schema
-object to create or drop. See the Compatibility Matrix for which
+object to create or drop. MongoDB follows the same two rules, with the
+prefix on the collection name. See the Compatibility Matrix for which
 features throw versus degrade gracefully.
 
 ## Performance

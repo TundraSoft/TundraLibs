@@ -4358,9 +4358,7 @@ const CASES: Case[] = [
     expected: [],
   },
   {
-    // A table's schema never reaches a collection name, so a move has
-    // nothing to act on; a rename given with it still runs.
-    name: 'ALTER_TABLE moveToSchema is dropped, renameTo kept',
+    name: 'ALTER_TABLE moveToSchema with renameTo → one renameCollection',
     method: 'alterTable',
     query: {
       type: 'ALTER_TABLE',
@@ -4371,14 +4369,31 @@ const CASES: Case[] = [
     },
     expected: [{
       sql: 'renameCollection',
-      params: { collection: 'users', target: 'app_users' },
+      params: { collection: 's1_users', target: 's2_app_users' },
     }],
   },
   {
-    name: 'ALTER_TABLE moveToSchema alone → no actions',
+    name: 'ALTER_TABLE moveToSchema alone → renameCollection into the prefix',
     method: 'alterTable',
     query: { type: 'ALTER_TABLE', table: 'users', moveToSchema: 's2' },
-    expected: [],
+    expected: [{
+      sql: 'renameCollection',
+      params: { collection: 'users', target: 's2_users' },
+    }],
+  },
+  {
+    name: 'ALTER_TABLE renameTo keeps the schema prefix',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 'users',
+      schema: 's1',
+      renameTo: 'app_users',
+    },
+    expected: [{
+      sql: 'renameCollection',
+      params: { collection: 's1_users', target: 's1_app_users' },
+    }],
   },
   {
     name: 'ALTER_TABLE renameTo → renameCollection',
@@ -4450,9 +4465,15 @@ const CASES: Case[] = [
   // Refusal cases
   // ---------------------------------------------------------------------------
   {
-    name: 'CREATE_SCHEMA throws (Mongo creates dbs implicitly)',
+    name: 'CREATE_SCHEMA throws (a schema is a collection-name prefix)',
     method: 'createSchema',
     query: { type: 'CREATE_SCHEMA', schema: 'analytics' },
+    throws: true,
+  },
+  {
+    name: 'DROP_SCHEMA throws (never a dropDatabase)',
+    method: 'dropSchema',
+    query: { type: 'DROP_SCHEMA', schema: 'analytics' },
     throws: true,
   },
   {
@@ -5915,6 +5936,234 @@ describe('oql.translator.MongoTranslator — insert expressions', () => {
       () => insert({ id: 1, ref: { $$_expression: 'UPPER', args: 'x' } }),
       DialectUnsupportedError,
       "'UPPER'",
+    );
+  });
+});
+
+describe('oql.translator.MongoTranslator — schema is a collection-name prefix', () => {
+  const t = new MongoTranslator();
+  const SELECT = {
+    type: 'SELECT',
+    table: 'users',
+    columns: ['id', 'role'],
+    projection: { '@id': true },
+  };
+  // Each query names `users` in schema `s1`; it must translate exactly as
+  // the same query on a table literally named `s1_users` does.
+  const KINDS: Array<[string, string, Record<string, unknown>]> = [
+    ['select', 'find', SELECT],
+    ['select', 'pipeline', {
+      ...SELECT,
+      aggregates: { n: { $$_aggregate: 'COUNT' } },
+      projection: { '@role': true, '@n': true },
+    }],
+    ['count', 'native', { type: 'COUNT', table: 'users', columns: ['id'] }],
+    ['count', 'distinct', {
+      type: 'COUNT',
+      table: 'users',
+      columns: ['id'],
+      distinct: ['id'],
+    }],
+    ['insert', 'row', {
+      type: 'INSERT',
+      table: 'users',
+      columns: ['id'],
+      data: { id: 1 },
+    }],
+    ['update', 'all', {
+      type: 'UPDATE',
+      table: 'users',
+      columns: ['id'],
+      data: { id: 2 },
+    }],
+    ['delete', 'all', { type: 'DELETE', table: 'users', columns: ['id'] }],
+    ['upsert', 'one row', {
+      type: 'UPSERT',
+      table: 'users',
+      columns: ['id', 'role'],
+      conflictKeys: ['@id'],
+      data: { id: 1, role: 'a' },
+    }],
+    ['upsert', 'bulk', {
+      type: 'UPSERT',
+      table: 'users',
+      columns: ['id', 'role'],
+      conflictKeys: ['@id'],
+      data: [{ id: 1, role: 'a' }],
+    }],
+    ['truncate', 'all', { type: 'TRUNCATE', table: 'users' }],
+    ['createTable', 'with keys', {
+      type: 'CREATE_TABLE',
+      table: 'users',
+      columns: { id: { type: 'INTEGER' }, role: { type: 'TEXT' } },
+      primaryKey: ['id'],
+      uniqueKeys: { uq_role: ['role'] },
+    }],
+    ['dropTable', 'plain', { type: 'DROP_TABLE', table: 'users' }],
+    ['createIndex', 'plain', {
+      type: 'CREATE_INDEX',
+      table: 'users',
+      index: 'idx_role',
+      columns: ['@role'],
+    }],
+    ['dropIndex', 'plain', {
+      type: 'DROP_INDEX',
+      table: 'users',
+      index: 'idx_role',
+    }],
+  ];
+  // deno-lint-ignore no-explicit-any
+  const run = (method: string, q: unknown) => (t as any)[method](q);
+
+  for (const [method, variant, query] of KINDS) {
+    it(`${method} (${variant}) addresses s1_users`, () => {
+      const prefixed = run(method, { ...query, schema: 's1' });
+      asserts.assertEquals(
+        prefixed,
+        run(method, { ...query, table: 's1_users' }),
+      );
+      asserts.assertEquals(
+        [prefixed].flat()[0].params.collection,
+        's1_users',
+      );
+    });
+  }
+
+  it('leaves an index name unprefixed: it is scoped to its collection', () => {
+    const made = t.createTable({
+      type: 'CREATE_TABLE',
+      table: 'users',
+      schema: 's1',
+      columns: { id: { type: 'INTEGER' } },
+      primaryKey: ['id'],
+    } as Query<'CREATE_TABLE'>);
+    asserts.assertEquals(made[1]!.params, {
+      collection: 's1_users',
+      keys: { id: 1 },
+      options: { unique: true, name: '_pk' },
+    });
+    asserts.assertEquals(
+      t.dropIndex({
+        type: 'DROP_INDEX',
+        table: 'users',
+        schema: 's1',
+        index: 'idx_role',
+      }).params,
+      { collection: 's1_users', name: 'idx_role' },
+    );
+  });
+
+  it('names a joined table by its own schema', () => {
+    const action = run('select', {
+      type: 'SELECT',
+      table: 'users',
+      schema: 's1',
+      columns: ['id'],
+      joins: {
+        Posts: {
+          table: 'posts',
+          schema: 's2',
+          columns: ['userId'],
+          on: { '@Posts.@userId': '@id' },
+        },
+        Tags: {
+          table: 'tags',
+          columns: ['userId', 'kind'],
+          on: { '@Tags.@userId': '@id', '@Tags.@kind': 'x' },
+        },
+      },
+      projection: { '@id': true },
+    });
+    asserts.assertEquals(action.params.collection, 's1_users');
+    const lookups = (action.params as { pipeline: Record<string, unknown>[] })
+      .pipeline.filter((s) => '$lookup' in s)
+      .map((s) => (s.$lookup as { from: string }).from);
+    asserts.assertEquals(lookups, ['s2_posts', 'tags']);
+  });
+
+  it('names an $exists subquery table by its own schema', () => {
+    const action = t.select({
+      type: 'SELECT',
+      table: 'users',
+      schema: 's1',
+      columns: ['id'],
+      projection: { '@id': true },
+      where: {
+        $exists: { table: 'posts', schema: 's2', on: { '@userId': '@id' } },
+      },
+    } as Query<'SELECT'>);
+    asserts.assertEquals(action.params.collection, 's1_users');
+    const lookup = (action.params as { pipeline: Record<string, unknown>[] })
+      .pipeline.find((s) => '$lookup' in s)!.$lookup as { from: string };
+    asserts.assertEquals(lookup.from, 's2_posts');
+  });
+
+  it('reads INSERT … SELECT from the source schema and merges into the target schema', () => {
+    const action = t.insertQuery({
+      type: 'INSERT_FROM_QUERY',
+      table: 'archive',
+      schema: 's2',
+      columns: ['id'],
+      query: { ...SELECT, schema: 's1' },
+    } as Query<'INSERT_FROM_QUERY'>);
+    asserts.assertEquals(action.params.collection, 's1_users');
+    asserts.assertEquals(
+      (action.params.pipeline.at(-1) as { $merge: { into: string } }).$merge
+        .into,
+      's2_archive',
+    );
+  });
+
+  it('prefixes a view and its viewOn, each by its own schema', () => {
+    const query = { ...SELECT, schema: 's1' } as Query<'SELECT'>;
+    asserts.assertEquals(
+      t.createView({
+        type: 'CREATE_VIEW',
+        view: 'v',
+        schema: 's2',
+        query,
+      }).params,
+      { view: 's2_v', viewOn: 's1_users', pipeline: [{ $project: { id: 1 } }] },
+    );
+    asserts.assertEquals(
+      t.dropView({ type: 'DROP_VIEW', view: 'v', schema: 's2' }).params
+        .collection,
+      's2_v',
+    );
+    asserts.assertEquals(
+      t.alterView({
+        type: 'ALTER_VIEW',
+        view: 'v',
+        schema: 's2',
+        renameTo: 'w',
+      }),
+      [{
+        sql: 'renameCollection',
+        params: { collection: 's2_v', target: 's2_w' },
+      }],
+    );
+    const redefined = t.alterView({
+      type: 'ALTER_VIEW',
+      view: 'v',
+      schema: 's2',
+      renameTo: 'w',
+      query,
+    });
+    asserts.assertEquals(
+      redefined.map((a) =>
+        a.sql === 'createView'
+          ? [a.params.view, a.params.viewOn]
+          : a.params.collection
+      ),
+      ['s2_v', ['s2_w', 's1_users']],
+    );
+  });
+
+  it('refuses DROP_SCHEMA instead of dropping a database', () => {
+    asserts.assertThrows(
+      () => t.dropSchema({ type: 'DROP_SCHEMA', schema: 's1' }),
+      DialectUnsupportedError,
+      'DROP_SCHEMA',
     );
   });
 });

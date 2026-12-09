@@ -457,7 +457,7 @@ try {
   new MongoTranslator().createSchema(create);
 } catch (err) {
   if (err instanceof DialectUnsupportedError) {
-    // 'MONGO' cannot CREATE SCHEMA — Mongo makes databases implicitly.
+    // 'MONGO' cannot CREATE SCHEMA — a schema there is a name prefix.
     console.warn(`skipping ${err.feature} on ${err.dialect}`);
   } else {
     throw err;
