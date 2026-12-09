@@ -792,6 +792,9 @@ await db.repo('Links').update(
 `UpdateInputOf<typeof Links>` is the type of that payload; `UpdateOf` is
 the same without the expressions.
 
+A numeric expression written to a text column (`char`, `varchar`, `text`)
+is stored as text on every engine.
+
 ### delete / deleteByPK
 
 Symmetric with update: `delete(filter?)` returns a count-only envelope,

@@ -269,6 +269,10 @@ c.scoped; // undefined
   layer. `raw()` emits a `warning` event on every call, scoped or not,
   so an audit can see the escape hatch was used; `query()` does not and
   bypasses the scope silently.
+- **A QUERY entity is not confined.** It runs its stored `SELECT` as
+  written and takes no filter, and norm cannot tell which of the tables
+  it reads carry the scope column. A scoped handle returns every
+  tenant's rows from it, with no warning.
 
 ## Scoping and temporal / audit tables
 

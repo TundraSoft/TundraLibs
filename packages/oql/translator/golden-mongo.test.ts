@@ -1161,6 +1161,32 @@ const CASES: Case[] = [
     },
   },
   {
+    name: 'SELECT TO_STRING of a numeric expression → $toString',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id'],
+      expressions: {
+        nextText: {
+          $$_expression: 'TO_STRING',
+          args: { $$_expression: 'ADD', args: ['@id', 1] },
+        },
+      },
+      projection: { '@nextText': 'nextText' },
+    },
+    expected: {
+      sql: 'aggregate',
+      params: {
+        collection: 'users',
+        pipeline: [
+          { $addFields: { nextText: { $toString: { $add: ['$id', 1] } } } },
+          { $project: { nextText: '$nextText', _id: 0 } },
+        ],
+      },
+    },
+  },
+  {
     name: 'LITERAL compares as data where the bare string reads a field',
     method: 'select',
     query: {
