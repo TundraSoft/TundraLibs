@@ -36,6 +36,7 @@ import type { AbstractEngine, CacherOptions } from '@tundralibs/cacher';
 import { digest } from '@tundralibs/crypt/digest';
 import type { AnyDefinition, EmittedForeignKey } from './definition/mod.ts';
 import { NormError } from './errors/mod.ts';
+import { ulid } from './result.ts';
 
 /** Namespace separator between the Norm's name and the entity key.
  * Distinct from cacher's reserved `:` (which separates namespace from
@@ -62,6 +63,24 @@ const RENEW_ON_READ_ENGINES: ReadonlySet<string> = new Set([
   'REDIS',
   'MEMCACHED',
 ]);
+
+/** Engines whose write stamps stay in the process: `MEMORY` has no other
+ * process to tell, and Workers KV would pay a second metered write per
+ * prune for a stamp other data centres read up to a minute late. Every
+ * other engine keeps them in the backend, where each process on it sees
+ * a write. */
+const LOCAL_STAMP_ENGINES: ReadonlySet<string> = new Set([
+  'MEMORY',
+  'WORKERS_KV',
+]);
+
+/** The entity-key slot of the namespace that holds the write stamps on a
+ * shared engine. No entity may be cached under this key. */
+const STAMPS_KEY = '.writes';
+
+/** Process-local write stamps, by cache namespace. Module-wide, like
+ * cacher's registry: every `QueryCache` on a namespace must see them. */
+const LOCAL_STAMPS = new Map<string, number>();
 
 /**
  * Enable read caching on a `Norm`. Passed as `cache` to the
@@ -104,6 +123,13 @@ export type CachePlan = {
    * truncate on the parent prunes each of these too, since the DB
    * mutates their rows without norm ever calling their `delete()`. */
   readonly cascadeDependents: ReadonlyMap<string, readonly string[]>;
+};
+
+/** A missed read's claim on its cache entry: the key, and the entity's
+ * write stamp as it stood before the read queried the database. */
+export type CacheSlot = {
+  readonly key: string;
+  readonly stamp: string | number | undefined;
 };
 
 const TAG = '$$normEnc';
@@ -219,7 +245,8 @@ export class QueryCache {
    * @param name - The owning `Norm`'s `name`: the namespace root and the
    *   isolation boundary between Norms sharing a cache engine.
    * @throws {NormError} `INVALID_CACHE_CONFIG` when `name` is missing or
-   *   contains a reserved separator.
+   *   contains a reserved separator, or an entity keyed `.writes` is
+   *   cached.
    */
   public constructor(
     name: string | undefined,
@@ -245,6 +272,13 @@ export class QueryCache {
         { code: 'INVALID_CACHE_CONFIG' },
       );
     }
+    if (plan.cacheable.has(STAMPS_KEY)) {
+      throw new NormError(
+        `new Norm({ cache }): the entity key '${STAMPS_KEY}' cannot be ` +
+          `cached; norm keeps the cache's write stamps under it.`,
+        { code: 'INVALID_CACHE_CONFIG' },
+      );
+    }
     this.__name = trimmed;
     this.engineName = (cfg.engine ?? 'MEMORY').trim().toUpperCase();
     this.__options = { ...(cfg.options ?? {}) };
@@ -264,6 +298,27 @@ export class QueryCache {
       `${this.__name}${NS_SEP}${entityKey}`,
       this.__options,
     );
+  }
+
+  /** The entity's write stamp: a value every prune of its namespace
+   * replaces (`renew`) with one it never held before. On a shared engine
+   * the stamps have a namespace of their own ({@link STAMPS_KEY}), since
+   * a prune clears the entity's. It comes from {@link __engineFor} like
+   * every other instance this cache opens. */
+  private async __stamp(
+    entityKey: string,
+    renew = false,
+  ): Promise<string | number | undefined> {
+    if (LOCAL_STAMP_ENGINES.has(this.engineName)) {
+      const ns = `${this.__name}${NS_SEP}${entityKey}`;
+      if (renew) LOCAL_STAMPS.set(ns, (LOCAL_STAMPS.get(ns) ?? 0) + 1);
+      return LOCAL_STAMPS.get(ns);
+    }
+    const stamps = this.__engineFor(STAMPS_KEY);
+    if (!renew) return await stamps.get<string>(entityKey);
+    const stamp = ulid();
+    await stamps.set(entityKey, stamp, { expiry: 0, window: false });
+    return stamp;
   }
 
   /** Hash a query IR (plus the read's `decrypt` mode, which changes the
@@ -300,24 +355,56 @@ export class QueryCache {
     }
   }
 
+  /**
+   * Claim the entry for a read that missed. Call it BEFORE the read
+   * queries the database: it notes the entity's write stamp, and
+   * {@link set} stores only while that stamp still stands.
+   *
+   * @returns The slot, or `undefined` when the stamp cannot be read
+   *   (the read is then not cached).
+   */
+  public async slot(
+    entityKey: string,
+    key: string,
+  ): Promise<CacheSlot | undefined> {
+    try {
+      return { key, stamp: await this.__stamp(entityKey) };
+    } catch (e) {
+      this.__warn(entityKey, `cache write failed (not cached): ${msg(e)}`);
+      return undefined;
+    }
+  }
+
   /** Store a value under this entity's windowed TTL (each read resets
    * the clock), or a fixed TTL on an engine in {@link FIXED_TTL_ENGINES}.
+   * Nothing is stored when the entity was written since `slot` was
+   * taken: the value predates that write, and its prune has already run.
    * No-op if the entity is not cacheable; a backend failure is swallowed
    * (the read already succeeded — it just was not cached). */
   public async set(
     entityKey: string,
-    key: string,
+    slot: CacheSlot,
     value: unknown,
   ): Promise<void> {
     const ttl = this.__plan.ttlSeconds.get(entityKey);
     if (ttl === undefined) return;
+    let stored: AbstractEngine | undefined;
     try {
-      await this.__engineFor(entityKey).set(key, encodeForCache(value), {
+      if (await this.__stamp(entityKey) !== slot.stamp) return;
+      const engine = this.__engineFor(entityKey);
+      await engine.set(slot.key, encodeForCache(value), {
         expiry: ttl,
         window: !FIXED_TTL_ENGINES.has(this.engineName),
       });
+      stored = engine;
+      // The check and the store are two steps. A write that pruned
+      // between them replaced the stamp first, so this sees it.
+      if (await this.__stamp(entityKey) !== slot.stamp) {
+        await engine.delete(slot.key);
+      }
     } catch (e) {
       this.__warn(entityKey, `cache write failed (not cached): ${msg(e)}`);
+      await stored?.delete(slot.key).catch(() => {});
     }
   }
 
@@ -362,6 +449,13 @@ export class QueryCache {
   }
 
   private async __clear(entityKey: string): Promise<void> {
+    try {
+      // The stamp changes before the clear, so a read that stores after
+      // the clear has passed its entry finds the stamp changed.
+      await this.__stamp(entityKey, true);
+    } catch (e) {
+      this.__warn(entityKey, `cache prune failed (may be stale): ${msg(e)}`);
+    }
     try {
       await this.__engineFor(entityKey).clear();
     } catch (e) {

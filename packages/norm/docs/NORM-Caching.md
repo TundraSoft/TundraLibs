@@ -104,10 +104,37 @@ Inside a transaction the prune is deferred to commit. A rollback prunes
 nothing, since nothing changed, and the pruned entries never carry a
 transaction's uncommitted view.
 
-Prune-on-write is not atomic with the database write, so a concurrent
-reader can repopulate an entry in the window between the write landing
-and the prune firing. That staleness is bounded to one read window.
-External writes and `raw()` do not invalidate at all.
+Prune-on-write is not atomic with the database write: a read that
+arrives after the write lands and before its prune finishes is still
+served the entry from before the write. Once the prune has finished, no
+entry from before the write is left, and none comes back (within the
+per-engine limits [below](#reads-in-flight-during-a-write)). External
+writes and `raw()` do not invalidate at all.
+
+### Reads in flight during a write
+
+A read that was already querying the database when a write landed holds
+rows from before the write, and would store them after the prune. To stop
+that, every prune first replaces the entity's write stamp. A read that
+misses notes the stamp before it queries the database and stores its
+result only if the stamp is unchanged; it checks once more after storing
+and removes the entry if a write got in between. A VIEW or QUERY read is
+covered the same way against a write to any of its source tables, and a
+transaction replaces the stamp at commit, together with its prune.
+
+Where the stamp lives decides which writers a read is protected from:
+
+| Engine                                    | Stamp lives in                           | Covers writes from                                 |
+| ----------------------------------------- | ---------------------------------------- | -------------------------------------------------- |
+| `MEMORY`                                  | the process                              | this process, the only one that sees the cache     |
+| `REDIS`, `MEMCACHED`, a registered engine | the backend, namespace `<name>__.writes` | every process on that backend with this `name`     |
+| `WORKERS_KV`                              | the isolate                              | this isolate; elsewhere the fixed TTL is the bound |
+
+A cache hit reads no stamp. Where the stamp lives in the backend, a miss
+makes three more round trips (the stamp before the query, before the
+store and after it) and a write makes one more per pruned namespace. On
+`MEMCACHED` a process sees another process's prune up to one second
+late, since cacher re-reads a namespace's version once a second.
 
 ## Bypassing the cache per call
 
@@ -250,7 +277,8 @@ for the engine itself.
 A cache backend is best-effort. If the cache engine is unreachable
 mid-request, the query degrades to the database rather than failing: a
 failed read is a miss (the row is fetched from the source), a failed
-write or prune is skipped, and each surfaces a `cache-error` `warning`.
+write or prune is skipped, a read whose write stamp cannot be read is
+not cached, and each surfaces a `cache-error` `warning`.
 A Redis blip slows requests down; it never takes them down.
 
 ## Events
@@ -272,6 +300,8 @@ Wire these on the [event bus](../README.md#events):
 - A non-`MEMORY` cache engine requires an explicit `Norm` `name`, and a
   `name` used for caching must not contain `:` (cacher's reserved
   separator) or `__` (norm's entity separator).
+- An entity keyed `.writes` cannot be cached: norm keeps the write
+  stamps under that key. It throws `INVALID_CACHE_CONFIG` at `use()` time.
 - Per-entity `cache` is a non-negative integer number of minutes,
   capped at 30 days (the cacher expiry ceiling); an invalid value
   throws `INVALID_CACHE_CONFIG` at `use()` time.
