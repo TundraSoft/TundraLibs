@@ -826,6 +826,10 @@ want DDL to land in separately, such as per-tenant schemas or `billing`
 beside `public`. Leave it unset for the single-schema case: every
 reader of the entity then has to know which schema it lives in.
 
+MongoDB ignores `dbSchema`: a collection is named by the entity's name
+alone, in the connection's database, so two entities with the same name
+in different `dbSchema`s read and write one collection.
+
 **`defaultPageSize`** overrides how many rows a limit-less `find()`
 fetches for this entity (the global default is 10; see
 [Pagination and totals](NORM-Querying.md#pagination-and-totals)):

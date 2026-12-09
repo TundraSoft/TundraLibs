@@ -326,6 +326,28 @@ describe('norm.migrations (real SQLite end to end)', () => {
     asserts.assertStringIncludes(diff.warnings[0]!, 'no physical foreign-key');
   });
 
+  it('MongoDB: a new dbSchema is a warning, not a CREATE_SCHEMA the engine refuses', () => {
+    const Item = Entity('item', { id: Column.integer() }, {
+      pk: ['id'],
+      dbSchema: 'billing',
+    });
+    const snap = buildSnapshot({ Item }, '2026-01-01T00:00:00.000Z');
+    const diff = diffSnapshots(null, snap, { dialect: 'mongo' });
+    asserts.assertEquals(
+      diff.actions.map((a) => (a as { type: string }).type),
+      ['CREATE_TABLE'],
+    );
+    asserts.assertEquals(diff.warnings.length, 1);
+    asserts.assertStringIncludes(diff.warnings[0]!, "dbSchema 'billing'");
+    // The SQL dialects that own a schema object still provision it.
+    asserts.assertEquals(
+      (diffSnapshots(null, snap, { dialect: 'postgres' }).actions[0] as {
+        type: string;
+      }).type,
+      'CREATE_SCHEMA',
+    );
+  });
+
   it('a FK to a VIEW gets no physical constraint: create, later add, and rebuild', async () => {
     const dir = await makeTempDir({ prefix: 'norm-mig-viewfk-' });
     const dbDir2 = await makeTempDir({ prefix: 'norm-mig-viewfk-db-' });

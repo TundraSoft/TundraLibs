@@ -856,7 +856,7 @@ migration.
 | Advisory lock        | ✅         | ✅            | ❌³    | —       |
 | Transactional DDL    | ✅         | ❌⁷           | ✅     | ❌⁷     |
 | Plan artifacts       | ✅         | ✅            | ✅     | ❌⁴     |
-| Named `dbSchema`     | ✅⁶        | ✅⁶           | ✅⁶    | —       |
+| Named `dbSchema`     | ✅⁶        | ✅⁶           | ✅⁶    | ❌⁸     |
 | Migrator used at all | ✅         | ✅            | ✅     | ⚠️⁵     |
 
 ¹ SQLite cannot alter column types, nullability, primary keys, or
@@ -876,6 +876,10 @@ below. ⁷ MariaDB/MySQL implicitly COMMIT on every DDL statement and
 Mongo has no transaction surface, so a version's plan cannot be atomic
 there; `apply()` checkpoints per statement and resumes on retry instead.
 See [What happens when a statement fails halfway](#what-happens-when-a-statement-fails-halfway).
+⁸ MongoDB has no schema object and a `dbSchema` is not part of a
+collection's name: the Migrator creates nothing for it and names it in
+`warnings`, and two entities with the same name in different
+`dbSchema`s share one collection.
 
 The fetch-only dialects follow their base column: Neon behaves as
 PostgreSQL for in-place ALTER, the rebuild engine, and plan artifacts,
