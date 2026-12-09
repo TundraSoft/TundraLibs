@@ -46,6 +46,12 @@
  * (`k2`). That is the migration a Cloudflare Workers deployment runs,
  * from a runtime that still allows PBKDF2, before serving from Workers.
  *
+ * ## A cell that will not decrypt
+ * By default the run stops at the first such cell with a
+ * {@link NormCryptoError}. `skipUndecryptable: true` leaves the cell
+ * exactly as stored, rotates everything else, and lists what it left in
+ * the report's `undecryptable`.
+ *
  * ## Audit replicas rotate too
  * An `audit` replica stores its own copy of every version's ciphertext
  * and sibling digest. Rotation walks it like any other table, by its
@@ -101,6 +107,28 @@ export type RotateKeyOptions = {
    * current hash (keyed under its `hashPepper` when set). Decrypts every
    * hashed cell, so it is a full pass; idempotent. Default `false`. */
   readonly rehash?: boolean;
+  /** Leave a cell that will not decrypt exactly as stored, and its
+   * sibling digest with it, instead of stopping the run. Each is counted
+   * in the report ({@linkcode RotateKeyReport.undecryptable}). A dry run
+   * decrypts nothing, so it finds none. Default `false`: the run stops
+   * at the first such cell with a {@link NormCryptoError}.
+   * @since 1.16.0 */
+  readonly skipUndecryptable?: boolean;
+};
+
+/** Cells {@linkcode rotateKey} left as stored because they would not
+ * decrypt (`skipUndecryptable`), for one column under one key.
+ * @since 1.16.0 */
+export type RotateKeyUndecryptable = {
+  /** Registry key of the entity. */
+  readonly entity: string;
+  /** The encrypted column. */
+  readonly column: string;
+  /** Which of the two given keys failed to decrypt the cells: the one
+   * each cell's stamp names, `oldKey` for a cell with no stamp. */
+  readonly key: 'oldKey' | 'newKey';
+  /** How many cells. */
+  readonly cells: number;
 };
 
 /** A progress tick from {@linkcode rotateKey}. */
@@ -134,6 +162,9 @@ export type RotateKeyEntityReport = {
   readonly unknownCells: number;
   /** Sibling digests rewritten (`rehash: true`), or that would be. */
   readonly rehashedCells: number;
+  /** Cells left as stored because they would not decrypt
+   * (`skipUndecryptable`). */
+  readonly undecryptableCells: number;
 };
 
 /** What {@linkcode rotateKey} did (or, for `dryRun`, would do). */
@@ -150,6 +181,11 @@ export type RotateKeyReport = {
   readonly unknownCells: number;
   /** Total sibling digests rewritten (`rehash: true`). */
   readonly rehashedCells: number;
+  /** Total cells left as stored because they would not decrypt. */
+  readonly undecryptableCells: number;
+  /** Those cells by entity, column and key, in rotation order. Empty
+   * unless `skipUndecryptable` met one. */
+  readonly undecryptable: readonly RotateKeyUndecryptable[];
 };
 
 /**
@@ -165,6 +201,7 @@ export type RotateKeyReport = {
  * @throws {NormCryptoError} A cell would not decrypt with `oldKey`
  *   (wrong key on legacy data, corruption, or tampering) — names the
  *   entity, column, and pk. Nothing was left half-written for that row.
+ *   Not thrown with `skipUndecryptable`.
  */
 export async function rotateKey(
   db: object,
@@ -177,6 +214,7 @@ export async function rotateKey(
     dryRun = false,
     onProgress,
     rehash = false,
+    skipUndecryptable = false,
   } = opts;
   if (
     typeof oldKey !== 'string' || oldKey.length === 0 ||
@@ -213,6 +251,7 @@ export async function rotateKey(
   let skippedCells = 0;
   let unknownCells = 0;
   let rehashedCells = 0;
+  const undecryptable = new Map<string, RotateKeyUndecryptable>();
 
   for (const [key, ce] of runtime.compiled) {
     const def = ce.def as {
@@ -254,6 +293,7 @@ export async function rotateKey(
     let entSkipped = 0;
     let entUnknown = 0;
     let entRehashed = 0;
+    let entUndecryptable = 0;
 
     for (let offset = 0;; offset += chunkSize) {
       const res = await ex.execute<Record<string, unknown>>({
@@ -286,47 +326,68 @@ export async function rotateKey(
           const current = id === fpNew && envelope!.tag === targetTag;
           if (current) entSkipped++;
           if (current && sibling === undefined) continue;
+          // A dry run decrypts nothing: `canonical` stays undefined and
+          // the cell is only counted.
+          let canonical: string | undefined;
+          if (!dryRun) {
+            // Decrypt with the key the cell is ACTUALLY under: newKey for
+            // a same-key envelope move, oldKey for a stamped-old or legacy
+            // cell.
+            const under = id === fpNew ? 'newKey' : 'oldKey';
+            try {
+              canonical = await crypto.decrypt(
+                v,
+                under === 'newKey' ? newKey : oldKey,
+                crypto.algorithm,
+              );
+            } catch (cause) {
+              if (!skipUndecryptable) {
+                throw new NormCryptoError(
+                  {
+                    norm: runtime.name,
+                    entity: key,
+                    column: col,
+                    pk: pkOf(row, pkCols),
+                    reason: 'decrypt',
+                  },
+                  cause as Error,
+                );
+              }
+              // Nothing of this cell enters `changed`: it and its sibling
+              // stay exactly as stored.
+              entUndecryptable++;
+              const slot = `${key}.${col}.${under}`;
+              undecryptable.set(slot, {
+                entity: key,
+                column: col,
+                key: under,
+                cells: (undecryptable.get(slot)?.cells ?? 0) + 1,
+              });
+              continue;
+            }
+          }
           if (!current) {
             rowRotations++;
             entRotated++;
+            if (canonical !== undefined) {
+              changed[col] = await crypto.encrypt(
+                canonical,
+                newKey,
+                crypto.algorithm,
+              );
+            }
           }
           if (sibling !== undefined) {
             rowRotations++;
             entRehashed++;
-          }
-          if (dryRun) continue;
-          // Decrypt with the key the cell is ACTUALLY under: newKey for a
-          // same-key envelope move, oldKey for a stamped-old or legacy cell.
-          const under = id === fpNew ? newKey : oldKey;
-          let canonical: string;
-          try {
-            canonical = await crypto.decrypt(v, under, crypto.algorithm);
-          } catch (cause) {
-            throw new NormCryptoError(
-              {
-                norm: runtime.name,
-                entity: key,
-                column: col,
-                pk: pkOf(row, pkCols),
-                reason: 'decrypt',
-              },
-              cause as Error,
-            );
-          }
-          if (!current) {
-            changed[col] = await crypto.encrypt(
-              canonical,
-              newKey,
-              crypto.algorithm,
-            );
-          }
-          if (sibling !== undefined) {
-            changed[sibling] = await digestOf(
-              crypto,
-              canonical,
-              SIBLING_HASH_ALGORITHM,
-              crypto.keyedHash !== undefined,
-            );
+            if (canonical !== undefined) {
+              changed[sibling] = await digestOf(
+                crypto,
+                canonical,
+                SIBLING_HASH_ALGORITHM,
+                crypto.keyedHash !== undefined,
+              );
+            }
           }
         }
         if (rowRotations > 0) {
@@ -370,6 +431,7 @@ export async function rotateKey(
       skippedCells: entSkipped,
       unknownCells: entUnknown,
       rehashedCells: entRehashed,
+      undecryptableCells: entUndecryptable,
     });
     if (onProgress) {
       await onProgress({
@@ -388,6 +450,11 @@ export async function rotateKey(
     skippedCells,
     unknownCells,
     rehashedCells,
+    undecryptableCells: [...undecryptable.values()].reduce(
+      (n, u) => n + u.cells,
+      0,
+    ),
+    undecryptable: [...undecryptable.values()],
   };
 }
 

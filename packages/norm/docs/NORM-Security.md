@@ -765,10 +765,32 @@ version is opened or closed. The replica has its own entry in the
 report, under its registry name.
 
 Rotation reports a tally per entity (`rows`, `rotatedRows`,
-`rotatedCells`, `skippedCells`, `unknownCells`, `rehashedCells`) plus
-grand totals. It
+`rotatedCells`, `skippedCells`, `unknownCells`, `rehashedCells`,
+`undecryptableCells`) plus grand totals. It
 throws a `NormCryptoError` naming the entity, column, and pk if a cell
 will not decrypt with `oldKey`, having written nothing for that row.
+
+**A cell that will not decrypt** (corrupted, tampered with, or an
+un-stamped cell under some other key) stops every run at the same row.
+`skipUndecryptable: true` gets past it: the cell and its sibling digest
+are left exactly as stored, everything else rotates, and the report
+lists what was left, by entity, column and which key failed:
+
+```typescript ignore
+const report = await rotateKey(db, {
+  oldKey,
+  newKey,
+  skipUndecryptable: true,
+});
+for (const u of report.undecryptable) {
+  console.warn(
+    `${u.entity}.${u.column}: ${u.cells} cells not readable with ${u.key}`,
+  );
+}
+```
+
+Those cells stay unreadable under either key; later runs report them
+again. A dry run decrypts nothing, so it reports none.
 
 **Sizing the window.** What a cell costs depends on the envelope it
 carries ([Per-cell cost](#per-cell-cost)). A cell already on the

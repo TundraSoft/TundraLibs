@@ -51,6 +51,7 @@ export {
   type RotateKeyOptions,
   type RotateKeyProgress,
   type RotateKeyReport,
+  type RotateKeyUndecryptable,
 } from './rotate.ts';
 export type { NormScope, ScopeInput, ScopeValue } from './scope.ts';
 export {
