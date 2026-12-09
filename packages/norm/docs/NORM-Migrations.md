@@ -92,6 +92,10 @@ refuses to proceed rather than diff against a version that no longer
 means what the database recorded. The error message names which of the
 three it found.
 
+A pending snapshot has no recorded hash yet, so `apply()` checks each
+one against its own `hash` field and refuses with `DRIFT` before any
+statement runs. Restore the file from version control.
+
 #### One-time repair
 
 The hash is taken over the snapshot's JSON form, so what is written
@@ -122,6 +126,9 @@ the document with that `version`):
 ```sql
 UPDATE _norm_migrations SET hash = '<printed hash>' WHERE version = 3;
 ```
+
+A pending snapshot of that kind is refused the same way, and the
+file step alone repairs it.
 
 There is no Migrator command for this. Do it only for this case: for
 any other drift, restore the file from version control.
@@ -264,6 +271,9 @@ drop it yourself. PostgreSQL never created it.
 `apply()` refuses, before running anything, when:
 
 - the applied head has drifted (`hashOk: false`),
+- a pending snapshot's content no longer matches its own `hash` field
+  (edited after `snapshot()` wrote it; `status()` does not report
+  this),
 - a step contains blocked drops (`allowDrop` is `false`; see below),
 - a stored plan artifact's hash no longer matches the plan this apply
   would execute (see
