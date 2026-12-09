@@ -48,6 +48,7 @@ import type {
   ValidProjection,
 } from './definition/mod.ts';
 import type { FilterOf } from './definition/filter.ts';
+import type { CacheSlot } from './cache.ts';
 import {
   type CompiledEntity,
   decryptCell,
@@ -584,14 +585,17 @@ export class ReadRepo<
    * this entity, the read is transaction-scoped, `noCache` was passed,
    * or the query joins / aggregates (which are never cached — a
    * `cache-skip` warning is emitted so the miss is diagnosable). On a
-   * miss when caching WOULD apply, returns the cache key so the caller
-   * can populate it; otherwise the key is undefined.
+   * miss when caching WOULD apply, returns the cache slot so the caller
+   * can populate it; otherwise the key is undefined. Call it before the
+   * read queries the database (see `QueryCache.slot`).
    */
   protected async _cacheLookup(
     op: string,
     q: unknown,
     opts: { noCache?: boolean; decrypt?: boolean; joined: boolean },
-  ): Promise<{ hit: true; value: unknown } | { hit: false; key?: string }> {
+  ): Promise<
+    { hit: true; value: unknown } | { hit: false; key?: CacheSlot }
+  > {
     const cache = this._runtime.cache;
     if (
       cache === undefined || !cache.enabledFor(this._compiled.key) ||
@@ -616,13 +620,15 @@ export class ReadRepo<
       opts.decrypt !== false,
     );
     const value = await cache.get<unknown>(this._compiled.key, key);
-    return value === undefined ? { hit: false, key } : { hit: true, value };
+    return value === undefined
+      ? { hit: false, key: await cache.slot(this._compiled.key, key) }
+      : { hit: true, value };
   }
 
   /** Store a read result under the key from a prior {@link _cacheLookup}
    * miss. No-op when `key` is undefined (caching did not apply). */
   protected async _cacheStore(
-    key: string | undefined,
+    key: CacheSlot | undefined,
     value: unknown,
   ): Promise<void> {
     if (key === undefined) return;
@@ -5607,12 +5613,12 @@ export class QueryAccessor<D extends AnyDef> {
     const cacheable = cache !== undefined &&
       cache.enabledFor(this.__compiled.key) && this.__txId === undefined &&
       opts.noCache !== true;
-    let cacheKey: string | undefined;
+    let cacheKey: CacheSlot | undefined;
     if (cacheable) {
-      cacheKey = await cache!.keyFor(this.__compiled.key, q, false);
+      const key = await cache!.keyFor(this.__compiled.key, q, false);
       const cached = await cache!.get<{ data: Row[]; count: number }>(
         this.__compiled.key,
-        cacheKey,
+        key,
       );
       if (cached !== undefined) {
         this.__runtime.emit('cacheHit', this.__compiled.key, 'SELECT', id);
@@ -5626,6 +5632,7 @@ export class QueryAccessor<D extends AnyDef> {
           data: cached.data as RowOf<D>[],
         });
       }
+      cacheKey = await cache!.slot(this.__compiled.key, key);
     }
 
     const res = await this.__executor.execute<Row>(q);
