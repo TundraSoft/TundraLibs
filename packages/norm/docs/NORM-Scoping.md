@@ -253,6 +253,10 @@ c.scoped; // undefined
   (`{ '@orgId': 42 }`). Operators, arrays, and relation refs are
   rejected: a scope is an identity partition, not a query, and that is
   what makes it safe to fill in on insert.
+- **A scope value is data.** `db.scope({ '@tenant': '@tenant' })`
+  confines to rows whose `tenant` is the text `@tenant`; it never reads
+  the column. The same holds for the key passed to `getByPK`,
+  `updateByPK` and `deleteByPK`.
 - **A plain `.encrypt()` scope column is rejected.** IV-randomized
   ciphertext never compares equal, so a scope on an encrypt-only column
   could never match; it throws rather than silently matching nothing.

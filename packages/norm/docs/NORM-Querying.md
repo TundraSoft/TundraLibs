@@ -227,6 +227,21 @@ await db.repo('Users').find({
 });
 ```
 
+### A string value that names a column
+
+A filter value `'@name'` reads the column `name` when the entity has
+one, so `{ '@token': '@token' }` matches every row. Put a value that
+comes from outside the program in a `LITERAL`, which is always data:
+
+```typescript ignore
+await db.repo('Tokens').find({
+  '@token': { $eq: { $$_expression: 'LITERAL', args: input } },
+});
+```
+
+The key passed to `getByPK`, `updateByPK` and `deleteByPK`, and a
+`db.scope` value, are data already and need no wrapper.
+
 ### Date and time values
 
 A filter value on a date or time column is converted the way a write
