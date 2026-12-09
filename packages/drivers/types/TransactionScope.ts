@@ -30,6 +30,15 @@ export type TransactionScope = {
    * the surrounding transaction; on throw only its work is rolled back
    * (to the savepoint) and the error is rethrown — so the enclosing
    * transaction survives and you can `try/catch` to continue it.
+   *
+   * Catch a statement failure around the nested block, not inside it: the
+   * failure has already rolled the block back to its savepoint, taking
+   * the statements before it along.
+   *
+   * @throws {EngineError} `SAVEPOINT_ROLLED_BACK` when `fn` resolves after
+   *   a statement failure it caught rolled back statements that ran before
+   *   it in the block, other than a `SELECT`. The block is rolled back
+   *   whole; the statement's error is the `cause`.
    */
   transaction<T>(fn: (tx: TransactionScope) => Promise<T>): Promise<T>;
 };

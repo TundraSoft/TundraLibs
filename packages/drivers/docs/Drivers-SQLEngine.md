@@ -246,6 +246,44 @@ await engine.transaction(async (tx) => {
 });
 ```
 
+Catch the failure **around** the nested block, as above, never inside it. The
+auto-rollback has already undone every statement the block ran before the one
+that failed, so a block that catches the error and carries on would commit
+with a hole in it. Such a block is rolled back whole and its
+`tx.transaction(fn)` rejects with `SAVEPOINT_ROLLED_BACK`, the statement's own
+error as `cause`; the outer transaction survives, as with any other nested
+failure. A block resolves normally after a caught failure only when nothing was
+lost: no statement ran before the failure, or only `SELECT`s did. A statement
+that does not start with `SELECT` counts as a write.
+
+```typescript
+import { EngineError } from '@tundralibs/drivers/errors';
+import { SQLiteEngine } from '@tundralibs/drivers/sqlite';
+
+const engine = new SQLiteEngine('app', { path: './data' });
+
+await engine.transaction(async (tx) => {
+  try {
+    await tx.transaction(async (sp) => {
+      await sp.execute({ sql: 'INSERT INTO line_items ...' });
+      try {
+        await sp.execute({ sql: 'INSERT INTO line_items ...dup' }); // fails
+      } catch {
+        // the first insert is already rolled back
+      }
+      await sp.execute({ sql: 'INSERT INTO line_items ...' });
+    });
+  } catch (err) {
+    if (err instanceof EngineError && err.code === 'SAVEPOINT_ROLLED_BACK') {
+      // none of the three inserts is in the transaction
+    }
+  }
+});
+```
+
+To keep going past a statement that may fail, give that statement a nested
+block of its own and catch around it.
+
 Savepoints nest arbitrarily deep (LIFO). `SAVEPOINT` syntax is identical across
 SQLite, PostgreSQL, and MariaDB.
 
@@ -285,6 +323,9 @@ late `execute({ transactionId })` throws `TRANSACTION_NOT_FOUND`.
 If `autoRollbackOnFailure` is `true` (default), a query failure inside a
 transaction triggers an automatic rollback — scoped to the innermost savepoint
 when one is open, otherwise the whole transaction — before the error re-throws.
+`SAVEPOINT_ROLLED_BACK` comes from the callback form only: a savepoint opened
+with `createSavepoint` gets the same auto-rollback, and nothing reports what it
+undid.
 
 ## Named parameters
 

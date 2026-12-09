@@ -5,7 +5,7 @@ import { MariaEngine } from './Engine.ts';
 import { liveAvailable } from '../../tests/liveAvailable.ts';
 import { fakeServer, within } from '../../tests/fakeServer.ts';
 import { EngineError } from '../../errors/mod.ts';
-import type { EngineQuery } from '../../types/mod.ts';
+import type { EngineQuery, TransactionScope } from '../../types/mod.ts';
 
 // Wave-note: emission/option accessors are protected now — tests reach
 // them through deliberate casts.
@@ -1212,6 +1212,57 @@ describe({
             sql: `SELECT COUNT(*) AS n FROM ${t}`,
           });
           asserts.assertEquals(Number((r.data[0] as { n: unknown }).n), 0);
+        } finally {
+          await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
+          await engine.disconnect();
+        }
+      });
+
+      it('a nested block that swallows a statement failure cannot lose its earlier writes silently', async () => {
+        const engine = new MariaEngine('maria-txform-8', TEST_CONFIG);
+        await engine.connect();
+        const t = tableName('txform_sp_undone');
+        const insert = (tx: TransactionScope, id: number) =>
+          tx.execute({ sql: `INSERT INTO ${t} VALUES (:id:)`, params: { id } });
+        try {
+          await engine.execute({
+            sql: `CREATE TABLE ${t} (id INT PRIMARY KEY)`,
+          });
+          await engine.execute({ sql: `INSERT INTO ${t} VALUES (1)` });
+          await engine.transaction(async (tx) => {
+            await insert(tx, 3);
+            const err = await asserts.assertRejects(
+              () =>
+                tx.transaction(async (sp) => {
+                  await insert(sp, 5);
+                  // Fails, and the engine rolls row 5 back with it.
+                  await asserts.assertRejects(() => insert(sp, 1));
+                  await insert(sp, 7);
+                }),
+              EngineError,
+            );
+            asserts.assertEquals(err.code, 'SAVEPOINT_ROLLED_BACK');
+            asserts.assertEquals(
+              (err.cause as EngineError).code,
+              'DUPLICATE_KEY',
+            );
+            // The outer transaction is still usable.
+            await insert(tx, 9);
+            // Nothing ran before this failure, so nothing is lost.
+            await tx.transaction(async (sp) => {
+              await asserts.assertRejects(() => insert(sp, 1));
+              await insert(sp, 11);
+            });
+          });
+          const r = await engine.execute<{ id: number }>({
+            sql: `SELECT id FROM ${t} ORDER BY id`,
+          });
+          asserts.assertEquals(r.data.map((row) => Number(row.id)), [
+            1,
+            3,
+            9,
+            11,
+          ]);
         } finally {
           await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
           await engine.disconnect();

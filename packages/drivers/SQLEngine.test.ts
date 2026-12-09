@@ -678,6 +678,85 @@ describe('SQLEngine', () => {
       await engine.disconnect();
     });
 
+    it('transaction(fn): a nested block that swallows a statement failure after a write is rejected', async () => {
+      const engine = new FailingSQLEngine('cb-sp-undone');
+      await engine.connect();
+      engine.failOn = /FAIL_STMT/;
+      await engine.transaction(async (tx) => {
+        const err = await asserts.assertRejects(
+          () =>
+            tx.transaction(async (sp) => {
+              await sp.execute({ sql: 'INSERT 1' });
+              try {
+                await sp.execute({ sql: 'FAIL_STMT' });
+              } catch { /* the block carries on, INSERT 1 already undone */ }
+              await sp.execute({ sql: 'INSERT 2' });
+            }),
+          EngineError,
+        );
+        asserts.assertEquals(err.code, 'SAVEPOINT_ROLLED_BACK');
+        asserts.assertStringIncludes(
+          (err.cause as Error).message,
+          'FAIL_STMT',
+        );
+        // The outer transaction outlives the rejected block.
+        await tx.execute({ sql: 'INSERT 3' });
+      });
+      asserts.assertStrictEquals(engine.commitCount, 1);
+      asserts.assertStrictEquals(engine.rollbackCount, 0);
+      await engine.disconnect();
+    });
+
+    it('transaction(fn): a released inner block undone by a later swallowed failure rejects the outer block', async () => {
+      const engine = new FailingSQLEngine('cb-sp-undone-inner');
+      await engine.connect();
+      engine.failOn = /FAIL_STMT/;
+      const err = await asserts.assertRejects(
+        () =>
+          engine.transaction((tx) =>
+            tx.transaction(async (sp) => {
+              await sp.transaction((inner) =>
+                inner.execute({ sql: 'INSERT 1' })
+              );
+              try {
+                await sp.execute({ sql: 'FAIL_STMT' });
+              } catch { /* swallowed */ }
+            })
+          ),
+        EngineError,
+      );
+      asserts.assertEquals(err.code, 'SAVEPOINT_ROLLED_BACK');
+      asserts.assertStrictEquals(engine.commitCount, 0);
+      await engine.disconnect();
+    });
+
+    for (
+      const [label, before] of [
+        ['nothing', []],
+        ['only a SELECT', ['SELECT 1']],
+      ] as const
+    ) {
+      it(`transaction(fn): a swallowed failure with ${label} before it loses nothing and resolves`, async () => {
+        const engine = new FailingSQLEngine('cb-sp-nothing-lost');
+        await engine.connect();
+        engine.failOn = /FAIL_STMT/;
+        const out = await engine.transaction((tx) =>
+          tx.transaction(async (sp) => {
+            for (const sql of [...before, 'FAIL_STMT']) {
+              try {
+                await sp.execute({ sql });
+              } catch { /* swallowed */ }
+            }
+            await sp.execute({ sql: 'INSERT 2' });
+            return 'kept';
+          })
+        );
+        asserts.assertStrictEquals(out, 'kept');
+        asserts.assertStrictEquals(engine.commitCount, 1);
+        await engine.disconnect();
+      });
+    }
+
     it('transaction(fn): concurrent statements on one tx scope are refused', async () => {
       const engine = new FakeSQLEngine('cb-concurrent', { executeDelay: 10 });
       await engine.connect();
