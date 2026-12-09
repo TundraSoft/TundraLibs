@@ -93,9 +93,16 @@ export type NormErrorCode =
   | 'DUPLICATE_ENTITY'
   /** A foreign key references an entity key that is not registered. */
   | 'UNRESOLVED_FK'
-  /** A foreign key is structurally invalid — missing target column, or
-   * a join over an encrypted column. */
+  /** A foreign key is structurally invalid — missing target column, a
+   * join over an encrypted column, or `SET_NULL` on a NOT NULL column. */
   | 'INVALID_FK'
+  /** A column is declared in a way that can never work — a size no
+   * database accepts, an id generator length out of range, or
+   * `insertOnly()` together with `defaultOnUpdate()`. */
+  | 'INVALID_COLUMN'
+  /** An `index` / `unique` can never work — it names no column, an
+   * encrypted or salted column, or is a `unique` on a temporal table. */
+  | 'INVALID_INDEX'
   /** A derived reverse-relation name collides with a column, a foreign-key
    * alias, or another reverse on the target entity. */
   | 'REVERSE_COLLISION'

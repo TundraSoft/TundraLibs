@@ -111,7 +111,7 @@ in one process are told apart without parsing anything. Definition
 errors from `Entity()` / `Schema()` are raised before any instance
 exists and carry no `norm`.
 
-There are 40 codes in the `NormErrorCode` union, grouped below by the
+There are 42 codes in the `NormErrorCode` union, grouped below by the
 surface that raises them.
 
 ## Query surface codes
@@ -200,18 +200,22 @@ time no calendar has, raises `INVALID_DATE` as a `NormQueryError`; see
 
 ## Definition and registry codes
 
-All five are carried by `NormDefinitionError`, whose `context.issues`
+All seven are carried by `NormDefinitionError`, whose `context.issues`
 array holds one `{ model, path, message }` entry per finding. The code
 identifies the first structural violation that stopped the pass;
-`issues` is where the detail lives.
+`issues` is where the detail lives. `Entity()` reports every finding of
+one definition together, and there each issue of a coded rule carries
+its own `code`; `error.code` is the first of them.
 
-| Code                | Raised when                                                                                                                    | What to do                                                                                                |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `DUPLICATE_ENTITY`  | Two registry keys map to the same qualified database object, or a key is provided by more than one composed schema.            | Rename one entity (or its `dbSchema`), or stop composing the duplicate schema.                            |
-| `UNRESOLVED_FK`     | A foreign key references an entity key that is not registered.                                                                 | Compose the schema that provides the target, or fix the `model` on the FK.                                |
-| `INVALID_FK`        | A foreign key's target column does not exist, or the join runs over an encrypted column.                                       | Point at a real column; never join over `encrypt()`, since IV-randomized ciphertexts never compare equal. |
-| `REVERSE_COLLISION` | A reverse-relation name (explicit `reverseAs` or the derived default) collides with a column, an FK alias, or another reverse. | Set an explicit `reverseAs` on the offending foreign key.                                                 |
-| `TERMINAL_JOIN`     | A foreign key targets a `QUERY` entity, or a stored `SELECT` reads from / joins one. `QUERY` entities are terminal.            | Reference a `TABLE` or `VIEW` instead.                                                                    |
+| Code                | Raised when                                                                                                                                                                       | What to do                                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DUPLICATE_ENTITY`  | Two registry keys map to the same qualified database object, or a key is provided by more than one composed schema.                                                               | Rename one entity (or its `dbSchema`), or stop composing the duplicate schema.                                                                                         |
+| `UNRESOLVED_FK`     | A foreign key references an entity key that is not registered.                                                                                                                    | Compose the schema that provides the target, or fix the `model` on the FK.                                                                                             |
+| `INVALID_FK`        | A foreign key's target column does not exist, the join runs over an encrypted column, or `onDelete` / `onUpdate` is `SET_NULL` on a NOT NULL column.                              | Point at a real column; never join over `encrypt()`, since IV-randomized ciphertexts never compare equal. Make the local column `.nullable()`, or pick another action. |
+| `REVERSE_COLLISION` | A reverse-relation name (explicit `reverseAs` or the derived default) collides with a column, an FK alias, or another reverse.                                                    | Set an explicit `reverseAs` on the offending foreign key.                                                                                                              |
+| `TERMINAL_JOIN`     | A foreign key targets a `QUERY` entity, or a stored `SELECT` reads from / joins one. `QUERY` entities are terminal.                                                               | Reference a `TABLE` or `VIEW` instead.                                                                                                                                 |
+| `INVALID_COLUMN`    | A column can never work: a `length` / `precision` / `scale` no database accepts, a `Column.cuid2(length)` outside 24 to 32, or `.insertOnly()` chained with `.defaultOnUpdate()`. | Declare a valid size or length; keep only one of the two modifiers.                                                                                                    |
+| `INVALID_INDEX`     | An `index` / `unique` can never work: it lists no column, names an `.encrypt()` or salted `PBKDF2` column, or is a `unique` on a `temporal` table.                                | Name the `<col>_hash` sibling of an `.encrypt().hash()` column; drop the salted column; use `index` on a temporal table.                                               |
 
 ## Migration codes
 

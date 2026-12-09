@@ -49,6 +49,11 @@ norm injects and manages two columns, `EffectiveFrom` and `EffectiveTo`
 (names configurable), and emits a `UNIQUE(Name, EffectiveTo)`
 constraint so exactly one version per key is ever "current".
 
+That is the only unique set a temporal table has. Every version of a
+record is a row, so a `unique` of your own would reject a record's
+second version; `Entity()` refuses any `unique` on a temporal table
+with `INVALID_INDEX`. Use `index` for lookups.
+
 ## How the data looks
 
 After inserting the "Gold" template three times (100, then 120, then

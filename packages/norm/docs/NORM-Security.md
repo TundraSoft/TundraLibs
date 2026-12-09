@@ -266,7 +266,9 @@ const Users = Entity('users', {
 An encrypted column with no `.hash()` (like `apiKey` above) is readable
 but not filterable. Random-IV ciphertext never equals itself, so
 `where email = <ciphertext>` can never match, uniqueness cannot be
-enforced, and you cannot group, order, or join on it. Filtering one
+enforced, and you cannot group, order, or join on it. For the same
+reason `Entity()` refuses an `index` or `unique` that names an encrypted
+column (`INVALID_INDEX`); name its `<col>_hash` sibling. Filtering one
 throws with a pointed hint:
 
 ```
@@ -417,8 +419,9 @@ algorithm:
   when you need to look a row up by the credential.
 - `'PBKDF2'`: a salted hash, the correct choice for real login
   passwords. Every hash is unique even for the same plaintext, so the
-  column is not filterable. `Column.hash('PBKDF2')` carries the same
-  restriction, since it is the identical call. Read the row and verify
+  column is not filterable, and `Entity()` refuses an `index` or
+  `unique` on it (`INVALID_INDEX`). `Column.hash('PBKDF2')` carries the
+  same restrictions, since it is the identical call. Read the row and verify
   the candidate instead:
 
 ```typescript ignore

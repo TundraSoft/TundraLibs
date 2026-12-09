@@ -12,10 +12,18 @@
  * @since 1.0.0
  */
 
-import { type ColumnSpec, hashSourceOf } from '../definition/Column.ts';
+import {
+  type ColumnSpec,
+  hashSiblingOf,
+  hashSourceOf,
+} from '../definition/Column.ts';
 import type { EmittedForeignKey } from '../definition/entity.ts';
 import type { AnyDefinition } from '../definition/schema.ts';
-import { type DefinitionIssue, NormDefinitionError } from '../errors/mod.ts';
+import {
+  type DefinitionIssue,
+  NormDefinitionError,
+  type NormErrorCode,
+} from '../errors/mod.ts';
 import { columnSpecIssues } from './column.ts';
 
 type TableLike = AnyDefinition & {
@@ -27,6 +35,8 @@ type TableLike = AnyDefinition & {
   query?: { type?: string };
   hooks?: { beforeInsert?: unknown; beforeUpdate?: unknown };
 };
+
+type TemporalLike = { temporal?: { key?: readonly string[]; to?: string } };
 
 const FK_ACTIONS: ReadonlySet<string> = new Set([
   'CASCADE',
@@ -43,8 +53,8 @@ export function definitionIssues(def: AnyDefinition): DefinitionIssue[] {
   const d = def as TableLike;
   const name = def.name;
   const specs = def.columns as Record<string, ColumnSpec>;
-  const at = (path: string, message: string) =>
-    issues.push({ model: name, path, message });
+  const at = (path: string, message: string, code?: NormErrorCode) =>
+    issues.push({ model: name, path, message, ...(code ? { code } : {}) });
 
   // ── Per-column rules ────────────────────────────────────────────
   const renameSources = new Map<string, string>();
@@ -182,6 +192,18 @@ export function definitionIssues(def: AnyDefinition): DefinitionIssue[] {
               `valid referential action (CASCADE, RESTRICT, NO_ACTION, ` +
               `SET_NULL).`,
           );
+        } else if (action === 'SET_NULL') {
+          for (const local of Object.keys(fk.on ?? {})) {
+            if (specs[local] === undefined || specs[local]!.nullable) continue;
+            at(
+              `fk.${alias}.${slot}`,
+              `Entity('${name}').fk.${alias}: ${slot} 'SET_NULL' cannot ` +
+                `clear column '${local}', which is NOT NULL — declare ` +
+                `'${local}' .nullable(), or choose CASCADE, RESTRICT or ` +
+                `NO_ACTION.`,
+              'INVALID_FK',
+            );
+          }
         }
       }
     }
@@ -262,6 +284,38 @@ export function definitionIssues(def: AnyDefinition): DefinitionIssue[] {
     }
   }
 
+  // ── TABLE: column sizes that reach the DDL ──────────────────────
+  // An encrypted column is TEXT at rest and a mask is never stored, so
+  // their declared sizes never reach the database.
+  const whole = (v: unknown, min: number) =>
+    typeof v === 'number' && Number.isInteger(v) && v >= min;
+  for (const [colName, spec] of Object.entries(specs)) {
+    if (spec.encrypt === true || spec.masked !== undefined) continue;
+    const size = (field: string, rule: string, got: unknown) =>
+      at(
+        `columns.${colName}.${field}`,
+        `Entity('${name}').columns.${colName}: ${field} must be ${rule}, ` +
+          `got ${got} — no database can create this column. Declare a ` +
+          `size it can hold.`,
+        'INVALID_COLUMN',
+      );
+    if (spec.length !== undefined && !whole(spec.length, 1)) {
+      size('length', 'a whole number, 1 or more', spec.length);
+    }
+    if (spec.precision !== undefined && !whole(spec.precision, 1)) {
+      size('precision', 'a whole number, 1 or more', spec.precision);
+    } else if (
+      spec.scale !== undefined &&
+      (!whole(spec.scale, 0) || spec.scale > (spec.precision ?? Infinity))
+    ) {
+      size(
+        'scale',
+        `a whole number from 0 to the precision (${spec.precision})`,
+        spec.scale,
+      );
+    }
+  }
+
   // ── TABLE: foreign keys (shared rules; pk drives hasOne) ───────
   fkRules(pk);
 
@@ -271,6 +325,15 @@ export function definitionIssues(def: AnyDefinition): DefinitionIssue[] {
     map: Record<string, readonly string[]> | undefined,
   ) => {
     for (const [idx, cols] of Object.entries(map ?? {})) {
+      const refuse = (message: string) =>
+        at(
+          `${kind}.${idx}`,
+          `Entity('${name}').${kind}.${idx}: ${message}`,
+          'INVALID_INDEX',
+        );
+      if (cols.length === 0) {
+        refuse(`names no column — list at least one, or remove the entry.`);
+      }
       for (const c of cols) {
         if (!(c in specs)) {
           at(
@@ -283,12 +346,48 @@ export function definitionIssues(def: AnyDefinition): DefinitionIssue[] {
             `Entity('${name}').${kind}.${idx}: '${c}' is a virtual mask — ` +
               `it does not exist in the database.`,
           );
+        } else if (specs[c]!.encrypt === true) {
+          refuse(
+            `column '${c}' is encrypted — its ciphertext differs on every ` +
+              `write, so an index on it never matches a value. ` +
+              (specs[c]!.hash === true
+                ? `Name '${hashSiblingOf(c)}' instead.`
+                : `Chain .hash() on '${c}' and name '${hashSiblingOf(c)}' ` +
+                  `instead.`),
+          );
+        } else if (specs[c]!.hashed === 'PBKDF2') {
+          refuse(
+            `column '${c}' is a salted PBKDF2 digest — it differs on every ` +
+              `write, so an index on it never matches a value. Remove ` +
+              `'${c}' from the ${kind}.`,
+          );
         }
       }
     }
   };
   idxRules('index', d.indexes);
-  idxRules('unique', d.uniques);
+  const uniques: Record<string, readonly string[]> | undefined = d.uniques;
+  idxRules('unique', uniques);
+
+  // ── TABLE: temporal — only norm's own one-current-per-key unique ─
+  const temporal = (d as TemporalLike).temporal;
+  if (temporal !== undefined) {
+    const own = [...(temporal.key ?? []), temporal.to];
+    for (const [idx, cols] of Object.entries(uniques ?? {})) {
+      if (cols.length === own.length && cols.every((c, i) => c === own[i])) {
+        continue;
+      }
+      at(
+        `unique.${idx}`,
+        `Entity('${name}').unique.${idx}: a unique on (${cols.join(', ')}) ` +
+          `is not allowed on a temporal table — every version of a record ` +
+          `is a row, and a unique that does not change with each version ` +
+          `rejects the second one. Remove it: norm already keeps one ` +
+          `current version per temporal key. Use 'index' for lookups.`,
+        'INVALID_INDEX',
+      );
+    }
+  }
 
   // ── TABLE: rename hint ──────────────────────────────────────────
   if (d.renamedFrom !== undefined) {

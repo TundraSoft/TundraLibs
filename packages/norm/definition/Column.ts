@@ -859,6 +859,16 @@ export function hashSourceOf(sibling: string): string | null {
   return sibling.endsWith('_hash') ? sibling.slice(0, -'_hash'.length) : null;
 }
 
+/** Insert-default generators that throw on every call, with the reason
+ * — `Column.cuid2(length)` outside what `cuid2` supports. */
+const BROKEN_GENERATORS = new WeakMap<object, string>();
+
+/** Why the default `v` can never produce a value, when a `Column`
+ * factory found that out; `undefined` otherwise. */
+export function brokenGeneratorReason(v: unknown): string | undefined {
+  return typeof v === 'function' ? BROKEN_GENERATORS.get(v) : undefined;
+}
+
 /** `Column.json<Shape>()` — phantom-only, no schema given. */
 function columnJson<Shape extends Record<string, unknown>>(): ColumnBuilder<
   Shape
@@ -954,11 +964,19 @@ export const Column = {
       () => cuid(),
     ),
   /** `VARCHAR(length)` defaulted to a fresh {@link cuid2} per row
-   * (default length 24, matching `cuid2`'s own default). */
-  cuid2: (length: number = 24): StringColumnBuilder<string, true> =>
-    new StringColumnBuilder({ type: 'VARCHAR', length }).default(
-      () => cuid2(length),
-    ),
+   * (default length 24, matching `cuid2`'s own default). `Entity()`
+   * refuses a length `cuid2` cannot generate (it takes 24 to 32). */
+  cuid2: (length: number = 24): StringColumnBuilder<string, true> => {
+    const generate = () => cuid2(length);
+    try {
+      generate();
+    } catch (e) {
+      BROKEN_GENERATORS.set(generate, (e as Error).message);
+    }
+    return new StringColumnBuilder({ type: 'VARCHAR', length }).default(
+      generate,
+    );
+  },
   /** `VARCHAR(size)` defaulted to a fresh {@link nanoID} per row
    * (default size 21, matching `nanoID`'s own default). */
   nanoId: (size: number = 21): StringColumnBuilder<string, true> =>
