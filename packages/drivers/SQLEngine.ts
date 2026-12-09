@@ -83,6 +83,8 @@ type TxRecord<T> = {
   client: T;
   state: EngineTransactionStatus;
   timer: ReturnType<typeof setTimeout> | null;
+  /** The armed timeout in milliseconds; `0` when none is armed. */
+  timeoutMs: number;
   /** Active savepoints on this transaction, innermost last. A failed
    * statement rolls back to the innermost one instead of the whole tx. */
   savepoints: string[];
@@ -228,6 +230,8 @@ export abstract class SQLConnectionEngine<
    *   has no matching `params` entry.
    * @throws {EngineError} `QUERY_EXECUTION_FAILED` (or a more specific
    *   code) on driver error.
+   * @throws {EngineError} `QUERY_TIMEOUT` if the transaction's timeout fires
+   *   while the statement is running; its connection is destroyed.
    *
    * @emits query - For every successful execution.
    * @emits slowQuery - When `time > slowQueryThreshold * 1000`.
@@ -293,6 +297,15 @@ export abstract class SQLConnectionEngine<
       failed = true;
       this._recordQueryStats(performance.now() - startTime, false, false);
       const wrapped = this._wrapDriverError(e, standardized);
+      // The transaction's timeout fired under this statement and destroyed
+      // its connection: the driver's error only says the socket went away.
+      if (txTurn?.state === 'TIMEOUT') {
+        throw new EngineError('QUERY_TIMEOUT', {
+          instanceId: this.instanceId,
+          transactionId: standardized.transactionId,
+          timeoutMs: txTurn.timeoutMs,
+        }, wrapped);
+      }
       if (standardized.transactionId && this._autoRollback) {
         const tx = this._transactions.get(standardized.transactionId);
         const savepoint = tx?.savepoints[tx.savepoints.length - 1];
@@ -420,6 +433,7 @@ export abstract class SQLConnectionEngine<
       client,
       state: 'ACTIVE',
       timer: null,
+      timeoutMs: 0,
       savepoints: [],
       spCounter: 0,
       spDirty: new Set(),
@@ -1447,6 +1461,7 @@ export abstract class SQLConnectionEngine<
   ): void {
     const seconds = override ?? this._getOption('transactionTimeout') ?? 120;
     if (seconds <= 0) return;
+    record.timeoutMs = seconds * 1000;
     record.timer = setTimeout(async () => {
       const tx = this._transactions.get(id);
       if (!tx || tx.state !== 'ACTIVE') return;
