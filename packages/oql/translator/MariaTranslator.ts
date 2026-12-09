@@ -550,12 +550,10 @@ export class MariaTranslator extends AbstractTranslator {
     // contract (asserts/DROP_INDEX) — no per-dialect validation needed.
     // `q.cascade` and `q.ifExists` are accepted but ignored: MariaDB
     // exposes neither on DROP INDEX.
-    const indexName = q.schema
-      ? this._quoteQualified(q.schema, q.index)
-      : this._quoteIdentifier(q.index);
-    const tableName = q.schema
-      ? this._quoteQualified(q.schema, q.table)
-      : this._quoteIdentifier(q.table);
+    // The index name takes no schema qualifier (`DROP INDEX index_name ON
+    // tbl_name`); only the table carries `q.schema`.
+    const indexName = this._quoteIdentifier(q.index);
+    const tableName = this._qualifiedTable(q.table, q.schema);
     return `DROP INDEX ${indexName} ON ${tableName}`;
   }
 
