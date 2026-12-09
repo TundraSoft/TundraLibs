@@ -326,7 +326,7 @@ describe('norm.migrations (real SQLite end to end)', () => {
     asserts.assertStringIncludes(diff.warnings[0]!, 'no physical foreign-key');
   });
 
-  it('MongoDB: a new dbSchema is a warning, not a CREATE_SCHEMA the engine refuses', () => {
+  it('MongoDB: a new dbSchema plans no CREATE_SCHEMA and no warning, as on SQLite', () => {
     const Item = Entity('item', { id: Column.integer() }, {
       pk: ['id'],
       dbSchema: 'billing',
@@ -337,8 +337,12 @@ describe('norm.migrations (real SQLite end to end)', () => {
       diff.actions.map((a) => (a as { type: string }).type),
       ['CREATE_TABLE'],
     );
-    asserts.assertEquals(diff.warnings.length, 1);
-    asserts.assertStringIncludes(diff.warnings[0]!, "dbSchema 'billing'");
+    // The dbSchema is a prefix on the collection name: nothing is skipped.
+    asserts.assertEquals(diff.warnings, []);
+    asserts.assertEquals(
+      (diff.actions[0] as { schema?: string }).schema,
+      'billing',
+    );
     // The SQL dialects that own a schema object still provision it.
     asserts.assertEquals(
       (diffSnapshots(null, snap, { dialect: 'postgres' }).actions[0] as {

@@ -828,20 +828,21 @@ reader of the entity then has to know which schema it lives in.
 
 A table or view without a `dbSchema` is in the engine's default schema:
 
-| Engine            | Default schema                                     |
-| ----------------- | -------------------------------------------------- |
-| PostgreSQL        | The connection's `search_path`, normally `public`. |
-| MariaDB/MySQL     | The database the connection was configured with.   |
-| SQLite, Turso, D1 | None: the table name carries no prefix.            |
+| Engine                     | Default schema                                     |
+| -------------------------- | -------------------------------------------------- |
+| PostgreSQL                 | The connection's `search_path`, normally `public`. |
+| MariaDB/MySQL              | The database the connection was configured with.   |
+| SQLite, Turso, D1, MongoDB | None: the name carries no prefix.                  |
 
 Entities with and without a `dbSchema` can be mixed, and a foreign key
 can join them in either direction. On MariaDB that takes one step from
 norm, described in
 [Migrations § MariaDB](NORM-Migrations.md#mariadb-a-foreign-key-into-the-default-schema).
 
-MongoDB ignores `dbSchema`: a collection is named by the entity's name
-alone, in the connection's database, so two entities with the same name
-in different `dbSchema`s read and write one collection.
+SQLite and MongoDB have no namespace object: there the `dbSchema` is a
+prefix on the physical name, so `invoices` above is the table or
+collection `billing_invoices`. See
+[Migrations § SQLite `dbSchema`](NORM-Migrations.md#sqlite-dbschema-is-a-physical-name-prefix).
 
 **`defaultPageSize`** overrides how many rows a limit-less `find()`
 fetches for this entity (the global default is 10; see

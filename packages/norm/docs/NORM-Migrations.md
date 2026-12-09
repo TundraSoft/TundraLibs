@@ -868,7 +868,7 @@ migration.
 | Advisory lock        | ✅         | ✅            | ❌³    | —       |
 | Transactional DDL    | ✅         | ❌⁷           | ✅     | ❌⁷     |
 | Plan artifacts       | ✅         | ✅            | ✅     | ❌⁴     |
-| Named `dbSchema`     | ✅⁶        | ✅⁶           | ✅⁶    | ❌⁸     |
+| Named `dbSchema`     | ✅⁶        | ✅⁶           | ✅⁶    | ✅⁸     |
 | Migrator used at all | ✅         | ✅            | ✅     | ⚠️⁵     |
 
 ¹ SQLite cannot alter column types, nullability, primary keys, or
@@ -890,10 +890,10 @@ named — see [MariaDB](#mariadb-a-foreign-key-into-the-default-schema). ⁷ Mar
 Mongo has no transaction surface, so a version's plan cannot be atomic
 there; `apply()` checkpoints per statement and resumes on retry instead.
 See [What happens when a statement fails halfway](#what-happens-when-a-statement-fails-halfway).
-⁸ MongoDB has no schema object and a `dbSchema` is not part of a
-collection's name: the Migrator creates nothing for it and names it in
-`warnings`, and two entities with the same name in different
-`dbSchema`s share one collection.
+⁸ MongoDB has no schema object: a `dbSchema` is a prefix on the
+collection name, as on SQLite, and the Migrator provisions nothing for
+it — see [SQLite `dbSchema`](#sqlite-dbschema-is-a-physical-name-prefix)
+below.
 
 The fetch-only dialects follow their base column: Neon behaves as
 PostgreSQL for in-place ALTER, the rebuild engine, and plan artifacts,
@@ -942,6 +942,15 @@ enforced constraint on SQLite, not something the Migrator has to skip
 (contrast [Referential actions](NORM-Schema.md#referential-actions),
 where MongoDB — the one dialect that really can't enforce a FK — still
 does).
+
+MongoDB follows the same rule for collections: `Entity('Account',
+{...}, { dbSchema: 'UserGroup' })` reads and writes the collection
+`UserGroup_Account`, and no `CREATE_SCHEMA` is planned. Index names take
+no prefix there, because MongoDB scopes an index name to its collection,
+so a `dbSchema` change is one collection rename that keeps the documents
+and the indexes. Earlier releases named the collection by the entity
+alone: rename an existing one once, for example
+`db.Account.renameCollection('UserGroup_Account')`.
 
 ## API reference
 
