@@ -1187,6 +1187,67 @@ const CASES: Case[] = [
     },
   },
   {
+    name: 'LITERAL compares as data where the bare string reads a field',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id', 'name'],
+      projection: { '@id': true },
+      where: { '@name': { $eq: { $$_expression: 'LITERAL', args: '@name' } } },
+    },
+    expected: {
+      sql: 'find',
+      params: {
+        collection: 'users',
+        filter: {
+          $expr: {
+            $and: [
+              { $eq: ['$name', { $literal: '@name' }] },
+              { $gt: ['$name', null] },
+              { $gt: [{ $literal: '@name' }, null] },
+            ],
+          },
+        },
+        options: { projection: { id: 1 } },
+      },
+    },
+  },
+  {
+    name: 'UPDATE SET takes a LITERAL as data',
+    method: 'update',
+    query: {
+      type: 'UPDATE',
+      table: 'users',
+      columns: ['id', 'name'],
+      data: { name: { $$_expression: 'LITERAL', args: '@name' } },
+      where: { '@id': 1 },
+    },
+    expected: {
+      sql: 'update',
+      params: {
+        collection: 'users',
+        filter: { id: 1 },
+        data: [{ $set: { name: { $literal: '@name' } } }],
+        options: { multiple: true },
+      },
+    },
+  },
+  {
+    name: 'INSERT takes a LITERAL as its value',
+    method: 'insert',
+    query: {
+      type: 'INSERT',
+      table: 'users',
+      columns: ['id', 'name'],
+      data: { id: 1, name: { $$_expression: 'LITERAL', args: '@name' } },
+    },
+    expected: {
+      sql: 'insert',
+      params: { collection: 'users', data: { id: 1, name: '@name' } },
+    },
+  },
+  {
     name: 'SELECT TO_STRING → $toString',
     method: 'select',
     query: {

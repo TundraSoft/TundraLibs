@@ -564,8 +564,21 @@ const query: Query<'SELECT', Product> = {
 ## Security
 
 OQL parameterises every user-supplied value by default, which closes
-the SQL-injection path. There are two cases where the contract differs
-across dialects and callers need to know up front:
+the SQL-injection path. Three cases callers need to know up front:
+
+### A string value that names a column is a column reference
+
+A filter or `SET` value `'@name'` reads the column `name` when the table
+has one, so `{ '@token': '@token' }` compares the column with itself and
+matches every row. A value that comes from outside the program goes in a
+`LITERAL`, which is always bound as data:
+
+```typescript ignore
+where: { '@token': { $eq: { $$_expression: 'LITERAL', args: input } } }
+```
+
+`LITERAL` is taken under an operator (`$eq`, `$ne`, `$gt`, …) and as a
+written value; it is not taken as a shorthand value or inside `$in`.
 
 ### Column-level crypto is a passthrough on SQLite and MongoDB
 

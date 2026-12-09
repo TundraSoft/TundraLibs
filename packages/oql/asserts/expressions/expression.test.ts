@@ -168,6 +168,24 @@ describe('oql.asserts.Expressions.mod', () => {
     });
   });
 
+  describe('LITERAL expression', () => {
+    it('valid: a scalar, a Date or null, whatever the string spells', () => {
+      for (const args of ['@id', 'x', 1, 1n, true, new Date(0), null]) {
+        assertExpression({ $$_expression: 'LITERAL', args }, ['id']);
+      }
+    });
+
+    it('invalid: missing args, an object or an array', () => {
+      for (const x of [{}, { args: {} }, { args: ['@id'] }]) {
+        asserts.assertThrows(
+          () => assertExpression({ $$_expression: 'LITERAL', ...x }),
+          TypeError,
+          'LITERAL',
+        );
+      }
+    });
+  });
+
   describe('assertExpression with column validation', () => {
     it('valid: numeric with column list', () => {
       const columns = ['price', 'tax', 'quantity'];

@@ -259,6 +259,17 @@ export const assertExpression: (
   assertBaseExpression(x);
   const type = x.$$_expression as string;
 
+  if (type === 'LITERAL') {
+    const args = (x as { args?: unknown }).args;
+    const scalar = args === null || args instanceof Date ||
+      ['string', 'number', 'bigint', 'boolean'].includes(typeof args);
+    if (!scalar) {
+      throw new TypeError(
+        `Invalid Expression definition: args must be a string, number, bigint, boolean, Date, or null in LITERAL expression, got ${typeof args}`,
+      );
+    }
+    return;
+  }
   if (NUMERIC_TYPES.has(type)) {
     assertNumericExpression(x, columnList, depth, maxDepth);
     return;

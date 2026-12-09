@@ -184,6 +184,9 @@ const hasColumnReference = (expr: unknown): boolean => {
   if (typeof expr === 'string') return expr.startsWith('@');
   if (Array.isArray(expr)) return expr.some(hasColumnReference);
   if (typeof expr === 'object' && expr !== null) {
+    if ('$$_expression' in expr && expr.$$_expression === 'LITERAL') {
+      return false;
+    }
     return Object.values(expr).some(hasColumnReference);
   }
   return false;
