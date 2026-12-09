@@ -47,8 +47,41 @@ const Posts = Entity('posts', {
   },
 });
 
+const Notes = Entity('notes', {
+  id: Column.integer(),
+  body: Column.varchar(60),
+}, { pk: ['id'], cache: 5 });
+
+const ENTITIES = { Vault, Tasks, Fees, Authors, Posts, Notes };
+
 function registry() {
-  return use(Schema('Claims', { Vault, Tasks, Fees, Authors, Posts }));
+  return use(Schema('Claims', ENTITIES));
+}
+
+const SECRET = 'ZQX-instance-secret-0123456789abcdef';
+const PEPPER = 'ZQX-instance-pepper-0123456789abcdef';
+
+/**
+ * Everything reachable from an event argument, as one string: own
+ * properties of any object, an error's name, message, stack and cause,
+ * the members of a Map or Set, and the bytes of a typed array as text.
+ */
+function flatten(value: unknown, visited = new WeakSet<object>()): string {
+  if (value === null || typeof value !== 'object') return String(value);
+  if (visited.has(value)) return '';
+  visited.add(value);
+  const parts: unknown[] = [];
+  if (value instanceof Error) {
+    parts.push(value.name, value.message, value.stack, value.cause);
+  }
+  if (value instanceof Map || value instanceof Set) parts.push([...value]);
+  if (ArrayBuffer.isView(value)) {
+    parts.push(new TextDecoder().decode(value as Uint8Array));
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    parts.push(String(key), (value as Record<PropertyKey, unknown>)[key]);
+  }
+  return parts.map((part) => flatten(part, visited)).join(' ');
 }
 
 /** Every event on the Norm bus. */
@@ -82,14 +115,15 @@ describe('norm documented guarantees (live sqlite)', () => {
     dbDir = await makeTempDir({ prefix: 'norm-claims-db-' });
     migDir = await makeTempDir({ prefix: 'norm-claims-mig-' });
     norm = new Norm({
-      database: { dialect: 'sqlite', path: dbDir },
-      secret: 'claims-live-secret',
+      database: { dialect: 'sqlite', path: dbDir, slowQueryThreshold: 1e-9 },
+      secret: SECRET,
+      hashPepper: PEPPER,
       cache: { engine: 'MEMORY' },
     });
     for (const event of EVENTS) {
       norm.on(event, (...args: unknown[]) => void seen.push([event, ...args]));
     }
-    db = norm.use(Schema('Claims', { Vault, Tasks, Fees, Authors, Posts }));
+    db = norm.use(Schema('Claims', ENTITIES));
     await norm.connect();
     const mig = new Migrator(db, { dir: migDir });
     await mig.snapshot();
@@ -102,42 +136,106 @@ describe('norm documented guarantees (live sqlite)', () => {
     await removeDir(migDir, { recursive: true });
   });
 
-  it('no event carries a row value, a filter value or a secret', async () => {
-    const needles = ['NEEDLE-owner', 'NEEDLE-secret', 'NEEDLE-pin'];
+  it('no event carries a row value, a filter value, a plaintext or a key', async () => {
     const vault = db.repo('Vault');
+    const notes = db.repo('Notes');
+    const S = {
+      owner: 'ZQX-owner-value',
+      plaintext: 'ZQX-encrypted-plaintext',
+      pin: 'ZQX-password-value',
+      updated: 'ZQX-updated-plaintext',
+      lookup: 'ZQX-hashed-lookup-miss',
+      cached: 'ZQX-cached-row-value',
+      rawParam: 'ZQX-raw-parameter',
+      rawText: 'ZQX-raw-sql-literal',
+      rawFail: 'ZQX-failing-raw-literal',
+      query: 'ZQX-query-filter-value',
+      tx: 'ZQX-committed-in-transaction',
+      rolledBack: 'ZQX-rolled-back-in-transaction',
+      thrown: 'ZQX-thrown-from-callback',
+    };
     seen.length = 0;
+
     await vault.insert({
       id: 1,
-      owner: needles[0]!,
-      secret: needles[1]!,
-      pin: needles[2]!,
+      owner: S.owner,
+      secret: S.plaintext,
+      pin: S.pin,
     });
-    await vault.find({ '@secret': needles[1]! });
-    await vault.update({ secret: needles[1]! }, { '@owner': needles[0]! });
-    // A rejected write and a failed statement report without the values.
+    // A hashed lookup that hits, one that misses, and plain filters.
+    asserts.assertEquals(
+      (await vault.find({ '@secret': S.plaintext })).data[0]?.secret,
+      S.plaintext,
+    );
+    await vault.find({ '@secret': S.lookup });
+    await vault.count({ '@owner': { $in: [S.owner, S.lookup] } });
+    await vault.update({ secret: S.updated }, { '@owner': S.owner });
+    // A value the column refuses, and a statement the database refuses.
     await asserts.assertRejects(() =>
-      vault.insert({
-        id: 2,
-        owner: needles[0]!.repeat(9),
-        secret: 's',
-        pin: 'p',
-      })
+      vault.insert({ id: 2, owner: S.owner.repeat(9), secret: 's', pin: 'p' })
     );
     await asserts.assertRejects(() =>
-      vault.insert({ id: 3, owner: needles[0]!, secret: 's', pin: 'p' })
+      vault.insert({ id: 3, owner: S.owner, secret: S.lookup, pin: S.pin })
     );
+    // A cell that will not decrypt: `decryptError` names the row by its key.
+    await vault.insert({
+      id: 4,
+      owner: 'other',
+      secret: S.plaintext,
+      pin: 'p',
+    });
+    await db.raw('UPDATE vault SET secret = :v: WHERE id = 4', { v: 'broken' });
+    asserts.assertEquals(
+      (await vault.find({ '@id': 4 })).data[0]?.secret,
+      null,
+    );
+    // Raw SQL and a hand-built query, passing and failing.
+    await db.raw(`SELECT '${S.rawText}' AS v WHERE :p: <> ''`, {
+      p: S.rawParam,
+    });
+    await asserts.assertRejects(() =>
+      db.raw(`SELECT '${S.rawFail}' FROM no_such_table`)
+    );
+    await db.query({
+      type: 'SELECT',
+      table: 'vault',
+      columns: ['id', 'owner'],
+      projection: { '@id': true },
+      where: { '@owner': S.query },
+    });
+    // A cached read, twice: the second is a `cacheHit`.
+    await notes.insert({ id: 1, body: S.cached });
+    await notes.find({ '@body': S.cached });
+    await notes.find({ '@body': S.cached });
+    // A committed and a rolled-back transaction.
     await db.transaction(async (tx) => {
-      await tx.repo('Vault').delete({ '@owner': needles[0]! });
+      await tx.repo('Notes').insert({ id: 2, body: S.tx });
+      await tx.repo('Vault').delete({ '@owner': S.owner });
     });
+    await asserts.assertRejects(() =>
+      db.transaction(async (tx) => {
+        await tx.repo('Notes').insert({ id: 3, body: S.rolledBack });
+        throw new Boom(S.thrown);
+      }), Boom);
 
     const names = new Set(seen.map(([event]) => event));
-    for (const expected of ['call', 'query', 'transactionCommit']) {
+    for (
+      const expected of [
+        'call',
+        'cacheHit',
+        'query',
+        'slowQuery',
+        'warning',
+        'decryptError',
+        'transactionBegin',
+        'transactionCommit',
+        'transactionRollback',
+      ]
+    ) {
       asserts.assert(names.has(expected), `no '${expected}' event fired`);
     }
-    const text = seen.map((args) =>
-      args.map((a) => a instanceof Error ? `${a.message} ${a.stack}` : a)
-    ).map((args) => JSON.stringify(args)).join('\n');
-    for (const needle of needles) {
+    const text = seen.map((args) => flatten(args)).join('\n');
+    for (const needle of [...Object.values(S), SECRET, PEPPER]) {
       asserts.assertEquals(text.includes(needle), false, `'${needle}' leaked`);
     }
   });
