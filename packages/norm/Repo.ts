@@ -113,6 +113,31 @@ const TEMPORAL_SKEW_MS = 1000;
 const SQLITE_ZONELESS_DATETIME =
   /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/;
 
+/** Expressions whose result is a number. */
+const NUMERIC_EXPRESSIONS: ReadonlySet<string> = new Set([
+  'ADD',
+  'SUBTRACT',
+  'MULTIPLY',
+  'DIVIDE',
+  'MODULO',
+  'ABS',
+  'CEIL',
+  'FLOOR',
+  'ROUND',
+  'POWER',
+  'SQRT',
+  'LENGTH',
+  'DATE_DIFF',
+]);
+
+/** Column types that store text. */
+const TEXT_TYPES: ReadonlySet<string> = new Set([
+  'CHAR',
+  'VARCHAR',
+  'TEXT',
+  'CLOB',
+]);
+
 /** Clock expressions that hold an instant. */
 const CLOCKS: ReadonlySet<string> = new Set([
   'NOW',
@@ -4645,6 +4670,7 @@ export class Repo<
     // (Guardian itself fills `.optional(default)` for ABSENT keys —
     // upstream ObjectGuardian fix — so no seeding is needed here.)
     const writable = op === 'update' ? c.updatableColumns : c.insertableColumns;
+    const specs = c.def.columns as Record<string, ColumnSpec>;
     const markers: Array<Row | undefined> = [];
     const presentKeys: Array<Set<string>> = [];
     const markerIssues: ValidationIssue[] = [];
@@ -4682,7 +4708,13 @@ export class Repo<
           });
         }
         extracted ??= {};
-        extracted[k] = v;
+        // A number computed by the database and written to a text column
+        // is stored as text by the SQL engines; MongoDB would store the
+        // number itself. Ask for the text form so every engine stores it.
+        extracted[k] = NUMERIC_EXPRESSIONS.has(v.$$_expression) &&
+            TEXT_TYPES.has(specs[k]?.type ?? '')
+          ? { $$_expression: 'TO_STRING', args: v }
+          : v;
         ensureCopy();
         delete view[k];
       }
@@ -4719,7 +4751,6 @@ export class Repo<
     // A Mongo insert document cannot evaluate `DATE_ADD`: the instant
     // columns get it computed here, one clock reading per call.
     const now = new Date();
-    const specs = c.def.columns as Record<string, ColumnSpec>;
     const instantColumns = mongoInsert
       ? Object.keys(specs).filter((col) =>
         DATE_TYPES.has(specs[col]!.type) && specs[col]!.type !== 'DATE' &&
