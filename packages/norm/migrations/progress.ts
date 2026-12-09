@@ -55,7 +55,8 @@ export function progressCreateQuery(): Query<'CREATE_TABLE'> {
 }
 
 /** The changes one `ALTER_TABLE` can carry, in the order every SQL
- * translator emits their statements; `renameTo` comes last. */
+ * translator emits their statements; `renameTo` and `moveToSchema`
+ * come last. */
 const ALTER_CHANGES = [
   'dropForeignKeys',
   'renameColumns',
@@ -99,8 +100,15 @@ export function checkpointUnits(
         }
       }
     }
-    if (action.renameTo !== undefined) {
-      units.push({ ...base, renameTo: action.renameTo });
+    // One unit: where checkpoints are used, a rename and a move given
+    // together are one statement.
+    const { renameTo, moveToSchema } = action;
+    if (renameTo !== undefined || moveToSchema !== undefined) {
+      units.push({
+        ...base,
+        ...(renameTo !== undefined ? { renameTo } : {}),
+        ...(moveToSchema !== undefined ? { moveToSchema } : {}),
+      });
     }
     if (units.length > 1) out.push(...(units as DdlQuery[]));
     else out.push(action);

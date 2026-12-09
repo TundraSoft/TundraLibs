@@ -705,12 +705,23 @@ the Migrator matches the two by physical identity and it costs zero
 DDL, a pure registry re-key. Use `renamedFrom` on the entity when the
 physical table name changes and you cannot rely on a stable key.
 
-Changing a table's `dbSchema` moves it, and a move is a
-[rebuild](#the-rebuild-engine), not a rename: the table is created in
-the new namespace, its rows are copied across, and the old table is
-dropped. The namespace is created first if no table used it before, and
-the move costs a full copy of the table. A view whose name or `dbSchema`
-changes is dropped and created again.
+Changing a table's `dbSchema` moves it in place: one statement, no copy
+of the rows. The namespace is created first if no table used it before.
+Indexes and foreign keys stay with the table, and a foreign key in
+another table follows it, so nothing is planned for them. SQLite is the
+one exception for indexes: the `dbSchema` is part of an index's physical
+name there, so the table's indexes are dropped and created again under
+the new prefix. A rename in the same version is planned together with
+the move. Rolling back moves the table back.
+
+Two moves are still a [rebuild](#the-rebuild-engine) with a full copy: a
+move out of every namespace (a `dbSchema` removed, which is also the
+rollback of a `dbSchema` added), and a move in a version that rebuilds
+the table for another reason.
+
+A view whose name or `dbSchema` changes is dropped and created again. A
+view that reads a moved table names the table's `dbSchema` in its
+`query`; change it in the same version, which recreates the view.
 
 ## The rebuild engine
 
@@ -724,7 +735,7 @@ trigger it:
 2. On dialects without in-place ALTER (SQLite, Turso, D1): type,
    nullability, primary-key, or foreign-key changes. Primary-key changes
    force a rebuild on all dialects.
-3. On every dialect, a table that moves to another `dbSchema`.
+3. On every dialect, a table whose `dbSchema` is removed.
 
 The rebuild runs as an ordered sequence, keeping the original data safe
 until the very end:

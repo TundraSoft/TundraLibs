@@ -2537,6 +2537,7 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
         dropColumns: ['gone', 'goner'],
         addForeignKeys: { fk_t_A: fk, fk_t_B: fk },
         renameTo: 't2',
+        moveToSchema: 's2',
       },
       { type: 'ALTER_TABLE', table: 'u', addColumns: { only: column } },
     ];
