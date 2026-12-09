@@ -201,6 +201,62 @@ for (const [i, fx] of FIXTURES.entries()) {
       await norm?.disconnect().catch(() => {});
     });
 
+    it('a key whose only version is scheduled takes earlier versions', async () => {
+      if (db === undefined) {
+        requireLive(reason);
+        console.warn(`  (skipped) ${reason}`);
+        return;
+      }
+      const repo = db.repo('FeeSchedule');
+      const start = new Date(Date.now() + 3_600_000);
+      const earlier = new Date(start.getTime() - 60_000);
+      await repo.insert({ Name: 'Sched', Fees: 1, EffectiveFrom: start });
+      await repo.insert({ Name: 'Sched', Fees: 2 });
+      await repo.insert({ Name: 'Sched', Fees: 3, EffectiveFrom: earlier });
+
+      const all = await repo.find({ '@Name': 'Sched' }, {
+        orderBy: { '@EffectiveFrom': 'ASC' },
+      });
+      asserts.assertEquals(all.data.map((r) => r.Fees), [2, 3, 1]);
+      asserts.assertEquals(
+        all.data.map((r) => ms(r.EffectiveTo)),
+        [earlier.getTime(), start.getTime(), ms(SENTINEL)],
+        `${fx.name}: each version ends where the next starts`,
+      );
+
+      // The scheduled version's own start is still taken.
+      const err = await asserts.assertRejects(
+        () => repo.insert({ Name: 'Sched', Fees: 4, EffectiveFrom: start }),
+        NormQueryError,
+      );
+      asserts.assertEquals(err.code, 'TEMPORAL_OVERLAP');
+    });
+
+    it('a batch applies its rows in order', async () => {
+      if (db === undefined) {
+        requireLive(reason);
+        console.warn(`  (skipped) ${reason}`);
+        return;
+      }
+      const repo = db.repo('FeeSchedule');
+      const res = await repo.insert([
+        { Name: 'Twice', Fees: 1 },
+        { Name: 'Twice', Fees: 2 },
+      ]);
+      asserts.assertEquals(res.count, 2);
+
+      const all = await repo.find({ '@Name': 'Twice' }, {
+        orderBy: { '@EffectiveFrom': 'ASC' },
+      });
+      asserts.assertEquals(all.data.map((r) => r.Fees), [1, 2]);
+      asserts.assertEquals(
+        ms(all.data[0]!.EffectiveTo),
+        ms(all.data[1]!.EffectiveFrom),
+        `${fx.name}: the second row closes the first`,
+      );
+      asserts.assertEquals(ms(all.data[1]!.EffectiveTo), ms(SENTINEL));
+    });
+
     it('supersede timeline, @AsOf, update/upsert/truncate/delete-disabled, supplied-from', async () => {
       if (db === undefined) {
         requireLive(reason);

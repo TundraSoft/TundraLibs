@@ -58,7 +58,12 @@ import {
 } from './compile.ts';
 import { coerceCount, makeResult, type NormResult, ulid } from './result.ts';
 import type { NormScope } from './scope.ts';
-import type { Executor, ExecutorQuery, NormDMLQuery } from './executor.ts';
+import {
+  bindTx,
+  type Executor,
+  type ExecutorQuery,
+  type NormDMLQuery,
+} from './executor.ts';
 import {
   DATE_TYPES,
   defaultIssues,
@@ -3879,7 +3884,11 @@ export class Repo<
    * past, and strictly after the split version's own start) or a monotonic
    * "now". A plain insert is the same operation with cutover = now, so this
    * one path handles both the common supersede and back/future-dated
-   * versions (future-scheduling included). Runs in ONE transaction on a
+   * versions (future-scheduling included). A key with no version in force
+   * at the cutover, only scheduled ones, gets a version that ends where the
+   * first scheduled one starts. A batch applies its rows in order: a row
+   * after the first is planned again inside the run, so it sees the rows
+   * before it. Runs in ONE transaction on a
    * transaction-capable engine; best-effort on a no-transaction engine
    * (Mongo / edge HTTP). The `UNIQUE(key…, EffectiveTo)` constraint keeps
    * concurrent supersedes safe.
@@ -3908,30 +3917,27 @@ export class Repo<
     > = [];
     for (let i = 0; i < rows.length; i++) {
       const cutover = this.__temporalCutover(suppliedFroms[i]);
-      const active = await this.__versionAt(rows[i]!, cutover);
-      let newTo = t.sentinel;
-      if (active !== undefined) {
-        const activeFrom = new Date(active[t.from] as string).getTime();
-        if (cutover.getTime() <= activeFrom) {
-          throw new NormQueryError(
-            `${c.key}.insert(): ${t.from} must be strictly after the current ` +
-              `version's ${t.from} — cannot start a version before the one ` +
-              `it supersedes.`,
-            { entity: c.key, subject: t.from, code: 'TEMPORAL_OVERLAP' },
-          );
-        }
-        newTo = new Date(active[t.to] as string);
-      }
       plans.push({
         row: rows[i]!,
         cutover,
-        newTo,
-        close: active !== undefined,
+        ...await this.__temporalPlan(rows[i]!, cutover),
       });
     }
 
     const run = async (txId: string | undefined): Promise<void> => {
-      for (const { row, cutover, newTo, close } of plans) {
+      // Reads inside the run must see its own writes.
+      const reader = txId === this._txId ? this : new Repo<R, Self, D>(
+        this._runtime,
+        c,
+        bindTx(this._executor, txId!),
+        txId,
+        this._scope,
+      );
+      for (const [i, plan] of plans.entries()) {
+        const { row, cutover } = plan;
+        const { newTo, close } = i === 0
+          ? plan
+          : await reader.__temporalPlan(row, cutover);
         // 1. Close the version in force at the cutover (the `@AsOf`
         //    predicate selects exactly it — the current version in the
         //    common case). Skipped when the key has no version yet.
@@ -4060,6 +4066,57 @@ export class Repo<
       decrypt: false,
     });
     return res.data[0];
+  }
+
+  /** The first version of `row`'s temporal key that starts after `at`, or
+   * undefined when none is scheduled. */
+  private async __versionAfter(row: Row, at: Date): Promise<Row | undefined> {
+    const t = this._compiled.temporal!;
+    const filter = this.__temporalKeyFilter(row);
+    filter[`@${t.from}`] = { $gt: at };
+    const res = await (this.find as (
+      f?: QueryFilter,
+      o?: FindOptions,
+    ) => Promise<NormResult<Row[]>>)(filter as QueryFilter, {
+      orderBy: { [`@${t.from}`]: 'ASC' },
+      limit: 1,
+      noCache: true,
+      decrypt: false,
+    });
+    return res.data[0];
+  }
+
+  /** Where a new version of `row`'s key starting at `cutover` ends, and
+   * whether a version in force at `cutover` must be closed first.
+   *
+   * @throws {@link NormQueryError} `TEMPORAL_OVERLAP` when `cutover` is not
+   *   after the start of the version it would split. */
+  private async __temporalPlan(
+    row: Row,
+    cutover: Date,
+  ): Promise<{ newTo: Date; close: boolean }> {
+    const c = this._compiled;
+    const t = c.temporal!;
+    const active = await this.__versionAt(row, cutover);
+    if (active === undefined) {
+      const next = await this.__versionAfter(row, cutover);
+      return {
+        newTo: next === undefined
+          ? t.sentinel
+          : new Date(next[t.from] as string),
+        close: false,
+      };
+    }
+    const activeFrom = new Date(active[t.from] as string).getTime();
+    if (cutover.getTime() <= activeFrom) {
+      throw new NormQueryError(
+        `${c.key}.insert(): ${t.from} must be strictly after the current ` +
+          `version's ${t.from} — cannot start a version before the one ` +
+          `it supersedes.`,
+        { entity: c.key, subject: t.from, code: 'TEMPORAL_OVERLAP' },
+      );
+    }
+    return { newTo: new Date(active[t.to] as string), close: true };
   }
 
   /**
