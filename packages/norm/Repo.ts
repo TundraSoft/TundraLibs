@@ -2540,7 +2540,18 @@ export class ReadRepo<
    * AND-node share ONE subquery (a single related row must satisfy
    * all of them); refs inside `$or` branches become branch-local
    * EXISTS. Pure: shares unchanged subtrees, never mutates — the
-   * caller's original tree stays valid for join-based plans. */
+   * caller's original tree stays valid for join-based plans.
+   *
+   * `{ $null: true }` on a primary-key column of the related entity
+   * asks for base rows with NO related row, as it does on a joined
+   * to-one: it becomes `$nexists` on the relation. A value that is a
+   * column of the base row, compared by equality, joins the
+   * correlation: inside the subquery's own filter it would be read as
+   * text.
+   *
+   * @throws {@link NormQueryError} `INVALID_PROJECTION` when a value
+   *   reads a column of the base row other than by equality, or against
+   *   a column the relation already joins on: EXISTS cannot express it. */
   private __liftToExists(
     node: unknown,
     aliases: ReadonlyMap<string, readonly string[]>,
@@ -2557,7 +2568,25 @@ export class ReadRepo<
       (this._compiled.def as { foreignKeys?: Record<string, unknown> })
         .foreignKeys as Record<string, EmittedForeignKey> | undefined ?? {};
     const out: Row = {};
-    const perAlias = new Map<string, Row>();
+    const perAlias = new Map<
+      string,
+      { where: Row; outer: Record<string, string>; absent: boolean }
+    >();
+    const refuse = (alias: string, col: string): never => {
+      throw new NormQueryError(
+        `Filter '@${alias}.@${col}' on '${this._compiled.key}' compares ` +
+          `a column of relation '${alias}' with a column of this row. ` +
+          `The relation is not projected, so it runs as an EXISTS ` +
+          `subquery, which can match a column of this row by equality ` +
+          `only ('@${alias}.@${col}': '@column'), and once per related ` +
+          `column. Project '${alias}' (it then joins).`,
+        {
+          entity: this._compiled.key,
+          subject: `${alias}.${col}`,
+          code: 'INVALID_PROJECTION',
+        },
+      );
+    };
     for (const [key, value] of Object.entries(node as Row)) {
       if (key.startsWith('@')) {
         const stripped = key.slice(1);
@@ -2567,9 +2596,34 @@ export class ReadRepo<
           if (aliases.has(alias)) {
             // `_prepareWhere` already digest-rewrote the key/value —
             // only the alias prefix is stripped for the sub-scope.
-            const sub = perAlias.get(alias) ?? {};
-            sub[`@${stripped.slice(dotIdx + 2)}`] = value;
-            perAlias.set(alias, sub);
+            const col = stripped.slice(dotIdx + 2);
+            const lift = perAlias.get(alias) ??
+              { where: {}, outer: {}, absent: false };
+            perAlias.set(alias, lift);
+            const ops = value !== null && typeof value === 'object' &&
+                !Array.isArray(value) && !(value instanceof Date)
+              ? Object.entries(value as Row)
+              : [];
+            const [op, operand] = ops.length === 1 ? ops[0]! : [];
+            const target = this._runtime.compiled.get(
+              fks[alias]?.model ?? reverseEntries!.get(alias)!.sourceKey,
+            )!;
+            if (
+              op === '$null' && operand === true &&
+              (target.def as { primaryKeys?: readonly string[] }).primaryKeys
+                ?.includes(col)
+            ) {
+              lift.absent = true;
+              continue;
+            }
+            const equals = op === '$eq' ? operand : value;
+            if (typeof equals === 'string' && this.__readsBaseRow(equals)) {
+              lift.outer[`@${col}`] = equals;
+            } else if (this.__readsBaseRow(value)) {
+              refuse(alias, col);
+            } else {
+              lift.where[`@${col}`] = value;
+            }
             continue;
           }
         }
@@ -2580,7 +2634,7 @@ export class ReadRepo<
     }
     if (perAlias.size === 0) return out;
     const existsNodes: Row[] = [];
-    for (const [alias, sub] of perAlias) {
+    for (const [alias, lift] of perAlias) {
       const on: Record<string, string> = {};
       let table: string;
       let schema: string | undefined;
@@ -2604,21 +2658,56 @@ export class ReadRepo<
         }
       }
       const safe = aliases.get(alias)!.map((col) => `@${col}`);
-      existsNodes.push({
+      const related = {
         table,
         ...(schema !== undefined ? { schema } : {}),
         on,
         ...(safe.length > 0 ? { nullSafe: safe } : {}),
-        ...(Object.keys(sub).length > 0 ? { where: sub } : {}),
-      });
+      };
+      if (lift.absent) existsNodes.push({ $nexists: related });
+      const outer = Object.keys(lift.outer);
+      const taken = outer.find((ref) =>
+        ref in on && on[ref] !== lift.outer[ref]
+      );
+      if (taken !== undefined) refuse(alias, taken.slice(1));
+      const conditions = Object.keys(lift.where).length > 0;
+      if (!lift.absent || conditions || outer.length > 0) {
+        existsNodes.push({
+          $exists: {
+            ...related,
+            on: { ...on, ...lift.outer },
+            ...(conditions ? { where: lift.where } : {}),
+          },
+        });
+      }
     }
-    if (existsNodes.length === 1 && out['$exists'] === undefined) {
-      out['$exists'] = existsNodes[0];
+    const [[kind, only]] = Object.entries(existsNodes[0]!) as [[string, Row]];
+    if (existsNodes.length === 1 && out[kind] === undefined) {
+      out[kind] = only;
     } else {
       const and = Array.isArray(out['$and']) ? out['$and'] as unknown[] : [];
-      out['$and'] = [...and, ...existsNodes.map((e) => ({ $exists: e }))];
+      out['$and'] = [...and, ...existsNodes];
     }
     return out;
+  }
+
+  /** Whether a filter value reads a column of the base row: an `@name`
+   * string naming one of its columns or a column through a relation,
+   * alone or inside an operator bag, a list or an expression. A
+   * `LITERAL` is data whatever it spells. */
+  private __readsBaseRow(value: unknown): boolean {
+    if (typeof value === 'string') {
+      return value.startsWith('@') &&
+        (value.includes('.@') ||
+          this._compiled.columnNames.includes(value.slice(1)));
+    }
+    if (value === null || typeof value !== 'object' || value instanceof Date) {
+      return false;
+    }
+    if (isExpressionValue(value) && value.$$_expression === 'LITERAL') {
+      return false;
+    }
+    return Object.values(value).some((v) => this.__readsBaseRow(v));
   }
 
   /** On MongoDB, give each row the keys the read asked for: `null` for a

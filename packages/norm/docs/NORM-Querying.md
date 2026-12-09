@@ -315,6 +315,36 @@ await db.repo('Links').find({ '@Visits.@country': 'IN' }, {
 });
 ```
 
+To ask for the rows with no related row, test a primary-key column of
+the related entity for NULL. `{ $null: true }` on it returns the rows
+with no related row and `{ $null: false }` the rows with at least one.
+`$null` on any other related column stays a condition on the related
+rows. On the SQL engines a relation the read joins instead (a to-one
+that matches one row at most, or a relation the same read projects)
+answers the same way, as the missing row reads as NULL. On MongoDB only
+a lifted relation does: through a joined one, `{ $null: true }` matches
+no row.
+
+```typescript ignore
+// Links nobody visited:
+await db.repo('Links').find({ '@Visits.@id': { $null: true } });
+
+// Links with a visit that recorded no referrer:
+await db.repo('Links').find({ '@Visits.@referrer': { $null: true } });
+```
+
+A [value that names a column](#a-string-value-that-names-a-column) of
+the row itself compares the related column with that column. Through a
+lifted relation only equality can, since the pair becomes part of the
+subquery's correlation; any other operator throws `NormQueryError`
+(`INVALID_PROJECTION`) before the query is built. Project the relation,
+which then joins, to use one:
+
+```typescript ignore
+// Owners with an item labelled with the owner's own name:
+await db.repo('Owners').find({ '@Items.@label': '@name' });
+```
+
 A relation column may also appear in value position, as the right-hand
 side of an operator, for a cross-column comparison. That plans the join
 for a belongsTo or hasOne alias. An unprojected to-many cannot supply a
