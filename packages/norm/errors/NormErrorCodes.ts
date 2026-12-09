@@ -39,7 +39,8 @@ export type NormErrorCode =
    * row out of its scope. */
   | 'SCOPE_VIOLATION'
   /** A projection is malformed — a bad key, a sub-projection on a
-   * non-relation, an unknown target, or a relation-only projection. */
+   * non-relation, an unknown target, two values under one output key,
+   * or a relation-only projection. */
   | 'INVALID_PROJECTION'
   /** A relation alias in a filter/orderBy/projection resolves to
    * neither a foreign key nor a reverse relation. */

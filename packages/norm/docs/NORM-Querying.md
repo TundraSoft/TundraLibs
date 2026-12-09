@@ -459,6 +459,12 @@ const renamed = await db.repo('Links').find(undefined, {
 renamed.data[0]; // { slug: string; url: string }
 ```
 
+Each output key holds one value. A rename onto a key another projected
+column, mask or relation already returns, in a relation sub-projection
+too, throws `NormQueryError` (`INVALID_PROJECTION`) before the query is
+built; an aggregate alias that is also a projected key throws
+`AGGREGATE_MISUSE`.
+
 Columns marked `hidden()` are excluded from default reads but remain
 projectable: name one explicitly to include it.
 

@@ -1745,7 +1745,10 @@ export class ReadRepo<
           { entity: c.key, subject: alias, code: 'AGGREGATE_MISUSE' },
         );
       }
-      if (plan.oqlProjection[`@${alias}`] !== undefined) {
+      if (
+        plan.oqlProjection[`@${alias}`] !== undefined ||
+        plan.aliasMap.has(alias)
+      ) {
         throw new NormQueryError(
           `Aggregate alias '${alias}' collides with a projected key on ` +
             `'${c.key}'.`,
@@ -2112,6 +2115,18 @@ export class ReadRepo<
             );
           }
           const outName = typeof subVal === 'string' ? subVal : subCol;
+          if (outName in aggCols) {
+            throw new NormQueryError(
+              `Sub-projection under '@${name}' on '${compiled.key}' ` +
+                `returns two columns as '${outName}': give each its own ` +
+                `output key.`,
+              {
+                entity: compiled.key,
+                subject: `${name}.${outName}`,
+                code: 'INVALID_PROJECTION',
+              },
+            );
+          }
           aggCols[outName] = relCol(name, target, subCol);
           colFqns[outName] = `${targetKey}.${subCol}`;
           need.push(subCol);
@@ -2200,6 +2215,9 @@ export class ReadRepo<
         });
       }
     } else {
+      // Every key the rows will carry: two values under one would drop
+      // one of them, or fail in the engine.
+      const outputs = new Set<string>();
       for (const [key, value] of Object.entries(project)) {
         if (!key.startsWith('@')) {
           throw new NormQueryError(
@@ -2209,6 +2227,15 @@ export class ReadRepo<
           );
         }
         const name = key.slice(1);
+        const out = typeof value === 'string' ? value : name;
+        if (outputs.has(out)) {
+          throw new NormQueryError(
+            `Projection on '${compiled.key}' returns two values as ` +
+              `'${out}': give each its own output key.`,
+            { entity: compiled.key, subject: out, code: 'INVALID_PROJECTION' },
+          );
+        }
+        outputs.add(out);
 
         if (compiled.masks.has(name)) {
           if (value !== true && typeof value !== 'string') {
@@ -2275,11 +2302,21 @@ export class ReadRepo<
         let sourceOut = localOut.get(source);
         let strip = false;
         if (sourceOut === undefined) {
-          if (oqlProjection[`@${source}`] === undefined) {
-            oqlProjection[`@${source}`] = true;
-            aliasMap.set(source, myFqn(source));
+          const fetched = oqlProjection[`@${source}`];
+          if (fetched === undefined) {
+            // A source fetched only for the compute goes under a key no
+            // column or relation is returned as. A mask may take its own
+            // source's key: it replaces the value.
+            let free = source;
+            while (
+              aliasMap.has(free) || relations.some((r) => r.outputKey === free)
+            ) free = `_${free}`;
+            oqlProjection[`@${source}`] = free === source ? true : free;
+            aliasMap.set(free, myFqn(source));
+            sourceOut = free;
+          } else {
+            sourceOut = fetched === true ? source : fetched;
           }
-          sourceOut = source;
           strip = true;
         }
         masks.push({
