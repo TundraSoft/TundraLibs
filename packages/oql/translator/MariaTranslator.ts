@@ -468,15 +468,19 @@ export class MariaTranslator extends AbstractTranslator {
         );
       }
     }
-    if (q.renameTo) {
+    if (q.renameTo || q.moveToSchema) {
       // Qualify the target with the source schema. In MariaDB/MySQL an
       // unqualified `RENAME TO` target resolves against the session's
       // default database, so a schema-qualified source with a bare target
       // would relocate the table into the default DB (or fail 1046). Match
-      // the source schema so the object stays put.
+      // the source schema so the object stays put, unless `moveToSchema`
+      // asks for the relocation: a rename across databases is the move.
       stmts.push(
         `ALTER TABLE ${tableSql} RENAME TO ${
-          this._qualifiedTable(q.renameTo, q.schema)
+          this._qualifiedTable(
+            q.renameTo ?? q.table,
+            q.moveToSchema ?? q.schema,
+          )
         }`,
       );
     }

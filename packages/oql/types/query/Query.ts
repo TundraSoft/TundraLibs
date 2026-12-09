@@ -454,6 +454,20 @@ export type Query<
             renameColumns?: Record<string, string>;
             /** Optional new name for the table (rename op). */
             renameTo?: string;
+            /**
+             * Optional schema to MOVE the table into, without copying
+             * its rows. Runs after every other change in the query;
+             * may be combined with `renameTo`. Postgres emits
+             * `SET SCHEMA` (then the rename, as a second statement,
+             * so the name must be free in both schemas); MariaDB
+             * emits one `RENAME TO` across databases. SQLite renames
+             * the `<schema>_<table>` prefix, and the table's indexes
+             * KEEP their old-prefix names: drop them before the move
+             * and create them again after it. MongoDB ignores a
+             * table's `schema`, so there is nothing to move. The
+             * target must be named: there is no "move to no schema".
+             */
+            moveToSchema?: string;
           }
         : QT extends 'TRUNCATE' ? {
             /** Name of the table to truncate. */

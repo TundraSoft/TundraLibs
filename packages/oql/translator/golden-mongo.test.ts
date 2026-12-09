@@ -4358,6 +4358,29 @@ const CASES: Case[] = [
     expected: [],
   },
   {
+    // A table's schema never reaches a collection name, so a move has
+    // nothing to act on; a rename given with it still runs.
+    name: 'ALTER_TABLE moveToSchema is dropped, renameTo kept',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 'users',
+      schema: 's1',
+      renameTo: 'app_users',
+      moveToSchema: 's2',
+    },
+    expected: [{
+      sql: 'renameCollection',
+      params: { collection: 'users', target: 'app_users' },
+    }],
+  },
+  {
+    name: 'ALTER_TABLE moveToSchema alone → no actions',
+    method: 'alterTable',
+    query: { type: 'ALTER_TABLE', table: 'users', moveToSchema: 's2' },
+    expected: [],
+  },
+  {
     name: 'ALTER_TABLE renameTo → renameCollection',
     method: 'alterTable',
     query: {
