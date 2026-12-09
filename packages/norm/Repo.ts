@@ -122,6 +122,13 @@ function asData(value: unknown): unknown {
     : value;
 }
 
+/** A filter value already in its stored form, such as the digest a row
+ * about to be written holds for a `Column.hash()` column. The filter
+ * compares it as it is, where a plain value would be digested first. */
+class Stored {
+  constructor(public readonly value: unknown) {}
+}
+
 /** Expressions whose result is a number. */
 const NUMERIC_EXPRESSIONS: ReadonlySet<string> = new Set([
   'ADD',
@@ -1311,6 +1318,10 @@ export class ReadRepo<
           [`@${temporal.to}`]: { $gt: value },
         }) as Row;
         Object.assign(out, range);
+        continue;
+      }
+      if (value instanceof Stored) {
+        out[key] = value.value;
         continue;
       }
       const ref = this.__resolveWhereRef(key.slice(1));
@@ -3706,8 +3717,7 @@ export class Repo<
         //    predicate selects exactly it — the current version in the
         //    common case). Skipped when the key has no version yet.
         if (close) {
-          const keyFilter: Row = {};
-          for (const col of t.key) keyFilter[`@${col}`] = asData(row[col]);
+          const keyFilter = this.__temporalKeyFilter(row);
           keyFilter[`@${t.asOf}`] = cutover;
           const closeWhere = await this._mergeScopeWhere(
             await this._prepareWhere(keyFilter),
@@ -3800,14 +3810,27 @@ export class Repo<
     return d;
   }
 
+  /** The temporal key of `row` as filter conditions. `row` is ready to
+   * store, so a `Column.hash()` key column already holds its digest and
+   * is matched as stored. */
+  private __temporalKeyFilter(row: Row): Row {
+    const c = this._compiled;
+    const filter: Row = {};
+    for (const col of c.temporal!.key) {
+      filter[`@${col}`] = c.digestColumns.has(col)
+        ? new Stored(row[col])
+        : asData(row[col]);
+    }
+    return filter;
+  }
+
   /** The version in force at `at` for `row`'s temporal key (via the `@AsOf`
    * predicate), or undefined when the key has no version yet. Runs
    * inside the caller's transaction when the repo is tx-scoped; otherwise
    * a committed read. */
   private async __versionAt(row: Row, at: Date): Promise<Row | undefined> {
     const t = this._compiled.temporal!;
-    const filter: Row = {};
-    for (const col of t.key) filter[`@${col}`] = asData(row[col]);
+    const filter = this.__temporalKeyFilter(row);
     filter[`@${t.asOf}`] = at;
     const res = await (this.find as (
       f?: QueryFilter,
