@@ -156,6 +156,47 @@ function irBaseOf(e: CompiledEntity): { table: string; schema?: string } {
   };
 }
 
+/** Primary-key columns of a TABLE entity. */
+function pkColsOf(e: CompiledEntity): readonly string[] {
+  return (e.def as { primaryKeys: readonly string[] }).primaryKeys;
+}
+
+/** One string per primary-key value of `row`, to index rows by key. */
+function pkIdOf(e: CompiledEntity, row: Row): string {
+  return pkColsOf(e).map((col) => String(row[col])).join('\u0000');
+}
+
+/** Whether two stored cell values are the same value. */
+function sameCell(a: unknown, b: unknown): boolean {
+  if (a === b || (a == null && b == null)) return true;
+  if (a instanceof Date && b instanceof Date) {
+    return a.getTime() === b.getTime();
+  }
+  if (typeof a === 'object' && typeof b === 'object') {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+  return false;
+}
+
+/** Whether a prepared filter names any of `cols`, as a key or as a
+ * column reference in a value. A longer column name that starts with
+ * one of them also counts: a spare `true` only costs a slower path. */
+function filterNames(filter: unknown, cols: readonly string[]): boolean {
+  const hit = (text: string) => cols.some((c) => text.includes(`@${c}`));
+  if (typeof filter === 'string') return hit(filter);
+  if (typeof filter !== 'object' || filter === null) return false;
+  if (Array.isArray(filter)) return filter.some((f) => filterNames(f, cols));
+  return Object.entries(filter).some(([k, v]) =>
+    hit(k) || filterNames(v, cols)
+  );
+}
+
+/** Rows of an audited table read before a write, to compare after it. */
+type AuditSnapshot = { e: CompiledEntity; rows: Row[] };
+
+/** How many keys one dependent-row read carries. */
+const AUDIT_KEY_CHUNK = 200;
+
 /** Clock expressions that hold an instant. */
 const CLOCKS: ReadonlySet<string> = new Set([
   'NOW',
@@ -3397,10 +3438,9 @@ export class Repo<
     keyValues: Row,
     newRow: Row | undefined,
     txId: string | undefined,
+    source: CompiledEntity = this._compiled,
   ): Promise<{ time: number; isSlow: boolean }> {
-    const replica = this._runtime.compiled.get(
-      this._compiled.audit!.replicaKey,
-    )!;
+    const replica = this._runtime.compiled.get(source.audit!.replicaKey)!;
     const t = replica.temporal!;
     const cutover = new Date(nextTemporalCutover());
     let time = 0;
@@ -3449,6 +3489,148 @@ export class Repo<
     time += ires.time;
     isSlow ||= ires.isSlow;
     return { time, isSlow };
+  }
+
+  /** Every column of the rows of `e` that match one of `keys`, each a
+   * column-to-value map. A key holding a NULL matches nothing and is
+   * skipped. */
+  private async __rowsByKeys(
+    e: CompiledEntity,
+    keys: Row[],
+    txId: string | undefined,
+  ): Promise<Row[]> {
+    const usable = keys.filter((k) => Object.values(k).every((v) => v != null));
+    const out: Row[] = [];
+    for (let i = 0; i < usable.length; i += AUDIT_KEY_CHUNK) {
+      const branches = usable.slice(i, i + AUDIT_KEY_CHUNK).map((k) =>
+        Object.fromEntries(
+          Object.entries(k).map(([col, v]) => [`@${col}`, asData(v)]),
+        )
+      );
+      const res = await this._executor.execute<Row>(
+        {
+          type: 'SELECT',
+          ...irBaseOf(e),
+          columns: e.columnNames,
+          projection: Object.fromEntries(
+            e.columnNames.map((col) => [`@${col}`, true]),
+          ),
+          where: branches.length === 1 ? branches[0] : { $or: branches },
+        } as Query<'SELECT'>,
+        txId,
+      );
+      out.push(...res.data);
+    }
+    return out;
+  }
+
+  /** The foreign keys through which a delete of, or a key update on, a
+   * row of `e` makes the database change rows of another table that is
+   * audited, or that leads to an audited one. `on` maps a column of `e`
+   * to the referencing column; `deep` marks a cascading delete, whose
+   * removed rows remove rows in turn. */
+  private __auditEdges(
+    e: CompiledEntity,
+    mode: 'delete' | 'update',
+    seen: ReadonlySet<string> = new Set(),
+  ): Array<
+    { source: CompiledEntity; on: Record<string, string>; deep: boolean }
+  > {
+    const out = [];
+    for (const rel of this._runtime.reverseMap.get(e.key)?.values() ?? []) {
+      const source = this._runtime.compiled.get(rel.sourceKey);
+      if (source === undefined || source.def.type !== 'TABLE') continue;
+      const fk = (source.def as {
+        foreignKeys?: Record<string, { onDelete?: string; onUpdate?: string }>;
+      }).foreignKeys?.[rel.fkAlias];
+      const action = mode === 'delete' ? fk?.onDelete : fk?.onUpdate;
+      if (action !== 'CASCADE' && action !== 'SET_NULL') continue;
+      const deep = mode === 'delete' && action === 'CASCADE';
+      const leads = deep && source.key !== e.key && !seen.has(source.key) &&
+        this.__auditEdges(source, mode, new Set([...seen, e.key])).length > 0;
+      if (source.audit === undefined && !leads) continue;
+      out.push({ source, on: rel.on, deep });
+    }
+    return out;
+  }
+
+  /** Read, before a write to `parents` of this entity, the audited rows
+   * the database will change with them through a foreign-key action.
+   * @param touched - For an update: the columns it sets. Only a foreign
+   *   key on one of them can act. */
+  private async __auditDependents(
+    parents: Row[],
+    mode: 'delete' | 'update',
+    txId: string | undefined,
+    touched?: readonly string[],
+  ): Promise<AuditSnapshot[]> {
+    const found = new Map<
+      string,
+      { e: CompiledEntity; rows: Map<string, Row> }
+    >();
+    const queue = [{ e: this._compiled, rows: parents }];
+    for (
+      let level = queue.shift();
+      level !== undefined;
+      level = queue.shift()
+    ) {
+      for (const edge of this.__auditEdges(level.e, mode)) {
+        const pairs = Object.entries(edge.on);
+        if (
+          touched !== undefined && !pairs.some(([t]) => touched.includes(t))
+        ) {
+          continue;
+        }
+        const rows = await this.__rowsByKeys(
+          edge.source,
+          level.rows.map((p) =>
+            Object.fromEntries(pairs.map(([t, col]) => [col, p[t]]))
+          ),
+          txId,
+        );
+        const known = found.get(edge.source.key) ??
+          { e: edge.source, rows: new Map<string, Row>() };
+        found.set(edge.source.key, known);
+        const fresh = rows.filter((r) =>
+          !known.rows.has(pkIdOf(edge.source, r))
+        );
+        for (const r of fresh) known.rows.set(pkIdOf(edge.source, r), r);
+        if (edge.deep && fresh.length > 0) {
+          queue.push({ e: edge.source, rows: fresh });
+        }
+      }
+    }
+    return [...found.values()]
+      .filter((f) => f.e.audit !== undefined)
+      .map((f) => ({ e: f.e, rows: [...f.rows.values()] }));
+  }
+
+  /** After the write: mirror every snapshot row the database removed or
+   * changed. A row it left alone is not touched, so an engine that does
+   * not act on foreign keys gets no audit version. */
+  private async __auditReconcile(
+    snapshots: AuditSnapshot[],
+    txId: string | undefined,
+  ): Promise<void> {
+    for (const { e, rows } of snapshots) {
+      const pkCols = pkColsOf(e);
+      const keyOf = (row: Row) =>
+        Object.fromEntries(pkCols.map((col) => [col, row[col]]));
+      const now = new Map(
+        (await this.__rowsByKeys(e, rows.map(keyOf), txId))
+          .map((r) => [pkIdOf(e, r), r]),
+      );
+      for (const before of rows) {
+        const after = now.get(pkIdOf(e, before));
+        if (after === undefined) {
+          await this._auditMirror(keyOf(before), undefined, txId, e);
+        } else if (
+          e.columnNames.some((col) => !sameCell(before[col], after[col]))
+        ) {
+          await this._auditMirror(keyOf(before), after, txId, e);
+        }
+      }
+    }
   }
 
   /**
@@ -4168,33 +4350,83 @@ export class Repo<
     } as Query<'UPDATE'>;
     const c = this._compiled;
     let res: { count: unknown; time: number; isSlow: boolean };
-    if (c.audit !== undefined) {
+    const setCols = Object.keys(ready as Row);
+    const cascades = this.__auditEdges(c, 'update').some((edge) =>
+      Object.keys(edge.on).some((col) => setCols.includes(col))
+    );
+    if (c.audit !== undefined || cascades) {
       // UPDATE never RETURNs rows — the full post-update state the
-      // replica needs is re-read (same WHERE, same transaction) right
-      // after the write. An unbounded update() re-reads every row it
-      // touched; that cost is the documented price of an audited
-      // unfiltered update.
-      const selQ = {
-        type: 'SELECT',
-        ...this._irBase(),
-        columns: c.columnNames,
-        // Every column, hidden ones included — the replica needs the
-        // FULL row state, not the default-read projection.
-        projection: Object.fromEntries(
-          c.columnNames.map((col) => [`@${col}`, true]),
-        ),
-        ...(where !== undefined ? { where } : {}),
-      } as Query<'SELECT'>;
+      // replica needs is re-read in the same transaction right after
+      // the write. An unbounded update() re-reads every row it touched;
+      // that cost is the documented price of an audited unfiltered
+      // update.
+      const selectAll = (filter: QueryFilter | undefined) =>
+        ({
+          type: 'SELECT',
+          ...this._irBase(),
+          columns: c.columnNames,
+          // Every column, hidden ones included — the replica needs the
+          // FULL row state, not the default-read projection.
+          projection: Object.fromEntries(
+            c.columnNames.map((col) => [`@${col}`, true]),
+          ),
+          ...(filter !== undefined ? { where: filter } : {}),
+        }) as Query<'SELECT'>;
+      const pkCols = pkColsOf(c);
+      const setPk = pkCols.filter((col) => setCols.includes(col));
+      // The write's own filter finds the rows again only while the write
+      // leaves the filtered columns and the key alone. Otherwise the
+      // rows are read first and found again by key.
+      const byKey = c.audit !== undefined &&
+        (setPk.length > 0 ||
+          (where !== undefined && filterNames(where, setCols)));
+      // A key set from an expression has no value norm can know here.
+      const keyKnown = setPk.every((col) => {
+        const v = (ready as Row)[col];
+        return typeof v !== 'object' || v === null || v instanceof Date;
+      });
       res = await this._withTx(async (txId) => {
+        const before = (byKey && keyKnown) || cascades
+          ? (await this._executor.execute<Row>(selectAll(where), txId)).data
+          : undefined;
+        const dependents = cascades
+          ? await this.__auditDependents(before!, 'update', txId, setCols)
+          : [];
         const r = await this._executor.execute<Row>(q, txId);
-        const affected = await this._executor.execute<Row>(selQ, txId);
-        let time = r.time + affected.time;
-        let isSlow = r.isSlow || affected.isSlow;
-        for (const row of affected.data) {
-          const m = await this._auditMirror(this._pkValuesOf(row), row, txId);
-          time += m.time;
-          isSlow ||= m.isSlow;
+        let time = r.time;
+        let isSlow = r.isSlow;
+        if (c.audit !== undefined) {
+          let affected: Row[];
+          if (before !== undefined && byKey && keyKnown) {
+            const newKey = Object.fromEntries(
+              setPk.map((col) => [col, (ready as Row)[col]]),
+            );
+            affected = await this.__rowsByKeys(
+              c,
+              before.map((row) => ({ ...this._pkValuesOf(row), ...newKey })),
+              txId,
+            );
+            // A changed key ends the old key's history; the row carries
+            // on under the new one.
+            if (setPk.length > 0) {
+              const kept = new Set(affected.map((row) => pkIdOf(c, row)));
+              for (const row of before) {
+                if (kept.has(pkIdOf(c, row))) continue;
+                await this._auditMirror(this._pkValuesOf(row), undefined, txId);
+              }
+            }
+          } else {
+            affected =
+              (await this._executor.execute<Row>(selectAll(where), txId))
+                .data;
+          }
+          for (const row of affected) {
+            const m = await this._auditMirror(this._pkValuesOf(row), row, txId);
+            time += m.time;
+            isSlow ||= m.isSlow;
+          }
         }
+        await this.__auditReconcile(dependents, txId);
         return { count: r.count, time, isSlow };
       });
     } else {
@@ -4289,33 +4521,40 @@ export class Repo<
     } as Query<'DELETE'>;
     const c = this._compiled;
     let res: { count: unknown; time: number; isSlow: boolean };
-    if (c.audit !== undefined) {
-      // DELETE never RETURNs rows — the pk values it is ABOUT to remove
-      // are read first (same WHERE, same transaction) so the replica's
-      // current versions can be closed.
-      const pkCols = (c.def as { primaryKeys: readonly string[] })
-        .primaryKeys;
+    const cascades = this.__auditEdges(c, 'delete').length > 0;
+    if (c.audit !== undefined || cascades) {
+      // DELETE never RETURNs rows — the rows it is ABOUT to remove are
+      // read first (same WHERE, same transaction): their keys close this
+      // table's replica versions, and their columns find the audited
+      // rows the database removes or changes with them.
+      const cols = cascades ? c.columnNames : [...pkColsOf(c)];
       const selQ = {
         type: 'SELECT',
         ...this._irBase(),
-        columns: [...pkCols],
-        projection: Object.fromEntries(pkCols.map((col) => [`@${col}`, true])),
+        columns: c.columnNames,
+        projection: Object.fromEntries(cols.map((col) => [`@${col}`, true])),
         ...(where !== undefined ? { where } : {}),
       } as Query<'SELECT'>;
       res = await this._withTx(async (txId) => {
         const doomed = await this._executor.execute<Row>(selQ, txId);
+        const dependents = cascades
+          ? await this.__auditDependents(doomed.data, 'delete', txId)
+          : [];
         const r = await this._executor.execute<Row>(q, txId);
         let time = doomed.time + r.time;
         let isSlow = doomed.isSlow || r.isSlow;
-        for (const row of doomed.data) {
-          const m = await this._auditMirror(
-            this._pkValuesOf(row),
-            undefined,
-            txId,
-          );
-          time += m.time;
-          isSlow ||= m.isSlow;
+        if (c.audit !== undefined) {
+          for (const row of doomed.data) {
+            const m = await this._auditMirror(
+              this._pkValuesOf(row),
+              undefined,
+              txId,
+            );
+            time += m.time;
+            isSlow ||= m.isSlow;
+          }
         }
+        await this.__auditReconcile(dependents, txId);
         return { count: r.count, time, isSlow };
       });
     } else {
