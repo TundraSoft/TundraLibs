@@ -1509,7 +1509,12 @@ export class ReadRepo<
     if (spec.filterable === false || spec.encrypt === true) {
       const hint = spec.encrypt === true && spec.hash !== true
         ? ` — declare .hash() to enable equality filtering`
-        : ` (unfilterable())`;
+        : spec.filterable === false
+        ? ` (unfilterable())`
+        // Hashed, yet no sibling: a VIEW that leaves `<col>_hash` out.
+        : ` — it is encrypted and '${target.key}' does not select its ` +
+          `'${col}_hash' digest; add that column to the view ` +
+          `and its query to filter by value`;
       throw new NormQueryError(
         `Column '${col}' on entity '${target.key}' is not filterable` +
           `${hint}.`,

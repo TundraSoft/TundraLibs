@@ -1164,6 +1164,13 @@ synthesized sibling is an error at `Entity()`. For the crypto pipeline,
 digest algorithms, masks, and override hooks, see
 [Security](NORM-Security.md).
 
+A VIEW gets no synthesized sibling, because a view holds only what its
+query selects. To filter a view by the plaintext of an
+`.encrypt().hash()` column, declare `<col>_hash` on the view
+(`Column.varchar(64)`) and select the table's sibling in its query; the
+filter then rewrites to it as on the table. Without it the filter is
+refused with a `NormQueryError` (`NON_FILTERABLE_COLUMN`).
+
 ## Schemas and composition
 
 A schema is a named collection of entities; the database namespace is
