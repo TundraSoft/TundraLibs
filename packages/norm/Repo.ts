@@ -147,6 +147,15 @@ const TEXT_TYPES: ReadonlySet<string> = new Set([
   'CLOB',
 ]);
 
+/** The table, and schema when set, an entity's statements name. */
+function irBaseOf(e: CompiledEntity): { table: string; schema?: string } {
+  const def = e.def as { name: string; dbSchema?: string };
+  return {
+    table: def.name,
+    ...(def.dbSchema !== undefined ? { schema: def.dbSchema } : {}),
+  };
+}
+
 /** Clock expressions that hold an instant. */
 const CLOCKS: ReadonlySet<string> = new Set([
   'NOW',
@@ -1125,11 +1134,7 @@ export class ReadRepo<
   /** The table/schema pair every IR this repo builds starts from.
    * @internal */
   protected _irBase(): { table: string; schema?: string } {
-    const def = this._compiled.def as { name: string; dbSchema?: string };
-    return {
-      table: def.name,
-      ...(def.dbSchema !== undefined ? { schema: def.dbSchema } : {}),
-    };
+    return irBaseOf(this._compiled);
   }
 
   /** Reject references to non-filterable columns in where / orderBy.
@@ -4345,9 +4350,11 @@ export class Repo<
   }
 
   /**
-   * Empty the table. `cascade: true` also truncates tables with FKs
-   * referencing this one (where the dialect supports it). Resets
-   * identity sequences; no hooks fire.
+   * Empty the table; no hooks fire. `cascade: true` also empties the
+   * tables that reference it, through every level. Postgres does that
+   * itself; on the other engines norm deletes from the referencing
+   * tables of this schema, in one transaction where the engine has one.
+   * Whether an identity counter restarts is the engine's choice.
    *
    * On a scoped handle this REFUSES: TRUNCATE cannot carry a scope
    * filter, so honouring it would empty every scope's rows — use
@@ -4355,6 +4362,8 @@ export class Repo<
    * unscoped handle for a true table truncate.
    *
    * @throws {@link NormQueryError} If called on a scoped handle.
+   * @throws {@link NormUnsupportedError} On a temporal table, or when
+   * norm runs the cascade and a temporal table references this one.
    */
   public async truncate(opts: { cascade?: boolean } = {}): Promise<NormResult> {
     const id = ulid();
@@ -4385,38 +4394,73 @@ export class Repo<
         { entity: this._compiled.key, code: 'SCOPE_VIOLATION' },
       );
     }
-    const q = {
-      type: 'TRUNCATE',
-      ...this._irBase(),
-      ...(opts.cascade ? { cascade: true } : {}),
-    } as Query<'TRUNCATE'> as ExecutorQuery;
     const c = this._compiled;
-    let res: { time: number; isSlow: boolean };
-    if (c.audit !== undefined) {
+    // Only Postgres has a native TRUNCATE … CASCADE. Elsewhere norm
+    // empties the referencing tables itself, children first.
+    const native = this._executor.capabilities.dialect === 'postgres';
+    const referencing = opts.cascade ? this.__referencingTables() : [];
+    const temporal = native
+      ? undefined
+      : referencing.find((e) => e.temporal !== undefined);
+    if (temporal !== undefined) {
+      throw new NormUnsupportedError({
+        feature: `truncate({ cascade: true }) on '${c.key}' — the temporal ` +
+          `table '${temporal.key}' references it, and a temporal table's ` +
+          `history is never bulk-erased`,
+        dialect: this._executor.capabilities.dialect,
+      });
+    }
+    const steps: ExecutorQuery[] = [];
+    for (const e of [...referencing, c]) {
+      if (native || referencing.length === 0) {
+        if (e === c) {
+          steps.push(
+            {
+              type: 'TRUNCATE',
+              ...irBaseOf(e),
+              ...(opts.cascade ? { cascade: true } : {}),
+            } as Query<'TRUNCATE'> as ExecutorQuery,
+          );
+        }
+      } else {
+        // A table another table references cannot be TRUNCATEd on
+        // MariaDB, and TRUNCATE commits there; DELETE keeps the whole
+        // wipe in one transaction.
+        steps.push(
+          {
+            type: 'DELETE',
+            ...irBaseOf(e),
+            columns: e.columnNames,
+          } as Query<'DELETE'> as ExecutorQuery,
+        );
+      }
+      if (e.audit === undefined) continue;
       // Every main row vanishes — no per-key correlation needed (unlike
       // delete()): one bulk UPDATE closes every currently-open replica
       // version, no successors.
-      const replica = this._runtime.compiled.get(c.audit.replicaKey)!;
+      const replica = this._runtime.compiled.get(e.audit.replicaKey)!;
       const t = replica.temporal!;
-      const cutover = new Date(nextTemporalCutover());
-      const closeAllQ = {
-        type: 'UPDATE',
-        table: replica.def.name,
-        ...((replica.def as { dbSchema?: string }).dbSchema !== undefined
-          ? { schema: (replica.def as { dbSchema?: string }).dbSchema }
-          : {}),
-        columns: replica.columnNames,
-        data: { [t.to]: cutover } as never,
-        where: { [`@${t.to}`]: t.sentinel },
-      } as Query<'UPDATE'>;
-      res = await this._withTx(async (txId) => {
-        const r = await this._executor.execute<Row>(q, txId);
-        const cres = await this._executor.execute<Row>(closeAllQ, txId);
-        return { time: r.time + cres.time, isSlow: r.isSlow || cres.isSlow };
-      });
-    } else {
-      res = await this._executor.execute<Row>(q);
+      steps.push(
+        {
+          type: 'UPDATE',
+          ...irBaseOf(replica),
+          columns: replica.columnNames,
+          data: { [t.to]: new Date(nextTemporalCutover()) } as never,
+          where: { [`@${t.to}`]: t.sentinel },
+        } as Query<'UPDATE'> as ExecutorQuery,
+      );
     }
+    const run = async (txId?: string) => {
+      let time = 0;
+      let isSlow = false;
+      for (const q of steps) {
+        const r = await this._executor.execute<Row>(q, txId);
+        time += r.time;
+        isSlow ||= r.isSlow;
+      }
+      return { time, isSlow };
+    };
+    const res = steps.length > 1 ? await this._withTx(run) : await run();
     this._emitCall('TRUNCATE', res.time, res.isSlow, id);
     // Cascading — same reason as delete(); doubly so when `cascade:
     // true` itself asked the database to cascade.
@@ -4429,6 +4473,27 @@ export class Repo<
       time: res.time,
       isSlow: res.isSlow,
     });
+  }
+
+  /** The TABLE entities holding a foreign key to this one, directly or
+   * through another table, each before any table it references. */
+  private __referencingTables(): CompiledEntity[] {
+    const out: CompiledEntity[] = [];
+    const seen = new Set([this._compiled.key]);
+    const visit = (key: string): void => {
+      for (const rel of this._runtime.reverseMap.get(key)?.values() ?? []) {
+        const source = this._runtime.compiled.get(rel.sourceKey);
+        if (
+          source === undefined || source.def.type !== 'TABLE' ||
+          seen.has(source.key)
+        ) continue;
+        seen.add(source.key);
+        visit(source.key);
+        out.push(source);
+      }
+    };
+    visit(this._compiled.key);
+    return out;
   }
 
   // findByHash was deliberately REMOVED: hashed columns filter
