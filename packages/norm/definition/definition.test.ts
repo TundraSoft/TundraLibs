@@ -583,6 +583,12 @@ describe('norm.definition (builders + Entity)', () => {
     );
   });
 
+  it('Column.enum() of numbers stores a fraction: INTEGER only when every value is whole', () => {
+    asserts.assertEquals(Column.enum([1, 2, 3]).spec.type, 'INTEGER');
+    asserts.assertEquals(Column.enum([1.5, 2.5]).spec.type, 'DOUBLE');
+    asserts.assertEquals(Column.enum([1, 2.5]).spec.type, 'DOUBLE');
+  });
+
   it('chains preserve the builder kind (no decay to base)', () => {
     // nullable/default after encrypt/hash keep the branding…
     const sec = Column.varchar(64).encrypt().hash().nullable()
