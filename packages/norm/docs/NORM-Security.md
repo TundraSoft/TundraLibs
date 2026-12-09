@@ -613,6 +613,14 @@ Because sibling digests and `db.hash()` both route through
 `Column.hash()` columns consistently, and plaintext-filter rewrites use
 the same callback, so lookups still match.
 
+With a `hashPepper` set as well, the pepper wins for every keyed
+digest: `.encrypt().hash()` siblings, `Column.hash(algo, { keyed: true
+})` columns and `db.hash(value)` with no algorithm store the pepper's
+HMAC, and the `hash` override is not called for them. The override then
+applies only to digests that are not keyed. To key the searchable
+digests your own way, leave `hashPepper` unset and do it in the
+override.
+
 ## Migrations and crypto
 
 The Migrator derives crypto changes from your definitions. The encrypt,
