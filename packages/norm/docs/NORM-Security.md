@@ -521,6 +521,13 @@ const ok = await verifyPassword(candidate, withHash.data!.passwordHash);
 (`nullable`, `default`, `encrypt`, `hash`), so the type-level brand and
 the runtime strip never diverge.
 
+On an `.encrypt().hash()` column, `.hidden()` also hides the
+`<col>_hash` sibling. A digest of an email or a phone number can be
+guessed back to the value, more so without a `hashPepper`. Filters on
+the column still work, and `project: { '@<col>_hash': true }` still
+returns the digest. The sibling of a column that is not hidden stays in
+default reads.
+
 ## Crypto overrides
 
 `CryptoOverrides` on `new Norm({ crypto })` swaps the default crypto

@@ -415,7 +415,8 @@ type _IndexableOf<C extends Record<string, AnyColumnBuilder>> =
   | (keyof HashSiblingsOf<C> & string);
 
 /** Synthesized `<name>_hash` siblings for `.encrypt().hash()` columns.
- * Sibling nullability follows the source column. */
+ * Sibling nullability follows the source column, and so does
+ * `.hidden()`: the digest of a hidden value is hidden with it. */
 type HashSiblingsOf<C extends Record<string, AnyColumnBuilder>> = {
   [
     K in keyof C & string as C[K]['spec'] extends { hash: true } ? `${K}_hash`
@@ -430,7 +431,10 @@ type HashSiblingsOf<C extends Record<string, AnyColumnBuilder>> = {
     & {
       readonly disableInsert: true;
       readonly disableUpdate: true;
-    };
+    }
+    & (C[K]['spec'] extends { readonly project: false }
+      ? { readonly project: false }
+      : unknown);
 };
 
 /** Resolved `EffectiveFrom` column name for a temporal options object
@@ -759,12 +763,16 @@ export type QueryDefinition<
 function hashSiblingSpec(
   source: string,
   nullable: boolean,
+  hidden: boolean,
   renamedFrom?: string,
 ): ColumnSpec<string> {
   return {
     type: 'VARCHAR',
     length: 64,
     ...(nullable ? { nullable: true } : {}),
+    // A digest of a hidden value can be guessed back to it, so it leaves
+    // default reads with its source.
+    ...(hidden ? { project: false } : {}),
     disableInsert: true,
     disableUpdate: true,
     // The sibling follows its source through renames — otherwise the
@@ -1014,6 +1022,7 @@ function collectSpecs(
       specs[sibling] = hashSiblingSpec(
         colName,
         spec.nullable === true,
+        spec.project === false,
         spec.renamedFrom,
       );
     }
