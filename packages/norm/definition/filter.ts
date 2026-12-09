@@ -22,6 +22,7 @@
  */
 
 import type { QueryFilter, TableType } from '@tundralibs/oql/types';
+import type { FlattenEntity } from '@tundralibs/utils';
 import type { ColumnSpec } from './Column.ts';
 import type {
   _FksOf,
@@ -73,13 +74,46 @@ export type FilterShapeOf<R, Self extends keyof R> =
   & _FkNest<R, R[Self]>
   & _RevNest<R, Self>;
 
+/** `[key, value type]` for each column of `S` declared with a JSON
+ * shape, the key prefixed with `P`. Flattening splits such a column
+ * into its `@col.@key` paths and leaves no key for the column itself. */
+type _ShapedPairs<S, P extends string> = {
+  [K in keyof S & string]: S[K] extends Record<string, unknown>
+    ? string extends keyof S[K] ? never : [`${P}${K}`, S[K]]
+    : never;
+}[keyof S & string];
+
+/** Every relation a filter can reach, as nested shapes by alias. */
+type _Nests<R, Self extends keyof R> =
+  & _FkNest<R, R[Self]>
+  & _RevNest<R, Self>;
+
+/** The whole-value key of every shaped JSON column a filter can reach:
+ * `@col` on the entity, `@Alias.@col` through a relation. */
+type _ShapedJson<R, Self extends keyof R> = (
+  | _ShapedPairs<_LocalShape<R[Self]>, '@'>
+  | {
+    [A in keyof _Nests<R, Self> & string]: _ShapedPairs<
+      _Nests<R, Self>[A],
+      `@${A}.@`
+    >;
+  }[keyof _Nests<R, Self> & string]
+) extends infer P extends [string, unknown] ? { [E in P as E[0]]: E[1] }
+  : never;
+
 /**
  * Typed filter for one entity: OQL's `QueryFilter` over the derived
  * shape — `$and`/`$or` composition, per-column operators typed by
- * value, joined refs as `@Alias.@col` (via FlattenEntity). Falls back
- * to the untyped `QueryFilter` only if the derived shape cannot
- * satisfy OQL's `TableType` constraint (erased/generic registries).
+ * value, joined refs as `@Alias.@col` (via FlattenEntity). A JSON
+ * column declared with a shape also takes a whole value of that shape:
+ * directly, under `$eq` / `$ne`, in an `$in` / `$nin` list, and
+ * `$null`. Falls back to the untyped `QueryFilter` only if the derived
+ * shape cannot satisfy OQL's `TableType` constraint (erased/generic
+ * registries).
  */
 export type FilterOf<R, Self extends keyof R> = FilterShapeOf<R, Self> extends
-  TableType ? QueryFilter<FilterShapeOf<R, Self>>
+  TableType ? QueryFilter<
+    FilterShapeOf<R, Self>,
+    FlattenEntity<FilterShapeOf<R, Self>, '', '@'> & _ShapedJson<R, Self>
+  >
   : QueryFilter;
