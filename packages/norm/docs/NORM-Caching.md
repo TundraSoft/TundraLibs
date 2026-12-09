@@ -182,6 +182,14 @@ invalidates the source's cache namespace only, never the replica's, so
 that VIEW's cache would never get pruned and would serve stale rows
 past its TTL (see [Audit → Common issues](NORM-Audit.md#common-issues)).
 
+## Masks and `afterRead`
+
+The cache holds rows before `Column.mask()` columns are computed, so it
+holds the unmasked source value. Masks, `afterRead` column transforms
+and the `afterRead` row hook run on every read, cached or not. A masked
+projection and an unmasked one of the same column share one entry and
+each still gets its own shape.
+
 ## Encryption
 
 Caching stores the decrypted rows a read returns. On an external cache
