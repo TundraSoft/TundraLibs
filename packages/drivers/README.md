@@ -189,6 +189,12 @@ await engine.transaction(async (tx) => {
 });
 ```
 
+Catch the failure **around** the nested block, as above, never inside it. A
+failed statement has already rolled the block back to its savepoint, so the
+statements before it are gone. A block that catches the failure and resolves
+anyway is rolled back whole and rejected with `SAVEPOINT_ROLLED_BACK`, unless
+nothing but `SELECT`s ran before the failure.
+
 Savepoints nest arbitrarily deep (LIFO). The `SAVEPOINT` syntax is identical
 across SQLite, PostgreSQL, and MariaDB; MongoDB has no transactions, so
 `transaction()` is unavailable there. The lower-level `beginTransaction` /
@@ -340,7 +346,8 @@ This enables consistent error handling across different database systems.
 `NOT_NULL_VIOLATION`, `CHECK_VIOLATION`, `SYNTAX_ERROR`, `DEADLOCK`,
 `LOCK_TIMEOUT`, `QUERY_TIMEOUT`, `SERIALIZATION_FAILURE`, `CONNECTION_LOST`,
 `QUERY_EXECUTION_FAILED`, `MISSING_PARAMETERS`, `TRANSACTION_NOT_FOUND`,
-`TRANSACTION_OPERATION_ERROR`, `OPERATION_FAILED`, `UNSUPPORTED_OPERATION`.
+`TRANSACTION_OPERATION_ERROR`, `SAVEPOINT_ROLLED_BACK`, `OPERATION_FAILED`,
+`UNSUPPORTED_OPERATION`.
 
 See [Error Handling](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-Errors) for complete documentation of all error codes, handling patterns, and examples.
 

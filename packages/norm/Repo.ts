@@ -931,6 +931,7 @@ export class ReadRepo<
         total?: number;
       };
       this._runtime.emit('cacheHit', c.key, 'SELECT', id);
+      await this.__finishRead(cached.data, plan, decrypt);
       return makeResult<Row[]>({
         id,
         op: 'SELECT',
@@ -996,18 +997,7 @@ export class ReadRepo<
     //    hasOne to object-or-null, keep hasMany as arrays.
     this._unwrapRelations(rows, plan);
 
-    // 8. Virtual masks: compute from the decoded source values, then
-    //    strip sources that were fetched only for the compute.
-    this._applyMasks(rows, plan, decrypt);
-
-    // 9. afterRead COLUMN transforms (projection renames honored;
-    //    encrypted columns skipped when decryption was opted out).
-    this._applyAfterReadTransforms(rows, plan, decrypt);
-
-    // 10. afterRead ROW hook, per row, after everything above.
-    await this._runAfterReadHook(rows);
-
-    // 10. Opt-in TOTAL: a second COUNT sharing the same rewritten
+    // 8. Opt-in TOTAL: a second COUNT sharing the same rewritten
     //     filter — to-many refs run as `$exists` in ITS plan (never
     //     the projection's aggregates/joins, which would fan out).
     let total: number | undefined;
@@ -1021,9 +1011,14 @@ export class ReadRepo<
       total = counted.read(cres.data);
     }
 
-    // 11. Populate the cache on a miss (no-op when caching did not apply
-    //     to this read). Store the fully-processed rows + counts.
+    // 9. Populate the cache on a miss (no-op when caching did not apply
+    //    to this read). The rows go in BEFORE masks: a masked and an
+    //    unmasked projection of one column send the same query and share
+    //    this entry, so the entry must not carry either one's shape.
     await this._cacheStore(cacheKey, { data: rows, count: rows.length, total });
+
+    // 10. Masks, afterRead transforms and the afterRead hook.
+    await this.__finishRead(rows, plan, decrypt);
 
     return makeResult<Row[]>({
       id,
@@ -2983,6 +2978,19 @@ export class ReadRepo<
         row[m] = v === null || v === undefined ? null : fn(v);
       }
     }
+  }
+
+  /** The last steps of a read, run on fresh rows and on cached rows
+   * alike: virtual masks (then the strip of sources fetched only to feed
+   * one), afterRead column transforms, the afterRead row hook. */
+  private async __finishRead(
+    rows: Row[],
+    plan: ProjectionPlan,
+    decrypt: boolean,
+  ): Promise<void> {
+    this._applyMasks(rows, plan, decrypt);
+    this._applyAfterReadTransforms(rows, plan, decrypt);
+    await this._runAfterReadHook(rows);
   }
 
   /** Compute the plan's virtual masks onto base rows and drop sources

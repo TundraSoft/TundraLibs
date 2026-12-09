@@ -468,6 +468,34 @@ describe('norm read cache', () => {
     });
   });
 
+  describe('masks', () => {
+    const Cards = Entity('cards', {
+      id: Column.integer(),
+      card: Column.varchar(20),
+      display: Column.mask('card', (v: string) => '****' + v.slice(-4)),
+    }, { pk: ['id'], cache: 5 });
+    const full = { project: { '@id': true, '@card': true } } as const;
+    const masked = { project: { '@id': true, '@display': true } } as const;
+
+    it('a masked read after an unmasked one is masked', async () => {
+      const { db, exec } = setup({ Cards }, { engine: 'MEMORY' });
+      exec.selectRows = [{ id: 1, card: '4111111111111111' }];
+      await db.repo('Cards').findOne({ '@id': 1 }, full);
+      const hit = await db.repo('Cards').findOne({ '@id': 1 }, masked);
+      asserts.assertEquals(exec.selects(), 1, 'second read is a cache hit');
+      asserts.assertEquals(hit.data, { id: 1, display: '****1111' });
+    });
+
+    it('an unmasked read after a masked one has the full value', async () => {
+      const { db, exec } = setup({ Cards }, { engine: 'MEMORY' });
+      exec.selectRows = [{ id: 1, card: '4111111111111111' }];
+      await db.repo('Cards').findOne({ '@id': 1 }, masked);
+      const hit = await db.repo('Cards').findOne({ '@id': 1 }, full);
+      asserts.assertEquals(exec.selects(), 1, 'second read is a cache hit');
+      asserts.assertEquals(hit.data, { id: 1, card: '4111111111111111' });
+    });
+  });
+
   describe('never cached', () => {
     const Items = Entity('items', {
       id: Column.integer(),

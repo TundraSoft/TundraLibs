@@ -238,6 +238,16 @@ export const EngineErrorCodes: Record<EngineErrorCode, string> = {
    */
   TRANSACTION_OPERATION_ERROR:
     'Transaction operation "${operation}" failed on ${instanceId} (txn ${transactionId})',
+
+  /**
+   * A nested `tx.transaction()` block caught a statement failure and
+   * resolved, but the failure had already rolled the block's earlier
+   * statements back to its savepoint. The block is rolled back whole. The
+   * statement's own error is the `cause`.
+   * Variables: instanceId, transactionId, savepoint
+   */
+  SAVEPOINT_ROLLED_BACK:
+    'A statement failed inside a nested transaction on ${instanceId} (txn ${transactionId}) and rolled back the statements before it; the nested block was rolled back',
   //#endregion Transactions
 } as const satisfies Record<string, string>;
 
@@ -272,4 +282,5 @@ export type EngineErrorCode =
   | 'LOCK_TIMEOUT'
   | 'SERIALIZATION_FAILURE'
   | 'TRANSACTION_NOT_FOUND'
-  | 'TRANSACTION_OPERATION_ERROR';
+  | 'TRANSACTION_OPERATION_ERROR'
+  | 'SAVEPOINT_ROLLED_BACK';

@@ -650,6 +650,7 @@ export class Migrator {
             allowDrop: true,
             inPlaceAlter: caps.alterColumns && caps.alterConstraints,
             dialect: caps.dialect,
+            reverse: true,
           });
           await this.__revertStep(v, diff.actions);
           reverted.push(v);
