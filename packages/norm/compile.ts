@@ -115,8 +115,13 @@ export type NormEvents = {
    * no `call` fires for it (nothing executed). `id` is the SAME ULID in
    * the returned NormResult envelope. Metadata only. */
   cacheHit: (entity: string, op: string, id: string) => void;
+  /** A real engine transaction opened (savepoints emit nothing). Exactly
+   * one of `transactionCommit` / `transactionRollback` follows it. */
   transactionBegin: (txId: string) => void;
   transactionCommit: (txId: string) => void;
+  /** The transaction did not end in a confirmed commit: the callback
+   * threw, the engine ended it under the callback (timeout, lost
+   * connection), or the COMMIT itself failed. */
   transactionRollback: (txId: string) => void;
   /** A hazardous-but-legal operation ran: an update/delete with the
    * filter OMITTED (full-table write), an unbounded read on an entity
