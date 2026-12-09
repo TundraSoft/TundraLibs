@@ -403,6 +403,147 @@ describe('norm.migrations (real SQLite end to end)', () => {
     }
   });
 
+  it('a FK to columns that are not unique gets no physical constraint: create, later add, and rebuild', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-loosefk-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-loosefk-db-' });
+    const engine2 = new SQLiteEngine('mig-loosefk', { path: dbDir2 });
+    await engine2.connect();
+    const Shelf = Entity('shelf', {
+      id: Column.integer(),
+      code: Column.varchar(10),
+    }, { pk: ['id'] });
+    const book = (wide: boolean, linked = true) =>
+      Entity('book', {
+        id: Column.integer(),
+        shelfCode: Column.varchar(10),
+        pages: wide ? Column.bigint() : Column.integer(),
+      }, {
+        pk: ['id'],
+        ...(linked
+          ? {
+            fk: {
+              Link: {
+                model: 'Shelf',
+                on: { shelfCode: 'code' },
+                onDelete: 'CASCADE',
+              },
+            },
+          }
+          : {}),
+      });
+    const ts = '2026-01-01T00:00:00.000Z';
+    const snapOf = (b: ReturnType<typeof book>) =>
+      buildSnapshot({ Shelf, Book: b }, ts);
+    try {
+      // The key added by ALTER on a later version is skipped too, and a
+      // version that only repeats it does not warn again.
+      const added = diffSnapshots(
+        snapOf(book(false, false)),
+        snapOf(book(false)),
+        { dialect: 'postgres' },
+      );
+      asserts.assertEquals(added.actions, []);
+      asserts.assertEquals(added.warnings.length, 1);
+      asserts.assertEquals(
+        diffSnapshots(snapOf(book(false)), snapOf(book(false))).warnings,
+        [],
+      );
+
+      const norm = normOn(engine2, SECRET);
+      const v1 = norm.use(Schema('App', { Shelf, Book: book(false) }));
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      const [created] = await m1.plan();
+      asserts.assertEquals(
+        created!.queries.some((q) => 'foreignKeys' in q),
+        false,
+      );
+      const first = await m1.apply();
+      asserts.assertEquals(first.warnings.length, 1);
+      asserts.assertStringIncludes(
+        first.warnings[0]!,
+        "Entity('Book').fk.Link",
+      );
+      asserts.assertStringIncludes(first.warnings[0]!, 'not a primary key');
+      await v1.repo('Shelf').insert([{ id: 1, code: 'A' }, {
+        id: 2,
+        code: 'A',
+      }]);
+      await v1.repo('Book').insert({ id: 1, shelfCode: 'A', pages: 10 });
+
+      // INTEGER → BIGINT rebuilds the child on SQLite.
+      const v2 = norm.use(Schema('App', { Shelf, Book: book(true) }));
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      const [step] = await m2.plan();
+      asserts.assertEquals(ddlTypes(step!.queries), ['REBUILD_TABLE']);
+      await m2.apply();
+      await v2.repo('Book').insert({ id: 2, shelfCode: 'A', pages: 20 });
+      asserts.assertEquals((await v2.repo('Book').find()).data.length, 2);
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
+  it('a FK onto a unique group holds a constraint in any column order, and gains or loses it with the group', () => {
+    const shelf = (unique: boolean) =>
+      Entity('shelf', {
+        id: Column.integer(),
+        code: Column.varchar(10),
+        area: Column.varchar(10),
+      }, {
+        pk: ['id'],
+        ...(unique ? { unique: { spot: ['code', 'area'] } } : {}),
+      });
+    const Book = Entity('book', {
+      id: Column.integer(),
+      shelfArea: Column.varchar(10),
+      shelfCode: Column.varchar(10),
+    }, {
+      pk: ['id'],
+      fk: {
+        Link: { model: 'Shelf', on: { shelfArea: 'area', shelfCode: 'code' } },
+      },
+    });
+    const snapOf = (unique: boolean) =>
+      buildSnapshot(
+        { Book, Shelf: shelf(unique) },
+        '2026-01-01T00:00:00.000Z',
+      );
+    const shape = (qs: ReadonlyArray<MigrationAction>) =>
+      qs.map((q) =>
+        [
+          ...ddlTypes([q]),
+          ...Object.keys(q).filter((k) => k.endsWith('ForeignKeys')),
+        ].join(' ')
+      );
+    const opts = { dialect: 'postgres' } as const;
+
+    const created = diffSnapshots(null, snapOf(true), opts);
+    asserts.assertEquals(created.warnings, []);
+    asserts.assertEquals(
+      created.actions.some((q) => 'foreignKeys' in q),
+      true,
+    );
+
+    // The constraint is added after the index it needs.
+    const gained = diffSnapshots(snapOf(false), snapOf(true), opts);
+    asserts.assertEquals(gained.warnings, []);
+    asserts.assertEquals(shape(gained.actions), [
+      'CREATE_INDEX',
+      'ALTER_TABLE addForeignKeys',
+    ]);
+
+    const lost = diffSnapshots(snapOf(true), snapOf(false), opts);
+    asserts.assertEquals(lost.warnings.length, 1);
+    asserts.assertEquals(shape(lost.actions), [
+      'ALTER_TABLE dropForeignKeys',
+      'DROP_INDEX',
+    ]);
+  });
+
   it('a FK crossing dbSchema is dropped via ALTER on SQLite too, like any other FK', () => {
     const ts = '2026-01-01T00:00:00.000Z';
     const Bots = Entity('job', { id: Column.integer() }, {

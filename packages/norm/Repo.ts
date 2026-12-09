@@ -4992,16 +4992,30 @@ export class Repo<
   }
 
   /** The TABLE entities holding a foreign key to this one, directly or
-   * through another table, each before any table it references. */
+   * through another table, each before any table it references. A key
+   * onto columns that are not exactly the primary key or a `unique`
+   * group of its target has no database constraint and is not followed. */
   private __referencingTables(): CompiledEntity[] {
     const out: CompiledEntity[] = [];
     const seen = new Set([this._compiled.key]);
     const visit = (key: string): void => {
+      const target = this._runtime.compiled.get(key)!.def as {
+        primaryKeys?: readonly string[];
+        uniques?: Record<string, readonly string[]>;
+      };
+      const keys = [
+        target.primaryKeys ?? [],
+        ...Object.values(target.uniques ?? {}),
+      ];
       for (const rel of this._runtime.reverseMap.get(key)?.values() ?? []) {
         const source = this._runtime.compiled.get(rel.sourceKey);
+        const cols = Object.keys(rel.on);
         if (
           source === undefined || source.def.type !== 'TABLE' ||
-          seen.has(source.key)
+          seen.has(source.key) ||
+          !keys.some((set) =>
+            set.length === cols.length && set.every((c) => cols.includes(c))
+          )
         ) continue;
         seen.add(source.key);
         visit(source.key);

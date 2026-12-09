@@ -1099,11 +1099,24 @@ which FK was affected and why. See [Migrations](NORM-Migrations.md).
 Every SQL dialect — including SQLite, which has no native schema object
 and instead folds `dbSchema` into the physical table name as a prefix
 (see [Migrations § SQLite `dbSchema`](NORM-Migrations.md)) — enforces
-every FK physically, a `dbSchema` boundary included. The one exception
-is a FK from a TABLE to a VIEW: no engine holds a constraint against a
-view, so migrations skip the constraint (and its `onDelete`/`onUpdate`)
-on every dialect and name it in the same warnings. The relation still
-works.
+every FK physically, a `dbSchema` boundary included. Two kinds of FK
+are the exception, on every dialect:
+
+- a FK from a TABLE to a VIEW: no engine holds a constraint against a
+  view;
+- a FK whose target columns are not exactly the target's `pk` or one of
+  its `unique` groups, in any order: a constraint needs a unique target.
+  A column set that only contains a key, the `pk` plus one more column
+  for example, does not count. MariaDB also needs the `on` pairs in the
+  key's own column order, and refuses the constraint when the migration
+  runs if they are in another.
+
+Migrations skip the constraint for both and name the FK in the same
+warnings, in the version that introduces it. The relation still works
+for joins, eager projection and reverse relations, but the database
+enforces nothing: a row may name a target that does not exist, and the
+FK's `onDelete`/`onUpdate` never run. To get the constraint, declare the
+target columns as a `unique` group; the next version adds it.
 
 ### Many-to-many through a view
 
