@@ -58,8 +58,15 @@ const Flags = Entity('flags', {
   On: Column.boolean(),
 }, { pk: ['Id'], unique: { grpOn: ['Grp', 'On'] } });
 
+const Tags = Entity('tags', {
+  Id: Column.integer(),
+  Name: Column.varchar(20),
+}, { pk: ['Id'], unique: { name: ['Name'] } });
+
 function registry() {
-  return use(Schema('UpsertConflict', { Links, Hooked, Contacts, Flags }));
+  return use(
+    Schema('UpsertConflict', { Links, Hooked, Contacts, Flags, Tags }),
+  );
 }
 
 describe('norm.upsert conflict semantics (live sqlite)', () => {
@@ -76,7 +83,9 @@ describe('norm.upsert conflict semantics (live sqlite)', () => {
       database: { dialect: 'sqlite', path: dbDir },
       secret: 'upsert-conflict-live-secret',
     });
-    db = norm.use(Schema('UpsertConflict', { Links, Hooked, Contacts, Flags }));
+    db = norm.use(
+      Schema('UpsertConflict', { Links, Hooked, Contacts, Flags, Tags }),
+    );
     await norm.connect();
     const mig = new Migrator(db, { dir: migDir });
     await mig.snapshot();
@@ -180,6 +189,37 @@ describe('norm.upsert conflict semantics (live sqlite)', () => {
     asserts.assertEquals(again.data, [
       { Id: 1, Grp: 'g', On: true },
       { Id: 3, Grp: 'g', On: false },
+    ]);
+  });
+
+  it('a conflict key spelled like a column is matched as that text', async () => {
+    const link = { Grp: 'at', Key: '@Grp', Target: 't', CreatedBy: 'ada' };
+    const first = await links().upsert(link, { conflictKeys });
+    const again = await links().upsert(link, {
+      conflictKeys,
+      updateOnConflict: [],
+    });
+    asserts.assertEquals(again.count, 0);
+    asserts.assertEquals(again.data.map((row) => row.Id), [first.data[0]!.Id]);
+  });
+
+  it('a key the database matches in another form returns the row', async () => {
+    // The column ignores case, so 'ADA' conflicts with the stored 'ada'.
+    await db.raw('DROP TABLE tags');
+    await db.raw(
+      'CREATE TABLE tags ("Id" INTEGER PRIMARY KEY, ' +
+        '"Name" VARCHAR(20) NOT NULL UNIQUE COLLATE NOCASE)',
+    );
+    const tags = db.repo('Tags');
+    await tags.insert({ Id: 1, Name: 'ada' });
+    const again = await tags.upsert(
+      [{ Id: 2, Name: 'ADA' }, { Id: 3, Name: 'bob' }],
+      { conflictKeys: ['Name'], updateOnConflict: [] },
+    );
+    asserts.assertEquals(again.count, 1, 'only the new row was written');
+    asserts.assertEquals(again.data, [
+      { Id: 1, Name: 'ada' },
+      { Id: 3, Name: 'bob' },
     ]);
   });
 
