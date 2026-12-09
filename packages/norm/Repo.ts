@@ -137,8 +137,17 @@ function asData(value: unknown): unknown {
  * about to be written holds for a `Column.hash()` column. The filter
  * compares it as it is, where a plain value would be digested first. */
 class Stored {
-  constructor(public readonly value: unknown) {}
+  constructor(
+    public readonly value: unknown,
+    /** The plain digest of the same value, which a version written before
+     * the pepper holds. Set only in the `legacyHashes` window. */
+    public readonly legacy?: unknown,
+  ) {}
 }
+
+/** Per row out of `__encryptRow`: the plain digest of each keyed digest
+ * column, kept only in the `legacyHashes` window. */
+const LEGACY_DIGESTS = new WeakMap<Row, Row>();
 
 /** Expressions whose result is a number. */
 const NUMERIC_EXPRESSIONS: ReadonlySet<string> = new Set([
@@ -1353,7 +1362,9 @@ export class ReadRepo<
         continue;
       }
       if (value instanceof Stored) {
-        out[key] = value.value;
+        out[key] = value.legacy === undefined
+          ? value.value
+          : { $in: [value.value, value.legacy] };
         continue;
       }
       const lists = Array.isArray(value)
@@ -4043,7 +4054,7 @@ export class Repo<
     const filter: Row = {};
     for (const col of c.temporal!.key) {
       filter[`@${col}`] = c.digestColumns.has(col)
-        ? new Stored(row[col])
+        ? new Stored(row[col], LEGACY_DIGESTS.get(row)?.[col])
         : asData(row[col]);
     }
     return filter;
@@ -5580,6 +5591,14 @@ export class Repo<
           algorithm,
           c.keyedDigests.has(name),
         );
+      if (
+        algorithm !== 'PBKDF2' && crypto.legacyHashes &&
+        c.keyedDigests.has(name)
+      ) {
+        const legacy = LEGACY_DIGESTS.get(out) ?? {};
+        legacy[name] = await digestOf(crypto, canonical, algorithm, false);
+        LEGACY_DIGESTS.set(out, legacy);
+      }
     }
     return out;
   }

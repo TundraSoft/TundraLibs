@@ -227,6 +227,41 @@ describe('norm peppered digests — hashPepper, legacyHashes, rehash', () => {
     asserts.assertEquals(await ids(peppered, { '@secret': 'beta' }), [2]);
   });
 
+  it('legacyHashes: a new temporal version closes the one written before the pepper', async () => {
+    const rates = (keyed: boolean, extra: Partial<NormConfig> = {}) =>
+      pinned(extra).use(Schema('App', {
+        Vaults,
+        Rates: Entity('rates', {
+          id: Column.integer(),
+          token: keyed
+            ? Column.hash('SHA-256', { keyed: true })
+            : Column.hash('SHA-256'),
+        }, { pk: ['id'], temporal: { key: ['token'] } }),
+      }));
+    // The unkeyed schema cannot hold the keyed `Tokens`, so v2 drops it.
+    await new Migrator(rates(false), { dir: migDir }).snapshot();
+    await new Migrator(rates(false), { dir: migDir }).apply({
+      allowDrop: true,
+    });
+    await rates(false).repo('Rates').insert({ id: 1, token: 't0k3n' });
+    const bridged = rates(true, { hashPepper: PEPPER, legacyHashes: true });
+    await bridged.repo('Rates').insert({ id: 2, token: 't0k3n' });
+
+    const versions = await bridged.repo('Rates').find({ '@token': 't0k3n' }, {
+      orderBy: { '@id': 'ASC' },
+    });
+    asserts.assertEquals(versions.data.map((r) => r.id), [1, 2]);
+    asserts.assertEquals(
+      new Date(versions.data[0]!.EffectiveTo).getTime(),
+      new Date(versions.data[1]!.EffectiveFrom).getTime(),
+    );
+    const current = await bridged.repo('Rates').find({
+      '@token': 't0k3n',
+      '@AsOf': new Date(Date.now() + 1000),
+    });
+    asserts.assertEquals(current.data.map((r) => r.id), [2]);
+  });
+
   it('a keyed digest column stores HMAC-algo; it needs the pepper, and keyed PBKDF2 is refused', async () => {
     const db = withTokens({ hashPepper: PEPPER });
     await db.repo('Tokens').insert({ id: 1, token: 't0k3n' });

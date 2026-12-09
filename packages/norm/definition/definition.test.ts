@@ -1254,6 +1254,17 @@ describe('Entity() refuses definitions that can never work', () => {
     asserts.assertEquals(def.uniques as unknown, {
       t_temporal_current: ['k', 'EffectiveTo'],
     });
+    // A salted key is named as the temporal key, not as the generated unique.
+    refused(
+      () =>
+        Entity('t', { id: Column.ulid(), k: Column.hash('PBKDF2') }, {
+          ...pk,
+          temporal,
+        }),
+      'INVALID_INDEX',
+      'temporal.key',
+      "Entity('t').temporal.key: column 'k' is a salted PBKDF2 digest",
+    );
     // An audit replica keeps its own generated unique too.
     const audited = Entity('a', { id, n: Column.integer() }, {
       ...pk,

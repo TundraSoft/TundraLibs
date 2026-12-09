@@ -160,6 +160,13 @@ temporal: {
 }
 ```
 
+A key column is matched by value, so it cannot be `.encrypt()` or a
+salted `Column.hash('PBKDF2')`: `Entity()` refuses the first with an
+`Error` and the second with `INVALID_INDEX`. A deterministic
+`Column.hash()` works; the versions are matched by digest. With
+`{ keyed: true }` and `legacyHashes: true`, a new version also closes
+the one stored under the plain digest.
+
 Give `sentinel` an offset, as the default has. A string without one is
 read in the host's time zone, so hosts in different zones store
 different open-end instants. Off UTC, the same string passed as a
