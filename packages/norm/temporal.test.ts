@@ -187,11 +187,14 @@ describe('norm temporal', () => {
     );
   });
 
-  it('first version (no current) skips the close: SELECT then INSERT', async () => {
+  it('first version (no current) skips the close: two SELECTs then INSERT', async () => {
     const { db, exec } = setup({ FeeTemplates });
-    exec.selectRows = []; // no current version
+    exec.selectRows = []; // no current version, none scheduled
     await db.repo('FeeTemplates').insert({ Name: 'New', Fees: 1 });
-    asserts.assertEquals(exec.calls.map((c) => c.type), ['SELECT', 'INSERT']);
+    asserts.assertEquals(
+      exec.calls.map((c) => c.type),
+      ['SELECT', 'SELECT', 'INSERT'],
+    );
   });
 
   it('update is disabled (a partial payload would drop unspecified columns)', async () => {

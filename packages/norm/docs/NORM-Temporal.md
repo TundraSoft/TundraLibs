@@ -79,6 +79,9 @@ other one throws `NormUnsupportedError`:
 - **`delete`** and **`truncate`** are likewise disabled. History is
   never removed or bulk-erased.
 
+A batch `insert([...])` applies its rows in order: two rows for one key
+make two versions, the second superseding the first.
+
 ```ts ignore
 await repo.insert({ Name: 'Gold', Fees: 150 }); // supersedes the current Gold
 await repo.insert({ Name: 'Gold', Fees: 180 }); // a new version — the only way to change one
@@ -105,6 +108,12 @@ Two rules keep the timeline consistent:
   skew tolerance covers clock drift.
 - It must fall in the currently open period. A value before the active
   version's own start throws `TEMPORAL_OVERLAP`.
+
+A key's first version may itself be scheduled. Until it starts, a write
+for that key that starts earlier (with no `EffectiveFrom`, or with an
+earlier one) runs up to the scheduled start, and the scheduled version
+stays in place. A write at the scheduled version's own start throws
+`TEMPORAL_OVERLAP`.
 
 `EffectiveTo` is always norm-managed; you never set it.
 
