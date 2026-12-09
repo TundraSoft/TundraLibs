@@ -66,8 +66,8 @@ import {
 } from './executor.ts';
 import {
   DATE_TYPES,
-  defaultIssues,
   isExpressionValue,
+  parseDefault,
   validateRows,
 } from './guardians.ts';
 import {
@@ -5432,20 +5432,20 @@ export class Repo<
       for (const [col, d] of postDefaults) {
         if (row[col] !== undefined) continue;
         const v = typeof d === 'function' ? (d as () => unknown)() : d;
-        row[col] = v;
-        // The entity guardian never saw this column: hold the default
-        // to the column's own rules, as it would a written value.
+        // The entity guardian never saw this column: its own guardian
+        // parses the default, as the entity guardian does one it fills,
+        // and what it returns is stored.
         const guard = c.defaultGuards.get(col);
-        if (guard !== undefined && v !== undefined && !isExpressionValue(v)) {
-          issues.push(
-            ...defaultIssues(
+        row[col] =
+          guard !== undefined && v !== undefined && !isExpressionValue(v)
+            ? parseDefault(
               guard,
               v,
               { model: c.key, op },
               (isBatch ? `[${i}].` : '') + col,
-            ),
-          );
-        }
+              issues,
+            )
+            : v;
       }
       if (issues.length > 0) throw new NormValidationError({ issues });
       // Guardian-filled and post-injected defaults never saw the
