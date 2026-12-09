@@ -591,6 +591,33 @@ const CASES: Case[] = [
     },
   },
   {
+    name: 'SELECT TO_STRING of a numeric expression',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id'],
+      expressions: {
+        nextText: {
+          $$_expression: 'TO_STRING',
+          args: { $$_expression: 'ADD', args: ['@id', 1] },
+        },
+      },
+      projection: { '@nextText': 'nextText' },
+    },
+    expected: {
+      sqlite: {
+        sql: 'SELECT CAST(("id" + :p_0:) AS TEXT) AS "nextText" FROM "users"',
+      },
+      postgres: {
+        sql: 'SELECT CAST(("id" + :p_0:) AS TEXT) AS "nextText" FROM "users"',
+      },
+      maria: {
+        sql: 'SELECT CAST((`id` + :p_0:) AS CHAR) AS `nextText` FROM `users`',
+      },
+    },
+  },
+  {
     name: 'LITERAL is bound as data where the bare string reads a column',
     method: 'select',
     query: {

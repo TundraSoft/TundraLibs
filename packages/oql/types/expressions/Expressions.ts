@@ -321,10 +321,17 @@ export type Expressions<
 } | {
   /**
    * Text form of a value — a BIGINT read this way survives JSON (a
-   * relation's `JSON_ROW`) without float rounding past 2^53.
+   * relation's `JSON_ROW`) without float rounding past 2^53. Also takes
+   * a numeric expression, for writing a computed number to a text column.
    */
   $$_expression: 'TO_STRING';
-  args: keyof FT | string | number | bigint | boolean;
+  args:
+    | keyof FT
+    | string
+    | number
+    | bigint
+    | boolean
+    | Extract<Expressions<T, FT>, { $$_expression: NumericExpressions }>;
 } | {
   /** Lowercase. */
   $$_expression: 'LOWER';
