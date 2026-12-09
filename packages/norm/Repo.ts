@@ -1000,9 +1000,9 @@ export class ReadRepo<
     //     back to `Date` (Postgres/MariaDB/Mongo already return one), and
     //     JSON columns it returned as their stored TEXT, and BIGINT / BOOLEAN
     //     columns a driver returned as an integer.
-    this._decodeDateColumns(rows);
-    this._decodeJsonColumns(rows);
-    this._decodeScalarColumns(rows);
+    this._decodeDateColumns(rows, plan);
+    this._decodeJsonColumns(rows, plan);
+    this._decodeScalarColumns(rows, plan);
 
     // 6. Decrypt encrypted result columns — top-level and inside
     //    relation values.
@@ -2711,6 +2711,26 @@ export class ReadRepo<
     }
   }
 
+  /** The top-level row keys to decode, each with the column whose type
+   * it holds. Without a plan, a RETURNING row: every column under its
+   * own name. With one: each projected column under its output key,
+   * then every column name the projection returned no column under,
+   * which keeps the by-name decode of an aggregate aliased to its
+   * column. */
+  private __decodeKeys(plan?: ProjectionPlan): Array<[string, string]> {
+    const names = Object.keys(this._compiled.def.columns);
+    if (plan === undefined) return names.map((name) => [name, name]);
+    const at = this._compiled.key.length + 1;
+    const keys = [...plan.aliasMap].map(([key, fqn]): [string, string] => [
+      key,
+      fqn.slice(at),
+    ]);
+    for (const name of names) {
+      if (!plan.aliasMap.has(name)) keys.push([name, name]);
+    }
+    return keys;
+  }
+
   /** Decode a raw driver value back to `Date` for every top-level
    * DATE_TYPES column that came back as a string — SQLite has no
    * native date/time storage class, so it returns the ISO string norm
@@ -2726,16 +2746,18 @@ export class ReadRepo<
    * date functions produce. Where norm stores the day itself (SQLite,
    * Mongo), a `DATE` value is reduced to UTC midnight — rows written
    * before that rule kept the full instant. A `TIME` value becomes its
-   * `HH:MM:SS` string on every engine. */
-  protected _decodeDateColumns(rows: Row[]): void {
+   * `HH:MM:SS` string on every engine. With a read's `plan`, a column
+   * is decoded under the key the projection returned it as. */
+  protected _decodeDateColumns(rows: Row[], plan?: ProjectionPlan): void {
     if (rows.length === 0) return;
     const c = this._compiled;
     const specs = c.def.columns as Record<string, ColumnSpec>;
     const dialect = this._executor.capabilities.dialect;
     const sqlite = dialect === 'sqlite';
     const storesDays = sqlite || dialect === 'mongo';
-    for (const [key, spec] of Object.entries(specs)) {
-      if (c.localEncrypted.has(key)) continue;
+    for (const [key, col] of this.__decodeKeys(plan)) {
+      const spec = specs[col]!;
+      if (c.localEncrypted.has(col)) continue;
       if (spec.type === 'TIME') {
         for (const row of rows) {
           if (row[key] != null) row[key] = readTimeOfDay(row[key]);
@@ -2784,16 +2806,18 @@ export class ReadRepo<
    * back as `abc` from Postgres), and parsing it again would be wrong.
    * Encrypted columns are skipped for the same reason as dates — their
    * type is restored by `decryptCell`. A value that does not parse is left
-   * as stored rather than failing the read. */
-  protected _decodeJsonColumns(rows: Row[]): void {
+   * as stored rather than failing the read. With a read's `plan`, a
+   * column is decoded under the key the projection returned it as. */
+  protected _decodeJsonColumns(rows: Row[], plan?: ProjectionPlan): void {
     if (rows.length === 0) return;
     if (this._executor.capabilities.dialect !== 'sqlite') return;
     const c = this._compiled;
     const specs = c.def.columns as Record<string, ColumnSpec>;
-    for (const [key, spec] of Object.entries(specs)) {
+    for (const [key, col] of this.__decodeKeys(plan)) {
+      const spec = specs[col]!;
       if (
         (spec.type !== 'JSON' && spec.type !== 'JSONB') ||
-        c.localEncrypted.has(key)
+        c.localEncrypted.has(col)
       ) continue;
       for (const row of rows) {
         const v = row[key];
@@ -2815,13 +2839,15 @@ export class ReadRepo<
    * BIGINT from a driver without native bigint. BOOLEAN: SQLite and
    * MariaDB store it as an integer and return `0`/`1`. Postgres and
    * Mongo already return the declared type (no-op). Encrypted columns
-   * are skipped — `decryptCell` restores them. */
-  protected _decodeScalarColumns(rows: Row[]): void {
+   * are skipped — `decryptCell` restores them. With a read's `plan`, a
+   * column is decoded under the key the projection returned it as. */
+  protected _decodeScalarColumns(rows: Row[], plan?: ProjectionPlan): void {
     if (rows.length === 0) return;
     const c = this._compiled;
     const specs = c.def.columns as Record<string, ColumnSpec>;
-    for (const [key, spec] of Object.entries(specs)) {
-      if (c.localEncrypted.has(key)) continue;
+    for (const [key, col] of this.__decodeKeys(plan)) {
+      const spec = specs[col]!;
+      if (c.localEncrypted.has(col)) continue;
       const decode = spec.type === 'BIGINT'
         ? toBigint
         : spec.type === 'BOOLEAN'
