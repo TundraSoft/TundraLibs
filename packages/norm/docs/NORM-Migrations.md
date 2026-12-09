@@ -712,6 +712,16 @@ that differently:
   tables reference is refused with `REBUILD_REFERENCED` before any
   statement runs.
 
+Two more rules keep a rebuild from breaking what depends on the table:
+
+- A view that reads a rebuilt table is dropped before the rebuild and
+  created again after it. The same happens when a column the view's
+  table holds changes type. On Postgres a dropped view loses its
+  grants; grant them again after the migration.
+- When a version drops a table that a rebuilt table still references,
+  the drop runs after the rebuild, so the old foreign key cannot delete
+  the rebuilt table's rows or block the drop.
+
 ### Caveats
 
 - **MariaDB is not crash-safe here.** MariaDB/MySQL implicitly commit on
