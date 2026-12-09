@@ -767,6 +767,19 @@ describe('norm.definition (builders + Entity)', () => {
     );
   });
 
+  it('rejects two columns that claim the same renamedFrom', () => {
+    asserts.assertThrows(
+      () =>
+        Entity('bad', {
+          id: Column.integer(),
+          first: Column.varchar(40).renamedFrom('name'),
+          last: Column.varchar(40).renamedFrom('name'),
+        }, { pk: ['id'] }),
+      Error,
+      "both claim renamedFrom 'name'",
+    );
+  });
+
   it('validates fk local columns and index columns', () => {
     asserts.assertThrows(
       () =>
