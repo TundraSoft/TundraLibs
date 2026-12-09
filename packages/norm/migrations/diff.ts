@@ -753,6 +753,15 @@ export function diffSnapshots(
     });
   };
 
+  // A constraint keeps its name through RENAME TO, and that name embeds
+  // the table name. A renamed table's FKs are therefore dropped under
+  // the old name and added back under the new one, as its indexes are,
+  // so a later version finds each constraint under the name it derives.
+  // Without in-place constraint ALTER the name is never used again: a
+  // later FK change rebuilds the table.
+  const renamedInPlace = (pre: SnapEntity, cur: SnapEntity): boolean =>
+    inPlaceAlter && pre.name !== cur.name;
+
   // ── Pass 0.5: FK constraint DROPS come first — a surviving child's
   //    constraint must release a parent before DROP TABLE, and a
   //    replaced constraint must vacate its name before re-ADD. Uses
@@ -773,7 +782,8 @@ export function diffSnapshots(
       const now = curFks[alias];
       if (
         pinsRebuilt(pre, fk) ||
-        (!rebuilt && (now === undefined || !sameFk(now, fk)))
+        (!rebuilt &&
+          (renamedInPlace(pre, cur) || now === undefined || !sameFk(now, fk)))
       ) {
         // Never emit a DROP for a constraint that was never physically
         // created in the first place (it was dialect-skip-worthy back
@@ -1031,7 +1041,9 @@ export function diffSnapshots(
       const old = preFks[alias];
       if (pinsRebuilt(cur, fk)) {
         afterRebuilds[fkName(cur.name, alias)] = fkConstraint(fk);
-      } else if (old === undefined || !sameFk(old, fk)) {
+      } else if (
+        old === undefined || !sameFk(old, fk) || renamedInPlace(pre, cur)
+      ) {
         const skipReason = fkPhysicalSkipReason(dialect);
         if (skipReason !== undefined) {
           warnings.push(fkSkipWarning(currKey, alias, skipReason));

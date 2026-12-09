@@ -1112,6 +1112,57 @@ describe('norm.migrations (real SQLite end to end)', () => {
     }
   });
 
+  it('a renamed table takes its FK constraints to the new name, so a later drop finds them', () => {
+    const ts = '2026-01-01T00:00:00.000Z';
+    const Owners = Entity('owners', { id: Column.integer() }, { pk: ['id'] });
+    const pets = (name: string, linked = true) =>
+      Entity(name, { id: Column.integer(), ownerId: Column.integer() }, {
+        pk: ['id'],
+        ...(linked
+          ? { fk: { Owner: { model: 'Owners', on: { ownerId: 'id' } } } }
+          : {}),
+      });
+    const v1 = buildSnapshot({ Owners, Pets: pets('pets') }, ts);
+    const v2 = buildSnapshot({ Owners, Pets: pets('animals') }, ts);
+    const v3 = buildSnapshot({ Owners, Pets: pets('animals', false) }, ts);
+
+    asserts.assertEquals(
+      diffSnapshots(v1, v2, { dialect: 'postgres' }).actions,
+      [
+        {
+          type: 'ALTER_TABLE',
+          table: 'pets',
+          dropForeignKeys: ['fk_pets_Owner'],
+        },
+        { type: 'ALTER_TABLE', table: 'pets', renameTo: 'animals' },
+        {
+          type: 'ALTER_TABLE',
+          table: 'animals',
+          addForeignKeys: {
+            fk_animals_Owner: {
+              columns: ['ownerId'],
+              references: { table: 'owners', columns: ['id'] },
+            },
+          },
+        },
+      ],
+    );
+    asserts.assertEquals(
+      diffSnapshots(v2, v3, { dialect: 'postgres' }).actions,
+      [{
+        type: 'ALTER_TABLE',
+        table: 'animals',
+        dropForeignKeys: ['fk_animals_Owner'],
+      }],
+    );
+    // Without in-place constraint ALTER the rename stays a plain rename.
+    asserts.assertEquals(
+      diffSnapshots(v1, v2, { dialect: 'sqlite', inPlaceAlter: false })
+        .actions,
+      [{ type: 'ALTER_TABLE', table: 'pets', renameTo: 'animals' }],
+    );
+  });
+
   it('crypto-marker flip REBUILDS: email decrypted to plaintext, data survives', async () => {
     const PlainEmail = Entity('users', {
       id: Column.integer(),
