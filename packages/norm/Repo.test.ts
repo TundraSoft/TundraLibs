@@ -2228,3 +2228,27 @@ describe('norm.Repo — nullSafe relation keys', () => {
     asserts.assertEquals(found.data[0]!.Note, { note: 'c' });
   });
 });
+
+describe('norm.Repo — a numeric expression on a text column', () => {
+  const Notes = Entity('notes', {
+    id: Column.integer(),
+    n: Column.integer(),
+    note: Column.varchar(40).nullable(),
+  }, { pk: ['id'] });
+  const schema = () => use(Schema('NX', { Notes }));
+  const ADD = { $$_expression: 'ADD', args: ['@n', 1] };
+
+  it('is written as its text form, and left alone on a numeric column', async () => {
+    const exec = new MockExec();
+    const runtime = compileRuntime(schema(), {}, exec, () => {});
+    const repo = new NormDb<ReturnType<typeof schema>>(
+      runtime,
+      exec,
+      undefined,
+    ).repo('Notes');
+    await repo.update({ note: ADD, n: ADD } as never, { '@id': 1 });
+    const { data } = exec.lastOf('UPDATE') as unknown as { data: Row };
+    asserts.assertEquals(data.note, { $$_expression: 'TO_STRING', args: ADD });
+    asserts.assertEquals(data.n, ADD);
+  });
+});
