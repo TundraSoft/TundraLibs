@@ -1076,10 +1076,17 @@ function isMongoEngine(
   return (engine as { Engine?: string })?.Engine === 'MONGO';
 }
 
-function wrap(engine: AnySQLEngine | MongoEngine): ResolvedEngine {
-  return isMongoEngine(engine)
-    ? { executor: mongoExecutor(engine), engine }
-    : { executor: sqlExecutor(engine), engine };
+function wrap(
+  engine: AnySQLEngine | MongoEngine,
+  database: unknown,
+): ResolvedEngine {
+  return isMongoEngine(engine) ? { executor: mongoExecutor(engine), engine } : {
+    executor: sqlExecutor(
+      engine,
+      typeof database === 'string' ? database : undefined,
+    ),
+    engine,
+  };
 }
 
 /**
@@ -1105,7 +1112,10 @@ function resolveEngine(cfg: NormConfig, name: string): ResolvedEngine {
   // Registry lookup, not a `switch` over imported engine classes — see
   // `engines/registry.ts` for why the classes cannot live in this file.
   const factory = resolveEngineFactory(dialect);
-  return wrap(factory(name, rest as Record<string, unknown>));
+  return wrap(
+    factory(name, rest as Record<string, unknown>),
+    (rest as { database?: unknown }).database,
+  );
 }
 
 /**

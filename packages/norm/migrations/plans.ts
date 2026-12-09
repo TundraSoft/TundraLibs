@@ -10,6 +10,10 @@
  * matches the stored artifact — so what production executes is
  * exactly what was reviewed, regardless of who re-generated what in
  * between.
+ * One difference is by design: on MariaDB the executor names the
+ * connection's database in a foreign key from a table with a `dbSchema`
+ * to a table without one (see `sqlExecutor`), and the artifact keeps the
+ * bare name so one file serves every environment.
  *
  * Artifacts always render with `allowDrop: true`: reviewers must SEE
  * the drops a version implies; the apply-time allowDrop gate is a
