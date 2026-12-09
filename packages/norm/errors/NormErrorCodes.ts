@@ -52,6 +52,15 @@ export type NormErrorCode =
    * start of the version it would supersede (it must fall strictly
    * inside the open period). */
   | 'TEMPORAL_OVERLAP'
+  /** A filter cannot be run as written — an empty list of values, or
+   * an `update()` / `delete()` filter key that reads through a
+   * relation. */
+  | 'INVALID_FILTER'
+  /** A `limit` or `offset` is not a whole number, zero or more. */
+  | 'INVALID_PAGING'
+  /** A write was given nothing to write — `insert()` / `upsert()` with
+   * no rows, or `update()` with no column to set. */
+  | 'EMPTY_PAYLOAD'
   // ── Crypto surface ({@link NormCryptoError}) ───────────────────────
   /** Encryption / decryption was requested but no `secret` was
    * supplied to `new Norm({ secret })`. */
