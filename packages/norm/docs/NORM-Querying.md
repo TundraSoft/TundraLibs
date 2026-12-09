@@ -870,13 +870,31 @@ for the pre-flight probe that enforces this on every dialect and the
 
 ### truncate
 
-Removes every row. Count-only envelope (`op: 'TRUNCATE'`, `count: 0`);
-pass `{ cascade: true }` where the dialect supports it.
+Removes every row. Count-only envelope (`op: 'TRUNCATE'`, `count: 0`).
 
 ```typescript ignore
 await db.repo('Visits').truncate();
 await db.repo('Links').truncate({ cascade: true });
 ```
+
+`{ cascade: true }` also empties the tables that reference this one,
+through every level. Without it, a table that another table references
+is refused by PostgreSQL and MariaDB, and by SQLite while a referencing
+row exists.
+
+- **PostgreSQL** runs `TRUNCATE … CASCADE`, which reaches every
+  referencing table in the database.
+- **MariaDB, SQLite, MongoDB** have no such statement, so norm deletes
+  from the referencing tables declared in this schema, children first,
+  in one transaction on MariaDB and SQLite. A table outside the schema
+  that still references a row makes the call fail with nothing removed.
+  MongoDB has no transaction here: a failure part-way leaves the tables
+  already emptied empty. MariaDB does not restart an identity counter
+  on this path.
+- A `temporal` table among the referencing tables makes norm refuse
+  with `NormUnsupportedError`; PostgreSQL empties it.
+
+The audit versions of every table emptied are closed, on every engine.
 
 `truncate` refuses on a `db.scope(...)` handle: `TRUNCATE` carries no
 `WHERE`, so it would empty every scope's rows. Use `delete({})` to
