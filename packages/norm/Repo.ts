@@ -113,6 +113,15 @@ const TEMPORAL_SKEW_MS = 1000;
 const SQLITE_ZONELESS_DATETIME =
   /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/;
 
+/** A key or scope value as a filter condition. Such a value is data: a
+ * string that spells `@column` must not read that column, so it goes in
+ * oql's `LITERAL`. */
+function asData(value: unknown): unknown {
+  return typeof value === 'string' && value.startsWith('@')
+    ? { $eq: { $$_expression: 'LITERAL', args: value } }
+    : value;
+}
+
 /** Expressions whose result is a number. */
 const NUMERIC_EXPRESSIONS: ReadonlySet<string> = new Set([
   'ADD',
@@ -636,7 +645,7 @@ export class ReadRepo<
   ): Promise<QueryFilter | undefined> {
     if (applied === null) return where;
     const scopeInput: Row = {};
-    for (const [col, v] of applied) scopeInput[`@${col}`] = v;
+    for (const [col, v] of applied) scopeInput[`@${col}`] = asData(v);
     const scopeWhere = await this._prepareWhere(scopeInput);
     if (where === undefined || Object.keys(where).length === 0) {
       return scopeWhere;
@@ -1468,7 +1477,11 @@ export class ReadRepo<
     },
     keyed: boolean,
   ): Promise<unknown> {
-    const digest = async (v: unknown): Promise<unknown> => {
+    const digest = async (given: unknown): Promise<unknown> => {
+      // A LITERAL is plaintext whatever it spells: digest what it holds.
+      const literal = isExpressionValue(given) &&
+        given.$$_expression === 'LITERAL';
+      const v = literal ? (given as unknown as { args: unknown }).args : given;
       if (v === null) return null;
       if (isExpressionValue(v)) {
         throw new NormQueryError(
@@ -1481,7 +1494,7 @@ export class ReadRepo<
           },
         );
       }
-      if (typeof v === 'string' && v.startsWith('@')) {
+      if (!literal && typeof v === 'string' && v.startsWith('@')) {
         throw new NormQueryError(
           `Hashed column '${ref.col}' on entity '${ref.entityKey}' cannot ` +
             `be compared against another column — digests support ` +
@@ -3394,7 +3407,9 @@ export class Repo<
         : {}),
     };
     const keyWhere: Row = { [`@${t.to}`]: t.sentinel };
-    for (const [col, v] of Object.entries(keyValues)) keyWhere[`@${col}`] = v;
+    for (const [col, v] of Object.entries(keyValues)) {
+      keyWhere[`@${col}`] = asData(v);
+    }
     const closeQ = {
       type: 'UPDATE',
       ...base,
@@ -3497,7 +3512,7 @@ export class Repo<
         //    common case). Skipped when the key has no version yet.
         if (close) {
           const keyFilter: Row = {};
-          for (const col of t.key) keyFilter[`@${col}`] = row[col];
+          for (const col of t.key) keyFilter[`@${col}`] = asData(row[col]);
           keyFilter[`@${t.asOf}`] = cutover;
           const closeWhere = await this._mergeScopeWhere(
             await this._prepareWhere(keyFilter),
@@ -3597,7 +3612,7 @@ export class Repo<
   private async __versionAt(row: Row, at: Date): Promise<Row | undefined> {
     const t = this._compiled.temporal!;
     const filter: Row = {};
-    for (const col of t.key) filter[`@${col}`] = row[col];
+    for (const col of t.key) filter[`@${col}`] = asData(row[col]);
     filter[`@${t.asOf}`] = at;
     const res = await (this.find as (
       f?: QueryFilter,
@@ -4913,7 +4928,7 @@ export class Repo<
     const def = this._compiled.def as unknown as TableDefinition;
     const where: Record<`@${string}`, unknown> = {};
     for (const name of def.primaryKeys as readonly string[]) {
-      where[`@${name}`] = pk[name];
+      where[`@${name}`] = asData(pk[name]);
     }
     return where as QueryFilter;
   }
