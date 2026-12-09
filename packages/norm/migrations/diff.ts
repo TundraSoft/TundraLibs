@@ -239,7 +239,10 @@ function pairAndFlags(
     JSON.stringify([...(pre.primaryKeys ?? [])]);
   const fkChanged = JSON.stringify(cur.foreignKeys ?? {}) !==
     JSON.stringify(pre.foreignKeys ?? {});
-  const rebuild = cryptoChanged || pkChanged ||
+  // OQL has no statement that moves a table to another `dbSchema`; the
+  // rebuild creates it there and copies the rows across.
+  const moved = pre.dbSchema !== cur.dbSchema;
+  const rebuild = cryptoChanged || pkChanged || moved ||
     (!inPlaceAlter && (alterNeeded || fkChanged));
   return { pairs, renameColumns, cryptoChanged, rebuild, typeChanged };
 }
@@ -698,6 +701,7 @@ export function diffSnapshots(
       JSON.stringify(cur.query) !== JSON.stringify(pre.query) ||
       JSON.stringify(Object.keys(cur.columns).sort()) !==
         JSON.stringify(Object.keys(pre.columns).sort()) ||
+      physId(cur) !== physId(pre) ||
       [...viewReads(pre)].some((ref) => reshaped.has(ref))
     ) {
       changedViews.push(currKey);
@@ -890,8 +894,8 @@ export function diffSnapshots(
     if (e.dbSchema !== undefined) prevSchemas.add(e.dbSchema);
   }
   const newSchemas = new Set<string>();
-  for (const k of newKeys) {
-    const s = curr.entities[k]!.dbSchema;
+  for (const e of Object.values(curr.entities)) {
+    const s = e.dbSchema;
     if (s !== undefined && !prevSchemas.has(s)) newSchemas.add(s);
   }
   // SQLite has no schema object to provision — `dbSchema` is folded into
