@@ -66,6 +66,8 @@ export type DiffOptions = {
  * constraint. Best-effort degrade, never throw, per OQL's compat-layer
  * philosophy (`packages/oql/docs/OQL-Compatibility.md`): MongoDB has no
  * physical FK enforcement at all, so every FK is skipped there.
+ * A FK whose target is a VIEW is skipped on every dialect, before this
+ * is asked: see {@linkcode withoutViewFks}.
  *
  * SQLite is NOT a special case: `dbSchema` is folded into the physical
  * table name as a prefix (never a separate file), so a FK crossing a
@@ -94,6 +96,33 @@ function fkSkipWarning(
 /** Physical identity of an entity ("schema.name" | "name"). */
 function physId(e: SnapEntity): string {
   return e.dbSchema === undefined ? e.name : `${e.dbSchema}.${e.name}`;
+}
+
+/** `entities` without the foreign keys that point at a VIEW. No engine
+ * holds a constraint against a view (SQLite accepts the DDL and then
+ * fails every insert into the child), so such a key is a relation only
+ * and no pass may create, drop or rebuild for it. `skipped` is called
+ * with the entity key and alias of each one left out. */
+function withoutViewFks(
+  entities: Record<string, SnapEntity>,
+  skipped: (entityKey: string, alias: string) => void,
+): Record<string, SnapEntity> {
+  const views = new Set<string>();
+  for (const e of Object.values(entities)) {
+    if (e.kind === 'VIEW') views.add(physId(e));
+  }
+  const out = { ...entities };
+  for (const [key, e] of Object.entries(entities)) {
+    const kept: Record<string, SnapForeignKey> = {};
+    for (const [alias, fk] of Object.entries(e.foreignKeys ?? {})) {
+      if (views.has(fkTarget(fk))) skipped(key, alias);
+      else kept[alias] = fk;
+    }
+    if (Object.keys(kept).length !== Object.keys(e.foreignKeys ?? {}).length) {
+      out[key] = { ...e, foreignKeys: kept };
+    }
+  }
+  return out;
 }
 
 /** OQL's per-type column definition (discriminated: DECIMAL carries
@@ -524,8 +553,17 @@ export function diffSnapshots(
   const blockedDrops: string[] = [];
   const warnings: string[] = [];
 
-  const prevEntities: Record<string, SnapEntity> = {
-    ...(prev?.entities ?? {}),
+  const skippedBefore = new Set<string>();
+  const prevEntities = withoutViewFks(
+    prev?.entities ?? {},
+    (key, alias) => skippedBefore.add(`${key}.${alias}`),
+  );
+  curr = {
+    ...curr,
+    entities: withoutViewFks(curr.entities, (key, alias) => {
+      if (skippedBefore.has(`${key}.${alias}`)) return;
+      warnings.push(fkSkipWarning(key, alias, 'its target is a VIEW'));
+    }),
   };
 
   // ── Pass 0: matching — key, physical identity, renamedFrom ────────
