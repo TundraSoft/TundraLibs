@@ -392,16 +392,11 @@ export class Migrator {
         `deleted after application?`;
     }
     const snap = await this.__readSnapshot(dbVersion);
-    const computed = snapshotHash(snap.entities);
-    if (computed !== snap.hash) {
-      return `no longer matches its own hash (file says ${snap.hash}, ` +
-        `content hashes to ${computed}) — was the file edited? A snapshot ` +
-        `from norm 1.15 or earlier whose view query holds a Date needs ` +
-        `the one-time repair in NORM-Migrations.md.`;
-    }
-    if (computed !== row.hash) {
+    const edited = ownHashDrift(snap);
+    if (edited !== undefined) return edited;
+    if (snap.hash !== row.hash) {
       return `no longer matches its recorded hash (recorded ${row.hash}, ` +
-        `file ${computed}) — the file and ${HISTORY_TABLE_NAME} disagree: ` +
+        `file ${snap.hash}) — the file and ${HISTORY_TABLE_NAME} disagree: ` +
         `was the file replaced after application?`;
     }
     return undefined;
@@ -471,7 +466,8 @@ export class Migrator {
    * @returns The applied versions and elapsed time (plus the planned
    *   queries when `dryRun`).
    * @throws {NormMigrationError} `DRIFT` when the applied head's content
-   *   no longer hashes to its own or its recorded hash, `BLOCKED_DROPS`
+   *   no longer hashes to its own or its recorded hash, or a pending
+   *   snapshot's content to its own, `BLOCKED_DROPS`
    *   when drops are suppressed, `LOCK_TIMEOUT` when either lock cannot
    *   be taken, or `PLAN_CHANGED` when a checkpointed version's plan has moved.
    */
@@ -1157,19 +1153,28 @@ export class Migrator {
     }
   }
 
+  /** Refuse an applied head that drifted, and a pending snapshot whose
+   * content was edited without its `hash` field: it would be applied as
+   * it is and reported only on the next run. */
   private async __refuseDrift(): Promise<void> {
-    const version = await this.__dbHeadVersion();
-    const drift = await this.__headDrift(version);
-    if (drift === undefined) return;
-    throw new NormMigrationError(
-      `Applied snapshot ${version} ${drift}`,
-      {
+    const head = await this.__dbHeadVersion();
+    const refuse = (version: number, message: string): never => {
+      throw new NormMigrationError(message, {
         norm: this.__runtime.name,
         dir: this.__source.location,
         version,
         code: 'DRIFT',
-      },
-    );
+      });
+    };
+    const drift = await this.__headDrift(head);
+    if (drift !== undefined) refuse(head, `Applied snapshot ${head} ${drift}`);
+    for (const version of await this.__fsVersions()) {
+      if (version <= head) continue;
+      const edited = ownHashDrift(await this.__readSnapshot(version));
+      if (edited !== undefined) {
+        refuse(version, `Pending snapshot ${version} ${edited}`);
+      }
+    }
   }
 
   /** The source's snapshot versions (sorted). Memoized for the run —
@@ -1392,6 +1397,17 @@ export class Migrator {
 /** Stable fingerprint of a version's action list. Two runs that produce
  * the same actions produce the same hash, which is what makes resuming
  * from a checkpoint safe. */
+/** Why a snapshot's content fails its own `hash` field, as the tail of
+ * the DRIFT message; `undefined` when it holds. */
+function ownHashDrift(snap: MigrationSnapshot): string | undefined {
+  const computed = snapshotHash(snap.entities);
+  if (computed === snap.hash) return undefined;
+  return `no longer matches its own hash (file says ${snap.hash}, ` +
+    `content hashes to ${computed}) — was the file edited? A snapshot ` +
+    `from norm 1.15 or earlier whose view query holds a Date needs ` +
+    `the one-time repair in NORM-Migrations.md.`;
+}
+
 function actionsHash(actions: ReadonlyArray<MigrationAction>): string {
   return fnv1a64(JSON.stringify(actions));
 }

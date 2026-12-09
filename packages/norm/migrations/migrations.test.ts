@@ -2028,6 +2028,49 @@ describe('norm.migrations drift check recomputes the hash', () => {
     });
   });
 
+  it('an edited pending snapshot is refused before any statement runs', async () => {
+    await withDb('pending', async (norm, dir) => {
+      const db = norm.use(Schema('App', { Users: UsersV1 }));
+      await new Migrator(db, { dir }).snapshot();
+      await new Migrator(db, { dir }).apply();
+      const next = norm.use(Schema('App', { Users: UsersV1, Events }));
+      await new Migrator(next, { dir }).snapshot();
+
+      // Edit the pending content, leave the file's `hash` field alone.
+      const path = `${dir}/0002.json`;
+      const original = await readTextFile(path);
+      const edited = JSON.parse(original) as MigrationSnapshot;
+      (edited.entities.Events!.columns.at as { length: number }).length = 64;
+      await writeTextFile(path, JSON.stringify(edited, null, 2));
+
+      for (const opts of [{}, { dryRun: true }]) {
+        const err = await asserts.assertRejects(
+          () => new Migrator(next, { dir }).apply(opts),
+          NormMigrationError,
+        );
+        asserts.assertEquals(err.code, 'DRIFT');
+        asserts.assertStringIncludes(
+          err.message,
+          'Pending snapshot 2 no longer matches its own hash',
+        );
+      }
+      const tables = await db.raw(
+        `SELECT name FROM sqlite_master WHERE name = 'events'`,
+      );
+      asserts.assertEquals(tables.data, []);
+      asserts.assertEquals(
+        (await new Migrator(next, { dir }).status()).dbVersion,
+        1,
+      );
+
+      await writeTextFile(path, original);
+      asserts.assertEquals(
+        (await new Migrator(next, { dir }).apply()).applied,
+        [2],
+      );
+    });
+  });
+
   it('a view whose filter holds a Date verifies after a reload from disk', async () => {
     await withDb('dateview', async (norm, dir) => {
       const db = norm.use(Schema('App', { Events, Recent }));
@@ -2048,25 +2091,36 @@ describe('norm.migrations drift check recomputes the hash', () => {
     await withDb('olddate', async (norm, dir) => {
       const db = norm.use(Schema('App', { Events, Recent }));
       await new Migrator(db, { dir }).snapshot();
-      // Rewrite the file the way 1.15 wrote it, then apply: the old
-      // hash lands in both the file and _norm_migrations.
+      // Rewrite the file the way 1.15 wrote it.
       const source = dirSource(dir);
       const written = await source.snapshot(1);
-      await source.writeSnapshot(1, {
-        ...written,
-        hash: DATE_VIEW_HASH_PRE_JSON_FORM,
-      });
+      const old = { ...written, hash: DATE_VIEW_HASH_PRE_JSON_FORM };
+      await source.writeSnapshot(1, old);
+      // Still pending: refused with the pointer to the repair.
+      const pending = await asserts.assertRejects(
+        () => new Migrator(db, { dir }).apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(pending.code, 'DRIFT');
+      asserts.assertStringIncludes(pending.message, 'Pending snapshot 1');
+      asserts.assertStringIncludes(pending.message, 'one-time repair');
+      // Applied by 1.15: the old hash is in the file and _norm_migrations.
+      await source.writeSnapshot(1, written);
       await new Migrator(db, { dir }).apply();
+      await source.writeSnapshot(1, old);
+      await db.raw(
+        `UPDATE _norm_migrations SET hash = '${old.hash}' WHERE version = 1`,
+      );
 
-      const old = new Migrator(db, { dir });
-      asserts.assertEquals((await old.status()).hashOk, false);
+      const stale = new Migrator(db, { dir });
+      asserts.assertEquals((await stale.status()).hashOk, false);
       const err = await asserts.assertRejects(
-        () => old.apply(),
+        () => stale.apply(),
         NormMigrationError,
       );
       asserts.assertEquals(err.code, 'DRIFT');
       // The schema did not change, so no new version is minted.
-      asserts.assertEquals((await old.snapshot()).written, false);
+      asserts.assertEquals((await stale.snapshot()).written, false);
 
       // The repair in NORM-Migrations.md.
       const snap = await source.snapshot(1);
