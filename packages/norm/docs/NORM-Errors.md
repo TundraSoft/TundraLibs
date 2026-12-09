@@ -104,7 +104,7 @@ in one process are told apart without parsing anything. Definition
 errors from `Entity()` / `Schema()` are raised before any instance
 exists and carry no `norm`.
 
-There are 35 codes in the `NormErrorCode` union, grouped below by the
+There are 37 codes in the `NormErrorCode` union, grouped below by the
 surface that raises them.
 
 ## Query surface codes

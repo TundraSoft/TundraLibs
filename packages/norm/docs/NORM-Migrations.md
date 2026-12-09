@@ -205,11 +205,10 @@ const r = await mig.apply();
 `warnings` is always populated (a real apply, not only `dryRun`) — the
 same apply-time hazards `plan()`'s `PlannedStep.warnings` surfaces (see
 above), plus anything only known once DDL actually runs (e.g. a table
-`REBUILD_TABLE` needed on SQLite). One concrete case: a FK crossing a
-`dbSchema` boundary on SQLite, or any FK on MongoDB — neither dialect
-can physically enforce it, so the constraint is skipped (best-effort,
-never thrown) and named here; the relation itself still works for
-joins/eager projection. See [Referential actions](NORM-Schema.md#referential-actions).
+`REBUILD_TABLE` needed on SQLite). One concrete case: any FK on
+MongoDB, which cannot physically enforce it, so the constraint is
+skipped (best-effort, never thrown) and named here; the relation itself
+still works for joins/eager projection. See [Referential actions](NORM-Schema.md#referential-actions).
 
 `apply()` refuses, before running anything, when:
 

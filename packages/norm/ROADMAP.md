@@ -83,8 +83,6 @@ before adopting is tooling rather than new query power.
   ceremony.
 - **Seed / fixtures framework.**
 - **Programmable `$extends`.** Custom methods, interception, plugins.
-- **`DATABASE_URL` / `postgres://` parser** for PG, Maria, and SQLite.
-  Only Mongo takes a URI today, and every provider hands out a URL.
 
 ### Performance
 

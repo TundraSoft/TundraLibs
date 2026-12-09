@@ -397,7 +397,8 @@ Digests support equality only: `$eq`, `$ne`, `$in`, `$nin`, `$null`.
 
 ```typescript ignore
 // Filter by plaintext — rewritten to email_hash = sha256('ada@...').
-// beforeWrite trims + lowercases, so this matches regardless of case:
+// A `.beforeWrite()` that trims + lowercases runs on the value here too,
+// so this matches regardless of case. A transform in `.guard()` does not:
 const one = await db.repo('Users').findOne({
   '@email': '  Ada@Shortly.Dev  ',
 });

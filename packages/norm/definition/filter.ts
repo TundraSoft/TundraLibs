@@ -11,10 +11,8 @@
  *   rewrite hashes them);
  * - FK aliases and reverse relations as nested shapes —
  *   `FlattenEntity` renders them as `@Alias.@col`, exactly OQL's
- *   joined syntax. (hasMany refs are CONTEXTUAL: legal when the
- *   relation is also projected — its aggregate GROUP-BYs — and
- *   rejected at runtime in filter-only position, which a filter type
- *   cannot see.)
+ *   joined syntax. A hasMany ref filters the parent rows: one that is
+ *   not projected is lifted into an `$exists` subquery.
  *
  * Policy rules without type-level brands (explicit `unfilterable()`,
  * encrypt-without-hash) remain RUNTIME-guarded — `NormQueryError`
@@ -62,8 +60,7 @@ type _RevNames<R, Self> = {
   }[keyof _FksOf<R[SrcK]>];
 }[keyof R & string];
 
-/** Reverse relations as nested shapes (hasMany included — its
- * filter-ONLY rejection is contextual, enforced at runtime). */
+/** Reverse relations as nested shapes, hasMany included. */
 type _RevNest<R, Self> = {
   [N in _RevNames<R, Self> & string]: _RevHit<R, Self, N> extends
     { readonly src: infer S extends keyof R } ? _LocalShape<R[S]>

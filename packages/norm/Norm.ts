@@ -553,7 +553,7 @@ export class NormDb<R, Scope extends string = never> {
    * skipped for that entity. Chains: `db.scope(a).scope(b)` composes
    * (later wins); the scope survives `transaction()`. Equality
    * primitives only. NOT applied to `raw()` / `query()` (below the
-   * filter layer — those bypass scope and warn).
+   * filter layer — those bypass scope; `raw()` also emits a warning).
    */
   public scope<const S extends ScopeInput>(
     scope: S,
@@ -811,8 +811,7 @@ export class NormDb<R, Scope extends string = never> {
    * inner work into the outer tx; a throw rolls back ONLY the inner work
    * (the outer tx stays alive) and rethrows — catch it to continue the
    * outer transaction. `options` apply to the outermost transaction only
-   * (a savepoint cannot change isolation mid-flight) and are ignored on
-   * the nested path.
+   * and are ignored on the nested path.
    *
    * Events: `transactionBegin` / `Commit` / `Rollback` fire for a REAL
    * engine transaction only — savepoints emit none. `Rollback` means the
