@@ -48,6 +48,7 @@ import type {
   ValidProjection,
 } from './definition/mod.ts';
 import type { FilterOf } from './definition/filter.ts';
+import type { CacheSlot } from './cache.ts';
 import {
   type CompiledEntity,
   decryptCell,
@@ -584,14 +585,17 @@ export class ReadRepo<
    * this entity, the read is transaction-scoped, `noCache` was passed,
    * or the query joins / aggregates (which are never cached — a
    * `cache-skip` warning is emitted so the miss is diagnosable). On a
-   * miss when caching WOULD apply, returns the cache key so the caller
-   * can populate it; otherwise the key is undefined.
+   * miss when caching WOULD apply, returns the cache slot so the caller
+   * can populate it; otherwise the key is undefined. Call it before the
+   * read queries the database (see `QueryCache.slot`).
    */
   protected async _cacheLookup(
     op: string,
     q: unknown,
     opts: { noCache?: boolean; decrypt?: boolean; joined: boolean },
-  ): Promise<{ hit: true; value: unknown } | { hit: false; key?: string }> {
+  ): Promise<
+    { hit: true; value: unknown } | { hit: false; key?: CacheSlot }
+  > {
     const cache = this._runtime.cache;
     if (
       cache === undefined || !cache.enabledFor(this._compiled.key) ||
@@ -616,13 +620,15 @@ export class ReadRepo<
       opts.decrypt !== false,
     );
     const value = await cache.get<unknown>(this._compiled.key, key);
-    return value === undefined ? { hit: false, key } : { hit: true, value };
+    return value === undefined
+      ? { hit: false, key: await cache.slot(this._compiled.key, key) }
+      : { hit: true, value };
   }
 
   /** Store a read result under the key from a prior {@link _cacheLookup}
    * miss. No-op when `key` is undefined (caching did not apply). */
   protected async _cacheStore(
-    key: string | undefined,
+    key: CacheSlot | undefined,
     value: unknown,
   ): Promise<void> {
     if (key === undefined) return;
@@ -781,8 +787,10 @@ export class ReadRepo<
   /**
    * @throws {@link NormQueryError} When the filter, ordering, or projection
    *   misuses a hashed/encrypted column, names an unknown relation alias
-   *   (`@Alias.@col`) or projection target, or a scoped handle's guard is
-   *   violated (`SCOPE_VIOLATION`).
+   *   (`@Alias.@col`) or projection target, passes an empty list of
+   *   values (`INVALID_FILTER`) or a `limit` / `offset` that is not a
+   *   whole number, zero or more (`INVALID_PAGING`), or a scoped handle's
+   *   guard is violated (`SCOPE_VIOLATION`).
    * @throws {TypeError} From `@tundralibs/oql`'s query asserts when the
    *   filter or ordering names a local column the entity does not have —
    *   rejected before any SQL is sent, but not as a norm error.
@@ -794,6 +802,7 @@ export class ReadRepo<
     const id = ulid();
     const c = this._compiled;
     const decrypt = options.decrypt !== false;
+    assertPaging(c.key, options.limit, options.offset);
 
     // 1. WHERE: guard + transparent hashed rewrite. An EMPTY filter
     //    ({}) means "all rows" — the translator rejects where:{}, so
@@ -1105,7 +1114,8 @@ export class ReadRepo<
    * The envelope's `count` carries the answer; there is no `data`.
    *
    * @throws {@link NormQueryError} When `filter` misuses a hashed/encrypted
-   *   column, or a scoped handle's guard is violated.
+   *   column or passes an empty list of values (`INVALID_FILTER`), or a
+   *   scoped handle's guard is violated.
    * @throws {TypeError} From `@tundralibs/oql`'s query asserts when `filter`
    *   names a local column the entity does not have.
    */
@@ -1340,6 +1350,24 @@ export class ReadRepo<
       if (value instanceof Stored) {
         out[key] = value.value;
         continue;
+      }
+      const lists = Array.isArray(value)
+        ? { 'A list of values': value }
+        : value !== null && typeof value === 'object'
+        ? { $in: (value as Row).$in, $nin: (value as Row).$nin }
+        : {};
+      for (const [what, list] of Object.entries(lists)) {
+        if (Array.isArray(list) && list.length === 0) {
+          throw new NormQueryError(
+            `${what} for '${key}' on '${this._compiled.key}' is empty: ` +
+              `pass at least one value, or leave the condition out.`,
+            {
+              entity: this._compiled.key,
+              subject: key.slice(1),
+              code: 'INVALID_FILTER',
+            },
+          );
+        }
       }
       const ref = this.__resolveWhereRef(key.slice(1));
       if (ref.siblingKey !== undefined) {
@@ -3465,7 +3493,8 @@ export class Repo<
    *
    * @param data - One row, or an array for a batch insert.
    * @param opts - `decrypt: false` leaves ciphertext in the result.
-   * @throws {@link NormQueryError} If a payload value contradicts the active
+   * @throws {@link NormQueryError} If `data` is an empty array
+   *   (`EMPTY_PAYLOAD`), or a payload value contradicts the active
    *   `db.scope(...)` (`SCOPE_VIOLATION`).
    * @throws {@link NormValidationError} If a value fails its column rules.
    *
@@ -3486,6 +3515,12 @@ export class Repo<
     const callerRows = isBatch ? [...(data as Row[])] : [data as Row];
     const scopeApplied = this._scopeForOp();
     const c = this._compiled;
+    if (callerRows.length === 0) {
+      throw new NormQueryError(`${c.key}.insert() was given no rows.`, {
+        entity: c.key,
+        code: 'EMPTY_PAYLOAD',
+      });
+    }
     // Temporal: a caller MAY supply `EffectiveFrom` to date/schedule the
     // new version. It is a norm-managed column the guardian ignores, so
     // pull the raw value out (on a copy — never mutate the caller's
@@ -4058,7 +4093,8 @@ export class Repo<
    *
    * @param data - One row or a batch.
    * @param opts - `conflictKeys` (required), `updateOnConflict`, `decrypt`.
-   * @throws {@link NormQueryError} If a conflict key is encrypted, a
+   * @throws {@link NormQueryError} If `data` is an empty array
+   *   (`EMPTY_PAYLOAD`), a conflict key is encrypted, a
    *   row does not pass an `updateOnConflict` column, a payload value
    *   contradicts the active `db.scope(...)`, or the write would collide
    *   with a row outside that scope.
@@ -4091,6 +4127,12 @@ export class Repo<
           `table is insert-only (insert() already supersedes the current ` +
           `version); use insert() instead`,
         dialect: this._executor.capabilities.dialect,
+      });
+    }
+    if (Array.isArray(data) && data.length === 0) {
+      throw new NormQueryError(`${c.key}.upsert() was given no rows.`, {
+        entity: c.key,
+        code: 'EMPTY_PAYLOAD',
       });
     }
     // Ciphertext is IV-randomized — an encrypted conflict key can
@@ -4488,8 +4530,10 @@ export class Repo<
    * (warned). Hashed columns filter by plaintext equality.
    *
    * @throws {@link NormQueryError} When `filter` misuses a hashed/encrypted
-   *   column, or a scoped update would move a row to a different scope
-   *   (`SCOPE_VIOLATION`).
+   *   column, passes an empty list of values or has a key that reads
+   *   through a relation (`INVALID_FILTER`), when `data` leaves no column
+   *   to set (`EMPTY_PAYLOAD`), or a scoped update would move a row to a
+   *   different scope (`SCOPE_VIOLATION`).
    * @throws {@link NormValidationError} If a value fails its column rules.
    * @throws {TypeError} From `@tundralibs/oql`'s query asserts when `filter`
    *   names a local column the entity does not have.
@@ -4525,6 +4569,7 @@ export class Repo<
     } else if (Object.keys(filter as Row).length === 0) {
       // Explicit {} = deliberate all-rows update; no warning.
     } else {
+      assertOwnColumns(this._compiled.key, 'update', filter);
       where = await this._prepareWhere(filter as Row);
     }
     // beforeUpdate row hook.
@@ -4563,6 +4608,12 @@ export class Repo<
     // Transforms → validate (guardian fills defaultOnUpdate) →
     // post-validation defaults → encrypt.
     const [ready] = await this.__prepareValidated([row], false, 'update');
+    if (Object.keys(ready as Row).length === 0) {
+      throw new NormQueryError(
+        `${this._compiled.key}.update() was given no column to set.`,
+        { entity: this._compiled.key, code: 'EMPTY_PAYLOAD' },
+      );
+    }
     const q = {
       type: 'UPDATE',
       ...this._irBase(),
@@ -4690,7 +4741,8 @@ export class Repo<
    * (warned).
    *
    * @throws {@link NormQueryError} When `filter` misuses a hashed/encrypted
-   *   column.
+   *   column, passes an empty list of values or has a key that reads
+   *   through a relation (`INVALID_FILTER`).
    * @throws {TypeError} From `@tundralibs/oql`'s query asserts when `filter`
    *   names a local column the entity does not have.
    */
@@ -4718,6 +4770,7 @@ export class Repo<
     } else if (Object.keys(filter as Row).length === 0) {
       // Explicit {} = deliberate all-rows delete; no warning.
     } else {
+      assertOwnColumns(this._compiled.key, 'delete', filter);
       where = await this._prepareWhere(filter as Row);
     }
     // beforeDelete row hook: sees the caller's filter (deletes fetch
@@ -5542,6 +5595,7 @@ export class QueryAccessor<D extends AnyDef> {
   ): Promise<NormResult<RowOf<D>[]>> {
     const id = ulid();
     const base = (this.__compiled.def as unknown as QueryDefinition).query;
+    assertPaging(this.__compiled.key, opts.limit, opts.offset);
     // Caller override → stored IR's own limit → entity default (10);
     // 0 = UNBOUNDED with a warning event per read.
     const effLimit = opts.limit ?? base.limit ??
@@ -5573,12 +5627,12 @@ export class QueryAccessor<D extends AnyDef> {
     const cacheable = cache !== undefined &&
       cache.enabledFor(this.__compiled.key) && this.__txId === undefined &&
       opts.noCache !== true;
-    let cacheKey: string | undefined;
+    let cacheKey: CacheSlot | undefined;
     if (cacheable) {
-      cacheKey = await cache!.keyFor(this.__compiled.key, q, false);
+      const key = await cache!.keyFor(this.__compiled.key, q, false);
       const cached = await cache!.get<{ data: Row[]; count: number }>(
         this.__compiled.key,
-        cacheKey,
+        key,
       );
       if (cached !== undefined) {
         this.__runtime.emit('cacheHit', this.__compiled.key, 'SELECT', id);
@@ -5592,6 +5646,7 @@ export class QueryAccessor<D extends AnyDef> {
           data: cached.data as RowOf<D>[],
         });
       }
+      cacheKey = await cache!.slot(this.__compiled.key, key);
     }
 
     const res = await this.__executor.execute<Row>(q);
@@ -5698,6 +5753,48 @@ function jsonCondition(
     } else cond[op] = v;
   }
   return { cond: Object.keys(cond).length > 0 ? cond : undefined, and };
+}
+
+/** A `limit` or `offset` the caller passed must be a whole number, zero
+ * or more.
+ *
+ * @throws {@link NormQueryError} `INVALID_PAGING` otherwise. */
+function assertPaging(entity: string, limit: unknown, offset: unknown): void {
+  const given = { limit: limit ?? undefined, offset };
+  for (const [name, value] of Object.entries(given)) {
+    if (name === 'offset' && typeof value !== 'number') continue;
+    if (
+      value === undefined || (Number.isInteger(value) && value as number >= 0)
+    ) {
+      continue;
+    }
+    throw new NormQueryError(
+      `${entity}.find(): ${name} must be a whole number, zero or more; ` +
+        `got ${String(value)}.`,
+      { entity, subject: name, code: 'INVALID_PAGING' },
+    );
+  }
+}
+
+/** An UPDATE or DELETE joins nothing, so its filter keys can only be
+ * the entity's own columns.
+ *
+ * @throws {@link NormQueryError} `INVALID_FILTER` for an `@Alias.@col`
+ *   key. */
+function assertOwnColumns(
+  entity: string,
+  op: 'update' | 'delete',
+  filter: unknown,
+): void {
+  walkJoinRefs(filter, (alias, col, position) => {
+    if (position !== 'key') return;
+    throw new NormQueryError(
+      `${entity}.${op}(): filter key '@${alias}.@${col}' reads through ` +
+        `'${alias}'. ${op}() filters on the entity's own columns only: ` +
+        `find the rows first, then ${op} them by key.`,
+      { entity, subject: `${alias}.${col}`, code: 'INVALID_FILTER' },
+    );
+  });
 }
 
 function walkJoinRefs(

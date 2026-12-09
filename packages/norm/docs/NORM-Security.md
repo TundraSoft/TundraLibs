@@ -251,7 +251,8 @@ import { Guardian } from '@tundralibs/guardian';
 const Users = Entity('users', {
   id: Column.uuid().default({ $$_expression: 'UUID' }),
   email: Column.varchar(255)
-    .guard(Guardian.string().trim().toLowerCase().pattern(/^\S+@\S+\.\S+$/))
+    .beforeWrite((v) => v.trim().toLowerCase())
+    .guard(Guardian.string().pattern(/^\S+@\S+\.\S+$/))
     .encrypt().hash(), // → ciphertext `email` + digest `email_hash`
   apiKey: Column.varchar(256).encrypt(), // encrypted, NOT hashed → not filterable
 }, {
@@ -278,7 +279,10 @@ Column 'apiKey' on entity 'Users' is not filterable
 With `.hash()` declared, all of these work transparently: you always
 speak plaintext, and norm rewrites to the digest sibling.
 Equality-class operators only (`$eq`, `$ne`, `$in`, `$nin`, `$null`);
-ordering by a digest is meaningless and stays rejected.
+ordering by a digest is meaningless and stays rejected. Only
+`.beforeWrite()` runs on a filter value; a transform inside `.guard()`,
+such as `Guardian.string().toLowerCase()`, runs on writes alone, so a
+lookup has to pass the value as it was stored.
 
 ```typescript ignore
 // Equality — rewritten to email_hash = sha256('ada@shortly.dev').
