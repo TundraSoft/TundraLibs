@@ -57,7 +57,11 @@ import {
   historyCreateQuery,
   type HistoryRow,
 } from './history.ts';
-import { PROGRESS_TABLE_NAME, progressCreateQuery } from './progress.ts';
+import {
+  checkpointUnits,
+  PROGRESS_TABLE_NAME,
+  progressCreateQuery,
+} from './progress.ts';
 
 type Row = Record<string, unknown>;
 
@@ -117,7 +121,7 @@ export type MigratorOptions = MigratorSourceOptions & {
   /** Age at which an untouched `migrator.lock` (or default
    * {@link TableLock} row) is treated as abandoned and reclaimed
    * (default 15 min). A live apply re-stamps the file
-   * between versions AND at mid-step checkpoints (per action / per
+   * between versions AND at mid-step checkpoints (per statement / per
    * rebuild chunk), so this only has to outlast the slowest single
    * uninterruptible operation. `Infinity` disables stale reclaim. */
   lockStaleMs?: number;
@@ -272,7 +276,7 @@ export class Migrator {
   }
 
   /** Re-stamp the in-flight apply/rollback's file lock so a long single
-   * step (a chunked rebuild copy, a per-action checkpoint loop) is not
+   * step (a chunked rebuild copy, a per-statement checkpoint loop) is not
    * mistaken for an abandoned lock and reclaimed by a contender — which,
    * on engines with no server-side advisory lock (Mongo, SQLite), is the
    * ONLY thing keeping two runners off the same version. No-op / never
@@ -431,8 +435,8 @@ export class Migrator {
    * and SQLite the DDL **and** its `_norm_migrations` row run inside one
    * transaction, so a mid-plan failure leaves the schema untouched. On
    * MariaDB (DDL implicitly COMMITs) and Mongo it cannot be, so the
-   * RETRY is made safe instead — progress is checkpointed per action in
-   * `_norm_migration_progress` and a later apply resumes from there.
+   * RETRY is made safe instead — progress is checkpointed per statement
+   * in `_norm_migration_progress` and a later apply resumes from there.
    * `docs/NORM-Migrations.md` states the guarantee per dialect.
    *
    * @param opts - `dryRun` returns the plan without executing;
@@ -518,8 +522,8 @@ export class Migrator {
    *
    * Transactional-DDL engines (Postgres, SQLite) run the whole plan plus
    * its history row in a single transaction — a failure anywhere rolls
-   * the version back completely. Everything else checkpoints per action
-   * so the retry resumes instead of re-emitting.
+   * the version back completely. Everything else checkpoints per
+   * statement so the retry resumes instead of re-emitting.
    */
   private async __applyStep(
     step: PlannedStep,
@@ -569,24 +573,35 @@ export class Migrator {
       return;
     }
 
-    // Non-transactional DDL (MariaDB implicitly COMMITs each statement;
-    // Mongo has no transactions). Atomicity is impossible, so make the
-    // RETRY safe: checkpoint after every action and resume from there.
-    const planHash = actionsHash(step.queries);
-    let done = await this.__readProgress(step.version, planHash);
-    for (let i = done; i < step.queries.length; i++) {
-      const q = step.queries[i]!;
+    await this.__runCheckpointed(step.version, step.queries, warnings);
+    await record();
+    await this.__clearProgress(step.version);
+  }
+
+  /** Run `actions` where DDL does not roll back (MariaDB implicitly
+   * COMMITs each statement; Mongo and the fetch-only engines have no
+   * transactions). Atomicity is impossible, so the RETRY is made safe:
+   * checkpoint after every statement and resume from there. */
+  private async __runCheckpointed(
+    version: number,
+    actions: ReadonlyArray<MigrationAction>,
+    warnings?: string[],
+  ): Promise<void> {
+    const units = checkpointUnits(actions);
+    const planHash = actionsHash(units);
+    let done = await this.__readProgress(version, planHash, actions);
+    for (let i = done; i < units.length; i++) {
+      const q = units[i]!;
       if (isRebuild(q)) await this.__rebuild(q, undefined, warnings);
-      else await ex.ddl(q);
-      await this.__writeProgress(step.version, planHash, i + 1, done > 0);
-      // Re-stamp the file lock per action: on advisory-lock-less engines
-      // (Mongo) it is the sole guard, and a version whose actions exceed
-      // the stale TTL would otherwise look abandoned mid-run.
+      else await this.__runtime.executor.ddl(q);
+      await this.__writeProgress(version, planHash, i + 1, done > 0);
+      // Re-stamp the file lock per statement: on advisory-lock-less
+      // engines (Mongo) it is the sole guard, and a version whose
+      // statements exceed the stale TTL would otherwise look abandoned
+      // mid-run.
       await this.__touchLock();
       done = i + 1;
     }
-    await record();
-    await this.__clearProgress(step.version);
   }
 
   /**
@@ -691,16 +706,7 @@ export class Migrator {
       await this.__clearProgress(version);
       return;
     }
-    const planHash = actionsHash(actions);
-    let done = await this.__readProgress(version, planHash);
-    for (let i = done; i < actions.length; i++) {
-      const q = actions[i]!;
-      if (isRebuild(q)) await this.__rebuild(q);
-      else await ex.ddl(q);
-      await this.__writeProgress(version, planHash, i + 1, done > 0);
-      await this.__touchLock();
-      done = i + 1;
-    }
+    await this.__runCheckpointed(version, actions);
     await this.__deleteHistory(version);
     await this.__clearProgress(version);
   }
@@ -861,7 +867,7 @@ export class Migrator {
    * (decrypt / re-encrypt / digest-backfill); structural rebuilds
    * copy with one INSERT…SELECT. NOT crash-safe on MariaDB (DDL
    * implicitly commits) — a failed run leaves `__pre_migrate` behind
-   * and the next apply fails the rename loudly; the per-action
+   * and the next apply fails the rename loudly; the per-statement
    * checkpoint cannot help mid-rebuild, so that case stays manual.
    * @param txId - Transaction to run inside, on engines with
    *   transactional DDL (the whole rebuild then rolls back as one).
@@ -1270,7 +1276,11 @@ export class Migrator {
   }
 
   /**
-   * How many leading actions of `version` already landed.
+   * How many leading {@linkcode checkpointUnits} of `version` already
+   * landed. A checkpoint written before checkpoints counted statements
+   * carries the hash of `actions` and a count of whole actions; it is
+   * read as the units of those actions, so the resume starts at the
+   * first statement of the action that was interrupted.
    *
    * @throws {NormMigrationError} `PLAN_CHANGED` when a checkpoint exists
    *   for a DIFFERENT plan — resuming would skip the wrong statements.
@@ -1278,6 +1288,7 @@ export class Migrator {
   private async __readProgress(
     version: number,
     planHash: string,
+    actions: ReadonlyArray<MigrationAction>,
   ): Promise<number> {
     await this.__ensureProgress();
     const res = await this.__runtime.executor.execute<Row>(
@@ -1292,6 +1303,10 @@ export class Migrator {
     const row = (res.data as Row[])[0];
     if (row === undefined) return 0;
     const stored = String(row.planHash);
+    if (stored !== planHash && stored === actionsHash(actions)) {
+      return checkpointUnits(actions.slice(0, coerceCount(row.completed)))
+        .length;
+    }
     if (stored !== planHash) {
       throw new NormMigrationError(
         `Version ${version} has a partial-apply checkpoint from a ` +
@@ -1309,7 +1324,7 @@ export class Migrator {
     return coerceCount(row.completed);
   }
 
-  /** Record that `completed` actions of `version` have landed. */
+  /** Record that `completed` units of `version` have landed. */
   private async __writeProgress(
     version: number,
     planHash: string,
@@ -1323,7 +1338,7 @@ export class Migrator {
         type: 'UPDATE',
         table: PROGRESS_TABLE_NAME,
         columns: ['version', 'planHash', 'completed', 'updatedAt'],
-        data: { completed, updatedAt },
+        data: { planHash, completed, updatedAt },
         where: { '@version': version },
       });
       return;

@@ -265,15 +265,24 @@ one exception on Postgres: it runs before the transaction, idempotent
 (`IF NOT EXISTS`), so a retry is unaffected.
 
 **On MariaDB, MongoDB, and the fetch-only dialects** atomicity is
-impossible, so the retry is made safe instead. After each action lands,
-norm records how far the version got in `_norm_migration_progress`; the
-next `apply()` resumes from that point rather than re-emitting
-statements that already succeeded. This matters because `ADD COLUMN`
-and `ADD CONSTRAINT` are emitted without `IF NOT EXISTS`, so re-running
-them fails with "already exists"; before the checkpoint existed the
-only recovery was dropping objects by hand.
+impossible, so the retry is made safe instead. After each statement
+lands, norm records how far the version got in
+`_norm_migration_progress`; the next `apply()` resumes at the statement
+that failed rather than re-emitting the ones that already succeeded.
+This matters because `ADD COLUMN` and `ADD CONSTRAINT` are emitted
+without `IF NOT EXISTS`, so re-running them fails with "already
+exists"; before the checkpoint existed the only recovery was dropping
+objects by hand. One `ALTER TABLE` action that carries several changes
+(an added column and an added foreign key, say) is several statements,
+and each is checkpointed on its own.
 
-The checkpoint is fingerprinted with a hash of the action list. If the
+A checkpoint written before statements were counted counts whole actions. It is
+still honoured: the retry starts at the first statement of the action
+that was interrupted. If that action had several statements and some of
+them had already run, the database refuses the repeated one, as it did
+before the upgrade; undo those statements by hand and apply again.
+
+The checkpoint is fingerprinted with a hash of the statement list. If the
 snapshots change while a version sits half-applied, the resume would
 skip the wrong statements, so `apply()` refuses with `PLAN_CHANGED`
 instead of guessing. Reconcile the schema by hand, delete the row from
@@ -792,7 +801,7 @@ where a schema is a database); SQLite has no such namespace to
 provision — see [SQLite `dbSchema`](#sqlite-dbschema-is-a-physical-name-prefix)
 below. ⁷ MariaDB/MySQL implicitly COMMIT on every DDL statement and
 Mongo has no transaction surface, so a version's plan cannot be atomic
-there; `apply()` checkpoints per action and resumes on retry instead.
+there; `apply()` checkpoints per statement and resumes on retry instead.
 See [What happens when a statement fails halfway](#what-happens-when-a-statement-fails-halfway).
 
 The fetch-only dialects follow their base column: Neon behaves as

@@ -34,6 +34,8 @@ import {
   type SnapEntity,
 } from './mod.ts';
 import { formatVersionFilename, parseVersion } from './version.ts';
+import { checkpointUnits } from './progress.ts';
+import { fnv1a64 } from './snapshot.ts';
 import { runtimeOf } from '../Norm.ts';
 import type { Executor } from '../executor.ts';
 
@@ -1812,6 +1814,8 @@ class FlakySQLiteEngine extends SQLiteEngine {
   public failAlterOf: string | null = null;
   /** Physical table whose INSERT should blow up (null = none). */
   public failInsertOf: string | null = null;
+  /** Column whose ADD COLUMN statement should blow up (null = none). */
+  public failAddColumn: string | null = null;
 
   public override insert<
     R extends Record<string, unknown> = Record<string, unknown>,
@@ -1835,12 +1839,24 @@ class FlakySQLiteEngine extends SQLiteEngine {
     return super.createTable(q, transactionId);
   }
 
-  public override alterTable(
+  public override async alterTable(
     q: Parameters<SQLiteEngine['alterTable']>[0],
     transactionId?: string,
   ): ReturnType<SQLiteEngine['alterTable']> {
     if (q.table === this.failAlterOf) {
-      return Promise.reject(new Error(`injected ALTER failure: ${q.table}`));
+      throw new Error(`injected ALTER failure: ${q.table}`);
+    }
+    const adds = Object.keys(q.addColumns ?? {});
+    const at = adds.indexOf(this.failAddColumn ?? '');
+    if (at >= 0) {
+      // As the engine does: the statements before the failing one land.
+      for (const col of adds.slice(0, at)) {
+        await super.alterTable({
+          ...q,
+          addColumns: { [col]: q.addColumns![col]! },
+        }, transactionId);
+      }
+      throw new Error(`injected ADD COLUMN failure: ${this.failAddColumn}`);
     }
     return super.alterTable(q, transactionId);
   }
@@ -2060,6 +2076,138 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
       await removeDir(dir, { recursive: true });
       await removeDir(dbDir, { recursive: true });
     }
+  });
+
+  it('resumes at the statement that failed inside one action; an action-count checkpoint still resumes', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-stmt-' });
+    const dbDir = await makeTempDir({ prefix: 'norm-mig-stmt-db-' });
+    const engine = new FlakySQLiteEngine('mig-stmt', { path: dbDir });
+    await engine.connect();
+    // v2: one statement on `accounts`, then TWO in one action on `ledger`.
+    const LedgerWide = Entity('ledger', {
+      id: Column.integer(),
+      note: Column.varchar(80).nullable(),
+      amount: Column.integer().nullable(),
+      memo: Column.varchar(80).nullable(),
+    }, { pk: ['id'] });
+    try {
+      const db = normOn(engine, SECRET).use(
+        Schema('App', { Accounts: AccountsV1, Ledger: LedgerV1 }),
+      );
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      await mig.apply();
+
+      const db2 = normOn(engine, SECRET).use(
+        Schema('App', { Accounts: AccountsV2, Ledger: LedgerWide }),
+      );
+      const rt = runtimeOf(db2) as { executor: Executor };
+      rt.executor = {
+        ...rt.executor,
+        capabilities: { ...rt.executor.capabilities, transactionalDdl: false },
+      };
+      const mig2 = new Migrator(db2, { dir });
+      await mig2.snapshot();
+      const [step] = await mig2.plan();
+      asserts.assertEquals(
+        step!.queries.map((q) =>
+          Object.keys((q as { addColumns: object }).addColumns)
+        ),
+        [['currency'], ['amount', 'memo']],
+      );
+      const progress = async () =>
+        (await db2.raw(
+          `SELECT "planHash", "completed" FROM "_norm_migration_progress"`,
+        )).data.map((r) => [String(r.planHash), Number(r.completed)]);
+      const ledgerSql = async () =>
+        String(
+          (await db2.raw(
+            `SELECT "sql" FROM sqlite_master WHERE name = 'ledger'`,
+          )).data[0]!.sql,
+        );
+
+      // `amount` lands, `memo` fails: the checkpoint counts statements.
+      engine.failAddColumn = 'memo';
+      await asserts.assertRejects(() => mig2.apply());
+      engine.failAddColumn = null;
+      asserts.assertStringIncludes(await ledgerSql(), '"amount"');
+      const unitsHash = fnv1a64(JSON.stringify(checkpointUnits(step!.queries)));
+      asserts.assertEquals(await progress(), [[unitsHash, 2]]);
+
+      // A checkpoint from before statements were counted: the hash of the
+      // action list, one whole action done. `amount` had landed too, and
+      // that format could not say so.
+      const actionsHash = fnv1a64(JSON.stringify(step!.queries));
+      await db2.raw(
+        `UPDATE "_norm_migration_progress" SET "completed" = 1, ` +
+          `"planHash" = '${actionsHash}'`,
+      );
+      // The retry starts at the action's first statement and the engine
+      // refuses the repeat: nothing is skipped, nothing recorded.
+      const err = await asserts.assertRejects(() => mig2.apply());
+      asserts.assertStringIncludes(String(err), 'amount');
+      asserts.assertEquals((await mig2.status()).dbVersion, 1);
+      asserts.assertEquals(await progress(), [[actionsHash, 1]]);
+
+      // Undone by hand, the same checkpoint resumes and finishes.
+      await db2.raw(`ALTER TABLE "ledger" DROP COLUMN "amount"`);
+      asserts.assertEquals((await mig2.apply()).applied, [2]);
+      asserts.assertStringIncludes(await ledgerSql(), '"amount"');
+      asserts.assertStringIncludes(await ledgerSql(), '"memo"');
+      asserts.assertEquals(await progress(), []);
+    } finally {
+      await engine.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir, { recursive: true });
+    }
+  });
+
+  it('checkpoint units are the statements of the plan, in the same order, on every SQL dialect', () => {
+    const column = { type: 'INTEGER', nullable: true } as const;
+    const fk = {
+      columns: ['a'],
+      references: { table: 'p', columns: ['id'] },
+    };
+    const actions: MigrationAction[] = [
+      { type: 'DROP_INDEX', index: 'ix_t_x', table: 't', ifExists: true },
+      {
+        type: 'ALTER_TABLE',
+        table: 't',
+        schema: 's',
+        dropForeignKeys: ['fk_t_Old', 'fk_t_Older'],
+        renameColumns: { was: 'now', old: 'young' },
+        alterColumns: { wide: column, wider: column },
+        addColumns: { a: column, b: column },
+        dropColumns: ['gone', 'goner'],
+        addForeignKeys: { fk_t_A: fk, fk_t_B: fk },
+        renameTo: 't2',
+      },
+      { type: 'ALTER_TABLE', table: 'u', addColumns: { only: column } },
+    ];
+    const units = checkpointUnits(actions);
+    asserts.assertEquals(units.length, 1 + 13 + 1);
+    // An action that is one statement already is kept as it is, so its
+    // checkpoint hash does not move.
+    asserts.assertStrictEquals(units[0], actions[0]);
+    asserts.assertStrictEquals(units.at(-1), actions[2]);
+    for (const dialect of ['postgres', 'maria'] as const) {
+      asserts.assertEquals(
+        renderPlan(1, dialect, units).statements,
+        renderPlan(1, dialect, actions).statements,
+      );
+    }
+    // SQLite has no in-place column or constraint ALTER.
+    const {
+      dropForeignKeys: _d,
+      alterColumns: _a,
+      addForeignKeys: _f,
+      ...lite
+    } = actions[1] as Record<string, unknown>;
+    asserts.assertEquals(
+      renderPlan(1, 'sqlite', checkpointUnits([lite as MigrationAction]))
+        .statements,
+      renderPlan(1, 'sqlite', [lite as MigrationAction]).statements,
+    );
   });
 
   it('refuses to resume when the plan changed under a checkpoint', async () => {
