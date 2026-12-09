@@ -496,9 +496,9 @@ and each engine compares in its own way:
 | SQLite     | text      | the text is the same, so the keys are in the written order |
 | MongoDB    | document  | the documents are the same, key order included             |
 
-A column declared with a shape, `Column.json<Shape>()`, has no
-whole-value key in the filter type yet, so the filter above needs a
-cast there.
+On a column declared with a shape, `Column.json<Shape>()` or
+`Column.json(schema)`, the filter type checks each value against that
+shape.
 
 ## Projections
 
