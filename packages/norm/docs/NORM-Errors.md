@@ -109,9 +109,9 @@ surface that raises them.
 
 ## Query surface codes
 
-Ten codes, all carried by `NormQueryError` and all raised before the
+Thirteen codes, all carried by `NormQueryError` and all raised before the
 engine is touched. They describe a shape the repository cannot execute,
-never a database failure. Two of the ten (`TEMPORAL_PAST`,
+never a database failure. Two of them (`TEMPORAL_PAST`,
 `TEMPORAL_OVERLAP`) apply only to a `temporal` entity's `insert()`.
 
 | Code                    | Raised when                                                                                                                                                                                                                                                             | What to do                                                                                                                                                               |
@@ -126,6 +126,9 @@ never a database failure. Two of the ten (`TEMPORAL_PAST`,
 | `UNKNOWN_RELATION`      | A relation alias in a filter, `orderBy`, projection, or `nullSafe` option resolves to neither a foreign key nor a reverse relation.                                                                                                                                     | Use a declared FK alias or the reverse name (`reverseAs`, or the derived default) on that entity.                                                                        |
 | `TEMPORAL_PAST`         | A `temporal` entity's `insert({ EffectiveFrom })` supplied a value that does not parse, or is in the past beyond a small clock-skew tolerance. History is immutable.                                                                                                    | Omit `EffectiveFrom` (norm stamps "now") or pass a value at/after now. See [Temporal](NORM-Temporal.md).                                                                 |
 | `TEMPORAL_OVERLAP`      | A `temporal` entity's `insert({ EffectiveFrom })` falls at or before the currently active version's own `EffectiveFrom`. A new version must start strictly after the one it supersedes.                                                                                 | Pass a later `EffectiveFrom`, or omit it to use "now". See [Temporal](NORM-Temporal.md).                                                                                 |
+| `INVALID_FILTER`        | A filter passes an empty list of values (`$in: []`, `$nin: []`, or `[]` as the value), or an `update()` / `delete()` filter key reads through a relation (`'@Alias.@col'`). Those two filter on the entity's own columns only.                                          |                                                                                                                                                                          |
+| `INVALID_PAGING`        | A `limit` or `offset` passed to `find()` / `findOne()` is not a whole number, zero or more.                                                                                                                                                                             |                                                                                                                                                                          |
+| `EMPTY_PAYLOAD`         | `insert()` or `upsert()` was given an empty array, or `update()` was left with no column to set once validation and `defaultOnUpdate` ran.                                                                                                                              |                                                                                                                                                                          |
 
 Three refusals reuse an existing code rather than getting one of their
 own: ordering by, or supplying a filter value from, an unprojected

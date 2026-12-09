@@ -1,0 +1,167 @@
+/**
+ * Caller mistakes on a REAL engine (SQLite, offline): each is a
+ * `NormQueryError` with a code, raised before a query is sent.
+ *
+ * @module
+ */
+
+import { afterAll, beforeAll, describe, it } from '@tundralibs/compat/test';
+import * as asserts from '@std/asserts';
+import { makeTempDir, removeDir } from '@tundralibs/compat/file';
+import '@tundralibs/norm/engines/sqlite';
+import {
+  Column,
+  Entity,
+  Norm,
+  type NormDb,
+  NormQueryError,
+  Schema,
+  use,
+} from '../mod.ts';
+import { Migrator } from '../migrations/mod.ts';
+
+const Orders = Entity('cm_orders', {
+  id: Column.integer(),
+  name: Column.varchar(20),
+}, { pk: ['id'] });
+const Items = Entity('cm_items', {
+  id: Column.integer(),
+  orderId: Column.integer(),
+  label: Column.varchar(20),
+  touched: Column.timestamptz().nullable()
+    .defaultOnUpdate({ $$_expression: 'NOW' }),
+}, {
+  pk: ['id'],
+  fk: { Order: { model: 'Orders', on: { orderId: 'id' }, reverseAs: 'Items' } },
+});
+
+function registry() {
+  return use(Schema('CallerMistakes', { Orders, Items }));
+}
+
+describe('norm caller mistakes (live sqlite)', () => {
+  let db: NormDb<ReturnType<typeof registry>>;
+  let norm: Norm;
+  let dbDir = '';
+  let migDir = '';
+  let queries = 0;
+  const orders = () => db.repo('Orders');
+
+  beforeAll(async () => {
+    dbDir = await makeTempDir({ prefix: 'norm-caller-mistakes-db-' });
+    migDir = await makeTempDir({ prefix: 'norm-caller-mistakes-mig-' });
+    norm = new Norm({ database: { dialect: 'sqlite', path: dbDir } });
+    db = norm.use(Schema('CallerMistakes', { Orders, Items }));
+    await norm.connect();
+    const mig = new Migrator(db, { dir: migDir });
+    await mig.snapshot();
+    await mig.apply();
+    await orders().insert({ id: 1, name: 'a' });
+    await db.repo('Items').insert({ id: 1, orderId: 1, label: 'x' });
+    norm.on('query', () => void queries++);
+  });
+
+  afterAll(async () => {
+    await norm.disconnect();
+    await removeDir(dbDir, { recursive: true });
+    await removeDir(migDir, { recursive: true });
+  });
+
+  const empty = { '@id': { $in: [] } };
+  const through = { '@Items.@label': 'x' } as never;
+  for (
+    const [what, code, run] of [
+      ['insert() of no rows', 'EMPTY_PAYLOAD', () => orders().insert([])],
+      [
+        'upsert() of no rows',
+        'EMPTY_PAYLOAD',
+        () => orders().upsert([], { conflictKeys: ['id'] }),
+      ],
+      [
+        'update() with no column to set',
+        'EMPTY_PAYLOAD',
+        () => orders().update({}, { '@id': 1 }),
+      ],
+      [
+        'updateByPK() with no column to set',
+        'EMPTY_PAYLOAD',
+        () => orders().updateByPK({}, { id: 1 }),
+      ],
+      ['an empty $in list', 'INVALID_FILTER', () => orders().find(empty)],
+      [
+        'an empty $nin list',
+        'INVALID_FILTER',
+        () => orders().find({ '@id': { $nin: [] } }),
+      ],
+      [
+        'an empty list as the value',
+        'INVALID_FILTER',
+        () => orders().find({ '@id': [] }),
+      ],
+      [
+        'an empty list inside $or',
+        'INVALID_FILTER',
+        () => orders().count({ $or: [{ '@id': 1 }, empty] }),
+      ],
+      [
+        'an empty list on update()',
+        'INVALID_FILTER',
+        () => orders().update({ name: 'b' }, empty),
+      ],
+      [
+        'an empty list on delete()',
+        'INVALID_FILTER',
+        () => orders().delete(empty),
+      ],
+      [
+        'a relation key on update()',
+        'INVALID_FILTER',
+        () => orders().update({ name: 'b' }, through),
+      ],
+      [
+        'a relation key on delete()',
+        'INVALID_FILTER',
+        () => orders().delete({ $or: [{ '@id': 9 }, through] }),
+      ],
+      [
+        'a negative limit',
+        'INVALID_PAGING',
+        () => orders().find(undefined, { limit: -1 }),
+      ],
+      [
+        'a fractional limit',
+        'INVALID_PAGING',
+        () => orders().find(undefined, { limit: 1.5 }),
+      ],
+      [
+        'a negative offset',
+        'INVALID_PAGING',
+        () => orders().find(undefined, { offset: -1 }),
+      ],
+      [
+        'a fractional offset on findOne()',
+        'INVALID_PAGING',
+        () => orders().findOne(undefined, { offset: 0.5 }),
+      ],
+    ] as Array<[string, string, () => Promise<unknown>]>
+  ) {
+    it(`refuses ${what} as ${code}, before any query is sent`, async () => {
+      const before = queries;
+      const err = await asserts.assertRejects(run, NormQueryError);
+      asserts.assertEquals(err.context.code, code);
+      asserts.assertEquals(queries, before);
+    });
+  }
+
+  it('still runs an update() whose only column is a defaultOnUpdate', async () => {
+    const res = await db.repo('Items').update({}, { '@id': 1 });
+    asserts.assertEquals(res.count, 1);
+    const row = (await db.repo('Items').getByPK({ id: 1 })).data!;
+    asserts.assertInstanceOf(row.touched, Date);
+  });
+
+  it('still reads every row on limit 0', async () => {
+    const res = await orders().find(undefined, { limit: 0, offset: 0 });
+    asserts.assertEquals(res.count, 1);
+  });
+});
