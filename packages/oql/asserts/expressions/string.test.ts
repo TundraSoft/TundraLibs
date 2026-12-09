@@ -13,6 +13,7 @@ import {
   assertRTrimExpression,
   assertStringExpression,
   assertSubstrExpression,
+  assertToStringExpression,
   assertTrimExpression,
   assertUpperExpression,
   assertUUIDExpression,
@@ -1262,6 +1263,35 @@ describe('oql.asserts.Expressions.String', () => {
       asserts.assertEquals(
         isHashExpression({ $$_expression: 'HASH', args: {} }),
         false,
+      );
+    });
+  });
+
+  describe('TO_STRING expression', () => {
+    it('valid: a numeric expression', () => {
+      assertToStringExpression({
+        $$_expression: 'TO_STRING',
+        args: { $$_expression: 'ADD', args: ['@n', 1] },
+      }, ['n']);
+    });
+
+    it('invalid: an expression that is not numeric', () => {
+      asserts.assertThrows(
+        () =>
+          assertToStringExpression({
+            $$_expression: 'TO_STRING',
+            args: { $$_expression: 'CONCAT', args: ['a', 'b'] },
+          }),
+        TypeError,
+      );
+    });
+
+    it('invalid: a plain object', () => {
+      asserts.assertThrows(
+        () =>
+          assertToStringExpression({ $$_expression: 'TO_STRING', args: {} }),
+        TypeError,
+        'got object',
       );
     });
   });
