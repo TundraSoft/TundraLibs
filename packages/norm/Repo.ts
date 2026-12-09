@@ -1298,6 +1298,10 @@ export class ReadRepo<
     // Date is `typeof 'object'` with NO enumerable keys — without this
     // short-circuit the object walk below flattens it to {}.
     if (node instanceof Date) return node;
+    // Data, never a reference: nothing inside it is read as a key.
+    if (isExpressionValue(node) && node.$$_expression === 'LITERAL') {
+      return node;
+    }
     if (typeof node === 'string') {
       // Value-position column reference — hashed columns throw here
       // too (a digest can never be compared against another column).
@@ -1313,9 +1317,9 @@ export class ReadRepo<
     }
     if (typeof node !== 'object') return node;
     const out: Row = {};
-    // Migration-window clauses for keyed digests (`legacyHashes`),
-    // AND-ed onto this level after the walk so a user `$and` key cannot
-    // overwrite them.
+    // Migration-window clauses for keyed digests (`legacyHashes`) and
+    // lists of JSON values, AND-ed onto this level after the walk so a
+    // user `$and` key cannot overwrite them.
     const legacy: Row[] = [];
     for (const [key, value] of Object.entries(node as Row)) {
       if (key === '$exists' || key === '$nexists') {
@@ -1376,6 +1380,16 @@ export class ReadRepo<
           ref,
           ref.keyed,
         );
+        continue;
+      }
+      if (ref.plainType === 'JSON' || ref.plainType === 'JSONB') {
+        const json = jsonCondition(key, value);
+        for (const clause of json.and) {
+          legacy.push(await this.__rewriteWhereNode(clause) as Row);
+        }
+        if (json.cond !== undefined) {
+          out[key] = await this.__rewriteWhereNode(json.cond);
+        }
         continue;
       }
       const cond = await this.__rewriteWhereNode(value);
@@ -5699,6 +5713,48 @@ export class QueryAccessor<D extends AnyDef> {
  * a key-position ref lifts into a correlated `$exists`, a
  * value-position one cannot (see `visitAliasRef`). Recurses into every
  * value. */
+/**
+ * A filter on a JSON column. An object is the value to compare with,
+ * unless it is non-empty and every key starts with `$`: then it is a
+ * bag of operators, and `{ $eq: value }` forces the value reading. The
+ * value is bound whole, as a write binds it, and each engine compares
+ * in its own way. A list of values becomes one `$eq` or `$ne` per
+ * value, returned in `and`, since a list holds no bound object.
+ */
+function jsonCondition(
+  key: string,
+  value: unknown,
+): { cond: unknown; and: Row[] } {
+  const isValue = (v: unknown) =>
+    v !== null && typeof v === 'object' && !(v instanceof Date) &&
+    !isExpressionValue(v);
+  const bind = (v: unknown) =>
+    isValue(v) ? { $$_expression: 'LITERAL', args: v } : v;
+  const each = (op: '$eq' | '$ne', list: unknown[]) =>
+    list.map((v) => ({ [key]: { [op]: bind(v) } }));
+  if (Array.isArray(value)) {
+    return value.some(isValue)
+      ? { cond: undefined, and: [{ $or: each('$eq', value) }] }
+      : { cond: value, and: [] };
+  }
+  if (!isValue(value)) return { cond: value, and: [] };
+  const keys = Object.keys(value as Row);
+  if (keys.length === 0 || !keys.every((k) => k.startsWith('$'))) {
+    return { cond: { $eq: bind(value) }, and: [] };
+  }
+  const cond: Row = {};
+  const and: Row[] = [];
+  for (const [op, v] of Object.entries(value as Row)) {
+    if (op === '$eq' || op === '$ne') cond[op] = bind(v);
+    else if (op === '$in' && Array.isArray(v) && v.some(isValue)) {
+      and.push({ $or: each('$eq', v) });
+    } else if (op === '$nin' && Array.isArray(v) && v.some(isValue)) {
+      and.push(...each('$ne', v));
+    } else cond[op] = v;
+  }
+  return { cond: Object.keys(cond).length > 0 ? cond : undefined, and };
+}
+
 /** A `limit` or `offset` the caller passed must be a whole number, zero
  * or more.
  *
