@@ -826,6 +826,19 @@ want DDL to land in separately, such as per-tenant schemas or `billing`
 beside `public`. Leave it unset for the single-schema case: every
 reader of the entity then has to know which schema it lives in.
 
+A table or view without a `dbSchema` is in the engine's default schema:
+
+| Engine                     | Default schema                                     |
+| -------------------------- | -------------------------------------------------- |
+| PostgreSQL                 | The connection's `search_path`, normally `public`. |
+| MariaDB/MySQL              | The database the connection was configured with.   |
+| SQLite, Turso, D1, MongoDB | None: the name carries no prefix.                  |
+
+Entities with and without a `dbSchema` can be mixed, and a foreign key
+can join them in either direction. On MariaDB that takes one step from
+norm, described in
+[Migrations § MariaDB](NORM-Migrations.md#mariadb-a-foreign-key-into-the-default-schema).
+
 SQLite and MongoDB have no namespace object: there the `dbSchema` is a
 prefix on the physical name, so `invoices` above is the table or
 collection `billing_invoices`. See

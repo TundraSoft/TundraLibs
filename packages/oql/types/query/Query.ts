@@ -463,8 +463,8 @@ export type Query<
              * emits one `RENAME TO` across databases. SQLite renames
              * the `<schema>_<table>` prefix, and the table's indexes
              * KEEP their old-prefix names: drop them before the move
-             * and create them again after it. MongoDB ignores a
-             * table's `schema`, so there is nothing to move. The
+             * and create them again after it. MongoDB renames the
+             * collection to its new `<schema>_<table>` name. The
              * target must be named: there is no "move to no schema".
              */
             moveToSchema?: string;

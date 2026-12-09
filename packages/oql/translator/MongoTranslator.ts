@@ -16,15 +16,18 @@
  * the underlying mongo client.
  *
  * Compatibility notes (full breakdown in `packages/oql/docs/OQL-Compatibility.md`):
- * - Schemas: `CREATE_SCHEMA` throws (Mongo databases are created on first
- *   write). `DROP_SCHEMA` emits `dropDatabase`.
+ * - Schemas: Mongo has no schema object, so `CREATE_SCHEMA` and
+ *   `DROP_SCHEMA` throw. The `schema` any other query carries is folded
+ *   into the collection name as a `<schema>_<name>` prefix, as the SQLite
+ *   translator does.
  * - TRUNCATE: emulated as `delete` with an empty filter.
  * - Materialized views: not supported. CREATE_VIEW with `materialized: true`
  *   silently falls back to a regular Mongo view; REFRESH_MATERIALIZED_VIEW
  *   emits a `noop`.
  * - Mongo collections are schemaless, so CREATE_TABLE emits a
  *   `createCollection` action (also implicit on first write). ALTER_TABLE
- *   is a no-op except for renames, which emit `renameCollection`.
+ *   is a no-op except for `renameTo` and `moveToSchema`, which emit one
+ *   `renameCollection`.
  * - Bulk UPSERT (data: array) emits a `bulkWrite` action whose `params.ops`
  *   carries one `updateOne` operation per row. The Mongo driver dispatches
  *   this through MongoDB's native `bulkWrite` call — one round-trip, atomic
@@ -261,8 +264,8 @@ export type MongoCreateViewAction = {
 };
 
 /**
- * A `dropDatabase`, emitted for DROP_SCHEMA. Note the asymmetry: there is
- * no create counterpart, because `createSchema` throws.
+ * A `dropDatabase`. No translator method emits it: `dropSchema` throws,
+ * because a `schema` is a collection-name prefix, not a database.
  */
 export type MongoDropDatabaseAction = {
   sql: 'dropDatabase';
@@ -520,7 +523,7 @@ export class MongoTranslator {
     return {
       sql: 'insert',
       params: {
-        collection: q.table,
+        collection: this.__collection(q.table, q.schema),
         data: this.__renderData(data),
       },
     };
@@ -558,7 +561,7 @@ export class MongoTranslator {
           ...sourcePipeline,
           {
             $merge: {
-              into: q.table,
+              into: this.__collection(q.table, q.schema),
               whenMatched: 'fail',
               whenNotMatched: 'insert',
             },
@@ -613,7 +616,7 @@ export class MongoTranslator {
     return {
       sql: 'update',
       params: {
-        collection: q.table,
+        collection: this.__collection(q.table, q.schema),
         filter: q.where ? this.__translateFilter(q.where, columns) : {},
         data: this.__updateBody(q.data, columns),
         options: { multiple: true },
@@ -639,7 +642,7 @@ export class MongoTranslator {
     return {
       sql: 'delete',
       params: {
-        collection: q.table,
+        collection: this.__collection(q.table, q.schema),
         filter: q.where ? this.__translateFilter(q.where, columns) : {},
         options: { multiple: true },
       },
@@ -681,7 +684,7 @@ export class MongoTranslator {
       );
       return {
         sql: 'bulkWrite',
-        params: { collection: q.table, ops },
+        params: { collection: this.__collection(q.table, q.schema), ops },
       };
     }
     const { filter, update } = this.__buildUpsertOp(
@@ -694,7 +697,7 @@ export class MongoTranslator {
     return {
       sql: 'update',
       params: {
-        collection: q.table,
+        collection: this.__collection(q.table, q.schema),
         filter,
         data: update,
         options: { upsert: true },
@@ -843,7 +846,7 @@ export class MongoTranslator {
     return {
       sql: 'count',
       params: {
-        collection: q.table,
+        collection: this.__collection(q.table, q.schema),
         filter: q.where
           ? this.__translateFilter(
             q.where,
@@ -859,9 +862,22 @@ export class MongoTranslator {
   // ---------------------------------------------------------------------------
 
   /**
-   * Always throws — a Mongo database springs into existence on its first
-   * write, so there is nothing to emit. Validates `q` first, so a
-   * malformed query still fails as a malformed query.
+   * The collection a table or view lives in. Mongo has no schema object,
+   * so a `schema` is folded into the name as a `<schema>_<name>` prefix,
+   * the rule `SQLiteTranslator` uses. Index names take no prefix: Mongo
+   * scopes them to their collection.
+   *
+   * A schema/name pair is not bijective with the result: schema `'a'` +
+   * name `'b_c'` and schema `'a_b'` + name `'c'` both give `a_b_c`.
+   */
+  private __collection(table: string, schema?: string): string {
+    return schema ? `${schema}_${table}` : table;
+  }
+
+  /**
+   * Always throws — Mongo has no schema object to create: a `schema` is
+   * a collection-name prefix. Validates `q` first, so a malformed query
+   * still fails as a malformed query.
    *
    * @throws {TypeError} When `q` is not a valid `CREATE_SCHEMA` query.
    * @throws {@link DialectUnsupportedError} Unconditionally.
@@ -870,22 +886,24 @@ export class MongoTranslator {
     assertCreateSchema(q);
     throw new DialectUnsupportedError(
       this.Dialect,
-      'CREATE_SCHEMA (Mongo databases are created implicitly on first write)',
+      'CREATE_SCHEMA (a schema is a collection-name prefix on MongoDB)',
     );
   }
 
   /**
-   * Translate a `DROP_SCHEMA` to `dropDatabase`. Unconditional — Mongo
-   * offers no `ifExists` or `cascade` here, so both are ignored.
+   * Always throws, as {@link MongoTranslator.createSchema} does: a
+   * `schema` is a collection-name prefix, so there is no schema object
+   * to drop, and a database of that name is not the schema.
    *
    * @throws {TypeError} When `q` is not a valid `DROP_SCHEMA` query.
+   * @throws {@link DialectUnsupportedError} Unconditionally.
    */
-  public dropSchema(q: Query<'DROP_SCHEMA'>): MongoDropDatabaseAction {
+  public dropSchema(q: Query<'DROP_SCHEMA'>): never {
     assertDropSchema(q);
-    return {
-      sql: 'dropDatabase',
-      params: { database: q.schema },
-    };
+    throw new DialectUnsupportedError(
+      this.Dialect,
+      'DROP_SCHEMA (a schema is a collection-name prefix on MongoDB)',
+    );
   }
 
   /**
@@ -908,13 +926,13 @@ export class MongoTranslator {
     // present.
     const out: Array<MongoCreateCollectionAction | MongoCreateIndexAction> = [{
       sql: 'createCollection',
-      params: { collection: q.table },
+      params: { collection: this.__collection(q.table, q.schema) },
     }];
     if (q.primaryKey && q.primaryKey.length > 0) {
       out.push({
         sql: 'createIndex',
         params: {
-          collection: q.table,
+          collection: this.__collection(q.table, q.schema),
           keys: Object.fromEntries(
             (q.primaryKey as string[]).map((c) => [c, 1]),
           ),
@@ -927,7 +945,7 @@ export class MongoTranslator {
         out.push({
           sql: 'createIndex',
           params: {
-            collection: q.table,
+            collection: this.__collection(q.table, q.schema),
             keys: Object.fromEntries(
               (cols as string[]).map((c) => [c, 1]),
             ),
@@ -940,10 +958,10 @@ export class MongoTranslator {
   }
 
   /**
-   * Translate an `ALTER_TABLE`. Only `renameTo` produces anything; column
-   * and constraint changes and `moveToSchema` are silently dropped, so a
-   * request that only adds columns returns an empty array rather than
-   * throwing.
+   * Translate an `ALTER_TABLE`. Only `renameTo` and `moveToSchema`
+   * produce anything — one `renameCollection` for either or both; column
+   * and constraint changes are silently dropped, so a request that only
+   * adds columns returns an empty array rather than throwing.
    *
    * @throws {TypeError} When `q` is not a valid `ALTER_TABLE` query.
    */
@@ -953,14 +971,20 @@ export class MongoTranslator {
     assertAlterTable(q);
     // Mongo collections are schemaless; addColumns/dropColumns are
     // no-ops at the DB level (the change is whatever you write/unset
-    // in subsequent updates). We honour `renameTo` since Mongo has
-    // `renameCollection`. `moveToSchema` has nothing to act on: a
-    // table's `schema` never reaches a collection name.
+    // in subsequent updates). `renameTo` and `moveToSchema` both change
+    // the collection name, so together they are one `renameCollection`.
+    // A rename alone keeps the schema prefix.
     const out: MongoRenameCollectionAction[] = [];
-    if (q.renameTo) {
+    if (q.renameTo || q.moveToSchema) {
       out.push({
         sql: 'renameCollection',
-        params: { collection: q.table, target: q.renameTo },
+        params: {
+          collection: this.__collection(q.table, q.schema),
+          target: this.__collection(
+            q.renameTo ?? q.table,
+            q.moveToSchema ?? q.schema,
+          ),
+        },
       });
     }
     return out;
@@ -977,7 +1001,10 @@ export class MongoTranslator {
     assertDropTable(q);
     return {
       sql: 'drop',
-      params: { collection: q.table, options: { ifExists: !!q.ifExists } },
+      params: {
+        collection: this.__collection(q.table, q.schema),
+        options: { ifExists: !!q.ifExists },
+      },
     };
   }
 
@@ -993,7 +1020,7 @@ export class MongoTranslator {
     return {
       sql: 'delete',
       params: {
-        collection: q.table,
+        collection: this.__collection(q.table, q.schema),
         filter: {},
         options: { multiple: true },
       },
@@ -1021,7 +1048,7 @@ export class MongoTranslator {
     return {
       sql: 'createIndex',
       params: {
-        collection: q.table,
+        collection: this.__collection(q.table, q.schema),
         keys: Object.fromEntries(
           q.columns.map((c) => [c.slice(1), 1]),
         ),
@@ -1052,7 +1079,10 @@ export class MongoTranslator {
     // the collection name on `dropIndex`.
     return {
       sql: 'dropIndex',
-      params: { collection: q.table, name: q.index },
+      params: {
+        collection: this.__collection(q.table, q.schema),
+        name: q.index,
+      },
     };
   }
 
@@ -1070,7 +1100,7 @@ export class MongoTranslator {
     return {
       sql: 'createView',
       params: {
-        view: q.view,
+        view: this.__collection(q.view, q.schema),
         viewOn: inner.params.collection,
         pipeline: this.__pipelineFromSelect(inner),
       },
@@ -1089,7 +1119,10 @@ export class MongoTranslator {
     // Views drop the same way collections do.
     return {
       sql: 'drop',
-      params: { collection: q.view, options: { ifExists: !!q.ifExists } },
+      params: {
+        collection: this.__collection(q.view, q.schema),
+        options: { ifExists: !!q.ifExists },
+      },
     };
   }
 
@@ -1116,14 +1149,16 @@ export class MongoTranslator {
     if (q.query) {
       out.push({
         sql: 'drop',
-        params: { collection: q.view, options: { ifExists: true } },
+        params: {
+          collection: this.__collection(q.view, q.schema),
+          options: { ifExists: true },
+        },
       });
       const inner = this.__buildSelect(q.query);
-      const newName = q.renameTo ?? q.view;
       out.push({
         sql: 'createView',
         params: {
-          view: newName,
+          view: this.__collection(q.renameTo ?? q.view, q.schema),
           viewOn: inner.params.collection,
           pipeline: this.__pipelineFromSelect(inner),
         },
@@ -1131,7 +1166,10 @@ export class MongoTranslator {
     } else if (q.renameTo) {
       out.push({
         sql: 'renameCollection',
-        params: { collection: q.view, target: q.renameTo },
+        params: {
+          collection: this.__collection(q.view, q.schema),
+          target: this.__collection(q.renameTo, q.schema),
+        },
       });
     } else {
       throw new OqlError(
@@ -1293,7 +1331,7 @@ export class MongoTranslator {
     return {
       sql: 'find',
       params: {
-        collection: q.table,
+        collection: this.__collection(q.table, q.schema),
         filter,
         options,
       },
@@ -1542,7 +1580,7 @@ export class MongoTranslator {
     return {
       sql: 'aggregate',
       params: {
-        collection: q.table,
+        collection: this.__collection(q.table, q.schema),
         pipeline,
       },
     };
@@ -1582,7 +1620,7 @@ export class MongoTranslator {
   ): Record<string, unknown> | null {
     const onEntries = Object.entries(def.on);
     if (onEntries.length === 0) return null;
-    const from = String(def.table);
+    const from = this.__collection(String(def.table), def.schema);
     const nullSafe = (def.nullSafe ?? []) as string[];
 
     if (onEntries.length === 1) {
@@ -1794,7 +1832,9 @@ export class MongoTranslator {
       );
     }
     pipeline.push({ $limit: 1 });
-    const lookup: Record<string, unknown> = { from: spec.table };
+    const lookup: Record<string, unknown> = {
+      from: this.__collection(spec.table, spec.schema),
+    };
     if (Object.keys(letVars).length > 0) lookup.let = letVars;
     lookup.pipeline = pipeline;
     lookup.as = as;

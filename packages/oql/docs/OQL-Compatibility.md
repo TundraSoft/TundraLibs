@@ -29,7 +29,11 @@ something else would mislead callers.
 | Postgres | Native (`CREATE SCHEMA` / `DROP SCHEMA`).                                                                                                                                                                                                                                                                                    |
 | MariaDB  | Mapped to databases (`CREATE DATABASE` / `DROP DATABASE`).                                                                                                                                                                                                                                                                   |
 | SQLite   | No schema object — `CREATE_SCHEMA` / `DROP_SCHEMA` **throw**. `schema` on any other query (CREATE_TABLE, SELECT, CREATE_INDEX, …) is instead folded into the physical identifier as a `<schema>_<name>` prefix, so every "schema" lives in the same physical file and cross-schema foreign keys are enforced like any other. |
-| MongoDB  | `CREATE_SCHEMA` **throws** (Mongo creates DBs implicitly on first write); `DROP_SCHEMA` emits `dropDatabase`.                                                                                                                                                                                                                |
+| MongoDB  | No schema object — `CREATE_SCHEMA` / `DROP_SCHEMA` **throw**. `schema` on any other query (CREATE_TABLE, SELECT, a join, an `$exists` subquery, CREATE_VIEW, …) is folded into the collection name as the same `<schema>_<name>` prefix. Index names take no prefix: MongoDB scopes an index name to its collection.         |
+
+Earlier releases ignored `schema` on MongoDB, so two schemas shared one
+collection. A collection `Item` that was used with schema `s1` must be
+renamed once: `db.Item.renameCollection('s1_Item')`.
 
 ### Materialized views
 
@@ -147,7 +151,7 @@ diverge.
 | ---------------------------------------- | ---------------------------------------------------------- | ----------------------------------- | ----------------------------------- | --------------------- |
 | addColumns / dropColumns / renameColumns | ✅ `ADD` / `DROP` / `RENAME COLUMN`                        | ✅ `ADD` / `DROP` / `RENAME COLUMN` | ✅ `ADD` / `DROP` / `RENAME COLUMN` | no-op (schemaless)    |
 | renameTo                                 | ✅ `RENAME TO`                                             | ✅ `RENAME TO`                      | ✅ `RENAME TO`                      | ✅ `renameCollection` |
-| moveToSchema                             | ✅ `SET SCHEMA`                                            | ✅ `RENAME TO` across databases     | ✅ `RENAME TO` (prefix change)      | no-op                 |
+| moveToSchema                             | ✅ `SET SCHEMA`                                            | ✅ `RENAME TO` across databases     | ✅ `RENAME TO` (prefix change)      | ✅ `renameCollection` |
 | alterColumns                             | ✅ `ALTER COLUMN … TYPE … USING` + `SET` / `DROP NOT NULL` | ✅ `MODIFY COLUMN`                  | ❌ throws                           | no-op                 |
 | addForeignKeys                           | ✅ `ADD CONSTRAINT … FOREIGN KEY`                          | ✅ `ADD CONSTRAINT … FOREIGN KEY`   | ❌ throws                           | no-op                 |
 | dropForeignKeys                          | ✅ `DROP CONSTRAINT`                                       | ✅ `DROP FOREIGN KEY`               | ❌ throws                           | no-op                 |
@@ -167,16 +171,17 @@ diverge.
   touch constraints on an existing table — both need the full
   table-rebuild dance (create new shape, copy, drop, rename). It refuses
   loudly instead of emitting SQL that silently does nothing.
-- **MongoDB** honours only `renameTo` (`renameCollection`); every
-  column/constraint op is a no-op because collections are schemaless.
+- **MongoDB** honours only `renameTo` and `moveToSchema`
+  (`renameCollection`); every column/constraint op is a no-op because
+  collections are schemaless.
 
 When a `renameTo` is combined with a `schema`, **MariaDB qualifies the
 target with that schema** (`ALTER TABLE \`s\`.\`t\` RENAME TO \`s\`.\`t2\``,
 and`RENAME TABLE \`s\`.\`v\` TO \`s\`.\`v2\``for`ALTER_VIEW`). In
-MariaDB/MySQL an unqualified`RENAME` target resolves against the session
+MariaDB/MySQL an unqualified`RENAME`target resolves against the session
 **default database**, so a bare target would silently relocate the object
 into the default DB (or fail 1046). Postgres and SQLite keep the object in
-its schema by grammar and emit an unqualified target.
+its schema by grammar and emit an unqualified target. MongoDB keeps the`<schema>_` prefix on the target collection name.
 
 `moveToSchema` moves the table into another schema without copying its
 rows. Its statement comes after every other change in the same query,
@@ -197,8 +202,10 @@ and it may be combined with `renameTo`:
   to the new name, but the table's **indexes keep their old-prefix
   names**, so a later `DROP_INDEX` under the new schema would not find
   them. Drop them before the move and create them again after it.
-- **MongoDB** never puts a table's `schema` into a collection name, so
-  there is nothing to move and no action is emitted.
+- **MongoDB** has no schema object either: the move is one
+  `renameCollection` from `<schema>_<table>` to the new prefix, with the
+  `renameTo` name when one is given. Documents and indexes go with the
+  collection, and index names do not change.
 
 The target schema must exist and must be named: a query cannot move a
 table to "no schema". A source without a `schema` is whatever the
@@ -872,7 +879,7 @@ We **throw** (as `DialectUnsupportedError`) when:
   one keyed on a joined column, on MongoDB, and a joined column as a
   filter value there.
 - `STRING_AGG` with `distinct` on SQLite.
-- `CREATE_SCHEMA` on MongoDB.
+- `CREATE_SCHEMA` and `DROP_SCHEMA` on MongoDB and SQLite.
 - `ALTER_TABLE` `alterColumns` (as `ALTER COLUMN`) and
   `addForeignKeys` / `dropForeignKeys` (as `ALTER CONSTRAINT`) on
   SQLite — in-place column/constraint changes need a full table rebuild.

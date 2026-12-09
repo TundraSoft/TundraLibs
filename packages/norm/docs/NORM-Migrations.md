@@ -28,6 +28,7 @@ drift detection, a table-rebuild engine, and drop guards.
 - [The rebuild engine](#the-rebuild-engine)
 - [Foreign key referential actions](#foreign-key-referential-actions)
 - [Dialect notes](#dialect-notes)
+  - [MariaDB: a foreign key into the default schema](#mariadb-a-foreign-key-into-the-default-schema)
   - [SQLite `dbSchema` is a physical name prefix](#sqlite-dbschema-is-a-physical-name-prefix)
 - [API reference](#api-reference)
 - [Related documentation](#related-documentation)
@@ -499,7 +500,9 @@ hashes differ, apply refuses:
 > would execute … the snapshot or artifact changed after review.
 
 The guarantee: what runs in production is exactly what was reviewed,
-regardless of who regenerated what in between. The gate is active only
+regardless of who regenerated what in between. MariaDB has one
+difference between the file and the statement, by design: see
+[a foreign key into the default schema](#mariadb-a-foreign-key-into-the-default-schema). The gate is active only
 once an artifact is on disk. With no stored artifact, `apply()`
 executes the freshly computed plan, since SQL plans are opt-in (see the
 [`MISSING_ARTIFACT` caveat](NORM-Errors.md#guarantees-and-caveats)).
@@ -881,7 +884,9 @@ namespace the Migrator provisions before any table placed in it on
 PostgreSQL (`CREATE SCHEMA`) and MariaDB/MySQL (`CREATE DATABASE`,
 where a schema is a database); SQLite has no such namespace to
 provision — see [SQLite `dbSchema`](#sqlite-dbschema-is-a-physical-name-prefix)
-below. ⁷ MariaDB/MySQL implicitly COMMIT on every DDL statement and
+below. On MariaDB a foreign key from a table with a `dbSchema`
+to a table without one is executed with the connection's database
+named — see [MariaDB](#mariadb-a-foreign-key-into-the-default-schema). ⁷ MariaDB/MySQL implicitly COMMIT on every DDL statement and
 Mongo has no transaction surface, so a version's plan cannot be atomic
 there; `apply()` checkpoints per statement and resumes on retry instead.
 See [What happens when a statement fails halfway](#what-happens-when-a-statement-fails-halfway).
@@ -896,6 +901,32 @@ and Turso and D1 behave as SQLite, `dbSchema` included — the same
 translator, with no engine-specific file handling to differ. All three
 lack the advisory lock and transactional DDL, so they take the
 checkpoint-resume path⁷.
+
+### MariaDB: a foreign key into the default schema
+
+On MariaDB a `dbSchema` is a database, and a table without one is in
+the database the connection was configured with. MariaDB looks up a
+bare table name after `REFERENCES` in the database of the table that
+holds the foreign key, not in the connection's. Every other bare name
+norm sends (a join, a view's query, an index, a rename) is looked up in
+the connection's database.
+
+So when a table with a `dbSchema` has a foreign key to a table without
+one, norm names the connection's database in the statement it executes:
+
+```sql
+-- 0001.maria.sql, as reviewed
+CREATE TABLE IF NOT EXISTS `sales`.`Orders` ( … REFERENCES `Users` (`Id`));
+-- executed on a connection to the database `app`
+CREATE TABLE IF NOT EXISTS `sales`.`Orders` ( … REFERENCES `app`.`Users` (`Id`));
+```
+
+This is the only place where the executed statement differs from the
+plan artifact. The artifact and its `plan-hash` keep the bare name, so
+one reviewed file is valid for every environment, whatever each one
+calls its database. The name comes from the `database` of the
+connection config or URL, not from the server: a session moved to
+another database with a raw `USE` is not followed.
 
 ### SQLite `dbSchema` is a physical name prefix
 
