@@ -4483,16 +4483,8 @@ export class Repo<
     } as Query<'UPSERT'>;
     // DO NOTHING returns no row for a conflict (Postgres/SQLite), and a
     // conflicted row must not reach the audit replica as a new version.
-    // Both need to know which rows already exist, read first. A boolean
-    // is keyed as the 0/1 SQLite and MariaDB return it as, so the row
-    // passed in and the row read back share a key.
-    const keyOf = (row: Row) =>
-      JSON.stringify(conflictCols.map((col) => {
-        const v = row[col];
-        return v instanceof Date
-          ? v.toISOString()
-          : String(typeof v === 'boolean' ? Number(v) : v);
-      }));
+    // Both need to know which rows already exist, read first.
+    const keyOf = (row: Row) => this.__conflictKey(row, conflictCols);
     const run = async (txId: string | undefined) => {
       const existing = doNothing
         ? await this.__selectByConflict(rows, conflictCols, scopeApplied, txId)
@@ -4500,12 +4492,38 @@ export class Repo<
       const before = new Set(existing.data.map(keyOf));
       const r = await this._executor.execute<Row>(q, txId);
       const written = r.data.filter((row) => !before.has(keyOf(row)));
-      return {
+      const res = {
         written,
-        existing: existing.data,
+        returned: written,
         time: existing.time + r.time,
         isSlow: existing.isSlow || r.isSlow,
       };
+      if (!doNothing) return res;
+      // Rows in input order: each written row, or the existing row a
+      // conflict left in place. An engine may hold a key in another form
+      // than it was sent in (a padded CHAR, a UUID in another case, a
+      // collation that ignores case): no stored value equals the one
+      // sent, so the database is asked which row it is.
+      const byKey = new Map<string, Row>();
+      for (const row of existing.data) byKey.set(keyOf(row), row);
+      for (const row of written) byKey.set(keyOf(row), row);
+      res.returned = [];
+      for (const row of rows) {
+        let stored = byKey.get(keyOf(row));
+        if (stored === undefined) {
+          const asked = await this.__selectByConflict(
+            [row],
+            conflictCols,
+            scopeApplied,
+            txId,
+          );
+          stored = asked.data[0];
+          res.time += asked.time;
+          res.isSlow ||= asked.isSlow;
+        }
+        if (stored !== undefined) res.returned.push(stored);
+      }
+      return res;
     };
     let res: Awaited<ReturnType<typeof run>>;
     if (c.audit !== undefined) {
@@ -4526,16 +4544,8 @@ export class Repo<
       ...copied,
       ...Object.keys(updateSet ?? {}),
     ]);
-    // Rows in input order: each written row, or the existing row a
-    // DO NOTHING conflict left in place.
-    const byKey = new Map<string, Row>();
-    for (const row of res.existing) byKey.set(keyOf(row), row);
-    for (const row of res.written) byKey.set(keyOf(row), row);
-    const ordered = doNothing
-      ? rows.map((row) => byKey.get(keyOf(row))).filter((r) => r !== undefined)
-      : res.written;
     const returned = await this.__finishReturning(
-      ordered,
+      res.returned,
       opts.decrypt !== false,
     );
     return makeResult<ReadRowOf<D>[]>({
@@ -4550,9 +4560,32 @@ export class Repo<
     });
   }
 
+  /** A row's conflict-key values as one text, the same for a row about
+   * to be written and for that row as the engine returns it: each value
+   * decoded the way a read decodes its column, a `DATE` as its UTC day,
+   * and a number an engine returns as text (Postgres `NUMERIC`) as that
+   * number. */
+  private __conflictKey(row: Row, conflictCols: string[]): string {
+    const specs = this._compiled.def.columns as Record<string, ColumnSpec>;
+    const key: Row = {};
+    for (const col of conflictCols) key[col] = row[col];
+    this._decodeDateColumns([key]);
+    this._decodeScalarColumns([key]);
+    return JSON.stringify(conflictCols.map((col) => {
+      const v = key[col];
+      const type = specs[col]?.type;
+      if (v instanceof Date) {
+        return (type === 'DATE' ? utcDay(v) : v).toISOString();
+      }
+      const numeric = type === 'DECIMAL' || type === 'NUMERIC';
+      return String(numeric && typeof v === 'string' ? Number(v) : v);
+    }));
+  }
+
   /** The stored rows whose conflict columns match any of `rows`, read in
    * scope. Rows with a null conflict value can never conflict and are
-   * skipped. */
+   * skipped. A conflict value is data, and a `DATE` is compared as the
+   * UTC day the write stores. */
   private async __selectByConflict(
     rows: Row[],
     conflictCols: string[],
@@ -4560,10 +4593,15 @@ export class Repo<
     txId: string | undefined,
   ): Promise<{ data: Row[]; time: number; isSlow: boolean }> {
     const c = this._compiled;
+    const specs = c.def.columns as Record<string, ColumnSpec>;
+    const sent = (col: string, v: unknown) =>
+      v instanceof Date && specs[col]?.type === 'DATE' ? utcDay(v) : asData(v);
     const matches = rows
       .filter((row) => conflictCols.every((col) => row[col] != null))
       .map((row) =>
-        Object.fromEntries(conflictCols.map((col) => [`@${col}`, row[col]]))
+        Object.fromEntries(
+          conflictCols.map((col) => [`@${col}`, sent(col, row[col])]),
+        )
       );
     if (matches.length === 0) return { data: [], time: 0, isSlow: false };
     const where = await this._mergeScopeWhere(
