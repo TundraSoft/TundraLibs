@@ -208,13 +208,14 @@ const LOCK_POLL_MS = 250;
  * The engine's resolved pool ceiling. A multi-connection pool (> 1)
  * needs the advisory lock pinned to a reserved connection so it does
  * not leak; a single-connection pool reuses the one backend and is
- * affine already. Read defensively — an engine that does not surface
- * its ceiling is treated as single-connection, which never holds a
- * connection back (so it can never self-deadlock the guarded work).
+ * affine already. Read from the engine's public `poolMax`; an engine
+ * with no socket pool reports 0 and is treated as single-connection,
+ * which never holds a connection back (so it can never self-deadlock
+ * the guarded work).
  */
 function effectivePoolMax(engine: AnySQLEngine): number {
-  const max = (engine as unknown as { _poolMax?: unknown })._poolMax;
-  return typeof max === 'number' && Number.isFinite(max) && max > 1 ? max : 1;
+  const max = engine.poolMax;
+  return max > 1 ? max : 1;
 }
 
 /**
