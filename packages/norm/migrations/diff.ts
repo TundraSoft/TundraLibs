@@ -995,17 +995,9 @@ export function diffSnapshots(
   // SQLite has no schema object to provision — `dbSchema` is folded into
   // each table's physical name as a prefix instead, so a CREATE_SCHEMA
   // action would have nothing to create and the translator refuses it.
-  // MongoDB has none either, and its translator refuses CREATE_SCHEMA
-  // too; there the `dbSchema` reaches no collection name at all, so the
-  // skip is named in `warnings`.
-  for (const schema of [...newSchemas].sort()) {
-    if (dialect === 'mongo') {
-      warnings.push(
-        `dbSchema '${schema}': not created — MongoDB has no schema object ` +
-          `to provision. A collection is named by its entity alone, in the ` +
-          `connection's database.`,
-      );
-    } else if (dialect !== 'sqlite') {
+  // MongoDB is the same: the prefix goes on the collection name.
+  if (dialect !== 'sqlite' && dialect !== 'mongo') {
+    for (const schema of [...newSchemas].sort()) {
       actions.push({ type: 'CREATE_SCHEMA', schema });
     }
   }

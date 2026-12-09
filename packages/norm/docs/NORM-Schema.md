@@ -826,9 +826,10 @@ want DDL to land in separately, such as per-tenant schemas or `billing`
 beside `public`. Leave it unset for the single-schema case: every
 reader of the entity then has to know which schema it lives in.
 
-MongoDB ignores `dbSchema`: a collection is named by the entity's name
-alone, in the connection's database, so two entities with the same name
-in different `dbSchema`s read and write one collection.
+SQLite and MongoDB have no namespace object: there the `dbSchema` is a
+prefix on the physical name, so `invoices` above is the table or
+collection `billing_invoices`. See
+[Migrations § SQLite `dbSchema`](NORM-Migrations.md#sqlite-dbschema-is-a-physical-name-prefix).
 
 **`defaultPageSize`** overrides how many rows a limit-less `find()`
 fetches for this entity (the global default is 10; see
