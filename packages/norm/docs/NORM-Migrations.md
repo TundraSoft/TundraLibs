@@ -401,11 +401,14 @@ It is read-only: `snapshot()` and `renderPlans()` throw
 Without a directory there is no `migrator.lock`, so `source` takes a
 `lock` (`{ acquire(timeoutMs?), touch(txId?), release() }`). `touch`
 receives the open migration transaction's id, if any; a lock stored in
-the database writes inside it. On SQLite the lock
-defaults to a `TableLock`: one row of `_norm_migration_lock` claimed by
+the database writes inside it. On every SQL engine without a
+server-side advisory lock (SQLite, Turso, D1, Neon) the lock defaults
+to a `TableLock`: one row of `_norm_migration_lock` claimed by
 primary-key insert, with the same token and stale-reclaim behaviour as
 the file lock. Elsewhere the default is none — PostgreSQL and MariaDB
-still take their server-side advisory lock; on MongoDB pass a lock.
+still take their server-side advisory lock; on MongoDB, where a
+`TableLock` cannot work, pass a lock of your own or the Migrator runs
+unlocked.
 
 ## Reviewable stored plans
 

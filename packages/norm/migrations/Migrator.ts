@@ -93,9 +93,10 @@ export type MigratorSourceOptions =
     dir?: never;
     /** Snapshots from anywhere — e.g. {@link memorySource}. */
     source: MigrationSource;
-    /** Process lock. Default: a {@link TableLock} on SQLite; none
-     * elsewhere, where Postgres/MariaDB still take their server-side
-     * advisory lock — pass one on MongoDB. */
+    /** Process lock. Default: a {@link TableLock} on every SQL engine
+     * with no server-side advisory lock (SQLite, Turso, D1, Neon); none
+     * on Postgres/MariaDB, which take their advisory lock, and none on
+     * MongoDB, where a TableLock cannot work — pass one there. */
     lock?: MigrationLock;
   };
 
@@ -244,10 +245,13 @@ export class Migrator {
       this.__newLock = () => new FileLock(source.location, staleMs);
     } else {
       this.__source = options.source;
+      // No directory for a file lock: an engine that also has no
+      // advisory lock would otherwise run with no lock at all.
+      const caps = this.__runtime.executor.capabilities;
       const lock = options.lock ??
-        (this.__runtime.executor.capabilities.dialect === 'sqlite'
-          ? new TableLock(db, staleMs)
-          : undefined);
+        (caps.advisoryLock || caps.dialect === 'mongo'
+          ? undefined
+          : new TableLock(db, staleMs));
       this.__newLock = () => lock;
     }
     // A non-positive chunk is nonsense for the rebuild pager: `limit: 0`

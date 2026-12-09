@@ -27,11 +27,13 @@ import {
   dirSource,
   FileLock,
   isRebuild,
+  memorySource,
   type MigrationAction,
   type MigrationSnapshot,
   Migrator,
   renderPlan,
   type SnapEntity,
+  TableLock,
 } from './mod.ts';
 import { formatVersionFilename, parseVersion } from './version.ts';
 import { runtimeOf } from '../Norm.ts';
@@ -1692,6 +1694,44 @@ describe('norm.migrations lock lifecycle', () => {
     } finally {
       await engine.disconnect();
       await removeDir(dir, { recursive: true });
+      await removeDir(dbDir, { recursive: true });
+    }
+  });
+
+  it('a source Migrator on an SQL engine with no advisory lock takes a TableLock', async () => {
+    const dbDir = await makeTempDir({ prefix: 'norm-mig-srclock-db-' });
+    const engine = new SQLiteEngine('mig-srclock', { path: dbDir });
+    await engine.connect();
+    // Neon: Postgres dialect, no session, no advisory lock.
+    const neonLike = Object.create(engine, {
+      Dialect: { value: 'postgres' },
+      Capabilities: { value: { ...engine.Capabilities, transactions: false } },
+    });
+    try {
+      const db = normOn(neonLike).use(
+        Schema('App', {
+          Items: Entity('items', { id: Column.integer() }, { pk: ['id'] }),
+        }),
+      );
+      const source = memorySource({
+        snapshots: {
+          1: buildSnapshot(runtimeOf(db).registry, '2026-01-01T00:00:00.000Z'),
+        },
+      });
+      const other = new TableLock(db);
+      await other.acquire();
+      const err = await asserts.assertRejects(
+        () => new Migrator(db, { source }).apply({ lockTimeoutMs: 200 }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+      await other.release();
+      asserts.assertEquals(
+        (await new Migrator(db, { source }).apply()).applied,
+        [1],
+      );
+    } finally {
+      await engine.disconnect();
       await removeDir(dbDir, { recursive: true });
     }
   });
