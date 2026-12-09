@@ -435,6 +435,33 @@ filtering, model a VIEW with the extraction baked into its stored
 `SELECT`, or drop to `db.query()` with a hand-built IR (see
 [Escape hatches](#escape-hatches)).
 
+**A JSON column is filtered as a whole value.** An object given for a
+JSON column is the value to compare with, under `$eq`, `$ne`, `$in`,
+`$nin`, or on its own:
+
+```ts ignore
+await db.repo('Accounts').find({ '@settings': { plan: 'pro', seats: 3 } });
+await db.repo('Accounts').find({
+  '@settings': { $in: [{ plan: 'pro' }, { plan: 'team' }] },
+});
+```
+
+An object whose every key starts with `$` is read as operators; to
+match such a value, put it under `$eq`. `$in` and `$nin` run as one
+`$eq` or `$ne` per value. The value is sent the way a write sends it,
+and each engine compares in its own way:
+
+| Engine     | Stored as | Two values match when                                      |
+| ---------- | --------- | ---------------------------------------------------------- |
+| PostgreSQL | `jsonb`   | they are the same JSON value, whatever the key order       |
+| MariaDB    | text      | the text is the same, so the keys are in the written order |
+| SQLite     | text      | the text is the same, so the keys are in the written order |
+| MongoDB    | document  | the documents are the same, key order included             |
+
+A column declared with a shape, `Column.json<Shape>()`, has no
+whole-value key in the filter type yet, so the filter above needs a
+cast there.
+
 ## Projections
 
 `project` reshapes result rows. Every key is a `@`-prefixed name: a
