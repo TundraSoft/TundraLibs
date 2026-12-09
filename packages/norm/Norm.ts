@@ -815,10 +815,12 @@ export class NormDb<R, Scope extends string = never> {
    * the nested path.
    *
    * Events: `transactionBegin` / `Commit` / `Rollback` fire for a REAL
-   * engine transaction only — savepoints emit none. `Rollback` means the
-   * callback threw and the tx was rolled back; a COMMIT-time failure
-   * surfaces as an error but is NOT a rollback event (the data may even
-   * be on the wire).
+   * engine transaction only — savepoints emit none. Every
+   * `transactionBegin` is followed by exactly one of the other two.
+   * `Rollback` means the transaction did not end in a confirmed commit:
+   * the callback threw, the engine ended the transaction under the
+   * callback (its timeout, a lost connection), or the COMMIT itself
+   * failed. After a failed COMMIT norm cannot know what the server kept.
    */
   public async transaction<T>(
     fn: (tx: NormDb<R, Scope>) => Promise<T>,
@@ -852,7 +854,6 @@ export class NormDb<R, Scope extends string = never> {
     }
     // Outer → a REAL engine transaction, driven by the driver's callback.
     let txId: string | undefined;
-    let fnThrew = false;
     // Writes accumulate here and are pruned from the cache ONLY on a
     // successful commit — deferring the prune past commit is what keeps
     // a concurrent connection from repopulating stale entries mid-tx.
@@ -860,48 +861,50 @@ export class NormDb<R, Scope extends string = never> {
     // Subset of `dirty` written via delete()/truncate() — these also
     // need CASCADE-FK-dependent pruning (see `_invalidateCache`).
     const cascadeDirty = new Set<string>();
+    let result: T;
     try {
-      const result = await this.__executor.transaction(async (session) => {
+      // `async`, so a synchronous throw from `fn` rejects like any other.
+      result = await this.__executor.transaction(async (session) => {
         txId = session.id;
         this.__runtime.emit('transactionBegin', session.id);
-        const scoped = new NormDb<R, Scope>(
-          this.__runtime,
-          this.__rawExecutor(),
-          { [TX_SCOPE]: true, txId: session.id, session, dirty, cascadeDirty },
-          this.__scope,
-        );
-        try {
-          return await fn(scoped);
-        } catch (err) {
-          // Distinguish a callback failure (→ rollback event) from a
-          // commit/finalization failure (→ no rollback event): only the
-          // former sets this flag. Catches a synchronous throw from `fn`
-          // too, not just a rejected promise.
-          fnThrew = true;
-          throw err;
-        }
-      }, options);
-      this.__runtime.emit('transactionCommit', txId!);
-      // Committed: now visible to other connections, so prune. A prune
-      // failure must not turn a committed transaction into a thrown one.
-      const cache = this.__runtime.cache;
-      if (cache !== undefined && dirty.size > 0) {
-        await Promise.all(
-          [...dirty].map((k) =>
-            cascadeDirty.has(k) ? cache.invalidateCascading(k) : cache
-              .invalidate(k)
+        return await fn(
+          new NormDb<R, Scope>(
+            this.__runtime,
+            this.__rawExecutor(),
+            {
+              [TX_SCOPE]: true,
+              txId: session.id,
+              session,
+              dirty,
+              cascadeDirty,
+            },
+            this.__scope,
           ),
-        ).catch(
-          () => {},
         );
-      }
-      return result;
+      }, options);
     } catch (err) {
-      if (fnThrew && txId !== undefined) {
+      // Begun and not committed, whoever ended it: the callback, the
+      // engine under the callback, or a failed COMMIT.
+      if (txId !== undefined) {
         this.__runtime.emit('transactionRollback', txId);
       }
       throw tagged(err, this.__runtime.name);
     }
+    this.__runtime.emit('transactionCommit', txId!);
+    // Committed: now visible to other connections, so prune. A prune
+    // failure must not turn a committed transaction into a thrown one.
+    const cache = this.__runtime.cache;
+    if (cache !== undefined && dirty.size > 0) {
+      await Promise.all(
+        [...dirty].map((k) =>
+          cascadeDirty.has(k) ? cache.invalidateCascading(k) : cache
+            .invalidate(k)
+        ),
+      ).catch(
+        () => {},
+      );
+    }
+    return result;
   }
 
   // ─── Crypto helpers (cooperate with `query()`) ─────────────────────

@@ -631,6 +631,9 @@ The surface:
 - `decryptError`, when an encrypted cell fails to decrypt on read. It is
   a data-integrity or key-rotation signal and carries metadata only.
 - `transactionBegin`, `transactionCommit`, and `transactionRollback`.
+  Every begin is followed by exactly one of the other two; a rollback
+  means the transaction did not end in a confirmed commit (the callback
+  threw, the engine ended it, or the COMMIT failed).
 - The engine's own events, proxied from the driver: `connect`,
   `disconnect`, `connectionFailed`, `error`, `transactionTimeout`,
   `query`, and `slowQuery`.

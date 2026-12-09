@@ -404,7 +404,7 @@ describe('norm.Norm (config + lifecycle + tx edges)', () => {
     );
   });
 
-  it('transaction: a commit-time failure surfaces, and is not counted as a rollback', async () => {
+  it('transaction: a commit-time failure surfaces, and the executor is not asked to roll back', async () => {
     const exec = new StubExecutor();
     exec.failCommit = true;
     const db = stubDb(exec);
@@ -413,11 +413,37 @@ describe('norm.Norm (config + lifecycle + tx edges)', () => {
       Error,
       'commit-fail',
     );
-    // The driver owns the lifecycle: a COMMIT failure is not a rollback
-    // (the data may be on the wire), so nothing committed and nothing
-    // rolled back at the seam.
+    // The driver owns the lifecycle: after a failed COMMIT norm issues
+    // nothing more at the seam (the data may be on the wire).
     asserts.assertEquals(exec.committed, []);
     asserts.assertEquals(exec.rolledBack, []);
+  });
+
+  it('transaction: the engine ending it under the callback emits one rollback event', async () => {
+    const seen: string[] = [];
+    const norm = new Norm({
+      database: { dialect: 'sqlite', path: dir },
+      _ontransactionBegin: () => void seen.push('begin'),
+      _ontransactionCommit: () => void seen.push('commit'),
+      _ontransactionRollback: () => void seen.push('rollback'),
+    });
+    const db = norm.use(Schema('S', { Users }));
+    await norm.connect();
+    try {
+      // The driver rolls the transaction back at its 20 ms timeout while
+      // the callback is still waiting; the callback then resolves.
+      await asserts.assertRejects(() =>
+        db.transaction(
+          () => new Promise<void>((done) => setTimeout(done, 80)),
+          { timeout: 0.02 },
+        )
+      );
+      // Events are dispatched asynchronously.
+      await new Promise((done) => setTimeout(done, 10));
+      asserts.assertEquals(seen, ['begin', 'rollback']);
+    } finally {
+      await norm.disconnect();
+    }
   });
 
   it('encrypt/decrypt without a secret fail with a clear message; hash still works', async () => {
