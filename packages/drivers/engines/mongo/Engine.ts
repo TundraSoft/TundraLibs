@@ -890,8 +890,10 @@ export class MongoEngine
   }
 
   /**
-   * Run a `CREATE_SCHEMA` Query. Mongo creates databases lazily on first
-   * write, so this typically resolves without a server round-trip.
+   * Always throws: Mongo creates a database on its first write, so the
+   * translator refuses `CREATE_SCHEMA`.
+   *
+   * @throws {DialectUnsupportedError} Unconditionally.
    */
   public createSchema(q: Query<'CREATE_SCHEMA'>): Promise<EngineQueryResult> {
     return this.__executeOQL(this.__translator.createSchema(q));
