@@ -1,0 +1,168 @@
+/**
+ * Filters through a relation that runs as an EXISTS subquery, on a REAL
+ * engine (SQLite, offline): asking for rows with no related row, and
+ * comparing a related column with a column of the row itself.
+ *
+ * @module
+ */
+
+import { afterAll, beforeAll, describe, it } from '@tundralibs/compat/test';
+import * as asserts from '@std/asserts';
+import { makeTempDir, removeDir } from '@tundralibs/compat/file';
+import '@tundralibs/norm/engines/sqlite';
+import {
+  Column,
+  Entity,
+  Norm,
+  type NormDb,
+  NormQueryError,
+  Schema,
+  use,
+} from '../mod.ts';
+
+const Orders = Entity('rf_orders', {
+  id: Column.integer(),
+  name: Column.varchar(20),
+}, { pk: ['id'] });
+// `Named` joins on a column that is no key of Orders, so it can match
+// several orders: a filter through it runs as EXISTS, like a to-many.
+// No engine takes that as a constraint, so the tables are created bare.
+const Items = Entity('rf_items', {
+  id: Column.integer(),
+  orderId: Column.integer().nullable(),
+  label: Column.varchar(20).nullable(),
+}, {
+  pk: ['id'],
+  fk: {
+    Order: { model: 'Orders', on: { orderId: 'id' }, reverseAs: 'Items' },
+    Named: { model: 'Orders', on: { label: 'name' }, reverseAs: 'Labelled' },
+  },
+});
+
+function registry() {
+  return use(Schema('RelationFilter', { Orders, Items }));
+}
+
+describe('norm filters through an EXISTS relation (live sqlite)', () => {
+  let db: NormDb<ReturnType<typeof registry>>;
+  let norm: Norm;
+  let dbDir = '';
+  let queries = 0;
+  const orders = () => db.repo('Orders');
+  const ids = (rows: ReadonlyArray<{ id: number }>) =>
+    rows.map((row) => row.id).sort();
+
+  beforeAll(async () => {
+    dbDir = await makeTempDir({ prefix: 'norm-relation-filter-db-' });
+    norm = new Norm({ database: { dialect: 'sqlite', path: dbDir } });
+    db = norm.use(Schema('RelationFilter', { Orders, Items }));
+    await norm.connect();
+    await db.raw(
+      'CREATE TABLE rf_orders (id INTEGER PRIMARY KEY, name VARCHAR(20))',
+    );
+    await db.raw(
+      'CREATE TABLE rf_items (id INTEGER PRIMARY KEY, "orderId" INTEGER, label VARCHAR(20))',
+    );
+    await orders().insert([
+      { id: 1, name: 'a' },
+      { id: 2, name: 'b' },
+      { id: 3, name: 'c' },
+      { id: 4, name: 'd' },
+    ]);
+    await db.repo('Items').insert([
+      { id: 1, orderId: 1, label: 'a' },
+      { id: 2, orderId: 1, label: 'x' },
+      { id: 3, orderId: 2, label: 'a' },
+      { id: 4, orderId: 2, label: null },
+      { id: 5, orderId: 3, label: '@name' },
+    ]);
+    norm.on('query', () => void queries++);
+  });
+
+  afterAll(async () => {
+    await norm.disconnect();
+    await removeDir(dbDir, { recursive: true });
+  });
+
+  it('$null: true on the related primary key returns the rows with no related row', async () => {
+    const none = { '@Items.@id': { $null: true } } as const;
+    const found = await orders().find(none, { total: true });
+    asserts.assertEquals(ids(found.data), [4]);
+    asserts.assertEquals(found.total, 1);
+    asserts.assertEquals((await orders().count(none)).count, 1);
+  });
+
+  it('$null: false on the related primary key returns the rows with one or more', async () => {
+    const found = await orders().find({ '@Items.@id': { $null: false } });
+    asserts.assertEquals(ids(found.data), [1, 2, 3]);
+  });
+
+  it('$null on another related column stays a condition on the related rows', async () => {
+    const found = await orders().find({ '@Items.@label': { $null: true } });
+    asserts.assertEquals(ids(found.data), [2]);
+  });
+
+  it('no related row combines with other conditions as a joined relation would', async () => {
+    const both = await orders().find({
+      '@Items.@id': { $null: true },
+      '@Items.@label': 'a',
+    });
+    asserts.assertEquals(both.data, []);
+    const either = await orders().find({
+      $or: [{ '@Items.@id': { $null: true } }, { '@Items.@label': 'x' }],
+    });
+    asserts.assertEquals(ids(either.data), [1, 4]);
+  });
+
+  it('$null: true through a to-one relation that can match several rows', async () => {
+    const found = await db.repo('Items').find({
+      '@Named.@id': { $null: true },
+    });
+    asserts.assertEquals(ids(found.data), [2, 4, 5]);
+  });
+
+  it('a value naming a column of the row compares with that column', async () => {
+    for (
+      const filter of [
+        { '@Items.@label': '@name' },
+        { '@Items.@label': { $eq: '@name' } },
+        { '@Items.@label': '@name', '@Items.@id': 1 },
+      ] as const
+    ) {
+      asserts.assertEquals(ids((await orders().find(filter)).data), [1]);
+    }
+    asserts.assertEquals(
+      (await orders().find({ '@Items.@label': '@name', '@Items.@id': 2 })).data,
+      [],
+    );
+    asserts.assertEquals(
+      (await orders().count({ '@Items.@label': '@name' })).count,
+      1,
+    );
+  });
+
+  it('a LITERAL value stays text', async () => {
+    const found = await orders().find({
+      '@Items.@label': { $eq: { $$_expression: 'LITERAL', args: '@name' } },
+    });
+    asserts.assertEquals(ids(found.data), [3]);
+  });
+
+  it('refuses a comparison EXISTS cannot express, before any query is sent', async () => {
+    for (
+      const filter of [
+        { '@Items.@label': { $ne: '@name' } },
+        { '@Items.@label': { $in: ['@name', 'x'] } },
+        { '@Items.@orderId': '@name' },
+      ]
+    ) {
+      const before = queries;
+      const err = await asserts.assertRejects(
+        () => orders().find(filter as never),
+        NormQueryError,
+      );
+      asserts.assertEquals(err.context.code, 'INVALID_PROJECTION');
+      asserts.assertEquals(queries, before);
+    }
+  });
+});

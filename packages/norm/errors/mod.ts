@@ -6,6 +6,9 @@
  * @module
  */
 export { NormError } from './Base.ts';
+// What the database refuses reaches the caller as the driver's own error.
+export { EngineError } from '@tundralibs/drivers/errors';
+export type { EngineErrorCode } from '@tundralibs/drivers/errors';
 export type { NormErrorCode } from './NormErrorCodes.ts';
 export {
   type AdvisoryLockErrorMeta,

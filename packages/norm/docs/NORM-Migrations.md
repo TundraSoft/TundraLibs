@@ -206,9 +206,10 @@ const r = await mig.apply();
 same apply-time hazards `plan()`'s `PlannedStep.warnings` surfaces (see
 above), plus anything only known once DDL actually runs (e.g. a table
 `REBUILD_TABLE` needed on SQLite). One concrete case: any FK on
-MongoDB, which cannot physically enforce it, so the constraint is
-skipped (best-effort, never thrown) and named here; the relation itself
-still works for joins/eager projection. See [Referential actions](NORM-Schema.md#referential-actions).
+MongoDB, or a FK from a TABLE to a VIEW on any dialect — the engine
+cannot physically enforce it, so the constraint is skipped (best-effort,
+never thrown) and named here; the relation itself still works for
+joins/eager projection. See [Referential actions](NORM-Schema.md#referential-actions).
 
 `apply()` refuses, before running anything, when:
 
@@ -400,11 +401,14 @@ It is read-only: `snapshot()` and `renderPlans()` throw
 Without a directory there is no `migrator.lock`, so `source` takes a
 `lock` (`{ acquire(timeoutMs?), touch(txId?), release() }`). `touch`
 receives the open migration transaction's id, if any; a lock stored in
-the database writes inside it. On SQLite the lock
-defaults to a `TableLock`: one row of `_norm_migration_lock` claimed by
+the database writes inside it. On every SQL engine without a
+server-side advisory lock (SQLite, Turso, D1, Neon) the lock defaults
+to a `TableLock`: one row of `_norm_migration_lock` claimed by
 primary-key insert, with the same token and stale-reclaim behaviour as
 the file lock. Elsewhere the default is none — PostgreSQL and MariaDB
-still take their server-side advisory lock; on MongoDB pass a lock.
+still take their server-side advisory lock; on MongoDB, where a
+`TableLock` cannot work, pass a lock of your own or the Migrator runs
+unlocked.
 
 ## Reviewable stored plans
 
@@ -636,15 +640,28 @@ const Folks = Entity('people', {
 //       DROP INDEX ix_folks_byTag; CREATE INDEX ix_people_byTag …
 ```
 
+Foreign-key constraint names embed the table name too. On Postgres and
+MariaDB the renamed table's own foreign keys are dropped before the
+rename and added back under the new name, so a later version that
+changes or drops one finds it. Adding a constraint back makes the
+database check the existing rows again.
+
 If instead you rename the entity key but keep the same physical table,
 the Migrator matches the two by physical identity and it costs zero
 DDL, a pure registry re-key. Use `renamedFrom` on the entity when the
 physical table name changes and you cannot rely on a stable key.
 
+Changing a table's `dbSchema` moves it, and a move is a
+[rebuild](#the-rebuild-engine), not a rename: the table is created in
+the new namespace, its rows are copied across, and the old table is
+dropped. The namespace is created first if no table used it before, and
+the move costs a full copy of the table. A view whose name or `dbSchema`
+changes is dropped and created again.
+
 ## The rebuild engine
 
 Some changes cannot be expressed as an in-place `ALTER`. For those, the
-Migrator emits a composite `REBUILD_TABLE` action. Two categories
+Migrator emits a composite `REBUILD_TABLE` action. Three categories
 trigger it:
 
 1. On every dialect, a crypto-marker flip (`encrypt` or `hash` turned
@@ -653,6 +670,7 @@ trigger it:
 2. On dialects without in-place ALTER (SQLite, Turso, D1): type,
    nullability, primary-key, or foreign-key changes. Primary-key changes
    force a rebuild on all dialects.
+3. On every dialect, a table that moves to another `dbSchema`.
 
 The rebuild runs as an ordered sequence, keeping the original data safe
 until the very end:

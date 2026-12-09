@@ -63,6 +63,26 @@ const RENEW_ON_READ_ENGINES: ReadonlySet<string> = new Set([
   'MEMCACHED',
 ]);
 
+/** Norm name → the cacher instances opened under it, for
+ * {@link closeCaches}. Module-wide: every `use()` handle of a Norm has
+ * its own {@link QueryCache}, and `disconnect()` closes for all of them. */
+const OPENED = new Map<string, Set<string>>();
+
+/**
+ * Close every cacher instance norm opened under a Norm's name, releasing
+ * its backend connection. cacher drops a closed instance from its
+ * registry, so the next cached read or prune opens a fresh one.
+ *
+ * @param normName - The owning `Norm`'s `name`.
+ */
+export async function closeCaches(normName: string): Promise<void> {
+  const instances = OPENED.get(normName);
+  OPENED.delete(normName);
+  await Promise.all(
+    [...instances ?? []].map((instance) => Cacher.removeInstance(instance)),
+  );
+}
+
 /**
  * Enable read caching on a `Norm`. Passed as `cache` to the
  * constructor; the `Norm`'s `name` roots the namespace (explicit on an
@@ -97,13 +117,20 @@ export type CachePlan = {
    * it (directly or transitively through composed views). A write to
    * the source prunes each dependent's namespace. */
   readonly invalidates: ReadonlyMap<string, readonly string[]>;
-  /** Parent entity key → every entity key whose rows the DATABASE
-   * removes when a parent row is deleted/truncated, via a chain of
-   * `onDelete: 'CASCADE'` foreign keys (direct or transitive — a
-   * cascade-child's own cascade-children are included). A delete /
-   * truncate on the parent prunes each of these too, since the DB
-   * mutates their rows without norm ever calling their `delete()`. */
-  readonly cascadeDependents: ReadonlyMap<string, readonly string[]>;
+  /** Parent entity key → every other entity key whose rows the DATABASE
+   * changes when a parent row is deleted or truncated: through an
+   * `onDelete` of `'CASCADE'` or `'SET_NULL'`, and onward through the
+   * foreign keys that reference what those rows lose or change. norm
+   * never calls a write method on them, so the parent's write prunes
+   * each of these too. */
+  readonly deleteDependents: ReadonlyMap<string, readonly string[]>;
+  /** Parent entity key → referenced column → the same, for an update
+   * that sets that column: through an `onUpdate` of `'CASCADE'` or
+   * `'SET_NULL'`. Only columns a foreign key references appear. */
+  readonly updateDependents: ReadonlyMap<
+    string,
+    ReadonlyMap<string, readonly string[]>
+  >;
 };
 
 const TAG = '$$normEnc';
@@ -259,11 +286,11 @@ export class QueryCache {
 
   /** The cacher instance backing one entity's namespace (get-or-create). */
   private __engineFor(entityKey: string): AbstractEngine {
-    return Cacher.create(
-      this.engineName,
-      `${this.__name}${NS_SEP}${entityKey}`,
-      this.__options,
-    );
+    const instance = `${this.__name}${NS_SEP}${entityKey}`;
+    const engine = Cacher.create(this.engineName, instance, this.__options);
+    const opened = OPENED.get(this.__name) ?? new Set();
+    OPENED.set(this.__name, opened.add(instance));
+    return engine;
   }
 
   /** Hash a query IR (plus the read's `decrypt` mode, which changes the
@@ -338,20 +365,41 @@ export class QueryCache {
   }
 
   /**
-   * Like {@link invalidate}, plus every entity a DELETE/TRUNCATE on
-   * `entityKey` cascades into via `onDelete: 'CASCADE'` foreign keys —
-   * the database removes their rows without norm ever calling their
-   * `delete()`, so their caches (and any VIEW/QUERY built over them)
-   * would otherwise sit stale for the full TTL. Use for `delete()` and
-   * `truncate()`; a plain `insert()`/`update()` never cascades and
-   * should call {@link invalidate} instead.
+   * Like {@link invalidate}, plus every entity whose rows the database
+   * changes with this write through a foreign-key action (see
+   * {@link CachePlan.deleteDependents}). Their caches, and any VIEW /
+   * QUERY built over them, would otherwise sit stale for the full TTL.
+   *
+   * @param updated - For an update: the columns it sets. Omit for a
+   *   delete or truncate.
    */
-  public async invalidateCascading(entityKey: string): Promise<void> {
-    const targets = [
+  public async invalidateCascading(
+    entityKey: string,
+    updated?: readonly string[],
+  ): Promise<void> {
+    const targets = new Set([
       entityKey,
-      ...(this.__plan.cascadeDependents.get(entityKey) ?? []),
-    ];
-    await Promise.all(targets.map((k) => this.invalidate(k)));
+      ...this.dependents(entityKey, updated),
+    ]);
+    await Promise.all([...targets].map((k) => this.invalidate(k)));
+  }
+
+  /** The entities {@link invalidateCascading} prunes besides `entityKey`. */
+  public dependents(
+    entityKey: string,
+    updated?: readonly string[],
+  ): readonly string[] {
+    if (updated === undefined) {
+      return this.__plan.deleteDependents.get(entityKey) ?? [];
+    }
+    const byColumn = this.__plan.updateDependents.get(entityKey);
+    if (byColumn === undefined) return [];
+    return updated.flatMap((col) => byColumn.get(col) ?? []);
+  }
+
+  /** {@link closeCaches} for the owning Norm. */
+  public close(): Promise<void> {
+    return closeCaches(this.__name);
   }
 
   /** Clear every cacheable entity's namespace for this connection. */
@@ -510,52 +558,78 @@ export function buildCachePlan(
     }
   }
 
-  // CASCADE FK graph: invert child→parents into parent→direct children,
-  // then close it transitively (a cascade-child's own cascade-children
-  // are removed too when the top parent is deleted).
-  const childToParents = directCascadeParents(registry);
-  const directChildren = new Map<string, Set<string>>();
-  for (const [child, parents] of childToParents) {
-    for (const parent of parents) {
-      const kids = directChildren.get(parent) ?? new Set<string>();
-      kids.add(child);
-      directChildren.set(parent, kids);
-    }
-  }
-  const cascadeDependents = new Map<string, string[]>();
-  for (const parent of directChildren.keys()) {
-    const seen = new Set<string>();
-    const stack = [...(directChildren.get(parent) ?? [])];
-    while (stack.length > 0) {
-      const child = stack.pop()!;
-      if (seen.has(child)) continue;
-      seen.add(child);
-      for (const grandchild of directChildren.get(child) ?? []) {
-        if (!seen.has(grandchild)) stack.push(grandchild);
-      }
-    }
-    if (seen.size > 0) cascadeDependents.set(parent, [...seen]);
-  }
-
-  return { ttlSeconds, cacheable, invalidates, cascadeDependents };
+  return {
+    ttlSeconds,
+    cacheable,
+    invalidates,
+    ...foreignKeyDependents(registry),
+  };
 }
 
-/** Direct CASCADE FK edges: child entity key → the parent entity keys
- * (`fk.model`) it declares an `onDelete: 'CASCADE'` foreign key to. */
-function directCascadeParents(
+/** Which tables the database changes, through foreign-key actions, when
+ * a row of another is deleted or has a referenced column updated. */
+function foreignKeyDependents(
   registry: Record<string, AnyDefinition>,
-): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  for (const [childKey, def] of Object.entries(registry)) {
+): Pick<CachePlan, 'deleteDependents' | 'updateDependents'> {
+  const acts = (action?: string) =>
+    action === 'CASCADE' || action === 'SET_NULL';
+  const incoming = new Map<
+    string,
+    Array<{ child: string; fk: EmittedForeignKey }>
+  >();
+  for (const [child, def] of Object.entries(registry)) {
+    // A VIEW's foreign keys are join-only: the database acts on none.
+    if (def.type !== 'TABLE') continue;
     const fks = (def as { foreignKeys?: Record<string, EmittedForeignKey> })
       .foreignKeys;
-    if (fks === undefined) continue;
-    for (const fk of Object.values(fks)) {
-      if (fk.onDelete !== 'CASCADE') continue;
-      const parents = out.get(childKey) ?? new Set<string>();
-      parents.add(fk.model);
-      out.set(childKey, parents);
+    for (const fk of Object.values(fks ?? {})) {
+      if (!acts(fk.onDelete) && !acts(fk.onUpdate)) continue;
+      const list = incoming.get(fk.model) ?? [];
+      list.push({ child, fk });
+      incoming.set(fk.model, list);
     }
   }
-  return out;
+  // Collect the tables changed by deleting rows of `key` (`cols`
+  // undefined) or by changing its `cols`. A cascading delete deletes in
+  // turn; every other action changes the child's own foreign-key columns,
+  // which a third table may reference.
+  const reach = (
+    key: string,
+    cols: readonly string[] | undefined,
+    out: Set<string>,
+    seen: Set<string>,
+  ): Set<string> => {
+    for (const { child, fk } of incoming.get(key) ?? []) {
+      const action = cols === undefined ? fk.onDelete : fk.onUpdate;
+      if (!acts(action)) continue;
+      if (
+        cols !== undefined &&
+        !Object.values(fk.on).some((col) => cols.includes(col))
+      ) continue;
+      const next = cols === undefined && action === 'CASCADE'
+        ? undefined
+        : Object.keys(fk.on);
+      const id = `${child} ${next?.join(' ') ?? ''}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.add(child);
+      reach(child, next, out, seen);
+    }
+    return out;
+  };
+  const deleteDependents = new Map<string, string[]>();
+  const updateDependents = new Map<string, Map<string, string[]>>();
+  for (const [parent, fks] of incoming) {
+    const onDelete = reach(parent, undefined, new Set(), new Set());
+    onDelete.delete(parent);
+    if (onDelete.size > 0) deleteDependents.set(parent, [...onDelete]);
+    const byColumn = new Map<string, string[]>();
+    for (const col of new Set(fks.flatMap(({ fk }) => Object.values(fk.on)))) {
+      const onUpdate = reach(parent, [col], new Set(), new Set());
+      onUpdate.delete(parent);
+      if (onUpdate.size > 0) byColumn.set(col, [...onUpdate]);
+    }
+    if (byColumn.size > 0) updateDependents.set(parent, byColumn);
+  }
+  return { deleteDependents, updateDependents };
 }

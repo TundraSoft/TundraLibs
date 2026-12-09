@@ -297,6 +297,13 @@ guard says (checked AFTER any transform, so `.trim()` shrinking a value
 below the cap is judged on the trimmed result), and `integer`/`int`/
 `tinyint`/`smallint`/`bit` always reject non-whole numbers.
 
+norm does not check the range of an integer type or the length of
+`binary(n)` / `varbinary(n)`; the engine does, where it can. SQLite
+cannot: it stores any integer in any integer column and any number of
+bytes in a binary column, so a `tinyint` holds `99999` and a
+`binary(2)` holds 5 bytes there. Where the limit matters on SQLite, add
+it to the column's `.guard()`.
+
 For a literal-value restriction that also narrows the TS type — the
 `.lov()` replacement — use `Column.enum(...)` instead of `.guard()`:
 
@@ -425,6 +432,11 @@ const updatedAt = Column.timestamp()
   .default(() => new Date())
   .defaultOnUpdate(() => new Date());
 ```
+
+A literal or generated default is held to the column's own rules (its
+declared width, its `.guard()`) like a written value, whether or not the
+column is in the entity's `insert` / `update` pick-list. One that breaks
+them fails the write with a `NormValidationError`.
 
 An `ExpressionDefault` is `{ $$_expression: string, args?: unknown }`.
 It is never validated as a JS value and is passed through to the query
@@ -1072,7 +1084,11 @@ which FK was affected and why. See [Migrations](NORM-Migrations.md).
 Every SQL dialect — including SQLite, which has no native schema object
 and instead folds `dbSchema` into the physical table name as a prefix
 (see [Migrations § SQLite `dbSchema`](NORM-Migrations.md)) — enforces
-every FK physically, a `dbSchema` boundary included.
+every FK physically, a `dbSchema` boundary included. The one exception
+is a FK from a TABLE to a VIEW: no engine holds a constraint against a
+view, so migrations skip the constraint (and its `onDelete`/`onUpdate`)
+on every dialect and name it in the same warnings. The relation still
+works.
 
 ### Many-to-many through a view
 
@@ -1147,6 +1163,13 @@ Declaring your own column named `<col>_hash` that collides with a
 synthesized sibling is an error at `Entity()`. For the crypto pipeline,
 digest algorithms, masks, and override hooks, see
 [Security](NORM-Security.md).
+
+A VIEW gets no synthesized sibling, because a view holds only what its
+query selects. To filter a view by the plaintext of an
+`.encrypt().hash()` column, declare `<col>_hash` on the view
+(`Column.varchar(64)`) and select the table's sibling in its query; the
+filter then rewrites to it as on the table. Without it the filter is
+refused with a `NormQueryError` (`NON_FILTERABLE_COLUMN`).
 
 ## Schemas and composition
 
