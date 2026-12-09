@@ -151,6 +151,7 @@ function pairAndFlags(
   renameColumns: Record<string, string>;
   cryptoChanged: boolean;
   rebuild: boolean;
+  typeChanged: boolean;
 } {
   const renameColumns: Record<string, string> = {};
   const pairs = new Map<string, string>(); // currCol → prevCol
@@ -169,6 +170,7 @@ function pairAndFlags(
   }
   let cryptoChanged = false;
   let alterNeeded = false;
+  let typeChanged = false;
   for (const [col, prevCol] of pairs) {
     const c = cur.columns[col]!;
     const p = pre.columns[prevCol]!;
@@ -185,6 +187,8 @@ function pairAndFlags(
       cryptoChanged = true;
     } else if (physicalFacts(c) !== physicalFacts(p)) {
       alterNeeded = true;
+      typeChanged ||= physicalFacts({ ...c, nullable: p.nullable }) !==
+        physicalFacts(p);
     }
   }
   const pkChanged = JSON.stringify([...(cur.primaryKeys ?? [])]) !==
@@ -193,7 +197,7 @@ function pairAndFlags(
     JSON.stringify(pre.foreignKeys ?? {});
   const rebuild = cryptoChanged || pkChanged ||
     (!inPlaceAlter && (alterNeeded || fkChanged));
-  return { pairs, renameColumns, cryptoChanged, rebuild };
+  return { pairs, renameColumns, cryptoChanged, rebuild, typeChanged };
 }
 
 /**
@@ -577,6 +581,32 @@ export function diffSnapshots(
     (k) => !prevTaken.has(k),
   );
 
+  // pairAndFlags is O(columns) and gives the SAME result across passes
+  // 0.5 / 2 / 4 for a matched TABLE pair (a rename's `from` IS
+  // prevEntities[prevKey]) — compute it ONCE per matched table here.
+  const tableAnalyses = new Map<string, ReturnType<typeof pairAndFlags>>();
+  for (const [currKey, prevKey] of matched) {
+    const cur = curr.entities[currKey]!;
+    if (cur.kind !== 'TABLE') continue;
+    tableAnalyses.set(
+      currKey,
+      pairAndFlags(prevEntities[prevKey]!, cur, inPlaceAlter, currKey),
+    );
+  }
+
+  // A view over a table that is rebuilt, or whose column changes type,
+  // is recreated with it. A rebuild drops the table the view was bound
+  // to: SQLite re-points the view at the aside table and leaves it
+  // dangling, Postgres refuses the drop. Postgres also refuses a type
+  // change on a column a view reads.
+  const reshaped = new Set<string>();
+  for (const [currKey, prevKey] of matched) {
+    const a = tableAnalyses.get(currKey);
+    if (a !== undefined && (a.rebuild || a.typeChanged)) {
+      reshaped.add(physId(prevEntities[prevKey]!));
+    }
+  }
+
   // Changed views are detected up front: they must DROP before table
   // alters (Postgres/Maria pin view definitions to referenced
   // columns) and recreate after everything else.
@@ -588,7 +618,8 @@ export function diffSnapshots(
     if (
       JSON.stringify(cur.query) !== JSON.stringify(pre.query) ||
       JSON.stringify(Object.keys(cur.columns).sort()) !==
-        JSON.stringify(Object.keys(pre.columns).sort())
+        JSON.stringify(Object.keys(pre.columns).sort()) ||
+      [...viewReads(pre)].some((ref) => reshaped.has(ref))
     ) {
       changedViews.push(currKey);
     }
@@ -608,19 +639,6 @@ export function diffSnapshots(
         grew = true;
       }
     }
-  }
-
-  // pairAndFlags is O(columns) and gives the SAME result across passes
-  // 0.5 / 2 / 4 for a matched TABLE pair (a rename's `from` IS
-  // prevEntities[prevKey]) — compute it ONCE per matched table here.
-  const tableAnalyses = new Map<string, ReturnType<typeof pairAndFlags>>();
-  for (const [currKey, prevKey] of matched) {
-    const cur = curr.entities[currKey]!;
-    if (cur.kind !== 'TABLE') continue;
-    tableAnalyses.set(
-      currKey,
-      pairAndFlags(prevEntities[prevKey]!, cur, inPlaceAlter, currKey),
-    );
   }
 
   // A rebuild renames its table aside and drops it. Where constraints
@@ -721,11 +739,32 @@ export function diffSnapshots(
   const droppedTables = droppedKeys.filter(
     (k) => prevEntities[k]!.kind === 'TABLE',
   );
+  // A kept table that is rebuilt holds its old foreign keys until its
+  // rebuild. Dropping a table it references before that fires the key's
+  // ON DELETE action on its rows where enforcement cannot be suspended,
+  // and is refused outright where the engine guards the reference. Such
+  // a drop waits for the rebuilds, and so does every dropped table it
+  // references in turn. A table whose name this version reuses cannot
+  // wait and keeps its place.
+  const heldByRebuild = new Set<string>();
+  for (const [currKey, prevKey] of matched) {
+    if (tableAnalyses.get(currKey)?.rebuild !== true) continue;
+    const fks = prevEntities[prevKey]!.foreignKeys ?? {};
+    for (const fk of Object.values(fks)) heldByRebuild.add(fkTarget(fk));
+  }
+  const reused = new Set(Object.values(curr.entities).map(physId));
+  const dropsAfterRebuilds: MigrationAction[] = [];
   if (allowDrop && droppedTables.length > 0) {
     const ordered = orderForCreate(droppedTables, prevEntities);
     for (const k of ordered.reverse()) {
       const e = prevEntities[k]!;
-      actions.push(
+      const late = heldByRebuild.has(physId(e)) && !reused.has(physId(e));
+      if (late) {
+        for (const fk of Object.values(e.foreignKeys ?? {})) {
+          heldByRebuild.add(fkTarget(fk));
+        }
+      }
+      (late ? dropsAfterRebuilds : actions).push(
         {
           type: 'DROP_TABLE',
           table: e.name,
@@ -1055,6 +1094,8 @@ export function diffSnapshots(
     }
     actions.push(...idxCreates);
   }
+
+  actions.push(...dropsAfterRebuilds);
 
   // ── Pass 4.5: FKs that pin a rebuilt table, back on once every
   //    rebuild is done ───────────────────────────────────────────────

@@ -857,6 +857,110 @@ describe('norm.migrations (real SQLite end to end)', () => {
     }
   });
 
+  it('an engine with no session drops a parent table without deleting the child rows', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-drop-parent-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-drop-parent-db-' });
+    const engine2 = new SQLiteEngine('mig-drop-parent', { path: dbDir2 });
+    await engine2.connect();
+    // Turso and D1 report no transactions; stand in for them here.
+    const stateless = Object.create(engine2, {
+      Capabilities: {
+        value: { ...engine2.Capabilities, transactions: false },
+      },
+    });
+    const Parents = Entity('parents', { id: Column.integer() }, { pk: ['id'] });
+    const columns = { id: Column.integer(), parentId: Column.integer() };
+    const Bound = Entity('children', columns, {
+      pk: ['id'],
+      fk: {
+        Parent: {
+          model: 'Parents',
+          on: { parentId: 'id' },
+          onDelete: 'CASCADE',
+        },
+      },
+    });
+    const Loose = Entity('children', columns, { pk: ['id'] });
+    try {
+      const norm = normOn(stateless, SECRET);
+      const v1 = norm.use(Schema('App', { Parents, Children: Bound }));
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      await m1.apply();
+      await v1.repo('Parents').insert({ id: 1 });
+      await v1.repo('Children').insert([
+        { id: 1, parentId: 1 },
+        { id: 2, parentId: 1 },
+      ]);
+
+      const v2 = norm.use(Schema('App', { Children: Loose }));
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      await m2.apply({ allowDrop: true });
+      asserts.assertEquals((await m2.status()).dbVersion, 2);
+      asserts.assertEquals((await v2.repo('Children').find()).data.length, 2);
+      asserts.assertEquals(
+        (await engine2.execute({
+          sql: "SELECT name FROM sqlite_master WHERE name = 'parents'",
+        })).data,
+        [],
+      );
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
+  it('an engine with no session keeps a view working over a rebuilt table', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-view-rebuild-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-view-rebuild-db-' });
+    const engine2 = new SQLiteEngine('mig-view-rebuild', { path: dbDir2 });
+    await engine2.connect();
+    // Turso and D1 report no transactions; stand in for them here.
+    const stateless = Object.create(engine2, {
+      Capabilities: {
+        value: { ...engine2.Capabilities, transactions: false },
+      },
+    });
+    const users = (length: number) =>
+      Entity('users', {
+        id: Column.integer(),
+        name: Column.varchar(length),
+      }, { pk: ['id'] });
+    const Names = Entity('user_names', { name: Column.varchar(80) }, {
+      type: 'VIEW',
+      query: {
+        type: 'SELECT',
+        table: 'users',
+        columns: ['name'],
+        projection: { '@name': true },
+      },
+    });
+    try {
+      const norm = normOn(stateless, SECRET);
+      const v1 = norm.use(Schema('App', { Users: users(40), Names }));
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      await m1.apply();
+      await v1.repo('Users').insert({ id: 1, name: 'Ada' });
+
+      // A length change is a rebuild on SQLite.
+      const v2 = norm.use(Schema('App', { Users: users(80), Names }));
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      await m2.apply();
+      asserts.assertEquals(
+        (await v2.repo('Names').find()).data,
+        [{ name: 'Ada' }],
+      );
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
   it('table rename via STABLE KEY: RENAME TO + index re-name; blocked drops refuse apply', async () => {
     const dir = await makeTempDir({ prefix: 'norm-mig-tblrename-' });
     const dbDir4 = await makeTempDir({ prefix: 'norm-mig-tblrename-db-' });
