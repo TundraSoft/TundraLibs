@@ -51,6 +51,7 @@ export {
   type RotateKeyOptions,
   type RotateKeyProgress,
   type RotateKeyReport,
+  type RotateKeyUndecryptable,
 } from './rotate.ts';
 export type { NormScope, ScopeInput, ScopeValue } from './scope.ts';
 export {
@@ -104,6 +105,8 @@ export {
   type AdvisoryLockErrorMeta,
   type CryptoErrorMeta,
   type DefinitionIssue,
+  EngineError,
+  type EngineErrorCode,
   NormAdvisoryLockError,
   NormCryptoError,
   NormDefinitionError,

@@ -1187,6 +1187,35 @@ const CASES: Case[] = [
     },
   },
   {
+    name: 'a LITERAL JSON object compares as a document',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id', 'meta'],
+      projection: { '@id': true },
+      where: {
+        '@meta': { $eq: { $$_expression: 'LITERAL', args: { k: '@id' } } },
+      },
+    },
+    expected: {
+      sql: 'find',
+      params: {
+        collection: 'users',
+        filter: {
+          $expr: {
+            $and: [
+              { $eq: ['$meta', { $literal: { k: '@id' } }] },
+              { $gt: ['$meta', null] },
+              { $gt: [{ $literal: { k: '@id' } }, null] },
+            ],
+          },
+        },
+        options: { projection: { id: 1 } },
+      },
+    },
+  },
+  {
     name: 'LITERAL compares as data where the bare string reads a field',
     method: 'select',
     query: {

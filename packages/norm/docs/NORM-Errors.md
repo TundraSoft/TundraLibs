@@ -26,7 +26,7 @@ parsing a message.
 
 ## The hierarchy
 
-Every error norm throws extends `NormError`, which extends `BaseError`
+Every error norm itself raises extends `NormError`, which extends `BaseError`
 from `@tundralibs/utils`. That shared base supplies the typed
 `context`, the `cause` chain, and JSON serialization; `NormError` adds
 the `code` getter that reads `context.code`.
@@ -48,6 +48,13 @@ The class tells you the category and the code tells you the exact
 failure. Catch on the class when the whole category gets one reaction
 (a `NormValidationError` is a 400), and read the code when one call can
 fail several ways that deserve different handling.
+
+What the database refuses is not a `NormError`. A duplicate key, a
+foreign-key violation, a NOT NULL violation, a lost connection or a
+timeout reaches the caller as the `EngineError` of `@tundralibs/drivers`,
+unchanged. norm re-exports the class and its `EngineErrorCode` type, so
+you can catch it without importing the drivers package; see
+[Handling errors](#handling-errors).
 
 Classes and codes come from the `errors` sub-path:
 
@@ -242,6 +249,7 @@ on the code when one call fails several ways:
 ```typescript
 import {
   Column,
+  EngineError,
   Entity,
   Norm,
   NormCryptoError,
@@ -281,6 +289,10 @@ async function createUser(email: string): Promise<number> {
     }
     if (err instanceof NormCryptoError && err.code === 'MISSING_SECRET') {
       throw err; // configuration bug — `new Norm({ secret })` was skipped
+    }
+    // The database refused the row: the driver's error, with its own code.
+    if (err instanceof EngineError && err.code === 'DUPLICATE_KEY') {
+      return 409;
     }
     // Anything else that is still ours: log the code and context.
     if (err instanceof NormError) {
