@@ -428,6 +428,19 @@ describe('norm.migrations (real SQLite end to end)', () => {
     // The flag participates in the drift hash (DDL-relevant).
     const plain = buildSnapshot({ Daily: mkView(false) }, ts);
     asserts.assertNotEquals(withMv.hash, plain.hash);
+
+    // Flipping the flag recreates the view; the DROP names the kind the
+    // view has today.
+    for (const [from, to] of [[plain, withMv], [withMv, plain]] as const) {
+      const flip = diffSnapshots(from, to).actions as Record<
+        string,
+        unknown
+      >[];
+      asserts.assertEquals(
+        flip.map((a) => [a.type, a.materialized === true]),
+        [['DROP_VIEW', from === withMv], ['CREATE_VIEW', to === withMv]],
+      );
+    }
   });
 
   it('logical and physical snapshot exporters agree on DDL-relevant facts', () => {

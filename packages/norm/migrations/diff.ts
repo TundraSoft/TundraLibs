@@ -656,6 +656,7 @@ export function diffSnapshots(
     if (cur.kind !== 'VIEW') continue;
     const pre = prevEntities[prevKey]!;
     if (
+      cur.materialized !== pre.materialized ||
       JSON.stringify(cur.query) !== JSON.stringify(pre.query) ||
       JSON.stringify(Object.keys(cur.columns).sort()) !==
         JSON.stringify(Object.keys(pre.columns).sort()) ||
