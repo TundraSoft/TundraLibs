@@ -320,6 +320,13 @@ export function definitionIssues(def: AnyDefinition): DefinitionIssue[] {
   fkRules(pk);
 
   // ── TABLE: indexes / uniques ────────────────────────────────────
+  const temporal = (d as TemporalLike).temporal;
+  /** The one-current-per-key unique norm generates for a temporal table. */
+  const ownUnique = (cols: readonly string[]): boolean => {
+    if (temporal === undefined) return false;
+    const own = [...(temporal.key ?? []), temporal.to];
+    return cols.length === own.length && cols.every((c, i) => c === own[i]);
+  };
   const idxRules = (
     kind: 'index' | 'unique',
     map: Record<string, readonly string[]> | undefined,
@@ -355,6 +362,15 @@ export function definitionIssues(def: AnyDefinition): DefinitionIssue[] {
                 : `Chain .hash() on '${c}' and name '${hashSiblingOf(c)}' ` +
                   `instead.`),
           );
+        } else if (specs[c]!.hashed === 'PBKDF2' && ownUnique(cols)) {
+          at(
+            'temporal.key',
+            `Entity('${name}').temporal.key: column '${c}' is a salted ` +
+              `PBKDF2 digest — it differs on every write, so a new version ` +
+              `can never find the one it replaces. Key the table on a ` +
+              `plain column or a deterministic Column.hash().`,
+            'INVALID_INDEX',
+          );
         } else if (specs[c]!.hashed === 'PBKDF2') {
           refuse(
             `column '${c}' is a salted PBKDF2 digest — it differs on every ` +
@@ -370,13 +386,9 @@ export function definitionIssues(def: AnyDefinition): DefinitionIssue[] {
   idxRules('unique', uniques);
 
   // ── TABLE: temporal — only norm's own one-current-per-key unique ─
-  const temporal = (d as TemporalLike).temporal;
   if (temporal !== undefined) {
-    const own = [...(temporal.key ?? []), temporal.to];
     for (const [idx, cols] of Object.entries(uniques ?? {})) {
-      if (cols.length === own.length && cols.every((c, i) => c === own[i])) {
-        continue;
-      }
+      if (ownUnique(cols)) continue;
       at(
         `unique.${idx}`,
         `Entity('${name}').unique.${idx}: a unique on (${cols.join(', ')}) ` +
