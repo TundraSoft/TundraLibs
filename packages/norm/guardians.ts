@@ -323,28 +323,32 @@ export function validateRows(
 }
 
 /**
- * Check one system-filled default against its column's cell guardian.
- * A default on a column outside the write pick-list never passes
- * through the entity guardian, so the repo checks it here. The value is
- * only checked, never replaced.
+ * Parse one system-filled default with its column's cell guardian. A
+ * default on a column outside the write pick-list never passes through
+ * the entity guardian, so the repo parses it here.
  *
- * @returns One issue per failed rule, at `path`; empty when valid.
+ * @returns The parsed value, which is what a written value is stored
+ *   as. When a rule fails, `value` as it came, and `issues` gains one
+ *   issue per failed rule, at `path`.
  */
-export function defaultIssues(
+export function parseDefault(
   guard: FinishedGuardian<unknown>,
   value: unknown,
   meta: { model: string; op: 'insert' | 'update' | 'upsert' },
   path: string,
-): ValidationIssue[] {
+  issues: ValidationIssue[],
+): unknown {
   try {
-    guard.parse(value);
-    return [];
+    return guard.parse(value);
   } catch (e) {
     if (!(e instanceof GuardianError)) throw e;
-    return [...e.leafErrors()].map(({ path: leaf, error }) => ({
-      ...meta,
-      path: [path, ...leaf].join('.'),
-      message: error.message,
-    }));
+    for (const { path: leaf, error } of e.leafErrors()) {
+      issues.push({
+        ...meta,
+        path: [path, ...leaf].join('.'),
+        message: error.message,
+      });
+    }
+    return value;
   }
 }
