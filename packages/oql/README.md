@@ -580,6 +580,18 @@ where: { '@token': { $eq: { $$_expression: 'LITERAL', args: input } } }
 `LITERAL` is taken under an operator (`$eq`, `$ne`, `$gt`, …) and as a
 written value; it is not taken as a shorthand value or inside `$in`.
 
+Its `args` may also be a JSON object or array, bound whole the way a
+write binds it. That compares a JSON column with a value, and each
+engine compares in its own way: PostgreSQL `jsonb` by value, whatever
+the key order or spacing (its `json` type has no equality and the
+statement fails); MariaDB and SQLite, which hold JSON as text, by the
+text the driver serialises, so key order counts; MongoDB by document,
+key order included.
+
+```typescript ignore
+where: { '@meta': { $eq: { $$_expression: 'LITERAL', args: { plan: 'pro' } } } }
+```
+
 ### Column-level crypto is a passthrough on SQLite and MongoDB
 
 `HASH`, `ENCRYPT`, and `DECRYPT` expressions emit the input **unchanged**
