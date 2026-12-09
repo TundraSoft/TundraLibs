@@ -348,6 +348,11 @@ await db.transaction(async (tx) => {
 });
 ```
 
+Inside the callback, use `tx` for every call. SQLite has one
+connection and the open transaction holds it, so a call on the outer
+`db` waits for that connection and fails with the pool's acquire
+timeout, after 30 seconds by default.
+
 **Writing across relations.** norm has no nested-write syntax such as
 `{ posts: { create: … } }`. That shape hides ordering and a transaction
 and brings ambiguous `disconnect` and `set` semantics with it. The

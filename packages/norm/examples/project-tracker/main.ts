@@ -83,11 +83,9 @@ try {
   ])).data;
   say('3. A self-referential parent/subtask pair', {
     parent: parent.Title,
-    // Validated as an object on the way IN; SQLite has no native JSON
-    // type, so what comes back is the stored JSON TEXT — parse it
-    // yourself if you want a live object back.
-    metadataIsRawText: typeof parent.Metadata === 'string',
-    metadataParsed: JSON.parse(parent.Metadata as unknown as string),
+    // Validated as an object on the way IN, and read back as one:
+    // SQLite stores JSON as text and norm parses it on the way out.
+    metadata: parent.Metadata,
     subtaskCount: subtasks.length,
   });
 

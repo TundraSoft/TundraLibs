@@ -60,7 +60,7 @@ Expected shape of the output (ids vary run to run; ordering does not):
 { "members": ["Priya Shah", "Sam Ortiz"] }
 
 ▶ 3. A self-referential parent/subtask pair
-{ "parent": "Ship the v2 API", "metadataIsRawText": true, "metadataParsed": {"labels":["api","q3"],"estimateHours":40}, "subtaskCount": 2 }
+{ "parent": "Ship the v2 API", "metadata": {"labels":["api","q3"],"estimateHours":40}, "subtaskCount": 2 }
 
 ▶ 4. One find(), parent + its assignee + its subtasks
 { "title": "Ship the v2 API", "assignee": "Priya Shah", "subtasks": ["Design the schema", "Write the migration"] }
