@@ -3708,6 +3708,37 @@ const CASES: Case[] = [
     },
   },
   {
+    // MariaDB's grammar is `DROP INDEX index_name ON tbl_name`: only the
+    // table takes the schema. Postgres qualifies the index itself.
+    name: 'DROP_INDEX with schema qualifies only the table on MariaDB',
+    method: 'dropIndex',
+    query: {
+      type: 'DROP_INDEX',
+      table: 'users',
+      schema: 'tenant_a',
+      index: 'idx_email',
+    } satisfies Query<'DROP_INDEX'>,
+    expected: {
+      sqlite: { sql: 'DROP INDEX "tenant_a_idx_email"' },
+      postgres: { sql: 'DROP INDEX "tenant_a"."idx_email"' },
+      maria: { sql: 'DROP INDEX `idx_email` ON `tenant_a`.`users`' },
+    },
+  },
+  {
+    name: 'DROP_INDEX without schema',
+    method: 'dropIndex',
+    query: {
+      type: 'DROP_INDEX',
+      table: 'users',
+      index: 'idx_email',
+    } satisfies Query<'DROP_INDEX'>,
+    expected: {
+      sqlite: { sql: 'DROP INDEX "idx_email"' },
+      postgres: { sql: 'DROP INDEX "idx_email"' },
+      maria: { sql: 'DROP INDEX `idx_email` ON `users`' },
+    },
+  },
+  {
     name: 'ALTER_TABLE: add + drop + rename emits multiple statements',
     method: 'alterTable',
     query: {
