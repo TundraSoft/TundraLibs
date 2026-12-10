@@ -241,4 +241,26 @@ describe('norm caller mistakes (live sqlite)', () => {
     asserts.assertEquals(found.data.map((row) => row.id), [2]);
     asserts.assertEquals((await orders().delete({ '@name': text })).count, 1);
   });
+
+  it('matches a pattern spelled like a relation column that names none as text on find()', async () => {
+    await orders().insert([
+      { id: 4, name: '@Items.@nope' },
+      { id: 5, name: '@Nope.@x' },
+    ]);
+    const ids = async (filter: unknown) =>
+      (await orders().find(filter as never)).data.map((row) => row.id);
+    asserts.assertEquals(await ids({ '@name': { $like: '@Items.@nope' } }), [
+      4,
+    ]);
+    asserts.assertEquals(await ids({ '@name': { $startsWith: '@Nope.@x' } }), [
+      5,
+    ]);
+    const error = await asserts.assertRejects(
+      () => ids({ '@name': { $like: '@Items.@label' } }),
+      NormQueryError,
+      'not projected',
+    );
+    asserts.assertEquals(error.code, 'INVALID_PROJECTION');
+    await orders().delete({ '@id': { $in: [4, 5] } });
+  });
 });
