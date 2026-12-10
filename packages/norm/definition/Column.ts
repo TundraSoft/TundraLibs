@@ -1032,7 +1032,7 @@ export const Column = {
   double: (): NumberColumnBuilder =>
     new NumberColumnBuilder({ type: 'DOUBLE' }),
   real: (): NumberColumnBuilder => new NumberColumnBuilder({ type: 'REAL' }),
-  /** `BIT` — bit value, carried as a `number`. Renders as `BIT` /
+  /** `BIT` — bit value, carried as a `number`. Renders as `SMALLINT` /
    * `BIT` / `INTEGER` (pg/maria/sqlite). */
   bit: (): ColumnBuilder<number> => new ColumnBuilder<number>({ type: 'BIT' }),
   boolean: (): ColumnBuilder<boolean> =>

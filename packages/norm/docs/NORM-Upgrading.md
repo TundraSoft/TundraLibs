@@ -15,6 +15,7 @@ changelog has those.
   - [A MongoDB binary column reads as a `Uint8Array`](#a-mongodb-binary-column-reads-as-a-uint8array)
   - [A binary column in a relation reads as a `Uint8Array`](#a-binary-column-in-a-relation-reads-as-a-uint8array)
   - [A MariaDB `bit()` column reads as a number](#a-mariadb-bit-column-reads-as-a-number)
+  - [A Postgres bit column is a SMALLINT](#a-postgres-bit-column-is-a-smallint)
   - [A default takes `beforeWrite` before its guard](#a-default-takes-beforewrite-before-its-guard)
 - [1.13.0](#1130)
   - [A Postgres session runs in UTC](#a-postgres-session-runs-in-utc)
@@ -446,6 +447,22 @@ needs `1` or `0`; a truthiness test reads the same. A relation that
 projected a `bit()` column could not be read on MariaDB, whose
 `JSON_OBJECT` writes the raw bits, which are not JSON; it now reads the
 number.
+
+### A Postgres bit column is a SMALLINT
+
+PostgreSQL only. `bit()` created a `BIT` column, a bit string, so every
+insert, update or filter that gave it a number failed: column is of type
+bit but expression is of type integer, or operator does not exist: bit =
+integer. A table created now has a `SMALLINT` column instead, which takes
+and returns the number, as the column declares.
+
+A table migrated earlier keeps its `BIT` column, and the migrator plans
+no change for it, because the definition did not change. Through norm
+only a `NULL` could be written to it, so convert it by hand:
+
+```sql
+ALTER TABLE flags ALTER COLUMN on_off TYPE SMALLINT USING on_off::integer;
+```
 
 ### A default takes `beforeWrite` before its guard
 
