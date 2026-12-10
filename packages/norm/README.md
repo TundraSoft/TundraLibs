@@ -12,6 +12,44 @@ on edge runtimes, Neon, Turso, and Cloudflare D1 over HTTP.
 ![Bun](https://img.shields.io/badge/Bun-f9f1e1?logo=bun)
 ![Node.js](https://img.shields.io/badge/Node.js-339933?logo=node.js&logoColor=white)
 
+## Upgrading from 1.15 or earlier: check your migrated databases
+
+**1.16 fixes what a migration creates. It does not repair a database
+that 1.15 or earlier already migrated: nothing is planned for it, so
+each case below stays until you fix it by hand.**
+
+| An earlier version left                                                         | On                                | Until fixed                                                                    |
+| ------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------ |
+| A view of its old kind after its `materialized` flag changed                    | PostgreSQL                        | The next version that changes the view fails                                   |
+| A view under its old name after its name or `dbSchema` changed                  | every engine                      | Reads of the view fail; on MongoDB they find nothing                           |
+| A renamed table's foreign keys under the old table's name                       | PostgreSQL, MariaDB               | A version that drops or changes the key fails                                  |
+| A constraint for a foreign key to a view                                        | SQLite                            | Every insert into the table fails                                              |
+| A constraint for a foreign key to columns that are not unique                   | SQLite                            | Every insert into the table, and every update or delete in its target, fails   |
+| The same constraint, where the target columns carry an index                    | MariaDB                           | It is enforced, and dropping the target table fails                            |
+| Foreign keys pointing at `<table>__pre_migrate` after a rebuild of their target | SQLite                            | Every insert into the referencing table fails                                  |
+| A foreign key from a `dbSchema` table bound to a table in the wrong database    | MariaDB                           | The constraint checks the wrong table                                          |
+| A checkpoint of a version that failed halfway                                   | MariaDB, MongoDB, Turso, D1, Neon | `apply()` throws `PLAN_CHANGED` where 1.16 plans the version differently       |
+| A `.sql` plan artifact of a pending version                                     | every SQL engine                  | `apply()` throws `PLAN_HASH_MISMATCH` where 1.16 plans the version differently |
+| A collection named without its `dbSchema` prefix                                | MongoDB                           | Reads find none of its documents                                               |
+| A snapshot whose view `query` holds a `Date`                                    | every engine                      | `apply()` throws `DRIFT`                                                       |
+| Rows of a number enum with a fraction, rounded                                  | PostgreSQL, MariaDB               | Reads return a number outside the enum                                         |
+| A NOT NULL column that only a database `DEFAULT` or a trigger fills             | every engine                      | `insert()` and `upsert()` throw `NormValidationError`                          |
+
+`Entity()` also refuses, with `NormDefinitionError`, a definition that
+could never work and that 1.15 accepted, such as an index on an
+encrypted column.
+
+norm supports the database structures its own `Migrator` created.
+Importing a structure made another way is not supported yet, so a
+default, trigger or constraint the definition does not declare is
+unknown to norm. The NOT NULL row is one such case: declare the default
+on the column, or make it `.nullable()`
+([details](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Upgrading#a-not-null-column-with-no-value-fails-before-the-insert)).
+
+[Upgrade notes](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Upgrading#a-database-migrated-by-115-or-earlier-is-not-repaired)
+gives, for each row, the query that finds it and the statements that
+fix it.
+
 ## Standout features
 
 What sets norm apart from a typical TypeScript ORM. Each item links to
@@ -465,7 +503,9 @@ masks, and the crypto override hooks.
 ## Migrations
 
 The `Migrator` derives migrations from your definitions, with no
-hand-written SQL:
+hand-written SQL. norm supports the database structures its `Migrator`
+created; importing an existing structure, such as a database made by
+hand or by another tool, is not supported yet.
 
 ```typescript ignore
 import { Migrator } from '@tundralibs/norm/migrations';
