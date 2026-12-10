@@ -291,6 +291,12 @@ SQLite, PostgreSQL, and MariaDB.
 argument. Options apply to the outermost transaction; a nested savepoint
 cannot change them.
 
+When the timeout fires while a statement is running, the connection is
+closed, not returned to the pool, and that statement rejects. On MariaDB the
+code is `QUERY_TIMEOUT` (`timeoutMs` is the transaction's timeout); on the
+other engines it is the code the driver's error maps to. A long statement
+inside a transaction therefore needs a `timeout` longer than the statement.
+
 ### One connection, one statement at a time
 
 A transaction is bound to a single reserved connection, which cannot multiplex.

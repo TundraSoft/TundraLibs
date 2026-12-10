@@ -341,6 +341,39 @@ describe('drivers.MariaEngine.parameter-encoding (no DB)', () => {
   });
 });
 
+describe('drivers.MariaEngine transaction timeout (no DB)', () => {
+  it('rejects the running statement with QUERY_TIMEOUT, kills it on the server and drops the connection', async () => {
+    const server = await fakeMariaServer(/SLEEP/);
+    const engine = new MariaEngine('maria-timeout-busy', {
+      host: '127.0.0.1',
+      port: server.port,
+      database: 'app',
+      username: 'app',
+    });
+    try {
+      const error = await asserts.assertRejects(
+        () =>
+          within(
+            2000,
+            engine.transaction(
+              (tx) => tx.execute({ sql: 'SELECT SLEEP(3)' }),
+              { timeout: 0.1 },
+            ),
+          ),
+        EngineError,
+      );
+      asserts.assertEquals(error.code, 'QUERY_TIMEOUT');
+      asserts.assertEquals(error.context.timeoutMs, 100);
+      // The greeting's thread id is 1.
+      asserts.assert(server.statements.includes('KILL 1'));
+      await until(() => engine.poolStats.total === 0);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+});
+
 describe({
   name: 'drivers.MariaEngine.engine-specific',
   ignore: !mariaAvailable,
@@ -1035,6 +1068,29 @@ describe({
         await tx.commit();
         await tx.rollback();
         await engine.disconnect();
+      });
+
+      it('a timeout that fires under a running statement rejects it with QUERY_TIMEOUT and drops the connection', async () => {
+        const engine = new MariaEngine('maria-tx-timeout-busy', TEST_CONFIG);
+        try {
+          const error = await asserts.assertRejects(
+            () =>
+              within(
+                1500,
+                engine.transaction(
+                  (tx) => tx.execute({ sql: 'SELECT SLEEP(2)' }),
+                  { timeout: 0.2 },
+                ),
+              ),
+            EngineError,
+          );
+          asserts.assertEquals(error.code, 'QUERY_TIMEOUT');
+          await until(() => engine.poolStats.total === 0);
+          const r = await engine.execute({ sql: 'SELECT 1 AS v' });
+          asserts.assertEquals(r.data.length, 1);
+        } finally {
+          await engine.disconnect();
+        }
       });
     });
 

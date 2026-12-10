@@ -120,6 +120,11 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
   /** Emits MariaDB/MySQL-dialect SQL. */
   protected readonly _translator: MariaTranslator = new MariaTranslator();
 
+  protected override readonly _timeoutIsQueryTimeout = true;
+
+  /** Connections with a statement on the wire. */
+  private readonly __inFlight: WeakSet<Connection> = new WeakSet();
+
   /**
    * Validates options and defaults `port` to 3306. No connection is opened here.
    *
@@ -164,8 +169,19 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
     }
   }
 
-  /** Close one `mariadb` connection. */
+  /**
+   * Close one `mariadb` connection: gracefully (`COM_QUIT`) when it is
+   * quiet. With a statement still running on it (a transaction timeout
+   * fired under the statement) the graceful close would queue behind that
+   * statement and leave its caller waiting, so the socket is torn down
+   * instead: the connector rejects the statement and sends the server a
+   * `KILL` for it over a short-lived second connection.
+   */
   protected async _destroyResource(conn: Connection): Promise<void> {
+    if (this.__inFlight.has(conn)) {
+      conn.destroy();
+      return;
+    }
     try {
       await conn.end();
     } catch {
@@ -309,10 +325,16 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
     query: EngineQuery,
     client: Connection,
   ): Promise<{ data: R[]; count: number }> {
-    const result = await client.query(
-      { sql: query.sql, namedPlaceholders: true },
-      query.params ?? {},
-    );
+    this.__inFlight.add(client);
+    let result: unknown;
+    try {
+      result = await client.query(
+        { sql: query.sql, namedPlaceholders: true },
+        query.params ?? {},
+      );
+    } finally {
+      this.__inFlight.delete(client);
+    }
     if (Array.isArray(result)) {
       // SELECT etc. returns Array<row>.
       return { data: result as R[], count: result.length };
