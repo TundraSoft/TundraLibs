@@ -2566,11 +2566,7 @@ export class ReadRepo<
         addCols(alias, [col]);
         return;
       }
-      throw new NormQueryError(
-        `Unknown relation alias '${alias}' on '${compiled.key}': not a ` +
-          `foreign key or reverse relation.`,
-        { entity: compiled.key, subject: alias, code: 'UNKNOWN_RELATION' },
-      );
+      throw unknownRelation(compiled.key, alias);
     };
     walkJoinRefs(where, (a, c, pos) => visitAliasRef(a, c, 'where', pos));
     walkJoinRefs(orderBy, (a, c, pos) => visitAliasRef(a, c, 'orderBy', pos));
@@ -4637,7 +4633,8 @@ export class Repo<
    *
    * @throws {@link NormQueryError} When `filter` misuses a hashed/encrypted
    *   column, passes an empty list of values or has a key that reads
-   *   through a relation (`INVALID_FILTER`), when `data` leaves no column
+   *   through a relation (`INVALID_FILTER`), when an `'@Alias.@col'` key
+   *   names no relation (`UNKNOWN_RELATION`), when `data` leaves no column
    *   to set (`EMPTY_PAYLOAD`), or a scoped update would move a row to a
    *   different scope (`SCOPE_VIOLATION`).
    * @throws {@link NormValidationError} If a value fails its column rules.
@@ -4675,7 +4672,7 @@ export class Repo<
     } else if (Object.keys(filter as Row).length === 0) {
       // Explicit {} = deliberate all-rows update; no warning.
     } else {
-      assertOwnColumns(this._compiled.key, 'update', filter);
+      assertOwnColumns(this._compiled, this._runtime, 'update', filter);
       where = await this._prepareWhere(filter as Row);
     }
     // beforeUpdate row hook.
@@ -4848,7 +4845,8 @@ export class Repo<
    *
    * @throws {@link NormQueryError} When `filter` misuses a hashed/encrypted
    *   column, passes an empty list of values or has a key that reads
-   *   through a relation (`INVALID_FILTER`).
+   *   through a relation (`INVALID_FILTER`), or when an `'@Alias.@col'`
+   *   key names no relation (`UNKNOWN_RELATION`).
    * @throws {TypeError} From `@tundralibs/oql`'s query asserts when `filter`
    *   names a local column the entity does not have.
    */
@@ -4876,7 +4874,7 @@ export class Repo<
     } else if (Object.keys(filter as Row).length === 0) {
       // Explicit {} = deliberate all-rows delete; no warning.
     } else {
-      assertOwnColumns(this._compiled.key, 'delete', filter);
+      assertOwnColumns(this._compiled, this._runtime, 'delete', filter);
       where = await this._prepareWhere(filter as Row);
     }
     // beforeDelete row hook: sees the caller's filter (deletes fetch
@@ -5904,19 +5902,38 @@ function assertPaging(entity: string, limit: unknown, offset: unknown): void {
   }
 }
 
+/** The error `find()`, `update()` and `delete()` share for an
+ * `@Alias.@col` ref whose alias is no relation of the entity. */
+function unknownRelation(entity: string, alias: string): NormQueryError {
+  return new NormQueryError(
+    `Unknown relation alias '${alias}' on '${entity}': not a ` +
+      `foreign key or reverse relation.`,
+    { entity, subject: alias, code: 'UNKNOWN_RELATION' },
+  );
+}
+
 /** An UPDATE or DELETE joins nothing, so its filter keys can only be
  * the entity's own columns. A value spelled `'@Alias.@col'` is not
  * checked: with no such column in the statement it is compared as text.
  *
- * @throws {@link NormQueryError} `INVALID_FILTER` for an `@Alias.@col`
- *   key. */
+ * @throws {@link NormQueryError} For an `@Alias.@col` key:
+ *   `INVALID_FILTER` when `Alias` is a relation of the entity,
+ *   `UNKNOWN_RELATION` when it is not. */
 function assertOwnColumns(
-  entity: string,
+  compiled: CompiledEntity,
+  runtime: Runtime,
   op: 'update' | 'delete',
   filter: unknown,
 ): void {
+  const entity = compiled.key;
+  const fks = (compiled.def as { foreignKeys?: Record<string, unknown> })
+    .foreignKeys ?? {};
+  const reverseEntries = runtime.reverseMap.get(entity);
   walkJoinRefs(filter, (alias, col, position) => {
     if (position !== 'key') return;
+    if (!(alias in fks) && !reverseEntries?.has(alias)) {
+      throw unknownRelation(entity, alias);
+    }
     throw new NormQueryError(
       `${entity}.${op}(): filter key '@${alias}.@${col}' reads through ` +
         `'${alias}'. ${op}() filters on the entity's own columns only: ` +

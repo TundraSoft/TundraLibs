@@ -371,7 +371,8 @@ await db.repo('Owners').find({ '@name': { $gt: '@Items.@label' } });
 ```
 
 `update()` and `delete()` join nothing: a relation column as a filter
-key throws `NormQueryError` `INVALID_FILTER` there. As a filter value it
+key throws `NormQueryError` `INVALID_FILTER` there, and a key whose
+alias is no relation throws `UNKNOWN_RELATION` as on `find()`. As a filter value it
 names no column of the statement, so it is compared as that text. A
 column of the entity itself in value position (`{ '@a': '@b' }`) works
 in both.
