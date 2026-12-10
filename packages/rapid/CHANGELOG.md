@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.18.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.17.0...rapid-v0.18.0) (2026-12-10)
+
+
+### Features
+
+* **rapid:** data-swap-status lets a form's own 4xx refusal swap in; error pages never do ([#1167](https://github.com/TundraSoft/TundraLibs/issues/1167)) ([092292e](https://github.com/TundraSoft/TundraLibs/commit/092292efbd7ca5f993389c30509916e9b10229e2)), closes [#1159](https://github.com/TundraSoft/TundraLibs/issues/1159)
+* **rapid:** payload() can parse its schema on the API only, so a page form reaches formState ([#1178](https://github.com/TundraSoft/TundraLibs/issues/1178)) ([733fa05](https://github.com/TundraSoft/TundraLibs/commit/733fa05e8765b1bf4c73d77a5bd4d721a9a43903)), closes [#1090](https://github.com/TundraSoft/TundraLibs/issues/1090)
+
+
+### Bug Fixes
+
+* every error class names its own instances, so a bundler cannot rename err.name ([#1219](https://github.com/TundraSoft/TundraLibs/issues/1219)) ([d54ef74](https://github.com/TundraSoft/TundraLibs/commit/d54ef7402608ef2a39f7d624c042d350ee750cfa))
+* **rapid:** a validation failure keeps a field keyed __proto__ in details.fields ([#1209](https://github.com/TundraSoft/TundraLibs/issues/1209)) ([7ddb142](https://github.com/TundraSoft/TundraLibs/commit/7ddb1428a5330ad5d717842712e8878b75399854))
+* **rapid:** cookie clears carry Secure, so a __Host- session cookie is really cleared ([#1199](https://github.com/TundraSoft/TundraLibs/issues/1199)) ([f1d1d7f](https://github.com/TundraSoft/TundraLibs/commit/f1d1d7f61232a9acab065b23d8051e3a5c055a34)), closes [#1198](https://github.com/TundraSoft/TundraLibs/issues/1198)
+
 ## [0.17.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.16.0...rapid-v0.17.0) (2026-12-03)
 
 
