@@ -178,6 +178,7 @@ export class PostgresTranslator extends AbstractTranslator {
     ['CONCAT', (a) => a.join(' || ')],
     ['LENGTH', (a) => `LENGTH(${a[0]})`],
     ['TO_STRING', (a) => `CAST(${a[0]} AS TEXT)`],
+    ['TO_HEX', (a) => `upper(encode(${a[0]}, 'hex'))`],
     ['COALESCE', (a) => `COALESCE(${a.join(', ')})`],
     ['NULLIF', (a) => `NULLIF(${a[0]}, ${a[1]})`],
     ['LOWER', (a) => `LOWER(${a[0]})`],

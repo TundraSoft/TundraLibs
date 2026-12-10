@@ -1,7 +1,8 @@
 /**
  * A local server that speaks enough of the MySQL protocol for `npm:mariadb`
  * to log in and run statements: it accepts any login and answers every
- * command with an OK packet, so a `SELECT` yields no rows.
+ * command with an OK packet, so a `SELECT` yields no rows, unless the
+ * server was given a row for it.
  *
  * @module
  */
@@ -59,12 +60,49 @@ const GREETING = packet(0, [
 /** OK: no rows affected, no insert id, autocommit, no warnings. */
 const ok = (sequence: number) => packet(sequence, [0, 0, 0, 2, 0, 0, 0]);
 
+/** A length-encoded string of under 251 bytes. */
+const lenenc = (value: string): number[] => {
+  const bytes = text(value);
+  return [bytes.length, ...bytes];
+};
+
+/** EOF: no warnings, autocommit. */
+const EOF = [0xfe, 0, 0, 2, 0];
+
+/** A result set of one row whose one column, `j`, is typed `JSON`. */
+function jsonRow(sequence: number, value: string): Uint8Array {
+  return new Uint8Array([
+    ...packet(sequence + 1, [1]),
+    ...packet(sequence + 2, [
+      ...lenenc('def'),
+      ...lenenc(''),
+      ...lenenc(''),
+      ...lenenc(''),
+      ...lenenc('j'),
+      ...lenenc(''),
+      0x0c,
+      ...[33, 0], // utf8
+      ...[0xff, 0xff, 0xff, 0xff], // length
+      245, // JSON
+      ...[0, 0], // flags
+      0, // decimals
+      ...[0, 0],
+    ]),
+    ...packet(sequence + 3, EOF),
+    ...packet(sequence + 4, lenenc(value)),
+    ...packet(sequence + 5, EOF),
+  ]);
+}
+
 /**
  * Start the server on a free port. A statement matching `silent` is never
- * answered, like one the database is still running.
+ * answered, like one the database is still running. A statement that is a
+ * key of `json` returns one row whose `JSON` column `j` holds that key's
+ * text, which need not be valid JSON.
  */
 export async function fakeMariaServer(
   silent?: RegExp,
+  json: Record<string, string> = {},
 ): Promise<FakeMariaServer> {
   const statements: string[] = [];
   const open = new Set<Connection>();
@@ -89,6 +127,10 @@ export async function fakeMariaServer(
             const sql = new TextDecoder().decode(payload.slice(1));
             statements.push(sql);
             if (silent?.test(sql)) continue;
+            if (Object.hasOwn(json, sql)) {
+              await conn.write(jsonRow(sequence, json[sql]!));
+              continue;
+            }
           }
           loggedIn = true;
           await conn.write(ok(sequence + 1));
