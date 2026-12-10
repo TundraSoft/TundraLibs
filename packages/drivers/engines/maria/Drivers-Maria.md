@@ -123,6 +123,13 @@ A connection that died is `CONNECTION_LOST`: a `KILL`, `wait_timeout`, a
 shutdown, or a socket that closed or failed. Whether the failed statement ran
 is under [`CONNECTION_LOST`](../../docs/Drivers-Errors.md#connection_lost).
 
+A value the server returns that the connector cannot decode fails the
+statement with `QUERY_EXECUTION_FAILED`, the decoder's error as `cause`. For
+example, MariaDB's `JSON_OBJECT` writes a `BIT` value as its raw bits, which
+is not JSON. The statement ran on the server, and its connection stays in the
+pool. Up to drivers 1.10.0 such a value threw an uncaught exception from the
+socket handler, and the statement never settled.
+
 ## Soak testing
 
 ```bash

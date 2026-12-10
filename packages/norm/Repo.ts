@@ -331,6 +331,12 @@ function toBoolean(v: unknown): unknown {
   return v;
 }
 
+/** A BIT value MariaDB returned as a `boolean`, which its connector reads
+ * `BIT(1)` as, as the `number` the column declares. */
+function bitNumber(v: unknown): unknown {
+  return typeof v === 'boolean' ? Number(v) : v;
+}
+
 /** A date inside relation JSON — always a string there. A zone-less
  * one is read as UTC: every engine renders it in UTC (the MariaDB
  * driver runs its session in UTC). */
@@ -1998,6 +2004,10 @@ export class ReadRepo<
     // is a JSON number the client parse rounds past 2^53 — read those as
     // text (decoded back to bigint on read). Mongo's $lookup keeps BSON.
     const textBigints = this._executor.capabilities.dialect !== 'mongo';
+    // MariaDB's JSON_OBJECT writes a BIT value as its raw bits, which is
+    // not JSON, and bytes as text, which loses every byte that is not
+    // UTF-8: `+ 0` reads the bits as a number, TO_HEX the bytes as hex.
+    const mariaJson = this._executor.capabilities.dialect === 'maria';
     const relCol = (
       alias: string,
       target: CompiledEntity,
@@ -2005,10 +2015,17 @@ export class ReadRepo<
     ): string | Row => {
       const ref = `@${alias}.@${col}`;
       const spec = (target.def.columns as Record<string, ColumnSpec>)[col];
-      return textBigints && spec?.type === 'BIGINT' &&
-          !target.localEncrypted.has(col)
-        ? { $$_expression: 'TO_STRING', args: ref }
-        : ref;
+      if (target.localEncrypted.has(col)) return ref;
+      if (textBigints && spec?.type === 'BIGINT') {
+        return { $$_expression: 'TO_STRING', args: ref };
+      }
+      if (mariaJson && spec?.type === 'BIT') {
+        return { $$_expression: 'ADD', args: [ref, 0] };
+      }
+      if (mariaJson && spec !== undefined && BINARY_TYPES.has(spec.type)) {
+        return { $$_expression: 'TO_HEX', args: ref };
+      }
+      return ref;
     };
 
     const fks = (compiled.def as { foreignKeys?: Record<string, unknown> })
@@ -3027,14 +3044,15 @@ export class ReadRepo<
   }
 
   /** Restore the declared JS type of every top-level `BIGINT`,
-   * `BOOLEAN` and binary column the driver returned as something else.
-   * A binary column: MongoDB returns a BSON `Binary`. BIGINT
+   * `BOOLEAN`, `BIT` and binary column the driver returned as something
+   * else. A binary column: MongoDB returns a BSON `Binary`. BIGINT
    * (incl. `simpleId` / bigint enums): SQLite reads integers within
    * ±(2^53 − 1) as `number`, Mongo promotes int64 to `number` when safe
    * and hands back a BSON `Long` beyond, and a string of digits is a
    * BIGINT from a driver without native bigint. BOOLEAN: SQLite and
-   * MariaDB store it as an integer and return `0`/`1`. Postgres and
-   * Mongo already return the declared type (no-op). Encrypted columns
+   * MariaDB store it as an integer and return `0`/`1`. BIT: MariaDB
+   * returns `true`/`false`. Postgres and Mongo already return the
+   * declared BIGINT and BOOLEAN (no-op). Encrypted columns
    * are skipped — `decryptCell` restores them. With a read's `plan`, a
    * column is decoded under the key the projection returned it as. */
   protected _decodeScalarColumns(rows: Row[], plan?: ProjectionPlan): void {
@@ -3048,6 +3066,8 @@ export class ReadRepo<
         ? toBigint
         : spec.type === 'BOOLEAN'
         ? toBoolean
+        : spec.type === 'BIT'
+        ? bitNumber
         : BINARY_TYPES.has(spec.type)
         ? toBytes
         : undefined;
@@ -4752,13 +4772,14 @@ export class Repo<
   /** A row's conflict-key values as one text, the same for a row about
    * to be written and for that row as the engine returns it: each value
    * decoded the way a read decodes its column, a `DATE` as its UTC day,
-   * bytes as their hex, and a number an engine returns as text
-   * (Postgres `NUMERIC`) as that number. */
+   * bytes as their hex, a JSON value as its JSON text, and a number an
+   * engine returns as text (Postgres `NUMERIC`) as that number. */
   private __conflictKey(row: Row, conflictCols: string[]): string {
     const specs = this._compiled.def.columns as Record<string, ColumnSpec>;
     const key: Row = {};
     for (const col of conflictCols) key[col] = row[col];
     this._decodeDateColumns([key]);
+    this._decodeJsonColumns([key]);
     this._decodeScalarColumns([key]);
     return JSON.stringify(conflictCols.map((col) => {
       const v = key[col];
@@ -4769,6 +4790,7 @@ export class Repo<
       if (v instanceof Uint8Array) {
         return Array.from(v, (b) => b.toString(16).padStart(2, '0')).join('');
       }
+      if (type === 'JSON' || type === 'JSONB') return JSON.stringify(v);
       const numeric = type === 'DECIMAL' || type === 'NUMERIC';
       return String(numeric && typeof v === 'string' ? Number(v) : v);
     }));
@@ -4776,8 +4798,9 @@ export class Repo<
 
   /** The stored rows whose conflict columns match any of `rows`, read in
    * scope. Rows with a null conflict value can never conflict and are
-   * skipped. A conflict value is data, and a `DATE` is compared as the
-   * UTC day the write stores. */
+   * skipped. A conflict value is data, a `DATE` is compared as the UTC
+   * day the write stores, and a JSON value as a filter on its column
+   * compares it. */
   private async __selectByConflict(
     rows: Row[],
     conflictCols: string[],
@@ -4786,8 +4809,14 @@ export class Repo<
   ): Promise<{ data: Row[]; time: number; isSlow: boolean }> {
     const c = this._compiled;
     const specs = c.def.columns as Record<string, ColumnSpec>;
-    const sent = (col: string, v: unknown) =>
-      v instanceof Date && specs[col]?.type === 'DATE' ? utcDay(v) : asData(v);
+    const sent = (col: string, v: unknown) => {
+      const type = specs[col]?.type;
+      if (v instanceof Date && type === 'DATE') return utcDay(v);
+      if ((type === 'JSON' || type === 'JSONB') && typeof v === 'object') {
+        return jsonCondition(`@${col}`, { $eq: v }).cond;
+      }
+      return asData(v);
+    };
     const matches = rows
       .filter((row) => conflictCols.every((col) => row[col] != null))
       .map((row) =>

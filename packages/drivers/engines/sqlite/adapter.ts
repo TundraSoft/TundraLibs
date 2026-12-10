@@ -155,18 +155,124 @@ export async function _openDeno(
   return _wrapDeno(db);
 }
 
+/**
+ * @db/sqlite binds a whole number beyond int32 with `sqlite3_bind_int64`,
+ * which wraps beyond the int64 range: 1e19 stores as -8446744073709551616
+ * and 1e100 as 0. It has no REAL bind for a whole number, and SQLite's own
+ * text-to-REAL conversion is not exact, so such a parameter is bound as its
+ * JS text inside this SQL function, which returns the same number as a REAL.
+ */
+const _REAL_FN = '__tundralibs_real';
+const _INT64_LIMIT = 2 ** 63;
+
+/** Whether @db/sqlite would wrap `v` binding it as an int64. */
+const _beyondInt64 = (v: unknown): boolean =>
+  typeof v === 'number' && Number.isFinite(v) &&
+  (v >= _INT64_LIMIT || v < -_INT64_LIMIT);
+
+/**
+ * A SQLite parameter, `?` and its digits in group 1 or a named one in group
+ * 2, else text that holds none: quoted text, a comment, or a word, which may
+ * contain a `$`.
+ */
+const _SQLITE_TOKEN =
+  /'[^']*(?:''[^']*)*'?|"[^"]*(?:""[^"]*)*"?|`[^`]*(?:``[^`]*)*`?|\[[^\]]*\]?|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(\?\d*)|([:@$#][\w$\u0080-\uffff]+)|[\w$\u0080-\uffff]+/g;
+
+/**
+ * `sql` with each parameter whose index is in `wrap` passed through
+ * {@link _REAL_FN}. Indices follow SQLite: `?` takes the next one, `?N`
+ * takes N, and a name keeps the index of its first use.
+ *
+ * @throws {DriverError} when the parameters found are not the statement's
+ *   `count`, such as a Tcl-style `$a::b` name on a SQLite built with those,
+ *   so a parameter is never wrapped by a wrong index.
+ */
+function _wrapParams(
+  sql: string,
+  wrap: ReadonlySet<number>,
+  count: number,
+): string {
+  let last = 0;
+  const names = new Map<string, number>();
+  const out = sql.replace(
+    _SQLITE_TOKEN,
+    (token: string, numbered?: string, name?: string) => {
+      let i: number;
+      if (numbered !== undefined) {
+        i = numbered.length > 1 ? Number(numbered.slice(1)) : last + 1;
+      } else if (name !== undefined) {
+        i = names.get(name) ?? last + 1;
+        names.set(name, i);
+      } else {
+        return token;
+      }
+      last = Math.max(last, i);
+      return wrap.has(i) ? `${_REAL_FN}(${token})` : token;
+    },
+  );
+  if (last !== count) {
+    throw new DriverError(
+      'Cannot bind a number beyond the int64 range in this statement',
+      { runtime: 'deno', sql },
+    );
+  }
+  return out;
+}
+
 // deno-lint-ignore no-explicit-any
 function _wrapDeno(db: any): SqliteDb {
+  let realFn = false;
   return {
     exec: (sql: string) => db.exec(sql),
     prepare: (sql: string) => {
       const stmt = db.prepare(sql);
+      /** Runs `step` on `stmt`, or on a copy that binds a REAL beyond int64. */
+      const bind = <T>(
+        params: ReadonlyArray<unknown>,
+        // deno-lint-ignore no-explicit-any
+        step: (s: any, args: ReadonlyArray<unknown>) => T,
+      ): T => {
+        // @db/sqlite takes a lone object or list argument as the parameters.
+        const first = params[0];
+        const list = (typeof first === 'object' && first !== null &&
+            !(first instanceof Uint8Array) && !(first instanceof Date)
+          ? first
+          : params) as Record<string, unknown>;
+        let args: Record<string, unknown> | undefined;
+        let wrap: Set<number> | undefined;
+        for (const k in list) {
+          if (!_beyondInt64(list[k])) continue;
+          args ??= Object.assign(Array.isArray(list) ? [] : {}, list);
+          args[k] = String(list[k]);
+          (wrap ??= new Set()).add(
+            Array.isArray(list) ? Number(k) + 1 : stmt.bindParameterIndex(k),
+          );
+        }
+        if (wrap === undefined) return step(stmt, params);
+        if (!realFn) {
+          db.function(_REAL_FN, (text: string) => Number(text), {
+            deterministic: true,
+          });
+          realFn = true;
+        }
+        const real = db.prepare(
+          _wrapParams(sql, wrap, stmt.bindParameterCount),
+        );
+        try {
+          return step(real, [args]);
+        } finally {
+          try {
+            real.finalize();
+          } catch {
+            // finalize() rethrows a failed step's error, already thrown.
+          }
+        }
+      };
       return {
-        all: (params) => stmt.all(...params) as Record<string, unknown>[],
-        run: (params) => {
-          const changes = stmt.run(...params);
-          return { changes };
-        },
+        all: (params) =>
+          bind(params, (s, a) => s.all(...a) as Record<string, unknown>[]),
+        run: (params) =>
+          bind(params, (s, a) => ({ changes: s.run(...a) as number })),
         finalize: () => stmt.finalize?.(),
       };
     },

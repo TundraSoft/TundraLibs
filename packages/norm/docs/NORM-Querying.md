@@ -922,10 +922,13 @@ rows actually written.
 
 With `updateOnConflict: []`, norm reads the rows that already exist
 before the statement and matches them to the rows you passed by their
-conflict key values. An engine may hold a key in another form than you
-passed it in: Postgres pads a `char()`, Postgres and MariaDB store a
-`uuid()` in lower case, a MariaDB collation may ignore case. Such a row
-is returned too, at the cost of one more read for each.
+conflict key values. A `json()` conflict key is read the way a
+[filter on a JSON column](#non-filterable-columns) compares it, so each
+engine decides which values are the same. An engine may hold a key in
+another form than you passed it in: Postgres pads a `char()`, Postgres
+and MariaDB store a `uuid()` in lower case, a MariaDB collation may
+ignore case, Postgres `jsonb` reorders an object's keys. Such a row is
+returned too, at the cost of one more read for each.
 
 An `update` payload suits counters, since its expressions read the
 existing row:
