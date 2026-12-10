@@ -151,7 +151,13 @@ export class RedisConnection {
     }
   }
 
-  /** `CONNECTION_LOST` for a failed socket read or write, once ready. */
+  /**
+   * `CONNECTION_LOST` for a failed socket read or write, once ready. A
+   * command whose write failed never reached the server, since each goes
+   * out in one write; one whose read failed may have run. On Deno a write
+   * to a closed socket succeeds, so every case shows as a failed read. The
+   * error does not say which; Drivers-Errors.md does.
+   */
   private __lost(cause: unknown): unknown {
     if (!this.__ready) return cause;
     return new EngineError('CONNECTION_LOST', {
