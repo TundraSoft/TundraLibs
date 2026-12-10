@@ -49,7 +49,7 @@
     "@tundralibs/utils": "workspace:*",
     "@tundralibs/id": "workspace:*",
     "$maria": "npm:mariadb@^3.5.3",
-    "$mongo": "npm:mongodb@^6.21.0"
+    "$mongo": "npm:mongodb@^7.8.0"
   },
   "devDependencies": {
     "pg": "npm:pg@^8.23.0",
