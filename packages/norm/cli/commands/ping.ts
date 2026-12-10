@@ -28,15 +28,25 @@ type NormDbBlock = {
   options?: Record<string, unknown>;
 };
 
-/** The `ping` command. Returns the process exit code. */
-export async function pingCommand(dir = '.'): Promise<number> {
+/**
+ * The `ping` command. Returns the process exit code.
+ *
+ * `log` and `logError` print the result; tests pass no-ops. Node 22's test
+ * runner corrupts its reporter channel when console output and async file
+ * writes repeat in one process.
+ */
+export async function pingCommand(
+  dir = '.',
+  log: (message: string) => void = console.log,
+  logError: (message: string) => void = console.error,
+): Promise<number> {
   const configDir = `${dir}/configs`;
   let block: NormDbBlock;
   try {
     const config = await loadConfig({ path: configDir, env: true });
     block = config.get('norm.NORM_DB');
   } catch (error) {
-    console.error(
+    logError(
       `✗ could not read ${configDir}/Norm.yaml — ${
         error instanceof Error ? error.message : error
       }`,
@@ -54,10 +64,10 @@ export async function pingCommand(dir = '.'): Promise<number> {
       : { database: block as NormConfig['database'] };
     norm = new Norm(cfg);
     await norm.connect();
-    console.log(`✓ connected (${cfg.database?.dialect})`);
+    log(`✓ connected (${cfg.database?.dialect})`);
     return 0;
   } catch (error) {
-    console.error(`✗ ${error instanceof Error ? error.message : error}`);
+    logError(`✗ ${error instanceof Error ? error.message : error}`);
     return 1;
   } finally {
     await norm?.disconnect().catch(() => {});

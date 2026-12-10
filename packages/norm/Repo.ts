@@ -311,6 +311,16 @@ function toBigint(v: unknown): unknown {
   return v;
 }
 
+/** A DECIMAL / NUMERIC value Postgres returned as its exact decimal
+ * text, as a `number`. Digits past what a double holds are rounded:
+ * 15 significant digits always read back as stored. */
+function toNumber(v: unknown): unknown {
+  return typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
+}
+
+/** The column types whose values are fixed-point numbers. */
+const DECIMAL_TYPES = new Set(['DECIMAL', 'NUMERIC']);
+
 /** A binary column's value as a plain `Uint8Array` where MongoDB
  * returned a BSON `Binary`. Every other driver already returns one. */
 function toBytes(v: unknown): unknown {
@@ -321,6 +331,23 @@ function toBytes(v: unknown): unknown {
 
 /** The column types whose values are bytes. */
 const BINARY_TYPES = new Set(['BLOB', 'BINARY', 'VARBINARY']);
+
+/** Bytes as relation JSON holds them on the SQL engines: hex digits,
+ * after `\x` on Postgres and SQLite. */
+const JSON_HEX_BYTES = /^(?:\\x)?(?:[0-9a-f]{2})*$/i;
+
+/** A binary column's value inside relation JSON, as a `Uint8Array`: its
+ * hex digits on the SQL engines, a BSON `Binary` on MongoDB. Anything
+ * else as it came. */
+function jsonBytes(v: unknown): unknown {
+  if (typeof v !== 'string' || !JSON_HEX_BYTES.test(v)) return toBytes(v);
+  const hex = v.startsWith('\\x') ? v.slice(2) : v;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
 
 /** A BOOLEAN value a driver returned as its storage integer — SQLite
  * (INTEGER 0/1) and MariaDB (TINYINT(1)), top-level and in relation
@@ -2874,10 +2901,9 @@ export class ReadRepo<
    * the target column's type. The engine built each value as JSON, so a
    * date is a string there on every SQL dialect, a BIGINT is the digit
    * string `TO_STRING` rendered (a number on Mongo), a BOOLEAN is `0`/`1`
-   * on SQLite and MariaDB, a binary column a BSON `Binary` on Mongo, and
-   * on SQLite a JSON column is its stored TEXT. Encrypted columns are
-   * skipped —
-   * `decryptCell` restores them. */
+   * on SQLite and MariaDB, a binary column its hex digits (a BSON
+   * `Binary` on Mongo), and on SQLite a JSON column is its stored TEXT.
+   * Encrypted columns are skipped — `decryptCell` restores them. */
   protected _decodeRelationColumns(rows: Row[], plan: ProjectionPlan): void {
     if (rows.length === 0) return;
     const dialect = this._executor.capabilities.dialect;
@@ -2897,7 +2923,7 @@ export class ReadRepo<
         if (type === undefined || target.localEncrypted.has(col)) continue;
         if (type === 'BIGINT') decoders.push([key, toBigint]);
         else if (type === 'BOOLEAN') decoders.push([key, toBoolean]);
-        else if (BINARY_TYPES.has(type)) decoders.push([key, toBytes]);
+        else if (BINARY_TYPES.has(type)) decoders.push([key, jsonBytes]);
         else if (type === 'TIME') decoders.push([key, readTimeOfDay]);
         else if (type === 'DATE' && storesDays) decoders.push([key, day]);
         else if (DATE_TYPES.has(type)) decoders.push([key, jsonDate]);
@@ -3044,8 +3070,9 @@ export class ReadRepo<
   }
 
   /** Restore the declared JS type of every top-level `BIGINT`,
-   * `BOOLEAN`, `BIT` and binary column the driver returned as something
-   * else. A binary column: MongoDB returns a BSON `Binary`. BIGINT
+   * `BOOLEAN`, `BIT`, `DECIMAL` / `NUMERIC` and binary column the driver
+   * returned as something else. A binary column: MongoDB returns a BSON
+   * `Binary`. DECIMAL / NUMERIC: Postgres returns the decimal text. BIGINT
    * (incl. `simpleId` / bigint enums): SQLite reads integers within
    * ±(2^53 − 1) as `number`, Mongo promotes int64 to `number` when safe
    * and hands back a BSON `Long` beyond, and a string of digits is a
@@ -3070,6 +3097,8 @@ export class ReadRepo<
         ? bitNumber
         : BINARY_TYPES.has(spec.type)
         ? toBytes
+        : DECIMAL_TYPES.has(spec.type)
+        ? toNumber
         : undefined;
       if (decode === undefined) continue;
       // Only keys the row carries — a projection that left the column out
