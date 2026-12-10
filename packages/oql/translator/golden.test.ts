@@ -784,10 +784,9 @@ const CASES: Case[] = [
     },
     expected: {
       sqlite: {
-        sql: 'SELECT __base__."id" AS "id", json_group_array(json_object(' +
-          ':p_0:, CASE WHEN "F"."tag" IS NULL THEN NULL ELSE hex("F"."tag") ' +
-          'END)) AS "files" FROM "owners" AS __base__ INNER JOIN "files" ' +
-          'AS "F" ON "F"."ownerId" = __base__."id" GROUP BY __base__."id"',
+        // JSON_ROW's per-value REAL/BLOB wrap passes the hex text through.
+        sql:
+          `SELECT __base__."id" AS "id", json_group_array(json_object(:p_0:, CASE typeof(CASE WHEN "F"."tag" IS NULL THEN NULL ELSE hex("F"."tag") END) WHEN 'real' THEN json(printf('%!.17g', CASE WHEN "F"."tag" IS NULL THEN NULL ELSE hex("F"."tag") END)) WHEN 'blob' THEN '\\x' || hex(CASE WHEN "F"."tag" IS NULL THEN NULL ELSE hex("F"."tag") END) ELSE CASE WHEN "F"."tag" IS NULL THEN NULL ELSE hex("F"."tag") END END)) AS "files" FROM "owners" AS __base__ INNER JOIN "files" AS "F" ON "F"."ownerId" = __base__."id" GROUP BY __base__."id"`,
         params: { p_0: 'tag' },
       },
       postgres: {
