@@ -425,10 +425,12 @@ Active connection was unexpectedly lost.
 - `reason` - Reason for connection loss
 
 The socket-pooled engines (Postgres, MariaDB, Redis, Memcached) destroy the
-connection that raised it, so the next call runs on a new one. A statement
-that is idempotent and runs outside a transaction is safe to retry once.
-Inside a transaction, rerun the whole transaction. A statement that is not
-idempotent may have been applied before the connection dropped.
+connection that raised it, so the next call runs on a new one. Outside a
+transaction, retry once only a statement that is idempotent, or one the
+engine's notes below say never reached the server: any other statement may
+have been applied before the connection dropped. Inside a transaction, the
+server rolled the transaction back with the session, so rerun the whole
+transaction, never the one statement.
 
 ```typescript
 import { EngineError } from '@tundralibs/drivers/errors';
@@ -452,18 +454,33 @@ const users = await retryOnce(() =>
 );
 ```
 
+On MariaDB, `context.driverCode` says what happened.
+`ER_CMD_CONNECTION_CLOSED` means the connection was already closed when the
+statement was issued, so the statement was never sent.
+`ER_SOCKET_UNEXPECTED_CLOSE`, `ECONNRESET` and `EPIPE` mean the socket closed
+or failed under a statement, as when `KILL` ends a running query, and
+`ER_CONNECTION_KILLED` and `ER_SERVER_SHUTDOWN` mean the server ended the
+session: in all of these the statement may have run.
+
 One cause is a server that closed an idle pooled connection. Which
 engines report that as `CONNECTION_LOST`, and which do not, is in
 [BaseEngine → When the server closes an idle connection](Drivers-BaseEngine.md#when-the-server-closes-an-idle-connection).
 
-On Postgres, `context.sqlState` names the server's reason when the engine read
-it before the connection failed, which on Bun and Node it does not (see the
-page linked above). `57P05` is `idle_session_timeout` closing an idle connection outside a
-transaction. `25P03` is `idle_in_transaction_session_timeout` ending a session
-that sat idle inside a transaction: the server rolled the transaction back, so
-retrying the failed statement is wrong. Rerun the whole transaction. `57P04` is
-a hot standby ending sessions on a database the primary dropped; a retry fails
-with `DATABASE_NOT_FOUND`.
+On Postgres, `context.sqlState` names the server's reason when it sent one
+before closing the connection, on every runtime. `57P05` is
+`idle_session_timeout` closing an idle connection outside a transaction: the
+failed statement never ran. `25P03` is `idle_in_transaction_session_timeout`
+ending a session that sat idle inside a transaction: the server rolled the
+transaction back, so retrying the failed statement is wrong. Rerun the whole
+transaction. `57P04` is a hot standby ending sessions on a database the
+primary dropped; a retry fails with `DATABASE_NOT_FOUND`. `57P01` is an admin
+kill or a shutdown, which can end a statement while it runs.
+
+With no `context.sqlState`, the server sent no reason, and `cause` is the
+transport's error when the socket failed. A statement whose write failed
+never reached the server, since the engine sends each statement in one write.
+A statement whose connection reset or ended while the engine waited for the
+reply may have run. The error does not say which of the two happened.
 
 On Redis and Memcached, `cause` is the transport's error when a socket read
 or write failed. A command whose write failed never reached the server, since

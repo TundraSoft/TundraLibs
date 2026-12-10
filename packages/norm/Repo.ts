@@ -5098,7 +5098,6 @@ export class Repo<
    * On MariaDB an audited table no table of this schema references is
    * emptied with DELETE in one transaction with its audit replica,
    * since TRUNCATE commits there.
-   * Whether an identity counter restarts is the engine's choice.
    *
    * On a scoped handle this REFUSES: TRUNCATE cannot carry a scope
    * filter, so honouring it would empty every scope's rows — use
