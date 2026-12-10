@@ -674,6 +674,13 @@ The fix: add the column as `.nullable()`, backfill it, then tighten in
 a later migration. Nullability changes need PostgreSQL or MariaDB, or a
 rebuild on SQLite.
 
+MongoDB has no NOT NULL, so there the add cannot fail and the warning
+says what happens instead: documents already in the collection have no
+such field and read it as `null` until a write sets it. norm's
+validation refuses an insert that leaves the column without a value and
+a write that sets it to `null`; on MongoDB it does not check an insert
+for a NOT NULL column outside the entity's `insert` pick-list.
+
 ### The two locks
 
 `apply()` and `rollback()` take two locks so migrations can never run
