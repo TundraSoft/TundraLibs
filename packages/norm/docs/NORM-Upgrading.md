@@ -7,6 +7,7 @@ changelog has those.
 ## Table of Contents
 
 - [1.16.0](#1160)
+  - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
   - [A NOT NULL column with no value fails before the insert](#a-not-null-column-with-no-value-fails-before-the-insert)
 - [1.13.0](#1130)
@@ -28,6 +29,184 @@ changelog has those.
   - [A matched relation row whose projected columns are all NULL is kept](#a-matched-relation-row-whose-projected-columns-are-all-null-is-kept)
 
 ## 1.16.0
+
+### A database migrated by 1.15 or earlier is not repaired
+
+Several migration fixes in 1.16 change the statements a migration runs.
+None of them changes a database that 1.15 or earlier already migrated:
+its applied snapshots are the same, so nothing is planned for it. Check
+each such database once for the cases below. The table, view and
+constraint names in the examples are placeholders.
+
+#### A view whose `materialized` flag changed is still its old kind
+
+PostgreSQL only; every other engine creates a plain view for either
+value. 1.15 recorded the version that changed the flag and ran nothing,
+so the view is the kind it was first created as. The next version that
+changes the view fails, for example with
+`"daily" is not a materialized view`, and stays pending.
+
+```sql
+-- 'v' is a plain view, 'm' a materialized one
+SELECT relname, relkind FROM pg_class WHERE relkind IN ('v', 'm');
+```
+
+Run the two statements 1.16 plans for the version that changed the
+flag. `renderPlans()` writes them to that version's `.postgres.sql`:
+
+```sql
+DROP VIEW IF EXISTS "daily";
+CREATE MATERIALIZED VIEW IF NOT EXISTS "daily" AS SELECT …;
+```
+
+Where a later version has already failed on the view, the drop alone is
+enough: applying that version creates the view.
+
+#### A view whose name or `dbSchema` changed is still under its old name
+
+Every engine. 1.15 recorded the version and ran nothing, so the view the
+entity names does not exist. A read of it fails with `TABLE_NOT_FOUND`,
+and on MongoDB finds nothing. The next version that changes the view creates it
+under the new name and leaves the old one in place. Drop the old view
+and create the new one with the statements 1.16 plans for the version
+that renamed or moved it, which `renderPlans()` writes to that version's
+`.sql` file. On MongoDB, drop the old view and create the new one with
+`db.createView()`.
+
+#### A renamed table's foreign keys carry the old table's name
+
+PostgreSQL and MariaDB. A constraint is named `fk_<table>_<alias>`, and
+both engines keep that name when the table is renamed. After a rename
+from `folks` to `people` under 1.15, the table `people` holds
+`fk_folks_Parent`. A later version that drops or changes that key looks
+for `fk_people_Parent`, fails with "constraint does not exist"
+(PostgreSQL) or "Can't DROP FOREIGN KEY" (MariaDB), and stays pending.
+SQLite never addresses a constraint by name and needs nothing.
+
+```sql
+-- PostgreSQL
+SELECT conrelid::regclass, conname FROM pg_constraint WHERE contype = 'f';
+-- MariaDB
+SELECT TABLE_NAME, CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS
+WHERE CONSTRAINT_SCHEMA = DATABASE();
+```
+
+Rename each constraint whose name does not start with `fk_<its table>_`.
+MariaDB has no rename, so drop and add it in one statement, with the
+key's `ON DELETE` and `ON UPDATE` if it declares them:
+
+```sql
+-- PostgreSQL
+ALTER TABLE people RENAME CONSTRAINT "fk_folks_Parent" TO "fk_people_Parent";
+-- MariaDB
+ALTER TABLE people DROP FOREIGN KEY fk_folks_Parent,
+  ADD CONSTRAINT fk_people_Parent FOREIGN KEY (baseId) REFERENCES base (id);
+```
+
+#### A foreign key to a view, or to columns that are not unique
+
+Such a key is a relation only: no engine can hold it as a constraint,
+and a migration now creates none (see
+[Foreign keys and relations](NORM-Schema.md#foreign-keys-and-relations)).
+What 1.15 left depends on the engine:
+
+| Engine     | What 1.15 left                                                                                                                                                               |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SQLite     | The constraint. Every insert into the table fails with `foreign key mismatch`. For a key to columns that are not unique, so does every update or delete in the target table. |
+| MariaDB    | For a key to columns that are not unique but carry an index: the constraint, still enforced. Removing the relation plans no statement, and dropping the target table fails.  |
+| MariaDB    | For any other such key: the version failed at that statement. See [a checkpoint](#a-checkpoint-of-a-version-that-failed-halfway).                                            |
+| PostgreSQL | Nothing. The version was refused and rolled back, and now applies.                                                                                                           |
+
+On MariaDB, drop the constraint:
+
+```sql
+ALTER TABLE books DROP FOREIGN KEY fk_books_Shelf;
+```
+
+SQLite cannot drop a constraint, so rebuild the table without it. A
+version that changes the type or the nullability of any of its columns
+does that. By hand, follow SQLite's
+[procedure for other schema changes](https://www.sqlite.org/lang_altertable.html#otheralter):
+with `PRAGMA foreign_keys = OFF`, create the table again under a new name
+without the constraint, copy the rows, drop the old table, rename the
+new one, and create its indexes again.
+
+#### SQLite: a rebuilt table left foreign keys pointing at `__pre_migrate`
+
+When 1.15 rebuilt a table that other tables reference, SQLite re-pointed
+their foreign keys at the copy it set aside, `<table>__pre_migrate`, and
+the copy was then dropped. Every insert into such a referencing table
+fails with `no such table: main.<table>__pre_migrate`. Rows the drop
+removed through `ON DELETE CASCADE` are gone.
+
+```sql
+SELECT name FROM sqlite_master WHERE instr(sql, '__pre_migrate') > 0;
+```
+
+Rebuild each table listed, as above: the rebuilt table references the
+real table again.
+
+#### MariaDB: a foreign key into the default schema may point at another database
+
+A table with a `dbSchema` that references a table without one. Where
+the `dbSchema` database also held a table of the referenced name, 1.15
+bound the constraint to that table instead of the one in the
+connection's database. Where it did not, the version failed, and
+applying it again now completes it.
+
+```sql
+SELECT CONSTRAINT_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, UNIQUE_CONSTRAINT_SCHEMA
+FROM information_schema.REFERENTIAL_CONSTRAINTS;
+```
+
+Where `UNIQUE_CONSTRAINT_SCHEMA` is not the connection's database for a
+key whose target has no `dbSchema`, drop the constraint and add it again
+with that database named, as norm now does
+([MariaDB: a foreign key into the default schema](NORM-Migrations.md#mariadb-a-foreign-key-into-the-default-schema)):
+
+```sql
+ALTER TABLE sales.orders DROP FOREIGN KEY fk_orders_User,
+  ADD CONSTRAINT fk_orders_User FOREIGN KEY (userId) REFERENCES app.users (id);
+```
+
+#### A checkpoint of a version that failed halfway
+
+MariaDB, MongoDB, Neon, Turso and D1 keep a checkpoint in
+`_norm_migration_progress` for a version that failed partway. Several of
+the fixes make 1.16 plan such a version differently, so `apply()`
+refuses it with `PLAN_CHANGED`. The statements of that version that ran
+before the failure stay applied. Its creates are written with
+`IF NOT EXISTS` and pass a second time; compare every other statement of
+the plan, which `apply({ dryRun: true })` lists, with the database, then
+delete the row and apply:
+
+```sql
+DELETE FROM _norm_migration_progress WHERE version = 1;
+```
+
+#### A stored plan artifact of a pending version
+
+A `.sql` artifact rendered by 1.15 for a version not yet applied is
+refused with `PLAN_HASH_MISMATCH` where 1.16 plans that version
+differently. Run `renderPlans()`, review the new statements, then apply.
+
+#### Other changes that need a manual step
+
+- MongoDB: an entity with a `dbSchema` now reads and writes the
+  collection `<dbSchema>_<name>`, so a read finds none of the documents
+  an earlier version wrote. Rename the collection once:
+  [SQLite `dbSchema` is a physical name prefix](NORM-Migrations.md#sqlite-dbschema-is-a-physical-name-prefix).
+- A snapshot whose view `query` holds a `Date` reports `DRIFT` until its
+  stored hash is repaired:
+  [One-time repair](NORM-Migrations.md#one-time-repair).
+- A number enum with a fraction: the next section.
+
+`Entity()` now throws `NormDefinitionError` for a definition that could
+never work, where 1.15 accepted it and failed later or did nothing: an
+index on an encrypted column, `SET_NULL` on a NOT NULL key column, and
+the other cases under `INVALID_COLUMN`, `INVALID_FK` and `INVALID_INDEX`
+in [Definition and registry codes](NORM-Errors.md#definition-and-registry-codes).
+Fix such a definition before you deploy 1.16.
 
 ### A number enum with a fraction is stored as DOUBLE
 
