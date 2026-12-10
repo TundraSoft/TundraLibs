@@ -239,9 +239,9 @@ const { version, findings, notChecked } = await mig.verify();
 - `leftover`: set when the finding is what a migration by norm 1.15 or
   earlier left, which a later version does not repair:
   `MATERIALIZED_FLIP`, `VIEW_RENAME`, `RENAMED_TABLE_FK`, `FK_TO_VIEW`,
-  `FK_NOT_UNIQUE`, `PRE_MIGRATE_FK`, `FK_WRONG_DATABASE` or
-  `UNPREFIXED_COLLECTION`. Each is described on the `VerifyFinding`
-  type.
+  `FK_NOT_UNIQUE`, `PRE_MIGRATE_FK`, `FK_WRONG_DATABASE`,
+  `UNPREFIXED_COLLECTION` or `NULLABLE_UNIQUE`. Each is described on the
+  `VerifyFinding` type.
 - `notChecked`: what the engine's check leaves out.
 
 What it checks:
@@ -253,10 +253,14 @@ What it checks:
 | Columns missing or extra, and nullability     | ✅         | ✅      | ✅            | —       |
 | Foreign keys by name, and what they reference | ✅         | ✅      | by reference² | —       |
 | Indexes by name, and uniqueness               | ✅         | ✅      | ✅            | ✅      |
+| A unique's partial filter and lookup index    | —          | —       | —             | ✅³     |
 
 ¹ Only Postgres creates a materialized view; elsewhere either flag is a
 plain view. ² SQLite keeps no constraint names, so its foreign keys are
-matched by the table and columns they reference.
+matched by the table and columns they reference. ³ The filter norm
+builds for a unique index over a `.nullable()` column, compared
+exactly, and the `ul_` lookup index beside it
+([TABLE](NORM-Schema.md#table)).
 
 Never checked: column types and defaults, primary keys, the columns of a
 view or an index, foreign-key `ON DELETE` and `ON UPDATE` actions, and

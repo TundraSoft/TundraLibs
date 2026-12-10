@@ -47,10 +47,12 @@ export type DiffOptions = {
    * place (executor capabilities). When false, such changes emit a
    * REBUILD_TABLE instead of ALTER pieces. Default true. */
   readonly inPlaceAlter?: boolean;
-  /** Target dialect — used ONLY to skip a FK's PHYSICAL constraint
-   * when this dialect cannot honor it (never to change anything else;
-   * `diffSnapshots` otherwise stays dialect-agnostic by design). Omit
-   * to skip no FK (matches historical behavior). See
+  /** Target dialect — used to skip a FK's PHYSICAL constraint when
+   * this dialect cannot honor it, and on MongoDB to build a unique
+   * index again when the nullability of one of its columns changes and
+   * to keep the lookup index beside a unique over a nullable column
+   * (`diffSnapshots` otherwise stays dialect-agnostic by design). Omit
+   * to do none of these (matches historical behavior). See
    * {@linkcode fkPhysicalSkipReason}. */
   readonly dialect?: 'sqlite' | 'postgres' | 'maria' | 'mongo';
   /** The diff runs backwards, as a rollback does: a `renamedFrom` hint
@@ -186,6 +188,14 @@ export function indexName(table: string, key: string): string {
 /** Unique index physical name. */
 export function uniqueIndexName(table: string, key: string): string {
   return `ux_${table}_${key}`;
+}
+
+/** Lookup index physical name: the plain index MongoDB gets beside a
+ * unique index over a nullable column, which its planner does not use to
+ * look a document up by value. `ul_` is a prefix no declared index
+ * takes. */
+export function lookupIndexName(table: string, key: string): string {
+  return `ul_${table}_${key}`;
 }
 
 /** FK constraint physical name. */
@@ -538,7 +548,37 @@ function withFksInKeyOrder(
   });
 }
 
-export function indexActions(e: SnapEntity): DdlQuery[] {
+/** The columns of `cols` that `e` declares nullable, as a unique
+ * index's `nullable`: MongoDB builds that index as a partial one. */
+function nullableOf(
+  e: SnapEntity,
+  cols: readonly string[],
+): `@${string}`[] {
+  return cols.filter((c) => e.columns[c]?.nullable === true).map((
+    c,
+  ): `@${string}` => `@${c}`);
+}
+
+/** The lookup index each unique group of `e` gets on MongoDB, by the
+ * group's key: one per group over a nullable column, unless `e` already
+ * declares an index on exactly its columns. */
+export function lookupIndexes(
+  e: SnapEntity,
+): Record<string, readonly string[]> {
+  const declared = new Set(
+    Object.values(e.indexes ?? {}).map((cols) => JSON.stringify(cols)),
+  );
+  return Object.fromEntries(
+    Object.entries(e.uniques ?? {}).filter(([, cols]) =>
+      nullableOf(e, cols).length > 0 && !declared.has(JSON.stringify(cols))
+    ),
+  );
+}
+
+export function indexActions(
+  e: SnapEntity,
+  dialect?: DiffOptions['dialect'],
+): DdlQuery[] {
   const out: DdlQuery[] = [];
   const base = {
     table: e.name,
@@ -556,6 +596,7 @@ export function indexActions(e: SnapEntity): DdlQuery[] {
     );
   }
   for (const [key, cols] of Object.entries(e.uniques ?? {})) {
+    const nullable = nullableOf(e, cols);
     out.push(
       {
         type: 'CREATE_INDEX',
@@ -563,6 +604,19 @@ export function indexActions(e: SnapEntity): DdlQuery[] {
         ...base,
         columns: cols.map((c): `@${string}` => `@${c}`),
         unique: true,
+        ...(nullable.length > 0 ? { nullable } : {}),
+        ifNotExists: true,
+      },
+    );
+  }
+  if (dialect !== 'mongo') return out;
+  for (const [key, cols] of Object.entries(lookupIndexes(e))) {
+    out.push(
+      {
+        type: 'CREATE_INDEX',
+        index: lookupIndexName(e.name, key),
+        ...base,
+        columns: cols.map((c): `@${string}` => `@${c}`),
         ifNotExists: true,
       },
     );
@@ -1129,7 +1183,7 @@ export function diffSnapshots(
     const created = createTableAction(e, deferred, dialect);
     actions.push(created.action);
     warnings.push(...created.warnings);
-    actions.push(...indexActions(e));
+    actions.push(...indexActions(e, dialect));
     addAfterRebuilds(e, afterRebuilds);
     if (Object.keys(addForeignKeys).length > 0) {
       deferredFkActions.push({
@@ -1251,12 +1305,11 @@ export function diffSnapshots(
     const stranded = dialect === 'sqlite' && pre.dbSchema !== cur.dbSchema;
     const idxSchema = stranded ? pre.dbSchema : cur.dbSchema;
     const emitIdx = (
-      kind: 'indexes' | 'uniques',
+      curIdx: Record<string, readonly string[]>,
+      preIdx: Record<string, readonly string[]>,
       namer: (t: string, k: string) => string,
       unique: boolean,
     ) => {
-      const curIdx = cur[kind] ?? {};
-      const preIdx = pre[kind] ?? {};
       // Index physical names embed the table name; a table rename
       // strands them (indexes keep their names through RENAME TO), so
       // force drop-under-old-name + create-under-new-name. SQLite also
@@ -1265,8 +1318,14 @@ export function diffSnapshots(
       const tableRenamed = pre.name !== cur.name || stranded;
       for (const [key, cols] of Object.entries(curIdx)) {
         const old = preIdx[key];
+        const nullable = unique ? nullableOf(cur, cols) : [];
+        // On MongoDB the nullable columns shape a unique index, so a
+        // change in them builds it again.
         const same = !tableRenamed && old !== undefined &&
-          JSON.stringify([...old]) === JSON.stringify([...cols]);
+          JSON.stringify([...old]) === JSON.stringify([...cols]) &&
+          (dialect !== 'mongo' ||
+            JSON.stringify(unique ? nullableOf(pre, old) : []) ===
+              JSON.stringify(nullable));
         if (same) continue;
         if (old !== undefined) {
           idxDrops.push(
@@ -1287,6 +1346,7 @@ export function diffSnapshots(
             ...(cur.dbSchema !== undefined ? { schema: cur.dbSchema } : {}),
             columns: cols.map((c): `@${string}` => `@${c}`),
             ...(unique ? { unique: true } : {}),
+            ...(nullable.length > 0 ? { nullable } : {}),
             ifNotExists: true,
           },
         );
@@ -1304,8 +1364,11 @@ export function diffSnapshots(
         );
       }
     };
-    emitIdx('indexes', indexName, false);
-    emitIdx('uniques', uniqueIndexName, true);
+    emitIdx(cur.indexes ?? {}, pre.indexes ?? {}, indexName, false);
+    emitIdx(cur.uniques ?? {}, pre.uniques ?? {}, uniqueIndexName, true);
+    if (dialect === 'mongo') {
+      emitIdx(lookupIndexes(cur), lookupIndexes(pre), lookupIndexName, false);
+    }
 
     // A rebuild subsumes EVERY per-table change: crypto flips and pk
     // changes force one on all dialects; type/nullability/FK changes

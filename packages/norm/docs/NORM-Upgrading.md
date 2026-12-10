@@ -169,6 +169,64 @@ ALTER TABLE sales.orders DROP FOREIGN KEY fk_orders_User,
   ADD CONSTRAINT fk_orders_User FOREIGN KEY (userId) REFERENCES app.users (id);
 ```
 
+#### MongoDB: a unique index over a nullable column counts a missing value
+
+A `unique` group with a `.nullable()` column was created as a plain
+unique index, which counts a missing or `null` field as a value: a
+second document without one fails with `DUPLICATE_KEY`, and a version
+that adds the group to a collection holding two such documents fails on
+every retry. 1.16 creates it as a partial index over the documents that
+hold a value, as a SQL engine lets in any number of rows with NULL, and
+beside it a plain `ul_` index on the same columns for lookups by value.
+An index 1.15 created keeps its shape and gets no lookup index. A
+version that failed adding one is planned again with both; where it
+left a checkpoint, see
+[below](#a-checkpoint-of-a-version-that-failed-halfway).
+`Migrator.verify()` reports each index left plain as `differs`, and
+each lookup index missing as `missing`, both tagged `NULLABLE_UNIQUE`.
+
+Drop the unique index and create it again in `mongosh`, with a `$type`
+condition on each nullable column of the group only, then create the
+lookup index, unless the entity declares an `index` on exactly those
+columns. Uniqueness is not checked between the first two commands:
+
+```js
+db.people.dropIndex('ux_people_email');
+db.people.createIndex({ email: 1 }, {
+  unique: true,
+  name: 'ux_people_email',
+  partialFilterExpression: {
+    email: {
+      $type: [
+        'double',
+        'string',
+        'object',
+        'array',
+        'binData',
+        'objectId',
+        'bool',
+        'date',
+        'regex',
+        'dbPointer',
+        'javascript',
+        'symbol',
+        'javascriptWithScope',
+        'int',
+        'timestamp',
+        'long',
+        'decimal',
+        'minKey',
+        'maxKey',
+      ],
+    },
+  },
+});
+db.people.createIndex({ email: 1 }, { name: 'ul_people_email' });
+```
+
+The list is every BSON type but `null` and `undefined`, in this order:
+`verify()` compares the filter exactly.
+
 #### A checkpoint of a version that failed halfway
 
 MariaDB, MongoDB, Neon, Turso and D1 keep a checkpoint in

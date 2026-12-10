@@ -155,7 +155,7 @@ export function rebuildDdlPlan(
     dialect,
   );
   preCopy.push(created.action);
-  preCopy.push(...indexActions(r.to));
+  preCopy.push(...indexActions(r.to, dialect));
 
   let structuralCopy: Query<'INSERT_FROM_QUERY'> | null = null;
   if (!r.transform) {

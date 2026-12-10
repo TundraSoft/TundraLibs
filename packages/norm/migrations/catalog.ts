@@ -32,6 +32,8 @@ export type CatalogRelation = {
   readonly foreignKeys: ReadonlyArray<CatalogForeignKey>;
   /** Index name → unique. */
   readonly indexes: ReadonlyMap<string, boolean>;
+  /** MongoDB only: index name → its partial filter, as JSON. */
+  readonly filters?: ReadonlyMap<string, string>;
 };
 
 /** A location to read: a table or view in an optional schema. */
@@ -83,6 +85,7 @@ class Builder {
       pairs: { col: string; ref: string }[];
     }>;
     indexes: Map<string, boolean>;
+    filters: Map<string, string>;
   }>();
 
   relation(key: string, kind: CatalogRelation['kind']): void {
@@ -91,6 +94,7 @@ class Builder {
       columns: new Map(),
       fks: new Map(),
       indexes: new Map(),
+      filters: new Map(),
     });
   }
 
@@ -106,6 +110,7 @@ class Builder {
         kind: r.kind,
         columns: r.columns,
         indexes: r.indexes,
+        filters: r.filters,
         foreignKeys: [...r.fks.values()].map((fk) => ({
           ...(fk.name !== undefined ? { name: fk.name } : {}),
           target: fk.target,
@@ -359,6 +364,12 @@ async function mongo(ex: Executor): Promise<Catalog> {
     b.relation(c.name, c.view ? 'view' : 'table');
     for (const ix of c.indexes) {
       b.table(c.name)?.indexes.set(ix.name, ix.unique);
+      if (ix.partialFilterExpression !== undefined) {
+        b.table(c.name)?.filters.set(
+          ix.name,
+          JSON.stringify(ix.partialFilterExpression),
+        );
+      }
     }
   }
   return { dialect: 'mongo', key, fold: (n) => n, relations: b.done() };

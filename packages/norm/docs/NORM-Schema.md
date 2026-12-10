@@ -666,6 +666,16 @@ column: those values differ on every write, so the index would never
 match. A [temporal](NORM-Temporal.md) table takes no `unique`. `Entity()`
 refuses each with `INVALID_INDEX`.
 
+A `unique` group lets in any number of rows with a NULL in one of its
+`.nullable()` columns, and refuses a duplicate only among rows that hold
+every one of its values. MongoDB counts a missing value as a value, so
+there norm builds such a group as a partial unique index over the
+documents where each nullable column holds a value. MongoDB does not use
+a partial index to look a document up by value, so norm also creates a
+plain index on the same columns, `ul_<table>_<key>`, unless an `index`
+on exactly those columns is declared. That is one more index: its
+storage, and its upkeep on every write.
+
 A sized column that reaches the database needs a size it accepts: a
 `length` or `precision` that is a whole number of 1 or more, and a
 `scale` from 0 to the precision. `Entity()` refuses anything else with
