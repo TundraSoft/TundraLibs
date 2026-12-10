@@ -133,11 +133,12 @@ for (const fx of sqlFixtures) {
     });
     continue;
   }
+  // The other database holds keys into this one: drop it first.
   const dropAll = async () => {
-    await admin.execute({ sql: `DROP DATABASE IF EXISTS ${DATABASE}` });
     if (fx.dialect === 'maria') {
       await admin.execute({ sql: `DROP DATABASE IF EXISTS ${OTHER}` });
     }
+    await admin.execute({ sql: `DROP DATABASE IF EXISTS ${DATABASE}` });
   };
   const fresh = async () => {
     await dropAll();
@@ -258,9 +259,13 @@ for (const fx of sqlFixtures) {
             'ALTER TABLE vl_book ADD CONSTRAINT fk_vl_book_ByCode ' +
               'FOREIGN KEY (code) REFERENCES vl_base (code)',
           );
+          // Two statements: MariaDB 11 refuses dropping and re-adding a
+          // constraint of the same name in one ALTER (errno 121).
+          await db.raw(
+            `ALTER TABLE ${OTHER}.vl_orders DROP FOREIGN KEY fk_vl_orders_User`,
+          );
           await db.raw(
             `ALTER TABLE ${OTHER}.vl_orders ` +
-              'DROP FOREIGN KEY fk_vl_orders_User, ' +
               'ADD CONSTRAINT fk_vl_orders_User FOREIGN KEY (userId) ' +
               `REFERENCES ${OTHER}.vl_users (id)`,
           );
