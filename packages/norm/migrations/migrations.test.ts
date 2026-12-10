@@ -1232,6 +1232,101 @@ describe('norm.migrations (real SQLite end to end)', () => {
     }
   });
 
+  for (const tenant of [false, true]) {
+    it(
+      `an engine with no session copies a table with a key to itself parent first${
+        tenant ? ', by a primary key of two columns' : ''
+      }`,
+      async () => {
+        const dir = await makeTempDir({ prefix: 'norm-mig-self-fk-' });
+        const dbDir2 = await makeTempDir({ prefix: 'norm-mig-self-fk-db-' });
+        const engine2 = new SQLiteEngine('mig-self-fk', { path: dbDir2 });
+        await engine2.connect();
+        // Turso and D1 report no transactions; stand in for them here.
+        const stateless = Object.create(engine2, {
+          Capabilities: {
+            value: { ...engine2.Capabilities, transactions: false },
+          },
+        });
+        const nodes = (encrypt: boolean) =>
+          Entity('nodes', {
+            Tenant: Column.integer(),
+            Id: Column.integer(),
+            ParentId: Column.integer().nullable(),
+            Note: encrypt ? Column.varchar(20).encrypt() : Column.varchar(20),
+          }, {
+            pk: tenant ? ['Tenant', 'Id'] : ['Id'],
+            fk: {
+              Parent: {
+                model: 'Nodes',
+                on: tenant
+                  ? { Tenant: 'Tenant', ParentId: 'Id' }
+                  : { ParentId: 'Id' },
+              },
+            },
+          });
+        // 1 → 2 → 3, then 4 ⇄ 5, then 6 → 6. The copy writes one row per
+        // page, and each page is one INSERT the server checks.
+        const ROWS = [[1, 2], [2, 3], [3, null], [4, 5], [5, 4], [6, 6]];
+        const norm = normOn(stateless, SECRET);
+        const open = (encrypt: boolean) =>
+          norm.use(Schema('App', { Nodes: nodes(encrypt) }));
+        const check = async (encrypt: boolean) => {
+          const rows = await open(encrypt).repo('Nodes').find({}, {
+            orderBy: { '@Id': 'ASC' },
+          });
+          asserts.assertEquals(
+            rows.data.map((r) => [r.Id, r.ParentId, r.Note]),
+            ROWS.map(([id, parent]) => [id, parent, `n${id}`]),
+          );
+          asserts.assertEquals(
+            (await engine2.execute({ sql: 'PRAGMA foreign_key_check' })).data,
+            [],
+          );
+          await asserts.assertRejects(() =>
+            open(encrypt).repo('Nodes').insert({
+              Tenant: 1,
+              Id: 9,
+              ParentId: 99,
+              Note: 'x',
+            })
+          );
+        };
+        try {
+          const m1 = new Migrator(open(false), { dir, rebuildChunkSize: 1 });
+          await m1.snapshot();
+          await m1.apply();
+          for (const [id] of ROWS) {
+            await open(false).repo('Nodes').insert({
+              Tenant: 1,
+              Id: id!,
+              ParentId: null,
+              Note: `n${id}`,
+            });
+          }
+          for (const [id, parent] of ROWS) {
+            await engine2.execute({
+              sql:
+                `UPDATE "nodes" SET "ParentId" = ${parent} WHERE "Id" = ${id}`,
+            });
+          }
+          await check(false);
+
+          const m2 = new Migrator(open(true), { dir, rebuildChunkSize: 1 });
+          await m2.snapshot();
+          await m2.apply();
+          await check(true);
+          await m2.rollback();
+          await check(false);
+        } finally {
+          await engine2.disconnect();
+          await removeDir(dir, { recursive: true });
+          await removeDir(dbDir2, { recursive: true });
+        }
+      },
+    );
+  }
+
   it('table rename via STABLE KEY: RENAME TO + index re-name; blocked drops refuse apply', async () => {
     const dir = await makeTempDir({ prefix: 'norm-mig-tblrename-' });
     const dbDir4 = await makeTempDir({ prefix: 'norm-mig-tblrename-db-' });
