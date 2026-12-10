@@ -776,8 +776,9 @@ never guesses that a dropped-plus-added pair is a rename.
 
 Add `renamedFrom` to the new column. The diff pairs it to the old
 column and emits a `RENAME COLUMN`, so data survives, instead of a
-drop-plus-add. On MongoDB no document is touched, so the data stays
-under the old field name (see [Dialect notes](#dialect-notes)):
+drop-plus-add. On MongoDB the field is renamed in every document, which
+is slow on a large collection and not transactional (see
+[Dialect notes](#dialect-notes)):
 
 ```typescript
 import { Column, Entity } from '@tundralibs/norm';
@@ -991,18 +992,28 @@ rebuild for crypto-marker flips (a data rewrite). ³ SQLite is a local
 file, so the `migrator.lock` file lock is sufficient. ⁴ MongoDB has no
 SQL surface, so no reviewable `.sql` is rendered and the artifact check
 is skipped. ⁵ The Migrator runs on MongoDB, with history, checkpoints
-and the drift check as on any engine, but it manages collections,
-indexes and views, never the fields of a document. A new table is a
+and the drift check as on any engine. It manages collections, indexes
+and views, and touches the fields of a document only to rename a
+column. A new table is a
 collection with a unique `_pk` index on its primary key; `index` and
 `unique` entries are created and dropped as indexes; a table rename
 renames the collection; a view is a MongoDB view, a plain one even
 when declared `materialized`; a dropped table drops the collection,
-behind `allowDrop`. Adding, dropping, retyping or renaming a column
-changes no document: `NOT NULL` is not enforced, a dropped column's
-field stays, and a renamed column reads `null` until you move the
-field yourself, because the data is still under the old name. A unique
-index counts a missing field as `null`, so building one over a field
-two or more documents lack fails with `DUPLICATE_KEY`. A crypto
+behind `allowDrop`. Adding, dropping or retyping a column changes no
+document: `NOT NULL` is not enforced and a dropped column's field
+stays. Renaming a column that is not in the primary key runs `updateMany({}, { $rename: { <old>:
+<new> } })` on the collection, one per renamed column, after the
+indexes on the old name are dropped and before they are created under
+the new one. It rewrites every document, so it takes time on a large
+collection, and it is not transactional: a failure midway leaves some
+documents renamed and the version pending, with a checkpoint at the
+rename. Run `apply()` again: it resumes at the rename, which skips the
+documents that no longer have the old field, then creates the indexes
+and records the version. `rollback()` renames the field back the same
+way. Renaming a primary-key column rebuilds the collection instead. A document that already has a field under the new name loses its
+value to the renamed one. A unique index counts a missing field as
+`null`, so building one over a field two or more documents lack fails
+with `DUPLICATE_KEY`. A crypto
 rebuild rewrites each document with the declared columns only, so any
 other field is discarded. Foreign keys are skipped and named in
 `warnings`. `rollback()` reverses the same subset. ⁶ An entity's `dbSchema` names a real

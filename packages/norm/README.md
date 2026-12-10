@@ -31,6 +31,7 @@ each case below stays until you fix it by hand.**
 | A checkpoint of a version that failed halfway                                   | MariaDB, MongoDB, Turso, D1, Neon | `apply()` throws `PLAN_CHANGED` where 1.16 plans the version differently       |
 | A `.sql` plan artifact of a pending version                                     | every SQL engine                  | `apply()` throws `PLAN_HASH_MISMATCH` where 1.16 plans the version differently |
 | A collection named without its `dbSchema` prefix                                | MongoDB                           | Reads find none of its documents                                               |
+| Documents still holding a renamed column's value under the old field            | MongoDB                           | Reads return `null` for the column; a unique index on it fails `DUPLICATE_KEY` |
 | A snapshot whose view `query` holds a `Date`                                    | every engine                      | `apply()` throws `DRIFT`                                                       |
 | Rows of a number enum with a fraction, rounded                                  | PostgreSQL, MariaDB               | Reads return a number outside the enum                                         |
 | A NOT NULL column that only a database `DEFAULT` or a trigger fills             | every engine                      | `insert()` and `upsert()` throw `NormValidationError`                          |
@@ -48,8 +49,8 @@ on the column, or make it `.nullable()`
 
 `Migrator.verify()` reads the live database and reports the leftover
 views, foreign keys and MongoDB collections in the table above, each
-tagged with its case. It does not find rounded rows, checkpoints or plan
-files, and it changes nothing
+tagged with its case. It does not find rounded rows, checkpoints, plan
+files or MongoDB document fields, and it changes nothing
 ([details](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Migrations#verify)).
 [Upgrade notes](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Upgrading#a-database-migrated-by-115-or-earlier-is-not-repaired)
 gives, for each row, the query that finds it and the statements that
@@ -771,8 +772,9 @@ walkthrough.
 | `$exists` to-many filter lift | ✅         | ✅   | ✅            | ✅     | ✅    | ✅  | ✅³     |
 | Raw SQL (`db.raw`)            | ✅         | ✅   | ✅            | ✅     | ✅    | ✅  | ❌⁴     |
 
-¹ On MongoDB the Migrator manages collections, indexes and views, not
-document fields: a column change or column rename touches no document.
+¹ On MongoDB the Migrator manages collections, indexes and views. A
+column rename renames the field in every document, without a
+transaction; any other column change touches no document.
 See [Dialect notes](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Migrations#dialect-notes).
 ² MongoDB transactions require a replica set and are
 not exposed. ³ On MongoDB the lift runs as a `$lookup` stage.

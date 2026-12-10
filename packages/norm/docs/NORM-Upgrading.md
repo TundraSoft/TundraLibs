@@ -184,6 +184,31 @@ delete the row and apply:
 DELETE FROM _norm_migration_progress WHERE version = 1;
 ```
 
+#### MongoDB: a renamed column's values are still under the old field
+
+Up to 1.15 a column rename changed no document on MongoDB: every
+document kept the value under the old field, so the column reads
+`null`. Where the column has a unique index and the collection two or
+more documents, the version failed with `DUPLICATE_KEY` and is still
+pending, with a checkpoint past the rename, so applying it again fails
+the same way. `verify()` does not report either case: on MongoDB it
+checks collection and index names, not document fields.
+
+```js
+// mongosh: documents that still have the old field
+db.users.countDocuments({ displayName: { $exists: true } });
+```
+
+Rename the field in every document, then apply again where the version
+is pending:
+
+```js
+db.users.updateMany({}, { $rename: { displayName: 'fullName' } });
+```
+
+A later rebuild of the collection copies only the declared columns, so
+after one the values left under the old field are gone for good.
+
 #### A stored plan artifact of a pending version
 
 A `.sql` artifact rendered by 1.15 for a version not yet applied is
