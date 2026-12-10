@@ -330,9 +330,10 @@ what was written.
 
 A NOT NULL column outside the `insert` pick-list that no value, insert
 default or scope fills now fails `insert()` and `upsert()` with a
-`NormValidationError` on every SQL engine, before a query is sent.
-MongoDB has no NOT NULL, and norm does not check such a column there. Earlier versions sent the
-row and the database refused it.
+`NormValidationError` on every engine, before a query is sent. Earlier
+versions sent the row and the database refused it. MongoDB has no NOT
+NULL and stored the document without the field: there such an insert or
+upsert now throws.
 
 norm supports database structures its Migrator created. It does not yet
 import a structure made by other means, and it does not read the

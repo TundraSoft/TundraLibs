@@ -1,8 +1,8 @@
 /**
  * A NOT NULL column outside the `insert` pick-list, against REAL
- * databases: SQLite, Postgres and MariaDB. With no value from a default
- * or the scope it is a `NormValidationError`; every value norm or the
- * database supplies keeps the insert working. Engines that are
+ * databases: SQLite, Postgres, MariaDB and MongoDB. With no value from a
+ * default or the scope it is a `NormValidationError`; every value norm or
+ * the database supplies keeps the insert working. Engines that are
  * unreachable are skipped, not failed, unless `LIVE_DB_REQUIRED=true`.
  *
  * @module
@@ -10,7 +10,9 @@
 
 import { afterAll, beforeAll, describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
+import { MongoEngine } from '@tundralibs/drivers/mongo';
 import { envArgs } from '@tundralibs/utils';
+import '@tundralibs/norm/engines/mongo';
 import '@tundralibs/norm/engines/sqlite';
 import {
   Column,
@@ -114,7 +116,17 @@ const ddl = (q: (name: string) => string, time: string, key: string) => [
 const dbName = () =>
   env.get('DB_SCHEMA') ? `${env.get('DB_SCHEMA')}_norm` : undefined;
 
-type Fixture = { name: string; dbConfig: DatabaseConfig; ddl: string[] };
+/** `ddl` is undefined for MongoDB, which has no tables to create. */
+type Fixture = { name: string; dbConfig: DatabaseConfig; ddl?: string[] };
+
+const MONGO = {
+  host: env.get('MONGO_HOST') || 'localhost',
+  port: Number.parseInt(env.get('MONGO_PORT') || '27017', 10),
+  database: dbName() || env.get('MONGO_DB') || 'mongo',
+  username: env.get('MONGO_USERNAME') || env.get('MONGO_USER') || undefined,
+  password: env.get('MONGO_PASSWORD') || undefined,
+  authSource: env.get('MONGO_AUTHSOURCE') || undefined,
+};
 
 const FIXTURES: Fixture[] = [
   {
@@ -156,6 +168,7 @@ const FIXTURES: Fixture[] = [
       'INTEGER AUTO_INCREMENT PRIMARY KEY',
     ),
   },
+  { name: 'mongo', dbConfig: { dialect: 'mongo', ...MONGO } },
 ];
 
 /**
@@ -183,8 +196,21 @@ for (const [i, fx] of FIXTURES.entries()) {
     const { norm, reason } = OPENED[i]!;
     let db: NormDb<Registry> | undefined;
     const dropAll = async () => {
-      for (const table of TABLES) {
-        await db?.raw(`DROP TABLE IF EXISTS ${table}`).catch(() => {});
+      if (fx.ddl !== undefined) {
+        for (const table of TABLES) {
+          await db?.raw(`DROP TABLE IF EXISTS ${table}`).catch(() => {});
+        }
+        return;
+      }
+      const mongo = new MongoEngine('norm-required-live-clean', MONGO);
+      try {
+        await mongo.connect();
+        const conn = await mongo.db();
+        for (const table of TABLES) {
+          await conn.collection(table).drop().catch(() => {});
+        }
+      } finally {
+        await mongo.disconnect().catch(() => {});
       }
     };
     /** The live handle, or `undefined` after reporting the skip. */
@@ -203,7 +229,7 @@ for (const [i, fx] of FIXTURES.entries()) {
       if (norm === undefined) return;
       db = norm.use(App);
       await dropAll();
-      for (const statement of fx.ddl) await db.raw(statement);
+      for (const statement of fx.ddl ?? []) await db.raw(statement);
     });
 
     afterAll(async () => {
@@ -249,6 +275,7 @@ for (const [i, fx] of FIXTURES.entries()) {
       );
       asserts.assert(!Number.isNaN(new Date(row!.at).getTime()));
       await scoped.upsert({ id: 2, pin: '5678' }, { conflictKeys: ['id'] });
+      if (fx.ddl === undefined) return;
       const stored = (await db.raw<{ pin_hash: string }>(
         'SELECT pin_hash FROM rq_sources ORDER BY id',
       )).data;
@@ -266,7 +293,7 @@ for (const [i, fx] of FIXTURES.entries()) {
 
     it('a key the database generates is not asked for', async () => {
       const db = live();
-      if (db === undefined) return;
+      if (db === undefined || fx.ddl === undefined) return;
       const rows = (await db.repo('Filled').insert([
         { name: 'a' },
         { name: 'b' },
@@ -279,7 +306,7 @@ for (const [i, fx] of FIXTURES.entries()) {
 
     it('a database default norm was not told of counts as no value', async () => {
       const db = live();
-      if (db === undefined) return;
+      if (db === undefined || fx.ddl === undefined) return;
       const strict = norm!.use(Strict).repo('FilledStrict');
       asserts.assertEquals(
         await paths(() => strict.insert({ name: 'c' })),

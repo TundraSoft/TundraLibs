@@ -5706,11 +5706,9 @@ export class Repo<
    * the temporal period columns; a column the active scope sets to a
    * value; and a primary key column, which the database may generate
    * without norm knowing (the SQLite rowid, identity, auto-increment).
-   * None on MongoDB, which has no NOT NULL.
    */
   private __requiredOutsidePickList(): string[] {
     const c = this._compiled;
-    if (this._executor.capabilities.dialect === 'mongo') return [];
     const specs = c.def.columns as Record<string, ColumnSpec>;
     const filled = new Set<string>([
       ...((c.def as { primaryKeys?: readonly string[] }).primaryKeys ?? []),
