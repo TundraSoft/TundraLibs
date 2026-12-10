@@ -464,8 +464,13 @@ function _mariaErrorToCode(
       return 'QUERY_TIMEOUT';
     case 'ECONNREFUSED':
     case 'ECONNRESET':
+    case 'EPIPE':
     case 'ER_SERVER_SHUTDOWN':
     case 'ER_CONNECTION_KILLED':
+    // The connector's: the socket closed under a statement, which may have
+    // run, or a statement was refused on a closed connection, unsent.
+    case 'ER_SOCKET_UNEXPECTED_CLOSE':
+    case 'ER_CMD_CONNECTION_CLOSED':
       return 'CONNECTION_LOST';
     default:
       return 'QUERY_EXECUTION_FAILED';
