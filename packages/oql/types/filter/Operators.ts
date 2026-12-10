@@ -15,8 +15,10 @@ import type { Expressions } from '../expressions/Expressions.ts';
  *   `{ $like, $nlike, $ilike, $nilike, $startsWith, $endsWith,
  *      $contains }`.
  * - Comparison operators (only when `T extends string | Date |
- *   number | bigint`): `{ $gt, $gte, $lt, $lte, $between }`. Strings
- *   order by the column's collation, which differs between engines.
+ *   number | bigint | Uint8Array`): `{ $gt, $gte, $lt, $lte,
+ *   $between }`. Strings order by the column's collation, which
+ *   differs between engines. Bytes order byte by byte on the SQL
+ *   engines; MongoDB orders binary data by length first.
  * - A `bigint` column also takes a `number` wherever it takes a
  *   literal.
  * - Every list is accepted read-only, so an `as const` filter fits.
@@ -76,7 +78,7 @@ export type Operators<
             $contains?: string;
           }
           & Ordered<T | Expressions<PT, FPT> | ColumnRefOf<FPT, T>>
-        : T extends Date | number | bigint
+        : T extends Date | number | bigint | Uint8Array
           ? Ordered<FilterValue<T> | Expressions<PT, FPT> | ColumnRefOf<FPT, T>>
         // `unknown`, not `never`: a boolean or JSON column adds no
         // operators, and `never` would erase the common ones above.

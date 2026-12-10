@@ -9,6 +9,7 @@ import type { ColumnTypes } from './ColumnTypes.ts';
  * - `bigint` → `BIGINT`
  * - `Date` → `DATE | TIME | DATETIME | TIMESTAMP`
  * - `boolean` → `BOOLEAN | BIT`
+ * - `Uint8Array` → `BINARY | VARBINARY | BLOB`
  * - `Record<string, unknown>` → `JSON | JSONB`
  * - fallback → `TEXT`
  *
@@ -30,5 +31,6 @@ export type SQLTypes<T extends ColumnTypes> = T extends string
   : T extends bigint ? 'BIGINT'
   : T extends Date ? 'DATE' | 'TIME' | 'DATETIME' | 'TIMESTAMP' | 'TIMESTAMPTZ'
   : T extends boolean ? 'BOOLEAN' | 'BIT'
+  : T extends Uint8Array ? 'BINARY' | 'VARBINARY' | 'BLOB'
   : T extends Record<string, unknown> ? 'JSON' | 'JSONB'
   : 'TEXT';

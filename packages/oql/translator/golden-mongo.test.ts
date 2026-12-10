@@ -105,6 +105,10 @@ const likeRegex = (pattern: unknown) => ({
   ],
 });
 
+/** Distinct byte values for the binary filter cases. */
+const [BYTES, BYTES_B, BYTES_C, BYTES_D, BYTES_E, BYTES_F] = [1, 2, 3, 4, 5, 6]
+  .map((n) => new Uint8Array([n, 0, 255]));
+
 const CASES: Case[] = [
   // ---------------------------------------------------------------------------
   // SELECT → find
@@ -295,6 +299,116 @@ const CASES: Case[] = [
         collection: 'users',
         filter: { status: { $nin: ['BANNED', 'DELETED', 'DRAFT', null] } },
         options: { projection: { id: 1 } },
+      },
+    },
+  },
+  {
+    // The driver writes a Uint8Array as BSON binary data and compares
+    // it as one, so it stays a value: never an operator document.
+    name: 'WHERE a Uint8Array value: direct, $eq, $ne, $in, $nin, $gt',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'files',
+      columns: ['id', 'hash', 'tag', 'size'],
+      projection: { '@id': true },
+      where: {
+        '@hash': BYTES,
+        '@tag': { $eq: BYTES_B, $ne: BYTES_C, $in: [BYTES_D], $nin: [BYTES_E] },
+        '@size': { $gt: BYTES_F },
+      },
+    },
+    expected: {
+      sql: 'find',
+      params: {
+        collection: 'files',
+        filter: {
+          hash: BYTES,
+          tag: { $eq: BYTES_B, $in: [BYTES_D], $nin: [BYTES_C, BYTES_E, null] },
+          size: { $gt: BYTES_F },
+        },
+        options: { projection: { id: 1 } },
+      },
+    },
+  },
+  {
+    name: 'UPDATE WHERE a Uint8Array value',
+    method: 'update',
+    query: {
+      type: 'UPDATE',
+      table: 'files',
+      columns: ['id', 'hash'],
+      data: { hash: BYTES_B },
+      where: { '@hash': BYTES },
+    },
+    expected: {
+      sql: 'update',
+      params: {
+        collection: 'files',
+        filter: { hash: BYTES },
+        data: { $set: { hash: BYTES_B } },
+        options: { multiple: true },
+      },
+    },
+  },
+  {
+    name: 'DELETE WHERE a Uint8Array value',
+    method: 'delete',
+    query: {
+      type: 'DELETE',
+      table: 'files',
+      columns: ['id', 'hash'],
+      where: { '@hash': { $in: [BYTES] } },
+    },
+    expected: {
+      sql: 'delete',
+      params: {
+        collection: 'files',
+        filter: { hash: { $in: [BYTES] } },
+        options: { multiple: true },
+      },
+    },
+  },
+  {
+    name: 'CASE condition on a Uint8Array value → $eq, not an operator',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'files',
+      columns: ['id', 'hash'],
+      expressions: {
+        known: {
+          $$_expression: 'CASE',
+          args: { cases: [{ when: { '@hash': BYTES }, then: 1 }], else: 0 },
+        },
+      },
+      projection: { '@known': 'known' },
+    },
+    expected: {
+      sql: 'aggregate',
+      params: {
+        collection: 'files',
+        pipeline: [
+          {
+            $addFields: {
+              known: {
+                $switch: {
+                  branches: [{
+                    case: {
+                      $and: [
+                        { $eq: ['$hash', { $literal: BYTES }] },
+                        { $gt: ['$hash', null] },
+                      ],
+                    },
+                    then: 1,
+                  }],
+                  default: 0,
+                },
+              },
+            },
+          },
+          { $project: { known: '$known', _id: 0 } },
+        ],
       },
     },
   },

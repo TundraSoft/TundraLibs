@@ -239,6 +239,39 @@ describe('oql.types.FilterOperator', () => {
     asserts.assert(pattern && wrongValue);
   });
 
+  it('accepts a Uint8Array column: a direct value, a list, the value and ordering operators, but no pattern', () => {
+    type File = { id: number; hash: Uint8Array };
+    const bytes = new Uint8Array([1, 2]);
+    const query = {
+      type: 'SELECT',
+      table: 'files',
+      columns: ['id', 'hash'],
+      projection: { '@id': true },
+      where: {
+        $or: [
+          { '@hash': bytes },
+          { '@hash': [bytes] },
+          { '@hash': { $eq: bytes, $ne: bytes, $in: [bytes], $nin: [bytes] } },
+          { '@hash': { $gt: bytes, $between: [bytes, bytes] } },
+        ],
+      },
+    } satisfies Query<'SELECT', File>;
+    const { sql, params } = translate(query);
+    asserts.assertStringIncludes(sql, '"hash" = :p_0:');
+    asserts.assertEquals(Object.values(params), [bytes]);
+
+    const pattern = {
+      type: 'SELECT',
+      table: 'files',
+      columns: ['id', 'hash'],
+      projection: { '@id': true },
+      // @ts-expect-error bytes have no pattern operator
+      where: { '@hash': { $like: 'a%' } },
+    } satisfies Query<'SELECT', File>;
+    const untyped: QueryFilter = { '@hash': bytes };
+    asserts.assert(pattern && untyped);
+  });
+
   it('type-checks a filter over 3,000 joined columns', () => {
     // The per-key clause once recomputed the concrete keys for every
     // key, and about 1,600 columns hit the instantiation limit (TS2589).

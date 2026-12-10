@@ -565,7 +565,7 @@ Signature: `assertExistsFilter(x, depth?, maxDepth?)` / `isExistsFilter(x, depth
 
 - `table` is a non-empty string; optional `schema` is a non-empty string
 - `on` is a non-empty object; keys are **single-segment** `@column` identifiers into the subquery table (no alias prefix — the internal `__exists__` alias is implicit)
-- `on` values are `null`, primitives, `Date`s, or `@`-ref strings — **expression objects are rejected** (their embedded column refs cannot be qualified reliably inside the subquery)
+- `on` values are `null`, primitives, `Date`s, `Uint8Array`s, or `@`-ref strings — **expression objects are rejected** (their embedded column refs cannot be qualified reliably inside the subquery)
 - Optional `where` is a structurally valid QueryFilter (validated without a column list — the subquery table's columns are not declared); its nesting counts against the shared `maxDepth` budget
 
 ### Filter Operator
@@ -602,7 +602,7 @@ const valid = isOperators(operators);
 **Validates:**
 
 - Operator keys are valid (`$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$between`, `$null`, `$like`, `$nlike`, `$ilike`, `$nilike`, `$startsWith`, `$endsWith`, `$contains`).
-- Operator values match expected types per slot.
+- Operator values match expected types per slot. A value is a primitive, a `Date` or a `Uint8Array`, and a pattern operator takes only a string.
 - Array operators (`$in`, `$nin`, `$between`) require non-empty arrays.
 - `$between` requires exactly two elements.
 - **`null` is rejected** in operator-form values: `$eq: null`, `$ne: null`, `$in: [null, …]`, `$nin: [null, …]`, and comparison-op values like `$gt: null` all throw, and so does a `null` in a shorthand list (`['a', null]`). Use `$null: true` / `$null: false` for null comparisons.
@@ -681,7 +681,7 @@ Signature: `assertJoinFilter(x, columnList?)` / `isJoinFilter(x, columnList?)`. 
 
 - Value is a non-empty object (not an array)
 - Each key is a valid column identifier (and, if `columnList` is provided, exists in it)
-- Each value is `null` (NULL check), a primitive (string / number / boolean / bigint), a `Date`, a column reference, or an expression
+- Each value is `null` (NULL check), a primitive (string / number / boolean / bigint), a `Date`, a `Uint8Array`, a column reference, or an expression
 
 ### Joins
 
