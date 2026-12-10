@@ -161,12 +161,14 @@ await repo.insert({ Name: 'Gold', Fees: 210, EffectiveFrom: july1 }); // replace
   after that clock, or after norm's latest "now" stamp when a burst of
   writes has run it ahead (see [Common issues](#common-issues)). A
   version starting sooner counts as started.
-- norm deletes the scheduled row and inserts the new one, in one
-  transaction on a transaction-capable engine. The new row gets its own
-  primary key. A row of another table that references the replaced
-  version follows its foreign key's delete action: `RESTRICT` fails the
-  insert, `CASCADE` removes the row, and an audited table's replica
-  records the removal.
+- norm updates the scheduled row in place. It keeps its primary key,
+  key, start and end; every other column is stored as an `insert()` of
+  the new row would store it, so a column the new row leaves out takes
+  its default or NULL. Rows of other tables that reference it are
+  untouched. The call is an `insert()`: `beforeInsert` runs,
+  `beforeUpdate` does not, and it returns the stored row. A primary key
+  in the new row that differs from the stored one throws
+  `TEMPORAL_OVERLAP`.
 
 This does not rewrite history. A temporal table keeps every version
 that was in force, and a version that has not started never was: no
@@ -247,22 +249,18 @@ filter value matches no row, because a filter reads it as UTC.
 
 - **PostgreSQL / MariaDB / SQLite**: the supersede runs in one
   transaction (atomic), and the `UNIQUE(key, EffectiveTo)` constraint
-  enforces one-current-per-key even under concurrency. Two writers that
-  replace the same scheduled version at once leave one version, since
-  the constraint refuses a second row with the same key and end. norm
+  enforces one-current-per-key even under concurrency. norm
   injects the period columns as `DATETIME` so the far-future sentinel fits
   (MariaDB's `TIMESTAMP` ends in 2038 on servers before 11.5).
 - **MongoDB** and the fetch-only dialects (Neon, Turso, D1) have no
   transactions, so the supersede is best-effort: a crash between the
-  close (or a replaced version's delete) and the insert can leave an
-  inconsistent version state, and on
+  close and the insert can leave an inconsistent version state, and on
   MongoDB the unique index that guards concurrent writers exists only
-  once the Migrator has applied the schema. Without it, two writers
-  that replace the same scheduled version at once can leave both rows.
-  MongoDB has no foreign keys, so nothing acts on rows that reference a
-  replaced version. Use
+  once the Migrator has applied the schema. Use
   temporal on a transaction-capable engine when the one-current
   guarantee matters.
+- On every engine, two writers that replace the same scheduled version
+  at once leave one row, holding the values of the last write.
 
 ## Common issues
 
