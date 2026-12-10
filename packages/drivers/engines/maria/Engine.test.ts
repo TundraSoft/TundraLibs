@@ -1475,6 +1475,8 @@ describe({
       try {
         const id = await connectionId(engine);
         const running = engine.execute({ sql: 'SELECT SLEEP(5)' });
+        // The kill can reject `running` before the assertion awaits it.
+        running.catch(() => {});
         await new Promise((r) => setTimeout(r, 300));
         await killer.execute({ sql: `KILL ${id}` });
         const e = await asserts.assertRejects(() => running, EngineError);
