@@ -354,6 +354,10 @@ did not match the row. The Postgres driver now sends such a number
 whole. Rows written before keep the rounded value. norm cannot restore
 it, because the lost digits were never stored.
 
+An expression in a filter or an `update` payload that takes such a
+number as a value now receives it as a `numeric`, with the effects in
+[Postgres → Numbers as parameters](../../drivers/engines/postgres/Drivers-Postgres.md#numbers-as-parameters).
+
 ### A NOT NULL column with no value fails before the insert
 
 A NOT NULL column outside the `insert` pick-list that no value, insert
