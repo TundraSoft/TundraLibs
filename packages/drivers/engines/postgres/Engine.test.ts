@@ -1,5 +1,4 @@
 import * as asserts from '@std/asserts';
-import { isDeno } from '@tundralibs/compat';
 import { describe, it } from '@tundralibs/compat/test';
 import { listen } from '@tundralibs/compat/net';
 import { envArgs, getFreePort } from '@tundralibs/utils';
@@ -1439,9 +1438,7 @@ describe({
 
 describe({
   name: 'drivers.PostgresEngine session ended by a server timeout',
-  // On Bun and Node the next statement's write fails with EPIPE before the
-  // server's FATAL is read: QUERY_EXECUTION_FAILED with no sqlState.
-  ignore: !pgAvailable || !isDeno,
+  ignore: !pgAvailable,
   fn: () => {
     it('idle_session_timeout fails the next statement with CONNECTION_LOST and the one after runs', async () => {
       const engine = new PostgresEngine('pg-idle-session', {

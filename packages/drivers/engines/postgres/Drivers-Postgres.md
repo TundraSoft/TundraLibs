@@ -253,6 +253,10 @@ numbers.
 Postgres SQLSTATE codes are mapped to standard `EngineError.code` values.
 See [Drivers.md → Standardized SQL error codes](../../README.md#standardized-error-codes).
 
+A connection that died is `CONNECTION_LOST` on every runtime, with
+`context.sqlState` when the server said why. Whether the failed statement ran
+is under [`CONNECTION_LOST`](../../docs/Drivers-Errors.md#connection_lost).
+
 ## Soak testing
 
 ```bash

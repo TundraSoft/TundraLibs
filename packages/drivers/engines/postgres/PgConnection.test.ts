@@ -315,9 +315,11 @@ describe('drivers.postgres.PgConnection transport-error handling', () => {
       'test-instance',
     );
     asserts.assertStrictEquals(conn.closed, false);
-    await asserts.assertRejects(
+    const err = await asserts.assertRejects(
       () => conn.connect({ user: 'app', database: 'app', password: 'x' }),
     );
+    // Left as is during the handshake: the engine reports CONNECTION_FAILED.
+    asserts.assertFalse(err instanceof EngineError);
     // Previously stayed false — so `_validateResource` re-served the corpse.
     asserts.assertStrictEquals(conn.closed, true);
   });
@@ -329,9 +331,10 @@ describe('drivers.postgres.PgConnection transport-error handling', () => {
       'test-instance',
     );
     asserts.assertStrictEquals(conn.closed, false);
-    await asserts.assertRejects(
+    const err = await asserts.assertRejects(
       () => conn.connect({ user: 'app', database: 'app', password: 'x' }),
     );
+    asserts.assertFalse(err instanceof EngineError);
     asserts.assertStrictEquals(conn.closed, true);
   });
 });
@@ -689,4 +692,87 @@ describe('drivers.postgres.PgConnection through a Hyperdrive-style pooler', () =
       asserts.assertStrictEquals(conn.closed, true);
     });
   }
+});
+
+/**
+ * A server that has closed its end after the handshake, the way Bun and
+ * Node see it: writes reject, reads return what it sent before closing and
+ * then end with EOF, a reset, or nothing at all.
+ */
+class ServerClosedConn implements Connection {
+  private __started = false;
+  private __chunks: Uint8Array[] = [authOk(), readyForQuery()];
+  constructor(
+    private readonly __sent: Uint8Array[],
+    private readonly __end: 'eof' | 'reset' | 'silent',
+  ) {}
+  read(): Promise<Uint8Array | null> {
+    const next = this.__chunks.shift();
+    if (next) return Promise.resolve(next);
+    if (this.__end === 'eof') return Promise.resolve(null);
+    if (this.__end === 'reset') return Promise.reject(new Error('ECONNRESET'));
+    return new Promise(() => {});
+  }
+  write(data: Uint8Array | string): Promise<number> {
+    if (!this.__started) {
+      this.__started = true;
+      return Promise.resolve(data.length);
+    }
+    this.__chunks.push(...this.__sent);
+    return Promise.reject(
+      new Error('This socket has been ended by the other party'),
+    );
+  }
+  close(): void {}
+}
+
+describe('drivers.postgres.PgConnection on a connection the server closed', () => {
+  const connect = async (server: ServerClosedConn) => {
+    const conn = new PgConnection(server, undefined, 'test-instance');
+    await conn.connect({ user: 'app', database: 'app', password: 'x' });
+    return conn;
+  };
+  const idleFatal = errorFrame({
+    S: 'FATAL',
+    C: '57P05',
+    M: 'terminating connection due to idle-session timeout',
+  });
+
+  it('a failed write throws the FATAL the server sent before closing', async () => {
+    const conn = await connect(new ServerClosedConn([idleFatal], 'eof'));
+    const err = await asserts.assertRejects(
+      () => conn.query('SELECT 1'),
+      PgServerError,
+    );
+    asserts.assertStrictEquals((err as PgServerError).code, '57P05');
+    asserts.assertStrictEquals(conn.closed, true);
+  });
+
+  for (const end of ['eof', 'reset', 'silent'] as const) {
+    it(`a failed write with no FATAL then ${end} is CONNECTION_LOST with the write error as cause`, async () => {
+      const conn = await connect(new ServerClosedConn([], end));
+      const err = await asserts.assertRejects(
+        () => conn.simpleQuery('SELECT 1'),
+        EngineError,
+      );
+      asserts.assertStrictEquals(err.code, 'CONNECTION_LOST');
+      asserts.assertStrictEquals(
+        (err.cause as Error).message,
+        'This socket has been ended by the other party',
+      );
+      asserts.assertStrictEquals(conn.closed, true);
+    });
+  }
+
+  it('a read that rejects after the handshake is CONNECTION_LOST with the read error as cause', async () => {
+    const server = new ServerClosedConn([], 'reset');
+    const conn = await connect(server);
+    server.write = (data) => Promise.resolve(data.length);
+    const err = await asserts.assertRejects(
+      () => conn.query('SELECT 1'),
+      EngineError,
+    );
+    asserts.assertStrictEquals(err.code, 'CONNECTION_LOST');
+    asserts.assertStrictEquals((err.cause as Error).message, 'ECONNRESET');
+  });
 });
