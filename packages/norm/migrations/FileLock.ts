@@ -189,7 +189,7 @@ export class FileLock {
    *   including when the file cannot be read or written for another
    *   reason: that only leaves the stamp unrefreshed.
    */
-  touch(): Promise<boolean> {
+  touch(): Promise<boolean | void> {
     this.__touching ??= this.__touch().finally(() => {
       this.__touching = undefined;
     });

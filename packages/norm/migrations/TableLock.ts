@@ -178,7 +178,7 @@ export class TableLock {
    *   carries another token; the lock then counts as released. `true`
    *   otherwise, including when the statement fails: that only leaves
    *   the stamp unrefreshed. */
-  async touch(txId?: string): Promise<boolean> {
+  async touch(txId?: string): Promise<boolean | void> {
     if (!this.__held) return false;
     try {
       const res = await this.__executor.execute({
