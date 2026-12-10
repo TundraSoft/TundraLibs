@@ -938,6 +938,14 @@ A non-positive `rebuildChunkSize` is floored to 1, since a zero-row
 page would never advance the copy, and a non-finite value (`NaN`,
 `Infinity`) falls back to the default 500.
 
+Turso and D1 check a foreign key at the end of each `INSERT` and keep no
+session in which the check could be suspended. There, a table with a
+foreign key to itself is copied parent first: norm reads the key
+columns of every row, then copies no row in a page before the page of
+the row it references. Rows in a cycle, and the rows that reference
+them, go in one last `INSERT`, however many there are. Holding every
+row's keys costs memory in proportion to the table.
+
 A crypto-transforming rebuild rewrites encrypted data, so a `secret`
 must be configured on the `Norm` instance; the rebuild throws if it is
 absent or empty.
@@ -985,6 +993,11 @@ Two more rules keep a rebuild from breaking what depends on the table:
   without the foreign keys the rebuild dropped first. That is
   deliberate: the next apply fails loudly rather than guessing, and you
   recover the aside table manually.
+- **Turso and D1 are not crash-safe here either.** They run no
+  transaction around a rebuild, so one that fails mid-copy leaves
+  `<name>__pre_migrate` with every row and the new table with the pages
+  copied before the failure. The version stays pending, and the next
+  apply fails on the aside table's name, as on MariaDB.
 - **Digest-algorithm changes are rejected.** Changing a one-way digest's
   algorithm (`Column.hash('SHA-256')` to `Column.hash('SHA-512')`, say)
   throws at diff time, since a one-way digest has no plaintext to

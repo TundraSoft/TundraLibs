@@ -1152,7 +1152,8 @@ export class Migrator {
    * what IS, backfill digest siblings from the recovered plaintext.
    * CHUNKED — pages the aside table by pk order and inserts per
    * batch, so a multi-million-row rebuild never materializes the
-   * whole table in memory. */
+   * whole table in memory. A table with a foreign key to itself is
+   * paged parent first on Turso and D1: see `__parentFirst`. */
   private async __copyTransformed(
     r: RebuildTable,
     aside: string,
@@ -1195,7 +1196,11 @@ export class Migrator {
       }
     }
 
-    for (let offset = 0;; offset += this.__chunk) {
+    const pages = await this.__parentFirst(r, aside, orderBy, txId);
+    const pk = r.from.primaryKeys ?? [];
+    for (let page = 0, offset = 0;; page++, offset += this.__chunk) {
+      if (pages !== null && page === pages.length) break;
+      const keys = pages?.[page];
       const res = await ex.execute<Record<string, unknown>>(
         {
           type: 'SELECT',
@@ -1203,9 +1208,23 @@ export class Migrator {
           ...schema,
           columns: r.pairs.map(([, prev]) => prev),
           projection,
-          ...(Object.keys(orderBy).length > 0 ? { orderBy } : {}),
-          limit: this.__chunk,
-          offset,
+          ...(keys !== undefined
+            ? {
+              where: (pk.length === 1
+                ? { [`@${pk[0]}`]: { $in: keys.map(([value]) => value) } }
+                : {
+                  $or: keys.map((values) =>
+                    Object.fromEntries(
+                      pk.map((col, i) => [`@${col}`, values[i]]),
+                    )
+                  ),
+                }) as Query<'SELECT'>['where'],
+            }
+            : {
+              ...(Object.keys(orderBy).length > 0 ? { orderBy } : {}),
+              limit: this.__chunk,
+              offset,
+            }),
         },
         txId,
       );
@@ -1277,8 +1296,101 @@ export class Migrator {
       // server-side advisory lock the file lock is all that stops a
       // contender from reclaiming and running the same version.
       await this.__touchLock(txId);
-      if (batch.length < this.__chunk) break;
+      if (pages === null && batch.length < this.__chunk) break;
     }
+  }
+
+  /** Turso and D1 check a foreign key from a table to itself at the end
+   * of each INSERT, and keep no session to suspend the check in. There a
+   * crypto copy goes parent first: no row in a page before the page of
+   * the row it references. Rows in a cycle, and the rows that reference
+   * them, go in one last page, which one INSERT checks at once. This
+   * reads the key columns of every row before the copy starts.
+   * @returns Pages of primary-key values, or `null` to page in
+   *   primary-key order. */
+  private async __parentFirst(
+    r: RebuildTable,
+    aside: string,
+    orderBy: Record<string, 'ASC'>,
+    txId?: string,
+  ): Promise<unknown[][][] | null> {
+    const ex = this.__runtime.executor;
+    const pk = r.from.primaryKeys ?? [];
+    if (
+      ex.capabilities.dialect !== 'sqlite' ||
+      ex.capabilities.transactionalDdl || pk.length === 0
+    ) return null;
+    // Each key from the table to itself, as [child, parent] columns of
+    // the aside table.
+    const prev = new Map(r.pairs);
+    const keys: [string[], string[]][] = [];
+    for (const fk of Object.values(r.to.foreignKeys ?? {})) {
+      if (
+        fk.references.table !== r.to.name ||
+        fk.references.schema !== r.to.dbSchema
+      ) continue;
+      const child = fk.columns.map((col) => prev.get(col));
+      const parent = fk.references.columns.map((col) => prev.get(col));
+      if ([...child, ...parent].every((col) => col !== undefined)) {
+        keys.push([child as string[], parent as string[]]);
+      }
+    }
+    if (keys.length === 0) return null;
+    const columns = [...new Set([...pk, ...keys.flat(2)])];
+    const rows: Record<string, unknown>[] = [];
+    for (let offset = 0;; offset += this.__chunk) {
+      const res = await ex.execute<Record<string, unknown>>(
+        {
+          type: 'SELECT',
+          table: aside,
+          ...(r.from.dbSchema !== undefined ? { schema: r.from.dbSchema } : {}),
+          columns,
+          projection: Object.fromEntries(
+            columns.map((col) => [`@${col}`, true]),
+          ),
+          orderBy,
+          limit: this.__chunk,
+          offset,
+        },
+        txId,
+      );
+      rows.push(...(res.data as Record<string, unknown>[]));
+      if (res.data.length < this.__chunk) break;
+    }
+    // A key with a NULL column references nothing.
+    const valueOf = (row: Record<string, unknown>, cols: string[]) =>
+      cols.some((col) => row[col] === null || row[col] === undefined)
+        ? undefined
+        : JSON.stringify(cols.map((col) => String(row[col])));
+    const children: number[][] = rows.map(() => []);
+    const waiting: number[] = rows.map(() => 0);
+    for (const [child, parent] of keys) {
+      const byValue = new Map<string, number>();
+      rows.forEach((row, i) => {
+        const value = valueOf(row, parent);
+        if (value !== undefined) byValue.set(value, i);
+      });
+      rows.forEach((row, i) => {
+        const value = valueOf(row, child);
+        const p = value === undefined ? undefined : byValue.get(value);
+        if (p === undefined || p === i) return;
+        children[p]!.push(i);
+        waiting[i]!++;
+      });
+    }
+    const order = rows.flatMap((_, i) => waiting[i] === 0 ? [i] : []);
+    for (let n = 0; n < order.length; n++) {
+      for (const c of children[order[n]!]!) {
+        if (--waiting[c]! === 0) order.push(c);
+      }
+    }
+    const pages: number[][] = [];
+    for (let i = 0; i < order.length; i += this.__chunk) {
+      pages.push(order.slice(i, i + this.__chunk));
+    }
+    const rest = rows.flatMap((_, i) => waiting[i]! > 0 ? [i] : []);
+    if (rest.length > 0) pages.push(rest);
+    return pages.map((page) => page.map((i) => pk.map((col) => rows[i]![col])));
   }
 
   /** Render + write `000N.<dialect>.sql` for every SQL dialect.
