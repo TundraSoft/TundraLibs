@@ -50,7 +50,8 @@ failure. Catch on the class when the whole category gets one reaction
 fail several ways that deserve different handling.
 
 What the database refuses is not a `NormError`. A duplicate key, a
-foreign-key violation, a NOT NULL violation, a lost connection or a
+foreign-key violation, a NOT NULL violation norm could not foresee (a
+primary key the database did not generate), a lost connection or a
 timeout reaches the caller as the `EngineError` of `@tundralibs/drivers`,
 unchanged. norm re-exports the class and its `EngineErrorCode` type, so
 you can catch it without importing the drivers package; see
@@ -84,7 +85,7 @@ failures.
 | `NormDefinitionError`   | `Entity()` / `Schema()` / `use()` and the compile pass. Aggregates every finding on `context.issues`.                                                                                                                                                                                                | Yes, the five definition codes.                       |
 | `NormMigrationError`    | The `Migrator`: drift, blocked drops, plan mismatches, lock contention, refused rewrites.                                                                                                                                                                                                            | Yes, the migration codes, plus `MISSING_SECRET`.      |
 | `NormAdvisoryLockError` | The executor seam when `pg_advisory_lock` / `GET_LOCK` times out. The migrator remaps it to a `NormMigrationError`.                                                                                                                                                                                  | Always `LOCK_TIMEOUT` (set by the constructor).       |
-| `NormValidationError`   | The write path when an insert, update, or upsert payload fails the column-derived Guardian. Detail on `context.issues`.                                                                                                                                                                              | No; branch on the class.                              |
+| `NormValidationError`   | The write path when an insert, update, or upsert payload fails the column-derived Guardian, or an insert or upsert leaves a NOT NULL column with no value. Detail on `context.issues`.                                                                                                               | No; branch on the class.                              |
 | `NormHookError`         | The accessor pipeline when a model's `beforeInsert` / `beforeUpdate` / `beforeDelete` / `afterRead` hook throws.                                                                                                                                                                                     | No; `context.model` and `context.hook` identify it.   |
 | `NormUnsupportedError`  | Eagerly, when the configured engine lacks a capability (`db.transaction()` on MongoDB or a fetch-only dialect), or the entity's own shape forbids the call (`update()`/`upsert()`/`delete()`/`truncate()` on a `temporal` entity, which is insert-only on every engine). `context.feature` names it. | No; branch on the class.                              |
 
