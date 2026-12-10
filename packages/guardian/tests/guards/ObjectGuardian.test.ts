@@ -101,6 +101,47 @@ describe('guardian.ObjectGuardian', () => {
       );
     });
 
+    it('Strict mode - reports unknown keys beside field errors in one error', () => {
+      const guard = new ObjectGuardian({
+        name: new StringGuardian().minLength(1),
+        ttl: new NumberGuardian(),
+      }).strict();
+
+      const [error] = guard.safeParse({ name: '', ttl: 1, extra: 1 });
+      const causes = error?.listCauses() ?? {};
+      asserts.assertEquals(Object.keys(causes).sort(), ['extra', 'name']);
+      asserts.assertEquals(causes.extra, 'Unknown property');
+      asserts.assertObjectMatch(error!.context.cause!.extra!.context, {
+        expected: 'no extra properties',
+        got: 'extra',
+        comparison: 'strict_validation',
+        type: 'unknown_property',
+        path: ['extra'],
+      });
+    });
+
+    it('Strict mode - parseAsync reports unknown keys beside async field errors', async () => {
+      const guard = new ObjectGuardian({
+        n: Guardian.number().refine(async (v) => v > 0, 'must be positive'),
+      }).strict();
+
+      const [error] = await guard.safeParseAsync({ n: -1, extra: 1 });
+      asserts.assertEquals(error?.listCauses(), {
+        n: 'must be positive',
+        extra: 'Unknown property',
+      });
+    });
+
+    it('Strict mode - rejects an own __proto__ key at its own path', () => {
+      const guard = new ObjectGuardian({ id: new NumberGuardian() }).strict();
+
+      const [error] = guard.safeParse(JSON.parse('{"id":1,"__proto__":{}}'));
+      asserts.assertEquals(
+        [...(error?.leafErrors() ?? [])].map((leaf) => leaf.path),
+        [['__proto__']],
+      );
+    });
+
     it(
       'Strict mode - should pass when no additional properties',
       () => {
@@ -2407,22 +2448,16 @@ describe('guardian.ObjectGuardian', () => {
       }
     });
 
-    it('should provide clear error for strict mode violation', () => {
+    it('should report each unknown key at its own path in strict mode', () => {
       const schema = new ObjectGuardian({
         id: new NumberGuardian(),
       }).strict();
 
-      try {
-        schema.parse({ id: 1, extra1: 'a', extra2: 'b' });
-        asserts.fail('Should have thrown');
-      } catch (error) {
-        asserts.assertInstanceOf(error, GuardianError);
-        asserts.assert(error.message.includes('strict'));
-        asserts.assert(
-          error.message.includes('extra1') ||
-            error.message.includes('properties'),
-        );
-      }
+      const [error] = schema.safeParse({ id: 1, extra1: 'a', extra2: 'b' });
+      asserts.assertEquals(error?.listCauses(), {
+        extra1: 'Unknown property',
+        extra2: 'Unknown property',
+      });
     });
 
     it('should provide clear error for missing required field', () => {

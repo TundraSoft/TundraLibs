@@ -56,18 +56,18 @@ User.parse({ id: 1, name: 'Ada', secret: 'leaked' });
 
 This is safer than the typical "passthrough" default — extra keys from the client never leak onto your domain object. Switch via:
 
-| Mode                 | Behaviour                                              | Use when                                                                   |
-| -------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------- |
-| `.strip()` (default) | drop unknown keys silently                             | API request validation, internal boundaries                                |
-| `.passthrough()`     | keep unknown keys on the output                        | forward-compatible wire protocols where unknown fields should flow through |
-| `.strict()`          | throw `GuardianError` on unknown keys                  | strict API contracts, config files                                         |
-| `.catchall(g)`       | run guardian `g` against every **unknown** key's value | partially-typed bags where extras must still pass a shared validator       |
+| Mode                 | Behaviour                                                      | Use when                                                                   |
+| -------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `.strip()` (default) | drop unknown keys silently                                     | API request validation, internal boundaries                                |
+| `.passthrough()`     | keep unknown keys on the output                                | forward-compatible wire protocols where unknown fields should flow through |
+| `.strict()`          | fail each unknown key at its own path, beside any field errors | strict API contracts, config files                                         |
+| `.catchall(g)`       | run guardian `g` against every **unknown** key's value         | partially-typed bags where extras must still pass a shared validator       |
 
 ```typescript
 import { Guardian } from '@tundralibs/guardian';
 
 const Strict = Guardian.object({ id: Guardian.number() }).strict();
-Strict.parse({ id: 1, extra: 'x' }); // throws
+Strict.parse({ id: 1, extra: 'x' }); // throws — `extra`: 'Unknown property'
 
 const Open = Guardian.object({ id: Guardian.number() }).passthrough();
 Open.parse({ id: 1, extra: 'x' }); // → { id: 1, extra: 'x' }

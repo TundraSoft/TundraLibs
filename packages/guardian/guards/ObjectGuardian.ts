@@ -315,7 +315,8 @@ export class ObjectGuardian<
 
   /**
    * Sets the validation mode to strict - allows only properties defined in the schema.
-   * Extra properties in the input will cause validation to fail.
+   * Each extra property fails at its own path with the message
+   * `Unknown property`, in the same error as any failing declared field.
    *
    * @returns A new ObjectGuardian with the validation applied (the receiver is never mutated)
    *
@@ -329,7 +330,8 @@ export class ObjectGuardian<
    * }).strict();
    *
    * strictUser.parse({ id: 1, name: "John" }); // ✅ Valid
-   * strictUser.parse({ id: 1, name: "John", age: 30 }); // ❌ Extra property 'age'
+   * const [err] = strictUser.safeParse({ id: 'x', name: "John", age: 30 });
+   * err?.listCauses(); // { id: '…', age: 'Unknown property' }
    * ```
    */
   strict(): this {
@@ -1092,36 +1094,36 @@ export class ObjectGuardian<
   }
 
   /**
-   * Strict-mode gate: reject the input outright when it carries keys
-   * the schema doesn't describe. A no-op in every other mode, and it
-   * runs before per-field validation, so an unknown key wins over a
-   * field-level failure.
-   *
-   * @throws {GuardianError} When extra keys are present in strict mode.
+   * Strict mode: add one `unknown_property` error per key the schema
+   * doesn't describe, at path `[key]`, to the same `errors` map the
+   * declared fields fill, so one parse reports both. A no-op in every
+   * other mode.
    *
    * @internal
    */
   private __validateStrictMode(
     inputObj: Record<string, unknown>,
     schemaKeys: Set<string>,
+    errors: Record<string, GuardianError>,
   ): void {
     if (this.__mode !== 'strict') return;
 
-    const extraKeys = Object.keys(inputObj).filter((key) =>
-      !schemaKeys.has(key)
-    );
-    if (extraKeys.length > 0) {
-      throw new GuardianError(
-        `Unknown ${extraKeys.length === 1 ? 'property' : 'properties'} '${
-          extraKeys.join(', ')
-        }' ${extraKeys.length === 1 ? 'is' : 'are'} not allowed in strict mode`,
-        {
+    for (const key of Object.keys(inputObj)) {
+      if (schemaKeys.has(key)) continue;
+      // Defined, not assigned: `errors['__proto__'] = …` would set the
+      // map's prototype instead, drop the error and let the input pass.
+      Object.defineProperty(errors, key, {
+        value: new GuardianError('Unknown property', {
           expected: 'no extra properties',
-          got: extraKeys,
+          got: key,
           comparison: 'strict_validation',
           type: 'unknown_property',
-        },
-      );
+          path: [key],
+        }),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
 
@@ -1335,8 +1337,8 @@ export class ObjectGuardian<
   }
 
   /**
-   * The synchronous object pipeline in call order: type check, strict
-   * gate, declared fields, passthrough / catchall keys, then throw the
+   * The synchronous object pipeline in call order: type check, declared
+   * fields, strict / passthrough / catchall keys, then throw the
    * aggregated envelope. Refinements run after this, on the composed
    * chain.
    *
@@ -1351,11 +1353,11 @@ export class ObjectGuardian<
     // Type validation
     const inputObj = this.__validateObjectType(input);
 
-    // Strict mode validation against the precomputed key set.
-    this.__validateStrictMode(inputObj, this.__schemaKeys);
-
     // Validate schema properties
     const [result, errors] = this.__validateSchemaProperties(inputObj);
+
+    // Unknown keys in strict mode join the field errors.
+    this.__validateStrictMode(inputObj, this.__schemaKeys, errors);
 
     // Handle passthrough properties (mode === 'passthrough')
     this.__addPassthroughProperties(result, inputObj, this.__schemaKeys);
@@ -1389,7 +1391,6 @@ export class ObjectGuardian<
     input: unknown,
   ): Promise<TInput | (TInput & Record<string, unknown>)> {
     const inputObj = this.__validateObjectType(input);
-    this.__validateStrictMode(inputObj, this.__schemaKeys);
 
     const result: Record<string, unknown> = {};
     const errors: Record<string, GuardianError> = {};
@@ -1435,6 +1436,7 @@ export class ObjectGuardian<
       }
     }
 
+    this.__validateStrictMode(inputObj, this.__schemaKeys, errors);
     this.__addPassthroughProperties(result, inputObj, this.__schemaKeys);
     await this.__validateCatchallPropertiesAsync(
       result,
