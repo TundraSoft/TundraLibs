@@ -29,6 +29,29 @@ type Case = {
 
 const t = new MongoTranslator();
 
+/** Every BSON type but `null` and `undefined`: a field that holds a value. */
+const VALUE_TYPES = [
+  'double',
+  'string',
+  'object',
+  'array',
+  'binData',
+  'objectId',
+  'bool',
+  'date',
+  'regex',
+  'dbPointer',
+  'javascript',
+  'symbol',
+  'javascriptWithScope',
+  'int',
+  'timestamp',
+  'long',
+  'decimal',
+  'minKey',
+  'maxKey',
+];
+
 /**
  * Where a date sits on the scale DATE_DIFF uses for MONTHS / YEARS: its
  * month number in 32-day slots, plus the milliseconds into that month.
@@ -4633,6 +4656,103 @@ const CASES: Case[] = [
         collection: 'users',
         keys: { email: 1 },
         options: { unique: true, name: 'idx_email' },
+      },
+    },
+  },
+  {
+    name: 'CREATE_INDEX unique on a nullable column → partial on a value',
+    method: 'createIndex',
+    query: {
+      type: 'CREATE_INDEX',
+      index: 'idx_email',
+      table: 'users',
+      columns: ['@email'],
+      unique: true,
+      nullable: ['@email'],
+    },
+    expected: {
+      sql: 'createIndex',
+      params: {
+        collection: 'users',
+        keys: { email: 1 },
+        options: {
+          unique: true,
+          name: 'idx_email',
+          partialFilterExpression: { email: { $type: VALUE_TYPES } },
+        },
+      },
+    },
+  },
+  {
+    name: 'CREATE_INDEX composite unique → partial on its nullable column',
+    method: 'createIndex',
+    query: {
+      type: 'CREATE_INDEX',
+      index: 'idx_tenant_code',
+      table: 'orgs',
+      columns: ['@tenant', '@code'],
+      unique: true,
+      nullable: ['@code'],
+    },
+    expected: {
+      sql: 'createIndex',
+      params: {
+        collection: 'orgs',
+        keys: { tenant: 1, code: 1 },
+        options: {
+          unique: true,
+          name: 'idx_tenant_code',
+          partialFilterExpression: { code: { $type: VALUE_TYPES } },
+        },
+      },
+    },
+  },
+  {
+    name: 'CREATE_INDEX unique with nullable and where → $and of both',
+    method: 'createIndex',
+    query: {
+      type: 'CREATE_INDEX',
+      index: 'idx_email',
+      table: 'users',
+      columns: ['@email'],
+      unique: true,
+      nullable: ['@email'],
+      where: { '@status': 'active' },
+    },
+    expected: {
+      sql: 'createIndex',
+      params: {
+        collection: 'users',
+        keys: { email: 1 },
+        options: {
+          unique: true,
+          name: 'idx_email',
+          partialFilterExpression: {
+            $and: [
+              { status: 'active' },
+              { email: { $type: VALUE_TYPES } },
+            ],
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'CREATE_INDEX not unique ignores nullable',
+    method: 'createIndex',
+    query: {
+      type: 'CREATE_INDEX',
+      index: 'idx_email',
+      table: 'users',
+      columns: ['@email'],
+      nullable: ['@email'],
+    },
+    expected: {
+      sql: 'createIndex',
+      params: {
+        collection: 'users',
+        keys: { email: 1 },
+        options: { unique: false, name: 'idx_email' },
       },
     },
   },

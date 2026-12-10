@@ -318,6 +318,33 @@ const EXISTS_FIELD = '__exists_';
 const JOINED_ROW = 'joined';
 
 /**
+ * Every BSON type but `null` and the deprecated `undefined`: a field of
+ * one of these holds a value. A partial filter takes no `$ne` or `$not`,
+ * and `$exists: true` keeps an explicit `null`.
+ */
+const VALUE_TYPES = [
+  'double',
+  'string',
+  'object',
+  'array',
+  'binData',
+  'objectId',
+  'bool',
+  'date',
+  'regex',
+  'dbPointer',
+  'javascript',
+  'symbol',
+  'javascriptWithScope',
+  'int',
+  'timestamp',
+  'long',
+  'decimal',
+  'minKey',
+  'maxKey',
+];
+
+/**
  * Mongo escape for a value to be inlined inside a regex pattern. Mongo's
  * `$regex` operator interprets the value as a JS regex source.
  */
@@ -1052,8 +1079,10 @@ export class MongoTranslator {
 
   /**
    * Translate a `CREATE_INDEX`. `q.where` becomes a
-   * `partialFilterExpression`; `q.method` has no Mongo equivalent and is
-   * ignored.
+   * `partialFilterExpression`. A `unique` index with `q.nullable` columns
+   * gets one too, holding each of those fields to a `$type` other than
+   * `null`, joined to `q.where` by `$and`. `q.method` has no Mongo
+   * equivalent and is ignored.
    *
    * @throws {TypeError} When `q` is not a valid `CREATE_INDEX` query.
    * @throws {@link DialectUnsupportedError} When `q.where` holds an
@@ -1068,6 +1097,16 @@ export class MongoTranslator {
         `the computed expression ${computed} in an index predicate`,
       );
     }
+    const filters = [
+      ...(q.where
+        ? [this.__translateFilter(q.where, this.__columnsOf(q))]
+        : []),
+      ...(q.unique && q.nullable?.length
+        ? [Object.fromEntries(
+          q.nullable.map((c) => [c.slice(1), { $type: VALUE_TYPES }]),
+        )]
+        : []),
+    ];
     return {
       sql: 'createIndex',
       params: {
@@ -1078,12 +1117,11 @@ export class MongoTranslator {
         options: {
           unique: !!q.unique,
           name: q.index,
-          ...(q.where
+          ...(filters.length > 0
             ? {
-              partialFilterExpression: this.__translateFilter(
-                q.where,
-                this.__columnsOf(q),
-              ),
+              partialFilterExpression: filters.length === 1
+                ? filters[0]
+                : { $and: filters },
             }
             : {}),
         },

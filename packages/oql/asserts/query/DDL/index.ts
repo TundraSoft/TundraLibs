@@ -33,6 +33,7 @@ const CREATE_INDEX_PROPS = new Set([
   'columns',
   'method',
   'unique',
+  'nullable',
   'where',
   'ifNotExists',
 ]);
@@ -67,8 +68,8 @@ const findExistsNode = (filter: unknown): string | null => {
  * Asserts a value is a valid `CREATE_INDEX` query: `index` and `table` are
  * valid identifiers, `columns` is a non-empty array of column identifiers
  * (`@`-prefixed), optional `method` is one of {@link INDEX_METHODS}, optional
- * `unique`/`ifNotExists` are booleans, and optional `where` is a valid
- * partial-index filter.
+ * `unique`/`ifNotExists` are booleans, optional `nullable` names only
+ * indexed columns, and optional `where` is a valid partial-index filter.
  *
  * The `where` clause is validated without a column list — the actual column
  * existence check happens at execution time against the live schema.
@@ -181,6 +182,22 @@ export const assertCreateIndex: (
       `Invalid CREATE_INDEX query: unique must be a boolean, got ${typeof query
         .unique}`,
     );
+  }
+
+  if ('nullable' in query && query.nullable !== undefined) {
+    if (!Array.isArray(query.nullable)) {
+      throw new TypeError(
+        `Invalid CREATE_INDEX query: nullable must be an array, got ${typeof query
+          .nullable}`,
+      );
+    }
+    for (const [i, col] of query.nullable.entries()) {
+      if (!query.columns.includes(col)) {
+        throw new TypeError(
+          `Invalid CREATE_INDEX query: nullable[${i}] '${col}' is not one of the indexed columns`,
+        );
+      }
+    }
   }
 
   if ('where' in query && query.where !== undefined) {

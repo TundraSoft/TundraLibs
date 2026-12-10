@@ -375,6 +375,16 @@ export type Query<
             /** When true, prevents duplicate values. */
             unique?: boolean;
             /**
+             * The indexed columns that accept `NULL`, for a `unique`
+             * index. A SQL unique index already lets in any number of
+             * rows with a NULL in one of its columns, and SQL
+             * dialects ignore this. MongoDB's counts a missing or
+             * `null` field as a value, so there the index covers only
+             * the documents where each of these fields holds a value
+             * of another type.
+             */
+            nullable?: ColumnIdentifier[];
+            /**
              * Optional `WHERE` for partial indexes — only rows
              * matching this filter are included. A bare `'@name'`
              * expression argument is read as a column, and a

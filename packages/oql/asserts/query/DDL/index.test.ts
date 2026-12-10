@@ -311,6 +311,27 @@ describe('oql.asserts.Query.DDL.Index', () => {
         'unexpected properties: bogus',
       );
     });
+
+    it('nullable: names indexed columns only', () => {
+      const q = {
+        type: 'CREATE_INDEX',
+        index: 'idx_x',
+        table: 'users',
+        columns: ['@tenant', '@code'],
+        unique: true,
+      };
+      assertCreateIndex({ ...q, nullable: ['@code'] });
+      asserts.assertThrows(
+        () => assertCreateIndex({ ...q, nullable: ['@email'] }),
+        TypeError,
+        "nullable[0] '@email' is not one of the indexed columns",
+      );
+      asserts.assertThrows(
+        () => assertCreateIndex({ ...q, nullable: '@code' }),
+        TypeError,
+        'nullable must be an array, got string',
+      );
+    });
   });
 
   describe('isCreateIndex', () => {
