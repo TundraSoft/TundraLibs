@@ -370,6 +370,16 @@ await db.repo('Links').find({ '@createdAt': { $gt: '@Owner.@createdAt' } });
 await db.repo('Owners').find({ '@name': { $gt: '@Items.@label' } });
 ```
 
+The operand of a pattern operator (`$like`, `$nlike`, `$ilike`,
+`$nilike`, `$startsWith`, `$endsWith`, `$contains`) is read this way only
+when it names a column of a relation. One that names none is matched as
+that text:
+
+```typescript ignore
+// No relation 'Team': names that contain the text '@Team.@lead'.
+await db.repo('Owners').find({ '@name': { $contains: '@Team.@lead' } });
+```
+
 `update()` and `delete()` join nothing: a relation column as a filter
 key throws `NormQueryError` `INVALID_FILTER` there, and a key whose
 alias is no relation throws `UNKNOWN_RELATION` as on `find()`. As a filter value it

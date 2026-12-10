@@ -333,6 +333,17 @@ const VALUE_OPERATORS = new Set(['$eq', '$ne', '$gt', '$gte', '$lt', '$lte']);
 /** Filter operators that compare the column with a list of values. */
 const LIST_OPERATORS = new Set(['$in', '$nin', '$between']);
 
+/** Filter operators that match the column against a pattern or text. */
+const PATTERN_OPERATORS = new Set([
+  '$like',
+  '$nlike',
+  '$ilike',
+  '$nilike',
+  '$startsWith',
+  '$endsWith',
+  '$contains',
+]);
+
 /** The temporal column a filter value is compared with. */
 type TemporalRef = { entityKey: string; col: string; plainType: string };
 
@@ -2434,13 +2445,31 @@ export class ReadRepo<
       return rel.cardinality === 'hasMany' ||
         !coversKey(runtime.compiled.get(rel.sourceKey)!, Object.values(rel.on));
     };
+    // A pattern operand spelled `'@Alias.@col'` that names no column of
+    // a relation is text, as oql reads a string that names no column.
+    const namesRelationColumn = (alias: string, col: string): boolean => {
+      const target = fks[alias]?.model ??
+        reverseEntries?.get(alias)?.sourceKey;
+      return target !== undefined &&
+        col in runtime.compiled.get(target)!.def.columns;
+    };
+    const walkWhereRefs = (
+      visit: (alias: string, col: string, pos: 'key' | 'value') => void,
+    ): void =>
+      walkJoinRefs(where, (a, c, pos, op) => {
+        if (
+          pos === 'value' && PATTERN_OPERATORS.has(op ?? '') &&
+          !namesRelationColumn(a, c)
+        ) return;
+        visit(a, c, pos);
+      });
     // A filter-only ref to such a relation is lifted like a to-many one,
     // so each base row comes back once: the FK-holder columns matched
     // NULL-safe, or undefined when the ref joins. A value-position ref
     // cannot be lifted: its relation joins, for its key refs too, so one
     // related row meets them all.
     const valueAliases = new Set<string>();
-    walkJoinRefs(where, (a, _c, pos) => {
+    walkWhereRefs((a, _c, pos) => {
       if (pos === 'value') valueAliases.add(a);
     });
     const lifted = (
@@ -2568,7 +2597,7 @@ export class ReadRepo<
       }
       throw unknownRelation(compiled.key, alias);
     };
-    walkJoinRefs(where, (a, c, pos) => visitAliasRef(a, c, 'where', pos));
+    walkWhereRefs((a, c, pos) => visitAliasRef(a, c, 'where', pos));
     walkJoinRefs(orderBy, (a, c, pos) => visitAliasRef(a, c, 'orderBy', pos));
 
     // Pass 3: ON-clause columns must be in each join's `columns`.
@@ -4634,11 +4663,25 @@ export class Repo<
       // than it was sent in (a padded CHAR, a UUID in another case, a
       // collation that ignores case): no stored value equals the one
       // sent, so the database is asked which row it is.
+      // A NULL conflict value never conflicts, so each such row was
+      // written as a row of its own: it takes the next one the engine
+      // returned with a NULL conflict value.
+      const nullKey = (row: Row) =>
+        conflictCols.some((col) => row[col] == null);
       const byKey = new Map<string, Row>();
+      const nullKeyed: Row[] = [];
       for (const row of existing.data) byKey.set(keyOf(row), row);
-      for (const row of written) byKey.set(keyOf(row), row);
+      for (const row of written) {
+        if (nullKey(row)) nullKeyed.push(row);
+        else byKey.set(keyOf(row), row);
+      }
       res.returned = [];
       for (const row of rows) {
+        if (nullKey(row)) {
+          const stored = nullKeyed.shift();
+          if (stored !== undefined) res.returned.push(stored);
+          continue;
+        }
         let stored = byKey.get(keyOf(row));
         if (stored === undefined) {
           const asked = await this.__selectByConflict(
@@ -6117,14 +6160,22 @@ function assertOwnColumns(
   });
 }
 
+/** Visit every `@Alias.@col` ref in a filter. A value-position ref also
+ * gets the operator it is the operand of, when it is one. */
 function walkJoinRefs(
   obj: unknown,
-  visit: (alias: string, col: string, position: 'key' | 'value') => void,
+  visit: (
+    alias: string,
+    col: string,
+    position: 'key' | 'value',
+    op?: string,
+  ) => void,
+  op?: string,
 ): void {
   if (obj === null || obj === undefined) return;
   if (typeof obj === 'string') {
     // Value-position column ref (operator RHS / $in element).
-    if (obj.startsWith('@')) visitJoinRef(obj.slice(1), 'value', visit);
+    if (obj.startsWith('@')) visitJoinRef(obj.slice(1), 'value', visit, op);
     return;
   }
   if (Array.isArray(obj)) {
@@ -6139,21 +6190,27 @@ function walkJoinRefs(
     if (k.startsWith('@')) visitJoinRef(k.slice(1), 'key', visit);
     // Recurse into EVERY value — operator bags, arrays, and string
     // values may all carry joined column refs.
-    walkJoinRefs(v, visit);
+    walkJoinRefs(v, visit, k);
   }
 }
 
-/** Emit `visit(alias, col, position)` for a stripped `@`-less
+/** Emit `visit(alias, col, position, op)` for a stripped `@`-less
  * `Alias.@col` ref; a bare local-column ref (no `.@`) needs no join and
  * is ignored. */
 function visitJoinRef(
   stripped: string,
   position: 'key' | 'value',
-  visit: (alias: string, col: string, position: 'key' | 'value') => void,
+  visit: (
+    alias: string,
+    col: string,
+    position: 'key' | 'value',
+    op?: string,
+  ) => void,
+  op?: string,
 ): void {
   const dotIdx = stripped.indexOf('.@');
   if (dotIdx === -1) return;
-  visit(stripped.slice(0, dotIdx), stripped.slice(dotIdx + 2), position);
+  visit(stripped.slice(0, dotIdx), stripped.slice(dotIdx + 2), position, op);
 }
 
 /** Order two candidate values of a to-one pick the same way on every

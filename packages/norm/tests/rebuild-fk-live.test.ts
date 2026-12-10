@@ -1,6 +1,7 @@
 /**
  * A table rebuild against a REAL MariaDB, for a table that holds foreign
- * keys of its own, with and without an index on the key column. Skipped
+ * keys of its own, with and without an index on the key column, and for
+ * one whose foreign key points at a unique column of its own. Skipped
  * when the server in `packages/norm/.env` (`MARIA_*`) is unreachable;
  * with `LIVE_DB_REQUIRED=true` that fails the run instead.
  *
@@ -157,5 +158,88 @@ if (!available) {
         });
       });
     }
+
+    describe('a foreign key to a unique column of the table itself', () => {
+      let dir: string;
+      const norm = new Norm({
+        database: { dialect: 'maria', ...SERVER, database: DATABASE },
+        secret: 'rebuild-fk-live-secret-32-bytes!',
+      });
+      const open = (encrypt: boolean) =>
+        norm.use(Schema('App', {
+          Nodes: Entity('rf_nodes', {
+            Id: Column.integer(),
+            Code: Column.varchar(20),
+            ParentCode: Column.varchar(20).nullable(),
+            Note: encrypt ? Column.varchar(200).encrypt() : Column.varchar(200),
+          }, {
+            pk: ['Id'],
+            unique: { code: ['Code'] },
+            fk: { Parent: { model: 'Nodes', on: { ParentCode: 'Code' } } },
+          }),
+        }));
+      const v1 = open(false);
+      const v2 = open(true);
+      const check = async (app: typeof v1) => {
+        const fks = await app.raw<{ fk: string }>(
+          `SELECT CONSTRAINT_NAME AS fk FROM information_schema.TABLE_CONSTRAINTS
+           WHERE CONSTRAINT_SCHEMA = '${DATABASE}'
+             AND CONSTRAINT_TYPE = 'FOREIGN KEY'`,
+        );
+        asserts.assertEquals(fks.data.map((row) => row.fk), [
+          'fk_rf_nodes_Parent',
+        ]);
+        const rows = await app.repo('Nodes').find({}, {
+          orderBy: { '@Id': 'ASC' },
+        });
+        asserts.assertEquals(
+          rows.data.map((r) => [r.Code, r.ParentCode, r.Note]),
+          [['a', 'b', 'one'], ['b', null, 'two']],
+        );
+        const rejected = await app.raw(
+          `INSERT INTO rf_nodes (Id, Code, ParentCode, Note)
+           VALUES (9, 'z', 'none', 'x')`,
+        ).then(() => false, () => true);
+        asserts.assert(rejected, 'the self-reference is enforced');
+      };
+
+      beforeAll(async () => {
+        await admin.execute({ sql: `DROP DATABASE IF EXISTS ${DATABASE}` });
+        await admin.execute({ sql: `CREATE DATABASE ${DATABASE}` });
+        dir = await makeTempDir({ prefix: 'norm-rebuild-fk-live-' });
+        const mig = new Migrator(v1, { dir });
+        await mig.snapshot();
+        await mig.apply();
+        // Row 1 points at row 2: the copy meets the child first.
+        await v1.repo('Nodes').insert({
+          Id: 2,
+          Code: 'b',
+          ParentCode: null,
+          Note: 'two',
+        });
+        await v1.repo('Nodes').insert({
+          Id: 1,
+          Code: 'a',
+          ParentCode: 'b',
+          Note: 'one',
+        });
+      });
+      afterAll(async () => {
+        await norm.disconnect();
+        await removeDir(dir, { recursive: true });
+      });
+
+      it('rebuilds with the rows and the self-reference', async () => {
+        const mig = new Migrator(v2, { dir });
+        await mig.snapshot();
+        await mig.apply();
+        await check(v2);
+      });
+
+      it('rolls back with the rows and the self-reference', async () => {
+        await new Migrator(v2, { dir }).rollback();
+        await check(v1);
+      });
+    });
   });
 }

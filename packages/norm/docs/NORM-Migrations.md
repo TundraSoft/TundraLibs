@@ -874,8 +874,15 @@ drop old indexes
   → create the new shape (+ its indexes)
   → copy rows
   → verify row counts   (copied === original, else throw)
+  → add foreign keys to the table's own unique columns  (Postgres, MariaDB)
   → drop the aside table
 ```
+
+A foreign key from the table to a unique column of its own needs that
+column's unique index, which is created after the table, so Postgres
+and MariaDB refuse it inside the `CREATE`. It is added once the rows are
+copied, which also checks every copied row at once: MariaDB checks a
+row as it is inserted, against the rows copied before it.
 
 The copy step has two forms:
 
@@ -917,8 +924,8 @@ that differently:
   first step of its rebuild, before the old indexes. MariaDB refuses to
   drop an index a foreign key needs, and an older server (11.4 does,
   13.1 does not) refuses the new table's constraints while the aside
-  table still holds their names. The new table is created with them,
-  under the same names.
+  table still holds their names. The new table gets them back under the
+  same names.
 - **SQLite:** the Migrator switches foreign-key enforcement off for the
   version's transaction and back on afterwards. Before the commit it
   runs `PRAGMA foreign_key_check`; a broken reference refuses the
