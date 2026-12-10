@@ -55,5 +55,8 @@ export class MonotonicOverflowError
     cause?: Error,
   ) {
     super(message, meta, cause);
+    if (new.target === MonotonicOverflowError) {
+      this.name = 'MonotonicOverflowError';
+    }
   }
 }

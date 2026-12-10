@@ -57,5 +57,6 @@ export class DuplicateRouteError
       meta,
       cause,
     );
+    if (new.target === DuplicateRouteError) this.name = 'DuplicateRouteError';
   }
 }

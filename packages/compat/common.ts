@@ -24,6 +24,7 @@ export class FetchTLSError extends CompatError {
    */
   constructor(message: string, source: string, cause?: Error) {
     super(message, cause);
+    if (new.target === FetchTLSError) this.name = 'FetchTLSError';
     this.source = source;
   }
 
@@ -44,6 +45,9 @@ export class FetchFileNotFoundError extends CompatError {
   /** Builds the message from `path`. */
   constructor(path: string, cause?: Error) {
     super(`File not found: ${path}`, cause);
+    if (new.target === FetchFileNotFoundError) {
+      this.name = 'FetchFileNotFoundError';
+    }
     this.path = path;
   }
 
@@ -57,7 +61,12 @@ export class FetchFileNotFoundError extends CompatError {
 }
 
 /** PEM didn't parse: missing/wrong markers, mismatched type, or oversize. */
-export class FetchInvalidPEMError extends FetchTLSError {}
+export class FetchInvalidPEMError extends FetchTLSError {
+  /** `'FetchInvalidPEMError'` for a FetchInvalidPEMError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === FetchInvalidPEMError
+    ? 'FetchInvalidPEMError'
+    : this.constructor.name;
+}
 
 /** Path-traversal guard tripped — `../` or null byte in a user-supplied path. */
 export class FetchPathTraversalError extends CompatError {
@@ -69,6 +78,9 @@ export class FetchPathTraversalError extends CompatError {
   /** Builds the message from `path`. */
   constructor(path: string, cause?: Error) {
     super(`Path traversal detected: ${path}`, cause);
+    if (new.target === FetchPathTraversalError) {
+      this.name = 'FetchPathTraversalError';
+    }
     this.path = path;
   }
 

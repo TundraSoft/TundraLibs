@@ -46,5 +46,6 @@ export class SloggerHandlerError
     cause?: Error,
   ) {
     super(message, context, cause);
+    if (new.target === SloggerHandlerError) this.name = 'SloggerHandlerError';
   }
 }

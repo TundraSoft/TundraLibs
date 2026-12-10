@@ -35,5 +35,6 @@ export class DigestError<M extends DigestErrorMeta = DigestErrorMeta>
    */
   constructor(message: string, meta: M, cause?: Error) {
     super(message, meta, cause);
+    if (new.target === DigestError) this.name = 'DigestError';
   }
 }

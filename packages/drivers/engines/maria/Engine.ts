@@ -36,7 +36,9 @@ import {
   type Connection,
   createConnection,
   type FieldInfo,
+  type TypeCastFunction,
   type TypeCastNextFunction,
+  type TypeCastResult,
 } from '$maria';
 import type { EventOptionKeys } from '@tundralibs/utils';
 import { validateTLS } from '@tundralibs/compat/common';
@@ -76,7 +78,10 @@ const DATE_COLUMN_TYPES: ReadonlySet<string> = new Set([
  * in the host's time zone. A value that is not a calendar date (MariaDB's
  * zero date) comes back as the server's text.
  */
-function readUtc(field: FieldInfo, next: TypeCastNextFunction): unknown {
+function readUtc(
+  field: FieldInfo,
+  next: TypeCastNextFunction,
+): TypeCastResult {
   if (!DATE_COLUMN_TYPES.has(field.type)) return next();
   const text = field.string();
   if (text === null) return null;
@@ -249,7 +254,6 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
       // Dates travel as UTC both ways, whatever the host's time zone:
       // `_encodeValue` sends the UTC clock and `readUtc` reads it back.
       initSql: "SET time_zone = '+00:00'",
-      typeCast: readUtc,
     };
   }
 
@@ -327,20 +331,49 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
    * Runs the query with named placeholders. A `SELECT` yields the row array
    * and its length; a modification yields no rows and the driver's
    * `affectedRows` as the count.
+   *
+   * The connector decodes each row inside its socket handler, where a
+   * decoder that throws (`JSON.parse` on text that is not JSON) escapes as
+   * an uncaught exception and the statement never settles. Each value is
+   * read through a cast that keeps the first such error instead; the
+   * connector reads the rest of the result, which leaves the connection
+   * in step, and the statement then fails.
+   *
+   * @throws {EngineError} `QUERY_EXECUTION_FAILED` when a value the server
+   *   sent cannot be decoded, the decoder's error as `cause`.
    */
   protected async _execute<R extends Record<string, unknown>>(
     query: EngineQuery,
     client: Connection,
   ): Promise<{ data: R[]; count: number }> {
+    let undecoded: { column: string; error: unknown } | undefined;
+    const typeCast: TypeCastFunction = (field, next) => {
+      try {
+        return readUtc(field, next);
+      } catch (error) {
+        undecoded ??= { column: field.name(), error };
+        return null;
+      }
+    };
     this.__inFlight.add(client);
     let result: unknown;
     try {
       result = await client.query(
-        { sql: query.sql, namedPlaceholders: true },
+        { sql: query.sql, namedPlaceholders: true, typeCast },
         query.params ?? {},
       );
     } finally {
       this.__inFlight.delete(client);
+    }
+    if (undecoded !== undefined) {
+      const { column, error } = undecoded;
+      throw new EngineError('QUERY_EXECUTION_FAILED', {
+        instanceId: this.instanceId,
+        reason: `column \`${column}\` could not be decoded: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        sql: query.sql,
+      }, error as Error);
     }
     if (Array.isArray(result)) {
       // SELECT etc. returns Array<row>.

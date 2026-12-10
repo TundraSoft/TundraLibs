@@ -19,6 +19,10 @@ import { BaseError } from '@tundralibs/utils/BaseError';
 export class DoctorError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
+  /** `'DoctorError'` for a DoctorError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === DoctorError
+    ? 'DoctorError'
+    : this.constructor.name;
   /** Emit the message verbatim; Doctor errors are written whole at the throw site. */
   protected override get _messageTemplate(): string {
     return '${message}';

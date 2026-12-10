@@ -44,6 +44,7 @@ export class SloggerFinalizeError
       { failures },
       failures[0]?.error instanceof Error ? failures[0].error : undefined,
     );
+    if (new.target === SloggerFinalizeError) this.name = 'SloggerFinalizeError';
   }
 
   /**

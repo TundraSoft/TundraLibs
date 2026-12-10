@@ -354,7 +354,7 @@ const CASES: Case[] = [
     expected: {
       sqlite: {
         sql:
-          `SELECT __base__."id" AS "id", json_group_array(json_object(:p_0:, "Profile"."userId", :p_1:, "Profile"."bio")) AS "profile" FROM "users" AS __base__ LEFT JOIN "profiles" AS "Profile" ON "Profile"."userId" = __base__."id" GROUP BY __base__."id"`,
+          `SELECT __base__."id" AS "id", json_group_array(json_object(:p_0:, CASE typeof("Profile"."userId") WHEN 'real' THEN json(printf('%!.17g', "Profile"."userId")) WHEN 'blob' THEN '\\x' || hex("Profile"."userId") ELSE "Profile"."userId" END, :p_1:, CASE typeof("Profile"."bio") WHEN 'real' THEN json(printf('%!.17g', "Profile"."bio")) WHEN 'blob' THEN '\\x' || hex("Profile"."bio") ELSE "Profile"."bio" END)) AS "profile" FROM "users" AS __base__ LEFT JOIN "profiles" AS "Profile" ON "Profile"."userId" = __base__."id" GROUP BY __base__."id"`,
         params: { p_0: 'userId', p_1: 'bio' },
       },
       postgres: {
@@ -612,7 +612,7 @@ const CASES: Case[] = [
     expected: {
       sqlite: {
         sql:
-          `SELECT json_group_array(DISTINCT "tag") AS "tags", json_group_array(json_object(:p_0:, "id")) AS "rows" FROM "orders"`,
+          `SELECT json_group_array(DISTINCT "tag") AS "tags", json_group_array(json_object(:p_0:, CASE typeof("id") WHEN 'real' THEN json(printf('%!.17g', "id")) WHEN 'blob' THEN '\\x' || hex("id") ELSE "id" END)) AS "rows" FROM "orders"`,
         params: { p_0: 'id' },
       },
       postgres: {
@@ -736,6 +736,72 @@ const CASES: Case[] = [
       },
       maria: {
         sql: 'SELECT CAST((`id` + :p_0:) AS CHAR) AS `nextText` FROM `users`',
+      },
+    },
+  },
+  {
+    name: 'SELECT TO_HEX reads the bytes as uppercase hex, NULL as NULL',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'files',
+      columns: ['tag'],
+      expressions: { tagHex: { $$_expression: 'TO_HEX', args: '@tag' } },
+      projection: { '@tagHex': 'tagHex' },
+    },
+    expected: {
+      sqlite: {
+        sql: 'SELECT CASE WHEN "tag" IS NULL THEN NULL ELSE hex("tag") END ' +
+          'AS "tagHex" FROM "files"',
+      },
+      postgres: {
+        sql: `SELECT upper(encode("tag", 'hex')) AS "tagHex" FROM "files"`,
+      },
+      maria: { sql: 'SELECT HEX(`tag`) AS `tagHex` FROM `files`' },
+    },
+  },
+  {
+    name: 'JSON_ROW holds a joined binary column as TO_HEX text',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'owners',
+      columns: ['id'],
+      joins: {
+        F: {
+          table: 'files',
+          columns: ['ownerId', 'tag'],
+          on: { '@F.@ownerId': '@id' },
+        },
+      },
+      aggregates: {
+        files: {
+          $$_aggregate: 'JSON_ROW',
+          columns: { tag: { $$_expression: 'TO_HEX', args: '@F.@tag' } },
+        },
+      },
+      projection: { '@id': true, '@files': true },
+    },
+    expected: {
+      sqlite: {
+        // JSON_ROW's per-value REAL/BLOB wrap passes the hex text through.
+        sql:
+          `SELECT __base__."id" AS "id", json_group_array(json_object(:p_0:, CASE typeof(CASE WHEN "F"."tag" IS NULL THEN NULL ELSE hex("F"."tag") END) WHEN 'real' THEN json(printf('%!.17g', CASE WHEN "F"."tag" IS NULL THEN NULL ELSE hex("F"."tag") END)) WHEN 'blob' THEN '\\x' || hex(CASE WHEN "F"."tag" IS NULL THEN NULL ELSE hex("F"."tag") END) ELSE CASE WHEN "F"."tag" IS NULL THEN NULL ELSE hex("F"."tag") END END)) AS "files" FROM "owners" AS __base__ INNER JOIN "files" AS "F" ON "F"."ownerId" = __base__."id" GROUP BY __base__."id"`,
+        params: { p_0: 'tag' },
+      },
+      postgres: {
+        sql: 'SELECT __base__."id" AS "id", jsonb_agg(jsonb_build_object(' +
+          `:p_0:::text, upper(encode("F"."tag", 'hex')))) AS "files" ` +
+          'FROM "owners" AS __base__ INNER JOIN "files" AS "F" ' +
+          'ON "F"."ownerId" = __base__."id" GROUP BY __base__."id"',
+        params: { p_0: 'tag' },
+      },
+      maria: {
+        sql: 'SELECT __base__.`id` AS `id`, JSON_ARRAYAGG(JSON_OBJECT(' +
+          ':p_0:, HEX(`F`.`tag`))) AS `files` FROM `owners` AS __base__ ' +
+          'INNER JOIN `files` AS `F` ON `F`.`ownerId` = __base__.`id` ' +
+          'GROUP BY __base__.`id`',
+        params: { p_0: 'tag' },
       },
     },
   },
@@ -3761,6 +3827,31 @@ const CASES: Case[] = [
     },
   },
   {
+    // Postgres BIT is a bit string: a number written to it or compared
+    // with it fails. SMALLINT holds the 0 or 1 as a number.
+    name: 'CREATE_TABLE: BIT is an integer column on SQLite and Postgres',
+    method: 'createTable',
+    query: {
+      type: 'CREATE_TABLE',
+      table: 'flags',
+      columns: {
+        id: { type: 'INTEGER', nullable: false },
+        lit: { type: 'BIT', nullable: true },
+      },
+      primaryKey: ['id'],
+    } satisfies Query<'CREATE_TABLE'>,
+    expected: {
+      sqlite: [{
+        sql:
+          'CREATE TABLE "flags" ("id" INTEGER NOT NULL, "lit" INTEGER, PRIMARY KEY ("id"))',
+      }],
+      postgres: [{
+        sql:
+          'CREATE TABLE "flags" ("id" INTEGER NOT NULL, "lit" SMALLINT, PRIMARY KEY ("id"))',
+      }],
+    },
+  },
+  {
     // The headline behavior of the SQLite prefix scheme: `schema` folds
     // into the physical name (table AND the FK's REFERENCES target), so
     // a FK crossing a `schema` boundary is a same-file, physically
@@ -4249,7 +4340,7 @@ const CASES: Case[] = [
     expected: {
       sqlite: {
         sql:
-          `SELECT __base__."id" AS "id", "o"."status" AS "status", json_group_array(json_object(:p_0:, "o"."userId", :p_1:, "o"."amount", :p_2:, "o"."status")) AS "orders" FROM "users" AS __base__ LEFT JOIN "orders" AS "o" ON "o"."userId" = __base__."id" GROUP BY __base__."id", "o"."status" ORDER BY "o"."status" ASC, MIN("o"."amount") ASC`,
+          `SELECT __base__."id" AS "id", "o"."status" AS "status", json_group_array(json_object(:p_0:, CASE typeof("o"."userId") WHEN 'real' THEN json(printf('%!.17g', "o"."userId")) WHEN 'blob' THEN '\\x' || hex("o"."userId") ELSE "o"."userId" END, :p_1:, CASE typeof("o"."amount") WHEN 'real' THEN json(printf('%!.17g', "o"."amount")) WHEN 'blob' THEN '\\x' || hex("o"."amount") ELSE "o"."amount" END, :p_2:, CASE typeof("o"."status") WHEN 'real' THEN json(printf('%!.17g', "o"."status")) WHEN 'blob' THEN '\\x' || hex("o"."status") ELSE "o"."status" END)) AS "orders" FROM "users" AS __base__ LEFT JOIN "orders" AS "o" ON "o"."userId" = __base__."id" GROUP BY __base__."id", "o"."status" ORDER BY "o"."status" ASC, MIN("o"."amount") ASC`,
       },
       postgres: {
         sql:

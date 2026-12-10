@@ -102,6 +102,6 @@ export class JWTError<M extends JWTErrorMeta = JWTErrorMeta>
     }
 
     super(message, context, cause);
-    this.name = 'JWTError';
+    if (new.target === JWTError) this.name = 'JWTError';
   }
 }
