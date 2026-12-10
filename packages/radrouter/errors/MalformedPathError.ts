@@ -55,5 +55,6 @@ export class MalformedPathError extends RadRouterError<MalformedPathErrorMeta> {
    */
   constructor(message: string, meta: MalformedPathErrorMeta, cause?: Error) {
     super(message, meta, cause);
+    if (new.target === MalformedPathError) this.name = 'MalformedPathError';
   }
 }

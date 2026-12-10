@@ -29,4 +29,9 @@ export type InvalidMetricOptionsContext = {
  */
 export class InvalidMetricOptionsError extends MetroManError<
   InvalidMetricOptionsContext
-> {}
+> {
+  /** `'InvalidMetricOptionsError'` for a InvalidMetricOptionsError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === InvalidMetricOptionsError
+    ? 'InvalidMetricOptionsError'
+    : this.constructor.name;
+}

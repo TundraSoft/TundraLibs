@@ -13,4 +13,9 @@ import { RpcError } from './Base.ts';
  * message; consumers can branch on `instanceof
  * RpcRegistrationError` to recover (e.g. in dev hot-reload).
  */
-export class RpcRegistrationError extends RpcError {}
+export class RpcRegistrationError extends RpcError {
+  /** `'RpcRegistrationError'` for a RpcRegistrationError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === RpcRegistrationError
+    ? 'RpcRegistrationError'
+    : this.constructor.name;
+}

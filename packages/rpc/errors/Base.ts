@@ -24,5 +24,8 @@ import { BaseError } from '@tundralibs/utils';
 export class RpcError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
-  // `name` is set automatically by BaseError via this.constructor.name.
+  /** `'RpcError'` for a RpcError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === RpcError
+    ? 'RpcError'
+    : this.constructor.name;
 }

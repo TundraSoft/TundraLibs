@@ -21,5 +21,6 @@ export class ImapTimeoutError extends MailError<{
       operation,
       timeoutMs,
     });
+    if (new.target === ImapTimeoutError) this.name = 'ImapTimeoutError';
   }
 }

@@ -18,5 +18,6 @@ export class ImapConnectionError extends MailError<{
 }> {
   constructor(operation: string, reason: string, cause?: Error) {
     super('IMAP ${operation} failed: ${reason}', { operation, reason }, cause);
+    if (new.target === ImapConnectionError) this.name = 'ImapConnectionError';
   }
 }

@@ -2,6 +2,7 @@ import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Guardian } from '../Guardian.ts';
 import { GuardianError } from '../errors/Base.ts';
+import * as guards from '../guards/mod.ts';
 
 describe('guardian.Guardian', () => {
   describe('factory methods', () => {
@@ -171,6 +172,28 @@ describe('guardian.Guardian', () => {
       asserts.assertEquals(Guardian.type(stringGuard), 'StringGuardian');
       asserts.assertEquals(Guardian.type(numberGuard), 'NumberGuardian');
       asserts.assertEquals(Guardian.type(boolGuard), 'BooleanGuardian');
+    });
+
+    it('Guardian.type keeps each name when a bundler renames the class', () => {
+      for (const [name, guard] of Object.entries(guards)) {
+        Object.defineProperty(guard, 'name', { value: `_${name}` });
+        try {
+          asserts.assertEquals(
+            Guardian.type(Object.create(guard.prototype)),
+            name,
+          );
+        } finally {
+          Object.defineProperty(guard, 'name', { value: name });
+        }
+      }
+    });
+
+    it('Guardian.type gives a guardian class of your own its own name', () => {
+      class OwnGuardian extends guards.StringGuardian {}
+      asserts.assertEquals(
+        Guardian.type(Object.create(OwnGuardian.prototype)),
+        'OwnGuardian',
+      );
     });
 
     // `Guardian.infer<T>` / `Guardian.inferInput<T>` are TypeScript

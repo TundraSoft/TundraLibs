@@ -63,6 +63,7 @@ export class GuardianError extends BaseError<GuardianErrorMeta> {
   ) {
     // Message must be passed
     super(message, meta);
+    if (new.target === GuardianError) this.name = 'GuardianError';
   }
 
   /**

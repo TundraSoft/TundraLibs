@@ -902,20 +902,24 @@ The rebuild runs as an ordered sequence, keeping the original data safe
 until the very end:
 
 ```
-drop old indexes
+drop the table's own foreign keys  (MariaDB: all; Postgres: to its own unique columns)
+  → drop old indexes
   → rename table aside  (<name>__pre_migrate)
   → create the new shape (+ its indexes)
   → copy rows
   → verify row counts   (copied === original, else throw)
-  → add foreign keys to the table's own unique columns  (Postgres, MariaDB)
+  → add the table's foreign keys to itself  (Postgres, MariaDB)
   → drop the aside table
 ```
 
-A foreign key from the table to a unique column of its own needs that
-column's unique index, which is created after the table, so Postgres
-and MariaDB refuse it inside the `CREATE`. It is added once the rows are
-copied, which also checks every copied row at once: MariaDB checks a
-row as it is inserted, against the rows copied before it.
+On Postgres and MariaDB, a foreign key from the table to itself is
+added once the rows are copied. A key to a unique column needs that
+column's unique index, which is created after the table. And the copy
+can write a child row before its parent: MariaDB checks each row as it
+is inserted, Postgres each statement, and a crypto-transforming copy is
+one `INSERT` per page. Added after the copy, the key checks every row
+at once. That costs one more pass over the table: MariaDB copies the
+table again to add a foreign key, and Postgres scans it.
 
 The copy step has two forms:
 
@@ -938,6 +942,14 @@ A non-positive `rebuildChunkSize` is floored to 1, since a zero-row
 page would never advance the copy, and a non-finite value (`NaN`,
 `Infinity`) falls back to the default 500.
 
+Turso and D1 check a foreign key at the end of each `INSERT` and keep no
+session in which the check could be suspended. There, a table with a
+foreign key to itself is copied parent first: norm reads the key
+columns of every row, then copies no row in a page before the page of
+the row it references. Rows in a cycle, and the rows that reference
+them, go in one last `INSERT`, however many there are. Holding every
+row's keys costs memory in proportion to the table.
+
 A crypto-transforming rebuild rewrites encrypted data, so a `secret`
 must be configured on the `Norm` instance; the rebuild throws if it is
 absent or empty.
@@ -959,6 +971,10 @@ that differently:
   13.1 does not) refuses the new table's constraints while the aside
   table still holds their names. The new table gets them back under the
   same names.
+- **Postgres:** a foreign key from the rebuilt table to a unique column
+  of its own is dropped as the first step of its rebuild. Postgres
+  refuses to drop the column's unique index while the key references
+  it. The new table gets the key back under the same name.
 - **SQLite:** the Migrator switches foreign-key enforcement off for the
   version's transaction and back on afterwards. Before the commit it
   runs `PRAGMA foreign_key_check`; a broken reference refuses the
@@ -985,6 +1001,11 @@ Two more rules keep a rebuild from breaking what depends on the table:
   without the foreign keys the rebuild dropped first. That is
   deliberate: the next apply fails loudly rather than guessing, and you
   recover the aside table manually.
+- **Turso and D1 are not crash-safe here either.** They run no
+  transaction around a rebuild, so one that fails mid-copy leaves
+  `<name>__pre_migrate` with every row and the new table with the pages
+  copied before the failure. The version stays pending, and the next
+  apply fails on the aside table's name, as on MariaDB.
 - **Digest-algorithm changes are rejected.** Changing a one-way digest's
   algorithm (`Column.hash('SHA-256')` to `Column.hash('SHA-512')`, say)
   throws at diff time, since a one-way digest has no plaintext to

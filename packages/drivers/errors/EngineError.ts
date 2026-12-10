@@ -100,6 +100,7 @@ export class EngineError<M extends EngineErrorMeta = EngineErrorMeta>
       code = 'UNKNOWN_ERROR';
     }
     super(withoutMissingTail(EngineErrorCodes[code], meta), meta, cause);
+    if (new.target === EngineError) this.name = 'EngineError';
     const [engine, name] = meta.instanceId.split('::');
     this.engine = engine!;
     this.connectionName = name!;

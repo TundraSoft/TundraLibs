@@ -15,6 +15,9 @@ import {
 } from '@tundralibs/compat/file';
 import { pingCommand } from './ping.ts';
 
+/** Silences the command: see {@link pingCommand}. */
+const quiet = (): void => {};
+
 const withTempDir = async (
   fn: (dir: string) => Promise<void>,
 ): Promise<void> => {
@@ -29,7 +32,7 @@ const withTempDir = async (
 describe('norm.cli ping', () => {
   it('exits 1 with a clear message when configs/Norm.yaml is missing', async () => {
     await withTempDir(async (dir) => {
-      asserts.assertEquals(await pingCommand(dir), 1);
+      asserts.assertEquals(await pingCommand(dir, quiet, quiet), 1);
     });
   });
 
@@ -42,7 +45,7 @@ describe('norm.cli ping', () => {
         `${dir}/configs/Norm.yaml`,
         'NORM_DB:\n  dialect: postgres\n',
       );
-      asserts.assertEquals(await pingCommand(dir), 1);
+      asserts.assertEquals(await pingCommand(dir, quiet, quiet), 1);
     });
   });
 
@@ -54,7 +57,7 @@ describe('norm.cli ping', () => {
         `NORM_DB:\n  name: app\n  url: sqlite://${dir}/data/app\n` +
           `  options:\n    database:\n      create: true\n`,
       );
-      asserts.assertEquals(await pingCommand(dir), 0);
+      asserts.assertEquals(await pingCommand(dir, quiet, quiet), 0);
       asserts.assert(await pathExists(`${dir}/data/app/main.db`));
     });
   });
@@ -67,7 +70,7 @@ describe('norm.cli ping', () => {
         `NORM_DB:\n  name: app\n  url: sqlite://${dir}/data/app\n` +
           `  options:\n    database:\n      path: ${dir}/other\n`,
       );
-      asserts.assertEquals(await pingCommand(dir), 1);
+      asserts.assertEquals(await pingCommand(dir, quiet, quiet), 1);
       asserts.assert(!(await pathExists(`${dir}/other`)));
     });
   });
@@ -79,7 +82,7 @@ describe('norm.cli ping', () => {
         `${dir}/configs/Norm.yaml`,
         `NORM_DB:\n  dialect: sqlite\n  path: ${dir}/data\n`,
       );
-      asserts.assertEquals(await pingCommand(dir), 0);
+      asserts.assertEquals(await pingCommand(dir, quiet, quiet), 0);
     });
   });
 });

@@ -23,4 +23,9 @@ import { SloggerError } from './Base.ts';
  */
 export class SloggerConfigError<
   M extends Record<string, unknown> = Record<string, unknown>,
-> extends SloggerError<M> {}
+> extends SloggerError<M> {
+  /** `'SloggerConfigError'` for a SloggerConfigError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === SloggerConfigError
+    ? 'SloggerConfigError'
+    : this.constructor.name;
+}

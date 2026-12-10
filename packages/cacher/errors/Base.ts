@@ -27,5 +27,6 @@ export class CacherError<
    */
   constructor(message: string, meta: M, cause?: Error) {
     super(message, meta, cause);
+    if (new.target === CacherError) this.name = 'CacherError';
   }
 }

@@ -39,6 +39,8 @@ import { BaseError } from '@tundralibs/utils';
 export class RadRouterError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
-  // `name` is set automatically by BaseError's constructor via
-  // `this.constructor.name`; no override needed.
+  /** `'RadRouterError'` for a RadRouterError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === RadRouterError
+    ? 'RadRouterError'
+    : this.constructor.name;
 }

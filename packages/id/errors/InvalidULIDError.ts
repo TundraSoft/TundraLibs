@@ -64,5 +64,6 @@ export class InvalidULIDError extends IDError<InvalidULIDErrorMeta> {
     cause?: Error,
   ) {
     super(message, meta, cause);
+    if (new.target === InvalidULIDError) this.name = 'InvalidULIDError';
   }
 }

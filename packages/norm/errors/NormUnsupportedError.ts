@@ -49,5 +49,6 @@ export class NormUnsupportedError extends NormError<UnsupportedErrorMeta> {
       meta,
       cause,
     );
+    if (new.target === NormUnsupportedError) this.name = 'NormUnsupportedError';
   }
 }
