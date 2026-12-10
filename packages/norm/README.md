@@ -46,6 +46,11 @@ unknown to norm. The NOT NULL row is one such case: declare the default
 on the column, or make it `.nullable()`
 ([details](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Upgrading#a-not-null-column-with-no-value-fails-before-the-insert)).
 
+`Migrator.verify()` reads the live database and reports the leftover
+views, foreign keys and MongoDB collections in the table above, each
+tagged with its case. It does not find rounded rows, checkpoints or plan
+files, and it changes nothing
+([details](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Migrations#verify)).
 [Upgrade notes](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Upgrading#a-database-migrated-by-115-or-earlier-is-not-repaired)
 gives, for each row, the query that finds it and the statements that
 fix it.
