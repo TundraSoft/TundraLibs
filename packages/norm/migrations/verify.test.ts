@@ -28,6 +28,7 @@ type Rel = {
   columns?: Record<string, boolean>;
   foreignKeys?: CatalogForeignKey[];
   indexes?: Record<string, boolean>;
+  filters?: Record<string, string>;
 };
 
 /** A stand-in catalog keyed the way the dialect's reader keys it. */
@@ -54,10 +55,34 @@ function catalog(
       indexes: new Map(
         Object.entries(r.indexes ?? {}).map(([n, v]) => [fold(n), v]),
       ),
+      filters: new Map(Object.entries(r.filters ?? {})),
     });
   }
   return { dialect, key, fold, relations };
 }
+
+/** Every BSON type but `null` and `undefined`. */
+const VALUE_TYPES = [
+  'double',
+  'string',
+  'object',
+  'array',
+  'binData',
+  'objectId',
+  'bool',
+  'date',
+  'regex',
+  'dbPointer',
+  'javascript',
+  'symbol',
+  'javascriptWithScope',
+  'int',
+  'timestamp',
+  'long',
+  'decimal',
+  'minKey',
+  'maxKey',
+];
 
 const base: SnapEntity = {
   kind: 'TABLE',
@@ -506,6 +531,54 @@ describe('norm.migrations verify: the comparison', () => {
         },
         { kind: 'missing', object: 'index', entity: 'Base', name: '_pk' },
       ],
+    );
+  });
+
+  it('on MongoDB, reports a unique index over a nullable column without its partial filter or its lookup index', () => {
+    const e: SnapEntity = { ...base, uniques: { byN: ['n'], byId: ['id'] } };
+    const filter = JSON.stringify({ n: { $type: VALUE_TYPES } });
+    const indexes = { _pk: true, ux_base_byN: true, ux_base_byId: true };
+    asserts.assertEquals(
+      compare(
+        catalog('mongo', {
+          base: {
+            indexes: { ...indexes, ul_base_byN: false },
+            filters: { ux_base_byN: filter },
+          },
+        }),
+        { Base: e },
+        [],
+      ),
+      [],
+    );
+    asserts.assertEquals(
+      compare(catalog('mongo', { base: { indexes } }), { Base: e }, []),
+      [{
+        kind: 'differs',
+        object: 'index',
+        entity: 'Base',
+        name: 'ux_base_byN',
+        expected: `unique where ${filter}`,
+        actual: 'unique',
+        leftover: 'NULLABLE_UNIQUE',
+      }, {
+        kind: 'missing',
+        object: 'index',
+        entity: 'Base',
+        name: 'ul_base_byN',
+        leftover: 'NULLABLE_UNIQUE',
+      }],
+    );
+    // A lookup index the group no longer needs is extra.
+    asserts.assertEquals(
+      compare(
+        catalog('mongo', {
+          base: { indexes: { _pk: true, ul_base_byN: false } },
+        }),
+        { Base: base },
+        [],
+      ),
+      [{ kind: 'extra', object: 'index', entity: 'Base', name: 'ul_base_byN' }],
     );
   });
 });

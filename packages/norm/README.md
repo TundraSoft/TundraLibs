@@ -35,6 +35,7 @@ each case below stays until you fix it by hand.**
 | A snapshot whose view `query` holds a `Date`                                    | every engine                      | `apply()` throws `DRIFT`                                                       |
 | Rows of a number enum with a fraction, rounded                                  | PostgreSQL, MariaDB               | Reads return a number outside the enum                                         |
 | A NOT NULL column that only a database `DEFAULT` or a trigger fills             | every engine                      | `insert()` and `upsert()` throw `NormValidationError`                          |
+| A plain unique index over a nullable column                                     | MongoDB                           | A second document without a value in the column fails with `DUPLICATE_KEY`     |
 
 `Entity()` also refuses, with `NormDefinitionError`, a definition that
 could never work and that 1.15 accepted, such as an index on an
@@ -48,9 +49,10 @@ on the column, or make it `.nullable()`
 ([details](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Upgrading#a-not-null-column-with-no-value-fails-before-the-insert)).
 
 `Migrator.verify()` reads the live database and reports the leftover
-views, foreign keys and MongoDB collections in the table above, each
-tagged with its case. It does not find rounded rows, checkpoints, plan
-files or MongoDB document fields, and it changes nothing
+views, foreign keys, MongoDB collections and MongoDB unique indexes in
+the table above, each tagged with its case. It does not find rounded
+rows, checkpoints, plan files or MongoDB document fields, and it changes
+nothing
 ([details](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Migrations#verify)).
 [Upgrade notes](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Upgrading#a-database-migrated-by-115-or-earlier-is-not-repaired)
 gives, for each row, the query that finds it and the statements that

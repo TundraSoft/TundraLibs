@@ -41,7 +41,11 @@ export type VerifyFinding = {
    *   the connection's.
    * - `UNPREFIXED_COLLECTION`: on MongoDB, a collection of an entity
    *   with a `dbSchema` still under the bare name an earlier version
-   *   used; `actual` names it. */
+   *   used; `actual` names it.
+   * - `NULLABLE_UNIQUE`: on MongoDB, a unique index over a nullable
+   *   column built without the partial filter that lets in any number
+   *   of documents with no value in it, or missing the plain `ul_`
+   *   lookup index beside it. */
   readonly leftover?:
     | 'MATERIALIZED_FLIP'
     | 'VIEW_RENAME'
@@ -50,5 +54,6 @@ export type VerifyFinding = {
     | 'FK_NOT_UNIQUE'
     | 'PRE_MIGRATE_FK'
     | 'FK_WRONG_DATABASE'
-    | 'UNPREFIXED_COLLECTION';
+    | 'UNPREFIXED_COLLECTION'
+    | 'NULLABLE_UNIQUE';
 };

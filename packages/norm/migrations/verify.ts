@@ -6,12 +6,21 @@
  * by `readCatalog`.
  */
 
-import type { Catalog, CatalogForeignKey, Location } from './catalog.ts';
+import { MongoTranslator } from '@tundralibs/oql/translator';
+import type {
+  Catalog,
+  CatalogForeignKey,
+  CatalogRelation,
+  Location,
+} from './catalog.ts';
 import { pgIdentifier } from './catalog.ts';
 import {
   fkName,
   fkRelationOnlyReason,
+  indexActions,
   indexName,
+  lookupIndexes,
+  lookupIndexName,
   physId,
   uniqueIndexName,
 } from './diff.ts';
@@ -194,7 +203,7 @@ export function compare(
       }
       foreignKeys(cat, entity, e, rel.foreignKeys, byPhys, out);
     }
-    indexes(cat, entity, e, rel.indexes, out);
+    indexes(cat, entity, e, rel, out);
   }
   return out;
 }
@@ -317,13 +326,27 @@ function foreignKeys(
   }
 }
 
+/** On MongoDB, the partial filter of each unique index of `e` as norm
+ * creates it, as JSON, by index name. */
+function mongoFilters(e: SnapEntity): Map<string, string> {
+  const out = new Map<string, string>();
+  const t = new MongoTranslator();
+  for (const q of indexActions(e)) {
+    if (q.type !== 'CREATE_INDEX' || q.unique !== true) continue;
+    const filter = t.createIndex(q).params.options.partialFilterExpression;
+    if (filter !== undefined) out.set(q.index, JSON.stringify(filter));
+  }
+  return out;
+}
+
 function indexes(
   cat: Catalog,
   entity: string,
   e: SnapEntity,
-  actual: ReadonlyMap<string, boolean>,
+  rel: CatalogRelation,
   out: VerifyFinding[],
 ): void {
+  const actual = rel.indexes;
   const wanted = new Map<string, boolean>();
   for (const key of Object.keys(e.indexes ?? {})) {
     wanted.set(stored(cat, e, indexName(e.name, key)), false);
@@ -331,13 +354,30 @@ function indexes(
   for (const key of Object.keys(e.uniques ?? {})) {
     wanted.set(stored(cat, e, uniqueIndexName(e.name, key)), true);
   }
-  if (cat.dialect === 'mongo' && (e.primaryKeys?.length ?? 0) > 0) {
-    wanted.set('_pk', true);
+  // On MongoDB, a lookup index an earlier version did not create.
+  const lookups = new Set<string>();
+  if (cat.dialect === 'mongo') {
+    if ((e.primaryKeys?.length ?? 0) > 0) wanted.set('_pk', true);
+    for (const key of Object.keys(lookupIndexes(e))) {
+      lookups.add(lookupIndexName(e.name, key));
+      wanted.set(lookupIndexName(e.name, key), false);
+    }
   }
+  const filters = cat.dialect === 'mongo' ? mongoFilters(e) : new Map();
+  const uniqueWhere = (filter: string | undefined) =>
+    filter === undefined ? 'unique' : `unique where ${filter}`;
   for (const [name, unique] of wanted) {
     const got = actual.get(name);
+    const filter = filters.get(name);
+    const gotFilter = rel.filters?.get(name);
     if (got === undefined) {
-      out.push({ kind: 'missing', object: 'index', entity, name });
+      out.push({
+        kind: 'missing',
+        object: 'index',
+        entity,
+        name,
+        ...(lookups.has(name) ? { leftover: 'NULLABLE_UNIQUE' } : {}),
+      });
     } else if (got !== unique) {
       out.push({
         kind: 'differs',
@@ -346,6 +386,16 @@ function indexes(
         name,
         expected: unique ? 'unique' : 'not unique',
         actual: got ? 'unique' : 'not unique',
+      });
+    } else if (unique && cat.dialect === 'mongo' && gotFilter !== filter) {
+      out.push({
+        kind: 'differs',
+        object: 'index',
+        entity,
+        name,
+        expected: uniqueWhere(filter),
+        actual: uniqueWhere(gotFilter),
+        ...(gotFilter === undefined ? { leftover: 'NULLABLE_UNIQUE' } : {}),
       });
     }
   }
@@ -357,7 +407,8 @@ function indexes(
     if (
       name.startsWith(prefix) &&
       (rest.startsWith(cat.fold(`ix_${e.name}_`)) ||
-        rest.startsWith(cat.fold(`ux_${e.name}_`))) &&
+        rest.startsWith(cat.fold(`ux_${e.name}_`)) ||
+        (cat.dialect === 'mongo' && rest.startsWith(`ul_${e.name}_`))) &&
       !wanted.has(name)
     ) {
       out.push({ kind: 'extra', object: 'index', entity, name });
