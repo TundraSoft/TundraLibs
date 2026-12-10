@@ -1,5 +1,7 @@
 /**
- * MariaDB and the rebuild of a table that holds foreign keys of its own.
+ * MariaDB and the rebuild of a table that holds foreign keys of its own,
+ * and MariaDB and Postgres with a table whose foreign key points at
+ * itself.
  *
  * MariaDB refuses to drop an index one of the table's foreign keys
  * needs, and an older server (11.4 does, 13.1 does not) refuses the new
@@ -205,32 +207,39 @@ describe('norm.migrations: MariaDB rebuild of a table with its own foreign keys'
   });
 });
 
-// The foreign key comes with the rebuild: on Postgres a key the table
-// already holds stops the drop of the unique index first.
-const nodes = (encrypt: boolean) =>
+/** A table whose `Parent` key points at itself: at its unique `Code`
+ * from v1 (`held`) or from the rebuilding v2 only (`added`), or at its
+ * primary key (`pk`). */
+type SelfRef = 'added' | 'held' | 'pk';
+const nodes = (encrypt: boolean, ref: SelfRef) =>
   Entity('nodes', {
     Id: Column.integer(),
     Code: Column.varchar(20),
     ParentCode: Column.varchar(20).nullable(),
+    ParentId: Column.integer().nullable(),
     Note: note(encrypt),
   }, {
     pk: ['Id'],
     unique: { code: ['Code'] },
-    ...(encrypt
+    ...(ref === 'pk'
+      ? { fk: { Parent: { model: 'Nodes', on: { ParentId: 'Id' } } } }
+      : encrypt || ref === 'held'
       ? { fk: { Parent: { model: 'Nodes', on: { ParentCode: 'Code' } } } }
       : {}),
   });
 
-describe('norm.migrations: rebuild of a table with a foreign key to a unique column of its own', () => {
+describe('norm.migrations: rebuild of a table with a foreign key to itself', () => {
   for (const dialect of ['maria', 'postgres'] as const) {
-    it(`${dialect}: adds it after the copy, once the unique index exists`, async () => {
+    const q = dialect === 'maria' ? '`' : '"';
+    /** The DDL of the v2 that encrypts `Note`, which rebuilds the table. */
+    const rebuild = async (ref: SelfRef) => {
       const { norm, executed } = recording(dialect);
       const dir = await makeTempDir({ prefix: 'norm-rebuild-self-fk-' });
       try {
         for (const encrypt of [false, true]) {
           executed.length = 0;
           const mig = new Migrator(
-            norm().use(Schema('App', { Nodes: nodes(encrypt) })),
+            norm().use(Schema('App', { Nodes: nodes(encrypt, ref) })),
             { dir },
           );
           await mig.snapshot();
@@ -239,14 +248,38 @@ describe('norm.migrations: rebuild of a table with a foreign key to a unique col
       } finally {
         await removeDir(dir, { recursive: true });
       }
-      const q = dialect === 'maria' ? '`' : '"';
-      const create = executed.find((sql) => sql.startsWith('CREATE TABLE'))!;
-      asserts.assert(!create.includes('FOREIGN KEY'), create);
-      asserts.assertEquals(executed.slice(-2), [
-        `ALTER TABLE ${q}nodes${q} ADD CONSTRAINT ${q}fk_nodes_Parent${q} ` +
-        `FOREIGN KEY (${q}ParentCode${q}) REFERENCES ${q}nodes${q} (${q}Code${q})`,
-        `DROP TABLE ${q}nodes__pre_migrate${q}`,
-      ]);
+      return executed;
+    };
+
+    for (
+      const [ref, column, target] of [
+        ['added', 'ParentCode', 'Code'],
+        ['held', 'ParentCode', 'Code'],
+        ['pk', 'ParentId', 'Id'],
+      ] as const
+    ) {
+      it(`${dialect}, key to ${target}, ${ref === 'added' ? 'added by' : 'held before'} the rebuild: adds it after the copy`, async () => {
+        const executed = await rebuild(ref);
+        const create = executed.find((sql) => sql.startsWith('CREATE TABLE'))!;
+        asserts.assert(!create.includes('FOREIGN KEY'), create);
+        asserts.assertEquals(executed.slice(-2), [
+          `ALTER TABLE ${q}nodes${q} ADD CONSTRAINT ${q}fk_nodes_Parent${q} ` +
+          `FOREIGN KEY (${q}${column}${q}) REFERENCES ${q}nodes${q} (${q}${target}${q})`,
+          `DROP TABLE ${q}nodes__pre_migrate${q}`,
+        ]);
+      });
+    }
+
+    it(`${dialect}: drops a key to its own unique column before that column's index`, async () => {
+      const executed = await rebuild('held');
+      const dropFk = executed.findIndex((sql) =>
+        sql.startsWith(`ALTER TABLE ${q}nodes${q} DROP`) &&
+        sql.includes(`${q}fk_nodes_Parent${q}`)
+      );
+      const dropIndex = executed.findIndex((sql) =>
+        sql.startsWith('DROP INDEX') && sql.includes('ux_nodes_code')
+      );
+      asserts.assert(dropFk >= 0 && dropFk < dropIndex, executed.join('\n'));
     });
   }
 });

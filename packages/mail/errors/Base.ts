@@ -15,4 +15,9 @@ import { BaseError } from '@tundralibs/utils/BaseError';
  */
 export class MailError<
   M extends Record<string, unknown> = Record<string, unknown>,
-> extends BaseError<M> {}
+> extends BaseError<M> {
+  /** `'MailError'` for a MailError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === MailError
+    ? 'MailError'
+    : this.constructor.name;
+}

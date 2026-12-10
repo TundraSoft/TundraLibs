@@ -29,7 +29,7 @@ export class PgServerError extends DriverError<PgServerErrorMeta> {
    */
   constructor(code: string, fields: Map<string, string>) {
     super(fields.get('M') ?? 'Postgres server error', { code, fields });
-    this.name = 'PgServerError';
+    if (new.target === PgServerError) this.name = 'PgServerError';
     this.code = code;
     this.fields = fields;
   }

@@ -21,4 +21,9 @@ export type InvalidTimezoneContext = {
  * is not an IANA zone name the runtime's `Intl` data recognises. The
  * runtime's own `RangeError` is preserved as `cause`.
  */
-export class InvalidTimezoneError extends CronusError<InvalidTimezoneContext> {}
+export class InvalidTimezoneError extends CronusError<InvalidTimezoneContext> {
+  /** `'InvalidTimezoneError'` for a InvalidTimezoneError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === InvalidTimezoneError
+    ? 'InvalidTimezoneError'
+    : this.constructor.name;
+}

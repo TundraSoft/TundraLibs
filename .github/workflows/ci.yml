@@ -51,6 +51,12 @@ jobs:
         # check-edge-safety.ts script.)
         run: deno task --cwd packages/drivers check:edge-safety
 
+      - name: Error names survive bundling
+        # A bundler may rename a class (esbuild: `class _GuardianError`), and
+        # BaseError / CompatError fall back to the class's runtime name. Every
+        # error class must set its `name` as a string literal.
+        run: deno task check:error-names
+
       - name: Generated config drift check
         # release-please config/manifest, labeler.yml, workspace meta and
         # issue templates are generated from the packages/ directory —

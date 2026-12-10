@@ -27,9 +27,9 @@ export class ServerError extends CompatError {
     cause?: Error,
   ) {
     super(message, cause);
+    if (new.target === ServerError) this.name = 'ServerError';
     this.mode = mode;
     this.operation = operation;
-    this.name = this.constructor.name;
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -56,6 +56,9 @@ export class ServerNotRunningError extends ServerError {
    */
   constructor(mode: ServerMode, operation: string) {
     super('Cannot perform action as server is not running.', mode, operation);
+    if (new.target === ServerNotRunningError) {
+      this.name = 'ServerNotRunningError';
+    }
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -76,6 +79,9 @@ export class ServerAlreadyRunningError extends ServerError {
       mode,
       operation,
     );
+    if (new.target === ServerAlreadyRunningError) {
+      this.name = 'ServerAlreadyRunningError';
+    }
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -111,6 +117,9 @@ export class ServerConfigurationError extends ServerError {
       message += `. Expected: ${expected}`;
     }
     super(message, mode, 'CONFIGURATION');
+    if (new.target === ServerConfigurationError) {
+      this.name = 'ServerConfigurationError';
+    }
     this.option = option;
     this.value = value;
     this.expected = expected;
@@ -139,6 +148,9 @@ export class ServerPermissionError extends ServerError {
   /** `operation` is always `'PERMISSION'`. */
   constructor(message: string, mode: ServerMode) {
     super(message, mode, 'PERMISSION');
+    if (new.target === ServerPermissionError) {
+      this.name = 'ServerPermissionError';
+    }
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);

@@ -902,20 +902,24 @@ The rebuild runs as an ordered sequence, keeping the original data safe
 until the very end:
 
 ```
-drop old indexes
+drop the table's own foreign keys  (MariaDB: all; Postgres: to its own unique columns)
+  → drop old indexes
   → rename table aside  (<name>__pre_migrate)
   → create the new shape (+ its indexes)
   → copy rows
   → verify row counts   (copied === original, else throw)
-  → add foreign keys to the table's own unique columns  (Postgres, MariaDB)
+  → add the table's foreign keys to itself  (Postgres, MariaDB)
   → drop the aside table
 ```
 
-A foreign key from the table to a unique column of its own needs that
-column's unique index, which is created after the table, so Postgres
-and MariaDB refuse it inside the `CREATE`. It is added once the rows are
-copied, which also checks every copied row at once: MariaDB checks a
-row as it is inserted, against the rows copied before it.
+On Postgres and MariaDB, a foreign key from the table to itself is
+added once the rows are copied. A key to a unique column needs that
+column's unique index, which is created after the table. And the copy
+can write a child row before its parent: MariaDB checks each row as it
+is inserted, Postgres each statement, and a crypto-transforming copy is
+one `INSERT` per page. Added after the copy, the key checks every row
+at once. That costs one more pass over the table: MariaDB copies the
+table again to add a foreign key, and Postgres scans it.
 
 The copy step has two forms:
 
@@ -959,6 +963,10 @@ that differently:
   13.1 does not) refuses the new table's constraints while the aside
   table still holds their names. The new table gets them back under the
   same names.
+- **Postgres:** a foreign key from the rebuilt table to a unique column
+  of its own is dropped as the first step of its rebuild. Postgres
+  refuses to drop the column's unique index while the key references
+  it. The new table gets the key back under the same name.
 - **SQLite:** the Migrator switches foreign-key enforcement off for the
   version's transaction and back on afterwards. Before the commit it
   runs `PRAGMA foreign_key_check`; a broken reference refuses the

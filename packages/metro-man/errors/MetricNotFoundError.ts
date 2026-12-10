@@ -22,4 +22,9 @@ export type MetricNotFoundContext = {
  * the requested name. `MetroMan.has()` returning `false` and this
  * error are the two sides of the same check.
  */
-export class MetricNotFoundError extends MetroManError<MetricNotFoundContext> {}
+export class MetricNotFoundError extends MetroManError<MetricNotFoundContext> {
+  /** `'MetricNotFoundError'` for a MetricNotFoundError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === MetricNotFoundError
+    ? 'MetricNotFoundError'
+    : this.constructor.name;
+}

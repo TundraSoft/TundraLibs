@@ -24,4 +24,9 @@ export type DuplicateMetricContext = {
  * — duplicate registration is almost always a setup bug.
  */
 export class DuplicateMetricError
-  extends MetroManError<DuplicateMetricContext> {}
+  extends MetroManError<DuplicateMetricContext> {
+  /** `'DuplicateMetricError'` for a DuplicateMetricError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === DuplicateMetricError
+    ? 'DuplicateMetricError'
+    : this.constructor.name;
+}

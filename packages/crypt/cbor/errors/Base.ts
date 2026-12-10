@@ -34,5 +34,6 @@ export class CBORError<M extends CBORErrorMeta = CBORErrorMeta>
    */
   constructor(message: string, meta?: M, cause?: Error) {
     super(message, (meta ?? {}) as M, cause);
+    if (new.target === CBORError) this.name = 'CBORError';
   }
 }

@@ -47,5 +47,8 @@ export class RESTlerRateLimitError extends RESTlerRequestError {
       meta,
       cause,
     );
+    if (new.target === RESTlerRateLimitError) {
+      this.name = 'RESTlerRateLimitError';
+    }
   }
 }

@@ -2,6 +2,7 @@
 export type StringExpressions =
   | 'CONCAT'
   | 'TO_STRING'
+  | 'TO_HEX'
   | 'LOWER'
   | 'UPPER'
   | 'TRIM'

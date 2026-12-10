@@ -106,7 +106,12 @@ SQLite values are normalized via `_encodeValue`:
 | object (non-buffer)                 | JSON string              |
 | `string`                            | as-is                    |
 | `number`, whole, within ±(2^53 − 1) | INTEGER on every runtime |
+| `number`, whole, outside int64      | REAL on every runtime    |
 | `number`, fractional                | REAL                     |
+
+Text that contains U+0000 is stored whole, but on Deno it reads back cut at
+the first U+0000, through `jsr:@db/sqlite` and Deno's `node:sqlite` alike.
+`bun:sqlite` and Node's `node:sqlite` read it whole.
 
 ## In-memory caveat
 

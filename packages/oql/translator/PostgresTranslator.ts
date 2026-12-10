@@ -61,7 +61,7 @@ const SQL_TYPE_MAP: Record<string, string> = {
   TIMESTAMP: 'TIMESTAMP',
   TIMESTAMPTZ: 'TIMESTAMPTZ',
   BOOLEAN: 'BOOLEAN',
-  BIT: 'BIT',
+  BIT: 'SMALLINT', // a 0 or 1; Postgres BIT is a bit string
   JSON: 'JSON',
   JSONB: 'JSONB',
   UUID: 'UUID',
@@ -74,7 +74,7 @@ const SQL_TYPE_MAP: Record<string, string> = {
  * one, so a stray `length` on such a column must be dropped rather than
  * emitted as `BYTEA(32)`.
  */
-const PG_LENGTH_TYPES = new Set(['CHAR', 'VARCHAR', 'BIT']);
+const PG_LENGTH_TYPES = new Set(['CHAR', 'VARCHAR']);
 
 /** Index methods Postgres recognises in `USING <method>`. */
 const PG_INDEX_METHODS = new Set([
@@ -178,6 +178,7 @@ export class PostgresTranslator extends AbstractTranslator {
     ['CONCAT', (a) => a.join(' || ')],
     ['LENGTH', (a) => `LENGTH(${a[0]})`],
     ['TO_STRING', (a) => `CAST(${a[0]} AS TEXT)`],
+    ['TO_HEX', (a) => `upper(encode(${a[0]}, 'hex'))`],
     ['COALESCE', (a) => `COALESCE(${a.join(', ')})`],
     ['NULLIF', (a) => `NULLIF(${a[0]}, ${a[1]})`],
     ['LOWER', (a) => `LOWER(${a[0]})`],
@@ -683,7 +684,7 @@ export class PostgresTranslator extends AbstractTranslator {
    * definitions and `ALTER COLUMN … TYPE` emission. */
   private __renderColumnType(def: ColumnDefinition): string {
     const baseType = SQL_TYPE_MAP[(def as { type: string }).type] ?? 'TEXT';
-    // A `(length)` typmod is valid only on CHAR/VARCHAR/BIT here; on any
+    // A `(length)` typmod is valid only on CHAR/VARCHAR here; on any
     // other type (e.g. BYTEA) Postgres rejects it, so strip the length and
     // keep only precision/scale.
     if (

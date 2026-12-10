@@ -38,5 +38,6 @@ export class RESTlerError<M extends RESTlerErrorMeta = RESTlerErrorMeta>
    */
   constructor(message: string, meta: M, cause?: Error) {
     super(message, meta, cause);
+    if (new.target === RESTlerError) this.name = 'RESTlerError';
   }
 }
