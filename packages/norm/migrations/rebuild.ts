@@ -7,13 +7,14 @@
  * dialect) and, on dialects without in-place
  * column/constraint ALTERs (SQLite), type/nullability/PK/FK changes.
  *
- * The Migrator executes it as: on MariaDB, drop the table's own
- * foreign keys → drop old indexes → rename the table
+ * The Migrator executes it as: drop the table's own foreign keys (on
+ * MariaDB all of them, on Postgres those to its own unique columns) →
+ * drop old indexes → rename the table
  * aside (`<name>__pre_migrate`) → create the new shape (+ indexes) →
  * copy rows (single `INSERT … SELECT` when structural; streamed
  * decrypt/re-encrypt/digest-backfill when crypto changes) → verify
- * row counts → on MariaDB and Postgres, add the foreign keys to the
- * table's own non-primary-key columns → drop the aside table.
+ * row counts → on MariaDB and Postgres, add the foreign keys from the
+ * table to itself → drop the aside table.
  *
  * NOT crash-safe on MariaDB (DDL implicitly commits); a failed run
  * leaves `<name>__pre_migrate` behind for manual recovery — the next
@@ -60,6 +61,19 @@ export type RebuildTable = {
 /** What a migration step may execute. */
 export type MigrationAction = DdlQuery | RebuildTable;
 
+/** Whether `fk` points at the table `e`. */
+function refersTo(
+  fk: { readonly references: { readonly table: string; schema?: string } },
+  e: SnapEntity,
+): boolean {
+  return fk.references.table === e.name && fk.references.schema === e.dbSchema;
+}
+
+/** Columns in a form that compares equal whatever their order. */
+function sorted(columns: readonly string[]): string {
+  return JSON.stringify([...columns].sort());
+}
+
 /** Narrow a {@link MigrationAction} to a full table rebuild (vs. a
  * plain DDL query). */
 export function isRebuild(a: MigrationAction): a is RebuildTable {
@@ -71,7 +85,8 @@ export function isRebuild(a: MigrationAction): a is RebuildTable {
  * plan-artifact renderer (they must never drift). */
 export type RebuildPlan = {
   readonly aside: string;
-  /** On MariaDB, drop the table's own foreign keys → drop old indexes
+  /** Drop the table's own foreign keys (on MariaDB all of them, on
+   * Postgres those to its own unique columns) → drop old indexes
    * (names embed the OLD table name) → rename the table aside → create
    * the new shape → create its indexes. */
   readonly preCopy: DdlQuery[];
@@ -79,8 +94,8 @@ export type RebuildPlan = {
    * copy needs per-row JS (crypto transform). */
   readonly structuralCopy: Query<'INSERT_FROM_QUERY'> | null;
   /** Runs AFTER row-count verification: on MariaDB and Postgres, add
-   * the foreign keys from the table to its own non-primary-key columns,
-   * then drop the aside table. */
+   * the foreign keys from the table to itself, then drop the aside
+   * table. */
   readonly postCopy: DdlQuery[];
   /** FK constraints skipped because `dialect` can't physically honor
    * them (see `diff.ts`'s `fkPhysicalSkipReason`) — the rebuilt table
@@ -105,10 +120,11 @@ export function rebuildDdlPlan(
   const preCopy: DdlQuery[] = [];
   // MariaDB refuses to drop an index a foreign key of the table needs,
   // and an older server (11.4 does, 13.1 does not) refuses the new
-  // table's constraints while the aside table still holds their names.
-  // The table's own foreign keys go first; the new table gets them
-  // back.
-  if (dialect === 'maria') {
+  // table's constraints while the aside table still holds their names:
+  // the table's own foreign keys go first. Postgres refuses to drop a
+  // unique index that a foreign key of the table to itself references:
+  // those keys go first. The new table gets them back.
+  if (dialect === 'maria' || dialect === 'postgres') {
     const dropped = new Set<string>();
     for (const a of actions) {
       if (
@@ -118,8 +134,13 @@ export function rebuildDdlPlan(
         for (const name of a.dropForeignKeys ?? []) dropped.add(name);
       }
     }
-    const dropForeignKeys = Object.keys(r.from.foreignKeys ?? {})
-      .map((alias) => fkName(r.from.name, alias))
+    const pk = sorted(r.from.primaryKeys ?? []);
+    const dropForeignKeys = Object.entries(r.from.foreignKeys ?? {})
+      .filter(([, fk]) =>
+        dialect === 'maria' ||
+        (refersTo(fk, r.from) && sorted(fk.references.columns) !== pk)
+      )
+      .map(([alias]) => fkName(r.from.name, alias))
       .filter((name) => !dropped.has(name));
     if (dropForeignKeys.length > 0) {
       preCopy.push({
@@ -157,21 +178,19 @@ export function rebuildDdlPlan(
     r.deferredFks !== undefined ? new Set(r.deferredFks) : undefined,
     dialect,
   );
-  // A foreign key to a UNIQUE column of the table itself needs that
-  // column's index, which comes after the CREATE: MariaDB and Postgres
-  // refuse it inside the CREATE. It is added once the rows are copied,
-  // as InnoDB would check each copied row against the rows before it.
+  // On MariaDB and Postgres a foreign key to the table itself is added
+  // once the rows are copied. One to a unique column needs that column's
+  // index, which comes after the CREATE. And a copy that writes a child
+  // row before its parent fails: InnoDB checks each row as it inserts
+  // it, Postgres each statement, and a crypto copy is one INSERT per
+  // page. The ADD checks every row at once, at a cost: InnoDB copies the
+  // table once more to add it, Postgres scans it.
   const { foreignKeys = {}, ...create } = created
     .action as Query<'CREATE_TABLE'>;
   const selfFks: typeof foreignKeys = {};
   if (dialect === 'maria' || dialect === 'postgres') {
-    const pk = JSON.stringify([...(r.to.primaryKeys ?? [])].sort());
     for (const [name, fk] of Object.entries(foreignKeys)) {
-      if (
-        fk.references.table === r.to.name &&
-        fk.references.schema === r.to.dbSchema &&
-        JSON.stringify([...fk.references.columns].sort()) !== pk
-      ) {
+      if (refersTo(fk, r.to)) {
         selfFks[name] = fk;
         delete foreignKeys[name];
       }
