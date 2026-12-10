@@ -279,8 +279,8 @@ way, and the failed statement carries `CONNECTION_LOST` with
 A transaction whose connection the server closes fails on its next statement
 and rejects, and its pool slot is free for other callers. The code is
 `CONNECTION_LOST` on Postgres, with `context.sqlState` `25P03` when
-`idle_in_transaction_session_timeout` closed it, and `QUERY_EXECUTION_FAILED`
-on MariaDB, where `cause.code` is `ER_CMD_CONNECTION_CLOSED`. The server rolled
+`idle_in_transaction_session_timeout` closed it, and on MariaDB, with
+`context.driverCode` `ER_CMD_CONNECTION_CLOSED`. The server rolled
 the transaction back: rerun all of it.
 
 The Postgres codes above are what Deno reports. On Bun and Node, the next

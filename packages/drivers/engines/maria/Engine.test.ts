@@ -198,6 +198,9 @@ describe('drivers.MariaEngine.error-mapping (no DB)', () => {
       ['ECONNRESET', 'CONNECTION_LOST'],
       ['ECONNREFUSED', 'CONNECTION_LOST'],
       ['ER_SERVER_SHUTDOWN', 'CONNECTION_LOST'],
+      ['EPIPE', 'CONNECTION_LOST'],
+      ['ER_SOCKET_UNEXPECTED_CLOSE', 'CONNECTION_LOST'],
+      ['ER_CMD_CONNECTION_CLOSED', 'CONNECTION_LOST'],
     ];
     for (const [driverCode, expected] of cases) {
       asserts.assertEquals(
@@ -1425,11 +1428,60 @@ describe({
         const id = await connectionId(tx);
         await killer.execute({ sql: `KILL ${id}` });
         await until(() => engine.poolStats.total === 0);
-        await asserts.assertRejects(
+        const e = await asserts.assertRejects(
           () => tx.execute({ sql: 'SELECT 1' }),
           EngineError,
         );
+        asserts.assertEquals(
+          [e.code, e.context.driverCode],
+          ['CONNECTION_LOST', 'ER_CMD_CONNECTION_CLOSED'],
+        );
         await tx.rollback();
+        asserts.assertNotEquals(await connectionId(engine), id);
+      } finally {
+        await engine.disconnect();
+        await killer.disconnect();
+      }
+    });
+
+    it('wait_timeout inside a transaction fails its next statement with CONNECTION_LOST, and the next query runs', async () => {
+      const engine = new MariaEngine('maria-wait-timeout-tx', {
+        ...TEST_CONFIG,
+        pool: { min: 0, max: 1 },
+      });
+      try {
+        const tx = await engine.transaction();
+        await tx.execute({ sql: 'SET SESSION wait_timeout = 1' });
+        await new Promise((r) => setTimeout(r, 2500));
+        const e = await asserts.assertRejects(
+          () => tx.execute({ sql: 'SELECT 1' }),
+          EngineError,
+        );
+        asserts.assertEquals(e.code, 'CONNECTION_LOST');
+        await tx.rollback();
+        const r = await engine.execute({ sql: 'SELECT 1 AS v' });
+        asserts.assertEquals(r.data.length, 1);
+      } finally {
+        await engine.disconnect();
+      }
+    });
+
+    it('KILL under a running statement fails it with CONNECTION_LOST, and the next query runs', async () => {
+      const engine = new MariaEngine('maria-killed-busy', {
+        ...TEST_CONFIG,
+        pool: { min: 0, max: 1 },
+      });
+      const killer = new MariaEngine('maria-killer', TEST_CONFIG);
+      try {
+        const id = await connectionId(engine);
+        const running = engine.execute({ sql: 'SELECT SLEEP(5)' });
+        await new Promise((r) => setTimeout(r, 300));
+        await killer.execute({ sql: `KILL ${id}` });
+        const e = await asserts.assertRejects(() => running, EngineError);
+        asserts.assertEquals(
+          [e.code, e.context.driverCode],
+          ['CONNECTION_LOST', 'ER_SOCKET_UNEXPECTED_CLOSE'],
+        );
         asserts.assertNotEquals(await connectionId(engine), id);
       } finally {
         await engine.disconnect();
@@ -1513,10 +1565,11 @@ describe('drivers.MariaEngine server-closed connection (no DB)', () => {
       const tx = await engine.transaction();
       server.drop();
       await until(() => engine.poolStats.total === 0);
-      await asserts.assertRejects(
+      const e = await asserts.assertRejects(
         () => tx.execute({ sql: 'SELECT 1' }),
         EngineError,
       );
+      asserts.assertEquals(e.code, 'CONNECTION_LOST');
       await tx.rollback();
       await engine.execute({ sql: 'SELECT 2' });
       asserts.assertEquals(logins(server.statements), 2);

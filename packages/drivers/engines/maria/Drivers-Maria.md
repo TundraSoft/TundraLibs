@@ -88,6 +88,10 @@ values. Both the driver-native `code` (e.g. `ER_DUP_ENTRY`) and the
 MariaDB `errno` and `sqlState` are preserved in the error meta for
 debugging.
 
+A connection that died is `CONNECTION_LOST`: a `KILL`, `wait_timeout`, a
+shutdown, or a socket that closed or failed. Whether the failed statement ran
+is under [`CONNECTION_LOST`](../../docs/Drivers-Errors.md#connection_lost).
+
 ## Soak testing
 
 ```bash

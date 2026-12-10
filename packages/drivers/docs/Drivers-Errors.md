@@ -452,6 +452,14 @@ const users = await retryOnce(() =>
 );
 ```
 
+On MariaDB, `context.driverCode` says what happened.
+`ER_CMD_CONNECTION_CLOSED` means the connection was already closed when the
+statement was issued, so the statement was never sent.
+`ER_SOCKET_UNEXPECTED_CLOSE`, `ECONNRESET` and `EPIPE` mean the socket closed
+or failed under a statement, as when `KILL` ends a running query, and
+`ER_CONNECTION_KILLED` and `ER_SERVER_SHUTDOWN` mean the server ended the
+session: in all of these the statement may have run.
+
 One cause is a server that closed an idle pooled connection. Which
 engines report that as `CONNECTION_LOST`, and which do not, is in
 [BaseEngine → When the server closes an idle connection](Drivers-BaseEngine.md#when-the-server-closes-an-idle-connection).
