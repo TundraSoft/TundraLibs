@@ -890,16 +890,19 @@ export class MongoEngine
   }
 
   /**
-   * Always throws: Mongo creates a database on its first write, so the
-   * translator refuses `CREATE_SCHEMA`.
-   *
-   * @throws {DialectUnsupportedError} Unconditionally.
+   * Run a `CREATE_SCHEMA` Query. Does nothing: on MongoDB a schema is
+   * only the `<schema>_<name>` prefix on a collection name, so the
+   * translator emits a no-op and no database or collection is created.
    */
   public createSchema(q: Query<'CREATE_SCHEMA'>): Promise<EngineQueryResult> {
     return this.__executeOQL(this.__translator.createSchema(q));
   }
 
-  /** Run a `DROP_SCHEMA` Query — drops the named database. */
+  /**
+   * Run a `DROP_SCHEMA` Query. Does nothing, with or without `cascade`:
+   * no database is dropped, and no collection is dropped by its prefix.
+   * Drop the collections themselves.
+   */
   public dropSchema(q: Query<'DROP_SCHEMA'>): Promise<EngineQueryResult> {
     return this.__executeOQL(this.__translator.dropSchema(q));
   }

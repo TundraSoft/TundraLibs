@@ -79,9 +79,9 @@ Extends [`SQLEngineOptions`](../../docs/Drivers-SQLEngine.md#configuration).
   directory without colliding on filenames.
 
 SQLite has no schema object in either mode: `CREATE_SCHEMA` /
-`DROP_SCHEMA` are unsupported and throw `DialectUnsupportedError` before
-reaching this engine. An OQL `schema` on any other query (CREATE_TABLE,
-SELECT, CREATE_INDEX, …) is instead folded into the physical identifier
+`DROP_SCHEMA` do nothing (the engine runs `SELECT 1`), and a drop removes
+no table: drop the tables. An OQL `schema` on any other query (CREATE_TABLE,
+SELECT, CREATE_INDEX, …) is folded into the physical identifier
 as a `<schema>_<name>` prefix by the translator, so every "schema" lives
 in the same `main.db` — including foreign keys that cross a `schema`
 boundary, which are enforced like any other.

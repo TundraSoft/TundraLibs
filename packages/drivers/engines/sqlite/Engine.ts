@@ -14,8 +14,8 @@
  * `@tundralibs/oql/translator`'s `SQLiteTranslator`) folds an OQL
  * `schema` into every physical identifier as a `<schema>_<name>` prefix
  * instead, so every "schema" lives in `main.db` right alongside every
- * other table — `CREATE_SCHEMA` / `DROP_SCHEMA` are unsupported and
- * throw before reaching this engine.
+ * other table — `CREATE_SCHEMA` / `DROP_SCHEMA` run a no-op `SELECT 1`
+ * and a drop removes no table.
  *
  * Pool: SQLite handles a single writer at a time, but readers can be
  * concurrent in WAL mode. For simplicity, this driver uses one shared

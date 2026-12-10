@@ -13,8 +13,8 @@ import type { SQLEngineOptions } from '../../../types/mod.ts';
  *   parent directory without colliding on filenames.
  *
  * SQLite has no schema object in either mode — `CREATE_SCHEMA` /
- * `DROP_SCHEMA` are unsupported and throw. An OQL `schema` on any other
- * query is instead folded into the physical name as a `<schema>_<name>`
+ * `DROP_SCHEMA` do nothing, and a drop removes no table. An OQL `schema`
+ * on any other query is folded into the physical name as a `<schema>_<name>`
  * prefix, so every "schema" lives in the same `main.db`.
  *
  * @extends SQLEngineOptions

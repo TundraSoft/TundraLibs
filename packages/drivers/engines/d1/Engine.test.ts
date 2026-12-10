@@ -341,6 +341,19 @@ describe('drivers.engines.d1.D1Engine', () => {
       assertEquals(eng.stub.callCount, 1);
       assert(/CREATE TABLE/i.test(eng.stub.lastSql ?? ''));
     });
+
+    it('createSchema and dropSchema send only the no-op SELECT 1', async () => {
+      const eng = makeEngine();
+      await eng.createSchema({ type: 'CREATE_SCHEMA', schema: 's1' });
+      await eng.dropSchema({ type: 'DROP_SCHEMA', schema: 's1' });
+      await eng.dropSchema({
+        type: 'DROP_SCHEMA',
+        schema: 's1',
+        cascade: true,
+      });
+      assertEquals(eng.stub.callCount, 3);
+      assertEquals(eng.stub.lastSql, 'SELECT 1;');
+    });
   });
 
   describe('error mapping', () => {
