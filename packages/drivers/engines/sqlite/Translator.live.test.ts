@@ -12,7 +12,6 @@ import * as asserts from '@std/asserts';
 import { afterAll, beforeAll, describe, it } from '@tundralibs/compat/test';
 import { makeTempDir, removeDir } from '@tundralibs/compat/file';
 import type { Query } from '@tundralibs/oql/types';
-import { DialectUnsupportedError } from '@tundralibs/oql/translator';
 import { SQLiteEngine } from './Engine.ts';
 
 const tempDir = await makeTempDir({ prefix: 'oql_sqlite_live_' });
@@ -157,15 +156,28 @@ function suite() {
     asserts.assertEquals(result.count >= 1, true);
   });
 
-  it('CREATE_SCHEMA / DROP_SCHEMA throw — SQLite has no schema object', async () => {
-    await asserts.assertRejects(
-      () => engine.createSchema({ type: 'CREATE_SCHEMA', schema: 'x' }),
-      DialectUnsupportedError,
-    );
-    await asserts.assertRejects(
-      () => engine.dropSchema({ type: 'DROP_SCHEMA', schema: 'x' }),
-      DialectUnsupportedError,
-    );
+  it('CREATE_SCHEMA / DROP_SCHEMA do nothing: a drop leaves the prefixed tables', async () => {
+    await engine.createSchema({ type: 'CREATE_SCHEMA', schema: 's1' });
+    const columns = { id: { type: 'INTEGER', nullable: false } } as const;
+    for (const [table, schema] of [['A', 's1'], ['C', 's1_b']] as const) {
+      await engine.createTable({
+        type: 'CREATE_TABLE',
+        table,
+        schema,
+        columns,
+      });
+    }
+    await engine.dropSchema({ type: 'DROP_SCHEMA', schema: 's1' });
+    await engine.dropSchema({
+      type: 'DROP_SCHEMA',
+      schema: 's1',
+      cascade: true,
+    });
+    const left = await engine.execute<{ name: string }>({
+      sql:
+        "SELECT name FROM sqlite_master WHERE name IN ('s1_A', 's1_b_C') ORDER BY name",
+    });
+    asserts.assertEquals(left.data.map((r) => r.name), ['s1_A', 's1_b_C']);
   });
 
   it('CREATE_TABLE with a schema works via the prefixed physical name — no CREATE_SCHEMA needed', async () => {

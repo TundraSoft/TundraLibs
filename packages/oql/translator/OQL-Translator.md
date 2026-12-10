@@ -217,8 +217,8 @@ const { sql, params } = translator.select(query);
 - JSON path comparisons (`@col.@key` filter keys → `json_extract()`,
   SQLite 3.38+)
 - Limited DDL operations
-- No schema object (`CREATE_SCHEMA` / `DROP_SCHEMA` throw); `schema` on
-  every other query is folded into the name as a `<schema>_<name>` prefix
+- No schema object (`CREATE_SCHEMA` / `DROP_SCHEMA` are a no-op
+  `SELECT 1`); `schema` on every other query is folded into the name as a `<schema>_<name>` prefix
 
 ## NoSQL Translators
 
@@ -724,9 +724,9 @@ Note that many operations are **emulated** rather than rejected — e.g.
 `TRUNCATE` on SQLite emits `DELETE FROM`, and a `schema` on a SQLite
 CREATE_TABLE/SELECT/etc. is folded into the identifier as a
 `<schema>_<name>` prefix rather than dot-qualified. `CREATE_SCHEMA` /
-`DROP_SCHEMA` on SQLite specifically DO throw — there is no schema
-object to create or drop. MongoDB follows the same two rules, with the
-prefix on the collection name. See the Compatibility Matrix for which
+`DROP_SCHEMA` on SQLite are a no-op — there is no schema object to
+create or drop, and a drop removes no table. MongoDB follows the same
+two rules, with the prefix on the collection name. See the Compatibility Matrix for which
 features throw versus degrade gracefully.
 
 ## Performance

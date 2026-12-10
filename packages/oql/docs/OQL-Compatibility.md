@@ -24,12 +24,18 @@ something else would mislead callers.
 
 ### Schemas
 
-| Dialect  | Behaviour                                                                                                                                                                                                                                                                                                                    |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Postgres | Native (`CREATE SCHEMA` / `DROP SCHEMA`).                                                                                                                                                                                                                                                                                    |
-| MariaDB  | Mapped to databases (`CREATE DATABASE` / `DROP DATABASE`).                                                                                                                                                                                                                                                                   |
-| SQLite   | No schema object — `CREATE_SCHEMA` / `DROP_SCHEMA` **throw**. `schema` on any other query (CREATE_TABLE, SELECT, CREATE_INDEX, …) is instead folded into the physical identifier as a `<schema>_<name>` prefix, so every "schema" lives in the same physical file and cross-schema foreign keys are enforced like any other. |
-| MongoDB  | No schema object — `CREATE_SCHEMA` / `DROP_SCHEMA` **throw**. `schema` on any other query (CREATE_TABLE, SELECT, a join, an `$exists` subquery, CREATE_VIEW, …) is folded into the collection name as the same `<schema>_<name>` prefix. Index names take no prefix: MongoDB scopes an index name to its collection.         |
+| Dialect  | Behaviour                                                                                                                                                                                                                                                                                                                                                          |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Postgres | Native (`CREATE SCHEMA` / `DROP SCHEMA`).                                                                                                                                                                                                                                                                                                                          |
+| MariaDB  | Mapped to databases (`CREATE DATABASE` / `DROP DATABASE`).                                                                                                                                                                                                                                                                                                         |
+| SQLite   | No schema object: a schema is a name prefix. `CREATE_SCHEMA` / `DROP_SCHEMA` are a no-op (`SELECT 1`). `schema` on any other query (CREATE_TABLE, SELECT, CREATE_INDEX, …) is folded into the physical identifier as a `<schema>_<name>` prefix, so every "schema" lives in the same physical file and cross-schema foreign keys are enforced like any other.      |
+| MongoDB  | No schema object: a schema is a name prefix. `CREATE_SCHEMA` / `DROP_SCHEMA` are a no-op (a `noop` action). `schema` on any other query (CREATE_TABLE, SELECT, a join, an `$exists` subquery, CREATE_VIEW, …) is folded into the collection name as the same `<schema>_<name>` prefix. Index names take no prefix: MongoDB scopes an index name to its collection. |
+
+On MongoDB and SQLite, creating a schema does nothing, and dropping one
+removes nothing, with or without `cascade`: the prefix of schema `a` also
+starts the names of schema `a_b`, so no table or collection is dropped
+by prefix. Drop the tables. Earlier releases threw
+`DialectUnsupportedError` for both statements there.
 
 Earlier releases ignored `schema` on MongoDB, so two schemas shared one
 collection. A collection `Item` that was used with schema `s1` must be
@@ -883,7 +889,6 @@ We **throw** (as `DialectUnsupportedError`) when:
   one keyed on a joined column, on MongoDB, and a joined column as a
   filter value there.
 - `STRING_AGG` with `distinct` on SQLite.
-- `CREATE_SCHEMA` and `DROP_SCHEMA` on MongoDB and SQLite.
 - `ALTER_TABLE` `alterColumns` (as `ALTER COLUMN`) and
   `addForeignKeys` / `dropForeignKeys` (as `ALTER CONSTRAINT`) on
   SQLite — in-place column/constraint changes need a full table rebuild.
@@ -907,6 +912,8 @@ We **silently fall back / passthrough** for:
 - `LPAD` / `RPAD` on MongoDB → passthrough. (SQLite is **not** in this
   list: it composes the real thing — see below.)
 - `TRUNCATE` on SQLite / MongoDB → `DELETE` with no filter.
+- `CREATE_SCHEMA` / `DROP_SCHEMA` on SQLite / MongoDB → no-op; a schema
+  there is a name prefix, and a drop removes no table or collection.
 - `DROP INDEX ifExists` / `cascade` flags on MariaDB → silently dropped
   (the grammar doesn't accept them; missing-index becomes a hard error).
 

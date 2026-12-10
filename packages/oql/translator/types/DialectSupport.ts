@@ -1,11 +1,13 @@
 /**
  * Engine-feature flags. The abstract base reads these to decide
  * whether a given query type is supported on the dialect; throws a
- * friendly error if not (e.g. SQLite has no schemas, no
- * materialised views, no `TRUNCATE`).
+ * friendly error if not (e.g. MariaDB has no `FULL JOIN`).
  */
 export type DialectSupport = {
-  /** Schema/namespace DDL (`CREATE_SCHEMA`, `DROP_SCHEMA`). */
+  /**
+   * Schema/namespace DDL (`CREATE_SCHEMA`, `DROP_SCHEMA`). True on
+   * SQLite too, where both translate to a no-op.
+   */
   schema: boolean;
   /**
    * Materialised views (`CREATE_VIEW { materialized: true }`,
