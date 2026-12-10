@@ -84,6 +84,7 @@ exposed by the view. `CREATE_VIEW` and `ALTER_VIEW` (emulated as
 | Feature               | Postgres | MariaDB                          | SQLite              | MongoDB                          |
 | --------------------- | -------- | -------------------------------- | ------------------- | -------------------------------- |
 | Unique                | ✅       | ✅                               | ✅                  | ✅                               |
+| Unique, `nullable`    | ignored  | ignored                          | ignored             | ✅ ² (`partialFilterExpression`) |
 | Method (BTREE/HASH)   | ✅       | ✅ `USING BTREE`/`USING HASH`    | ✅ (advisory)       | n/a                              |
 | Method FULLTEXT       | dropped  | ✅ `CREATE FULLTEXT INDEX`       | dropped             | n/a                              |
 | Partial (`where`)     | ✅ ¹     | ❌ throws                        | ✅                  | ✅ ¹ (`partialFilterExpression`) |
@@ -103,6 +104,22 @@ database on Postgres, which calls it not IMMUTABLE there; on a
 An `$exists` or `$nexists` in the `where` throws `OqlError`
 `EXISTS_NO_OUTER_TABLE` on every dialect, MariaDB included: no engine
 takes a subquery in an index predicate.
+
+² A SQL unique index lets in any number of rows with a NULL in one of its
+columns, so the SQL dialects need nothing from `nullable`. MongoDB counts
+a missing or `null` field as a value, so a second document without one
+would be refused. A `unique` index with `nullable` columns is built there
+as a partial index covering only the documents where each of those
+fields holds a value: a `$type` of every BSON type but `null` and
+`undefined`, since a partial filter takes no `$ne` or `$not` and
+`$exists: true` keeps an explicit `null`. Combined with a `where`, the
+two are joined by `$and`. This builds the index the declaration asks for,
+uniqueness among the rows that have a value, rather than evening out an
+engine difference. The query planner uses a partial index only for a
+filter that holds its condition, and MongoDB 8.3 and 9.0 do not derive a
+`$type` from an equality or an `$in`: a lookup by a value of such a
+column scans the collection. Where you look documents up by it, create a
+second index on the same columns without `unique`.
 
 **MariaDB DROP INDEX caveat**: `ifExists` and `cascade` are silently
 dropped because MariaDB's `DROP INDEX` grammar does not accept them.
