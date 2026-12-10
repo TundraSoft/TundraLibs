@@ -36,6 +36,7 @@ each case below stays until you fix it by hand.**
 | Rows of a number enum with a fraction, rounded                                  | PostgreSQL, MariaDB               | Reads return a number outside the enum                                         |
 | A NOT NULL column that only a database `DEFAULT` or a trigger fills             | every engine                      | `insert()` and `upsert()` throw `NormValidationError`                          |
 | A plain unique index over a nullable column                                     | MongoDB                           | A second document without a value in the column fails with `DUPLICATE_KEY`     |
+| A binary value stored as the JSON text of its `Uint8Array`                      | MariaDB                           | Reads return the text's bytes; a filter by the value does not match the row    |
 | Rows holding a default the column's guard saw before its `beforeWrite`          | every engine                      | New rows store the default as a written value, or throw `NormValidationError`  |
 
 `Entity()` also refuses, with `NormDefinitionError`, a definition that
@@ -52,8 +53,8 @@ on the column, or make it `.nullable()`
 `Migrator.verify()` reads the live database and reports the leftover
 views, foreign keys, MongoDB collections and MongoDB unique indexes in
 the table above, each tagged with its case. It does not find rounded
-rows, checkpoints, plan files or MongoDB document fields, and it changes
-nothing
+rows, binary values stored as JSON text, checkpoints, plan files or
+MongoDB document fields, and it changes nothing
 ([details](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Migrations#verify)).
 [Upgrade notes](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Upgrading#a-database-migrated-by-115-or-earlier-is-not-repaired)
 gives, for each row, the query that finds it and the statements that

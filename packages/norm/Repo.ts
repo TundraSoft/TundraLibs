@@ -311,6 +311,17 @@ function toBigint(v: unknown): unknown {
   return v;
 }
 
+/** A binary column's value as a plain `Uint8Array` where MongoDB
+ * returned a BSON `Binary`. Every other driver already returns one. */
+function toBytes(v: unknown): unknown {
+  return (v as { _bsontype?: unknown } | null)?._bsontype === 'Binary'
+    ? new Uint8Array((v as { value(): Uint8Array }).value())
+    : v;
+}
+
+/** The column types whose values are bytes. */
+const BINARY_TYPES = new Set(['BLOB', 'BINARY', 'VARBINARY']);
+
 /** A BOOLEAN value a driver returned as its storage integer — SQLite
  * (INTEGER 0/1) and MariaDB (TINYINT(1)), top-level and in relation
  * JSON — as `boolean`. */
@@ -1320,9 +1331,9 @@ export class ReadRepo<
    * @internal */
   private async __rewriteWhereNode(node: unknown): Promise<unknown> {
     if (node === null || node === undefined) return node;
-    // Date is `typeof 'object'` with NO enumerable keys — without this
-    // short-circuit the object walk below flattens it to {}.
-    if (node instanceof Date) return node;
+    // A Date has no enumerable keys and a Uint8Array one per byte: the
+    // object walk below would turn either into a plain object.
+    if (node instanceof Date || node instanceof Uint8Array) return node;
     // Data, never a reference: nothing inside it is read as a key.
     if (isExpressionValue(node) && node.$$_expression === 'LITERAL') {
       return node;
@@ -2846,8 +2857,9 @@ export class ReadRepo<
    * the target column's type. The engine built each value as JSON, so a
    * date is a string there on every SQL dialect, a BIGINT is the digit
    * string `TO_STRING` rendered (a number on Mongo), a BOOLEAN is `0`/`1`
-   * on SQLite and MariaDB, and on SQLite a JSON column is its stored
-   * TEXT. Encrypted columns are skipped —
+   * on SQLite and MariaDB, a binary column a BSON `Binary` on Mongo, and
+   * on SQLite a JSON column is its stored TEXT. Encrypted columns are
+   * skipped —
    * `decryptCell` restores them. */
   protected _decodeRelationColumns(rows: Row[], plan: ProjectionPlan): void {
     if (rows.length === 0) return;
@@ -2868,6 +2880,7 @@ export class ReadRepo<
         if (type === undefined || target.localEncrypted.has(col)) continue;
         if (type === 'BIGINT') decoders.push([key, toBigint]);
         else if (type === 'BOOLEAN') decoders.push([key, toBoolean]);
+        else if (BINARY_TYPES.has(type)) decoders.push([key, toBytes]);
         else if (type === 'TIME') decoders.push([key, readTimeOfDay]);
         else if (type === 'DATE' && storesDays) decoders.push([key, day]);
         else if (DATE_TYPES.has(type)) decoders.push([key, jsonDate]);
@@ -3013,8 +3026,9 @@ export class ReadRepo<
     }
   }
 
-  /** Restore the declared JS type of every top-level `BIGINT` and
-   * `BOOLEAN` column the driver returned as something else. BIGINT
+  /** Restore the declared JS type of every top-level `BIGINT`,
+   * `BOOLEAN` and binary column the driver returned as something else.
+   * A binary column: MongoDB returns a BSON `Binary`. BIGINT
    * (incl. `simpleId` / bigint enums): SQLite reads integers within
    * ±(2^53 − 1) as `number`, Mongo promotes int64 to `number` when safe
    * and hands back a BSON `Long` beyond, and a string of digits is a
@@ -3034,6 +3048,8 @@ export class ReadRepo<
         ? toBigint
         : spec.type === 'BOOLEAN'
         ? toBoolean
+        : BINARY_TYPES.has(spec.type)
+        ? toBytes
         : undefined;
       if (decode === undefined) continue;
       // Only keys the row carries — a projection that left the column out
@@ -4736,8 +4752,8 @@ export class Repo<
   /** A row's conflict-key values as one text, the same for a row about
    * to be written and for that row as the engine returns it: each value
    * decoded the way a read decodes its column, a `DATE` as its UTC day,
-   * and a number an engine returns as text (Postgres `NUMERIC`) as that
-   * number. */
+   * bytes as their hex, and a number an engine returns as text
+   * (Postgres `NUMERIC`) as that number. */
   private __conflictKey(row: Row, conflictCols: string[]): string {
     const specs = this._compiled.def.columns as Record<string, ColumnSpec>;
     const key: Row = {};
@@ -4749,6 +4765,9 @@ export class Repo<
       const type = specs[col]?.type;
       if (v instanceof Date) {
         return (type === 'DATE' ? utcDay(v) : v).toISOString();
+      }
+      if (v instanceof Uint8Array) {
+        return Array.from(v, (b) => b.toString(16).padStart(2, '0')).join('');
       }
       const numeric = type === 'DECIMAL' || type === 'NUMERIC';
       return String(numeric && typeof v === 'string' ? Number(v) : v);
