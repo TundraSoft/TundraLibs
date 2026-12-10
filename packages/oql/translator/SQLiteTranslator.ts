@@ -181,6 +181,11 @@ export class SQLiteTranslator extends AbstractTranslator {
     ['CONCAT', (a) => a.join(' || ')],
     ['LENGTH', (a) => `LENGTH(${a[0]})`],
     ['TO_STRING', (a) => `CAST(${a[0]} AS TEXT)`],
+    // hex() of NULL is '', not NULL.
+    [
+      'TO_HEX',
+      (a) => `CASE WHEN ${a[0]} IS NULL THEN NULL ELSE hex(${a[0]}) END`,
+    ],
     ['COALESCE', (a) => `COALESCE(${a.join(', ')})`],
     ['NULLIF', (a) => `NULLIF(${a[0]}, ${a[1]})`],
     ['LOWER', (a) => `LOWER(${a[0]})`],

@@ -1435,6 +1435,19 @@ const CASES: Case[] = [
     },
   },
   {
+    // MongoDB 7 has no operator that turns binary data into text.
+    name: 'SELECT TO_HEX throws',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'files',
+      columns: ['tag'],
+      expressions: { tagHex: { $$_expression: 'TO_HEX', args: '@tag' } },
+      projection: { '@tagHex': 'tagHex' },
+    },
+    throws: true,
+  },
+  {
     name: 'SELECT COALESCE, NULLIF and CASE → $ifNull, $cond, $switch',
     method: 'select',
     query: {
