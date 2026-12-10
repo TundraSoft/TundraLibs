@@ -70,5 +70,6 @@ export {
   progressCreateQuery,
   type ProgressRow,
 } from './progress.ts';
+export type { VerifyFinding, VerifyResult } from './types/mod.ts';
 export { DEFAULT_STALE_MS, FileLock } from './FileLock.ts';
 export { LOCK_TABLE_NAME, TableLock } from './TableLock.ts';

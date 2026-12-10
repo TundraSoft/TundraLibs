@@ -474,6 +474,7 @@ const mig = new Migrator(db, { dir: './migrations' });
 await mig.snapshot(); // writes 0001.json (.sql opt-in: renderSql / renderPlans())
 await mig.plan(); // inspect the DDL before applying
 await mig.apply(); // execute + record in _norm_migrations
+await mig.verify(); // report where the database differs from the applied snapshot
 await mig.rollback({ to: 0 });
 ```
 

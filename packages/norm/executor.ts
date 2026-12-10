@@ -184,6 +184,20 @@ export type Executor = {
    * @since 1.16.0
    */
   advisoryLockHeld?(key: string, txId?: string): Promise<boolean>;
+  /**
+   * MongoDB only, where `raw` has no SQL to run: every collection and
+   * view of the database, with the name and uniqueness of each index of
+   * a collection. Reads the catalog and changes nothing.
+   *
+   * @since 1.16.0
+   */
+  collections?(): Promise<
+    ReadonlyArray<{
+      readonly name: string;
+      readonly view: boolean;
+      readonly indexes: ReadonlyArray<{ name: string; unique: boolean }>;
+    }>
+  >;
   /** Execute a HAND-WRITTEN SQL string with named params. SQL engines
    * only — Mongo throws (no SQL). Rows come back exactly as the driver
    * returns them: NO decrypt, NO afterRead, NO hashed-filter rewrite.
@@ -639,6 +653,21 @@ export function mongoExecutor(engine: MongoEngine): Executor {
     },
     transaction<T>(): Promise<T> {
       return Promise.reject(unsupported());
+    },
+    async collections() {
+      const db = await engine.db();
+      const out = [];
+      for (const c of await db.listCollections().toArray()) {
+        const view = c.type === 'view';
+        const indexes = view
+          ? []
+          : (await db.collection(c.name).indexes()).map((ix) => ({
+            name: String(ix.name),
+            unique: ix.unique === true,
+          }));
+        out.push({ name: c.name, view, indexes });
+      }
+      return out;
     },
     connect: () => engine.connect(),
     disconnect: () => engine.disconnect(),

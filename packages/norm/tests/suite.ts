@@ -147,6 +147,17 @@ export function runLiveSuite(fixture: LiveFixture): void {
       if (migDir !== '') await removeDir(migDir, { recursive: true });
     });
 
+    if (fixture.migrate !== false) {
+      step(
+        '00 verify: the migrated database matches its snapshot',
+        async () => {
+          const result = await new Migrator(db, { dir: migDir }).verify();
+          asserts.assertEquals(result.version, 1);
+          asserts.assertEquals(result.findings, []);
+        },
+      );
+    }
+
     // ── 01 Writes: defaults, hooks, crypto, RETURNING ─────────────────
 
     step(
