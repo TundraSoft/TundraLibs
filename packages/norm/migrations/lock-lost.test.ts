@@ -1,0 +1,273 @@
+/**
+ * A migrator whose file or table lock is taken over stops with
+ * `LOCK_LOST` before its next statement, and a live one keeps its lock
+ * through a statement longer than `lockStaleMs`. Real SQLite.
+ *
+ * @module
+ */
+
+import { describe, it } from '@tundralibs/compat/test';
+import * as asserts from '@std/asserts';
+import {
+  deleteFile,
+  makeTempDir,
+  pathExists,
+  readTextFile,
+  removeDir,
+  writeTextFile,
+} from '@tundralibs/compat/file';
+import '@tundralibs/norm/engines/sqlite';
+import { Column, Entity, Norm, Schema } from '../mod.ts';
+import { NormMigrationError } from '../errors/mod.ts';
+import { runtimeOf } from '../Norm.ts';
+import type { Executor } from '../executor.ts';
+import {
+  buildSnapshot,
+  dirSource,
+  FileLock,
+  memorySource,
+  type MigrationLock,
+  Migrator,
+  TableLock,
+} from './mod.ts';
+
+const LOCK = 'migrator.lock';
+
+const Items = (index?: 'a' | 'b') =>
+  Entity('lt_items', {
+    id: Column.integer(),
+    a: Column.integer(),
+    b: Column.integer(),
+  }, { pk: ['id'], ...(index ? { index: { ix: [index] } } : {}) });
+
+/** Two Norms on one SQLite file, as two processes would be. */
+async function open() {
+  const dbDir = await makeTempDir({ prefix: 'norm-lock-lost-db-' });
+  const dir = await makeTempDir({ prefix: 'norm-lock-lost-mig-' });
+  // One name: the engine keeps its file at `<path>/<name>/main.db`.
+  const database = { dialect: 'sqlite', path: dbDir } as const;
+  const a = new Norm({ name: 'lock-lost', database });
+  const b = new Norm({ name: 'lock-lost', database });
+  const close = async () => {
+    await a.disconnect();
+    await b.disconnect();
+    await removeDir(dbDir, { recursive: true });
+    await removeDir(dir, { recursive: true });
+  };
+  return { a, b, dir, close };
+}
+
+/** Replace `db`'s executor with `wrap(real)`. */
+function wrapExecutor(db: object, wrap: (real: Executor) => Executor) {
+  const rt = runtimeOf(db) as { executor: Executor };
+  rt.executor = wrap(rt.executor);
+}
+
+describe('norm.migrations lock loss', () => {
+  it('FileLock.touch reports a lock a contender took over, and does not overwrite it', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-lock-lost-file-' });
+    try {
+      const holder = new FileLock(dir, 60_000);
+      await holder.acquire();
+      asserts.assertEquals(await holder.touch(), true);
+      const contender = new FileLock(dir, 0); // judges any lock stale
+      await contender.acquire(500);
+      const taken = await readTextFile(`${dir}/${LOCK}`);
+      asserts.assertEquals(await holder.touch(), false);
+      asserts.assertEquals(holder.held, false);
+      asserts.assertEquals(await readTextFile(`${dir}/${LOCK}`), taken);
+      asserts.assertEquals(await contender.touch(), true);
+      await contender.release();
+
+      const deleted = new FileLock(dir, 60_000);
+      await deleted.acquire();
+      await deleteFile(`${dir}/${LOCK}`);
+      asserts.assertEquals(await deleted.touch(), false);
+      asserts.assertEquals(await pathExists(`${dir}/${LOCK}`), false);
+    } finally {
+      await removeDir(dir, { recursive: true });
+    }
+  });
+
+  it('FileLock does not reclaim a lock that changed after it was judged stale', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-lock-lost-judge-' });
+    try {
+      // A legacy lock file is aged by its mtime. While the contender reads
+      // it, a live holder replaces it with a fresh lock.
+      await writeTextFile(`${dir}/${LOCK}`, 'legacy-bare-token');
+      const live = JSON.stringify({
+        token: 'live',
+        stampedAt: Date.now() + 60_000,
+        owner: 'live-pod/1',
+      });
+      const contender = new FileLock(dir, 60_000);
+      Object.assign(contender, {
+        __mtimeMs: async () => {
+          await writeTextFile(`${dir}/${LOCK}`, live);
+          return Date.now() - 3_600_000;
+        },
+      });
+      const err = await asserts.assertRejects(
+        () => contender.acquire(150),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+      asserts.assertEquals(await readTextFile(`${dir}/${LOCK}`), live);
+    } finally {
+      await removeDir(dir, { recursive: true });
+    }
+  });
+
+  it('TableLock.touch reports a lock a contender took over', async () => {
+    const { a, close } = await open();
+    try {
+      const db = a.use(Schema('App', { Items: Items() }));
+      const holder = new TableLock(db, 60_000);
+      await holder.acquire();
+      asserts.assertEquals(await holder.touch(), true);
+      const contender = new TableLock(db, 0);
+      await contender.acquire(500);
+      asserts.assertEquals(await holder.touch(), false);
+      asserts.assertEquals(holder.held, false);
+      asserts.assertEquals(await contender.touch(), true);
+      await contender.release();
+    } finally {
+      await close();
+    }
+  });
+
+  it('apply() stops with LOCK_LOST before the next statement once touch reports the lock lost', async () => {
+    const { a, close } = await open();
+    try {
+      const db = a.use(Schema('App', {
+        Items: Items(),
+        Other: Entity('lt_other', { id: Column.integer() }, { pk: ['id'] }),
+      }));
+      const source = memorySource({
+        snapshots: {
+          1: buildSnapshot(runtimeOf(db).registry, '2026-01-01T00:00:00.000Z'),
+        },
+      });
+      let lost = false;
+      const lock: MigrationLock = {
+        acquire: () => Promise.resolve(),
+        touch: () => Promise.resolve(!lost),
+        release: () => Promise.resolve(),
+      };
+      const ran: string[] = [];
+      wrapExecutor(db, (real) => ({
+        ...real,
+        ddl: async (q, txId) => {
+          ran.push((q as { table: string }).table);
+          const res = await real.ddl(q, txId);
+          lost = true;
+          return res;
+        },
+      }));
+      const mig = new Migrator(db, { source, lock });
+      const err = await asserts.assertRejects(
+        () => mig.apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_LOST');
+      asserts.assertEquals(ran.length, 1);
+      asserts.assertEquals((await mig.status()).dbVersion, 0);
+
+      // A lock whose touch resolves nothing counts as held.
+      lock.touch = () => Promise.resolve();
+      asserts.assertEquals((await mig.apply()).applied, [1]);
+    } finally {
+      await close();
+    }
+  });
+
+  it('the heartbeat keeps a lock through a statement longer than lockStaleMs', async () => {
+    const { a, dir, close } = await open();
+    try {
+      const db = a.use(Schema('App', { Items: Items() }));
+      const mig = new Migrator(db, { dir, lockStaleMs: 300 });
+      await mig.snapshot();
+      let slow!: () => void;
+      const running = new Promise<void>((r) => slow = r);
+      wrapExecutor(db, (real) => ({
+        ...real,
+        ddl: async (q, txId) => {
+          slow();
+          await new Promise((r) => setTimeout(r, 1_000));
+          return real.ddl(q, txId);
+        },
+      }));
+      const applying = mig.apply();
+      await running;
+      const err = await asserts.assertRejects(
+        () =>
+          new Migrator(db, { dir, lockStaleMs: 300 }).apply({
+            lockTimeoutMs: 700,
+          }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+      asserts.assertEquals((await applying).applied, [1]);
+    } finally {
+      await close();
+    }
+  });
+
+  for (const kind of ['FileLock', 'TableLock'] as const) {
+    it(`a migrator that stopped while a contender took its ${kind} over stops with LOCK_LOST and leaves the contender's index`, async () => {
+      const { a, b, dir, close } = await open();
+      try {
+        const v1 = b.use(Schema('App', { Items: Items('a') }));
+        await new Migrator(v1, { dir }).snapshot();
+        await new Migrator(v1, { dir }).apply();
+        // v2 drops index `ix`; v3 creates a new `ix` on another column.
+        const v2 = b.use(Schema('App', { Items: Items() }));
+        await new Migrator(v2, { dir }).snapshot();
+        const v3 = b.use(Schema('App', { Items: Items('b') }));
+        await new Migrator(v3, { dir }).snapshot();
+
+        // A's lock is re-stamped every 5 minutes (the default
+        // lockStaleMs): within this test it is never re-stamped, as if
+        // A's process were stopped. B judges it stale after 300ms.
+        const options = (staleMs?: number) =>
+          kind === 'FileLock'
+            ? { dir, lockStaleMs: staleMs }
+            : { source: dirSource(dir), lockStaleMs: staleMs };
+        const dbA = a.use(Schema('App', { Items: Items('b') }));
+        let paused!: () => void;
+        const stopped = new Promise<void>((r) => paused = r);
+        let resume!: () => void;
+        const resumed = new Promise<void>((r) => resume = r);
+        wrapExecutor(dbA, (real) => ({
+          ...real,
+          transaction: async (fn, opts) => {
+            paused();
+            await resumed;
+            return real.transaction(fn, opts);
+          },
+        }));
+        const migA = new Migrator(dbA, options());
+        const applying = migA.apply({ allowDrop: true }).catch((e) => e);
+        await stopped;
+        const migB = new Migrator(v3, options(300));
+        asserts.assertEquals(
+          (await migB.apply({ allowDrop: true })).applied,
+          [2, 3],
+        );
+        resume();
+        const err = await applying;
+        asserts.assertInstanceOf(err, NormMigrationError);
+        asserts.assertEquals(err.code, 'LOCK_LOST');
+        const indexes = await v3.raw<{ sql: string }>(
+          `SELECT sql FROM sqlite_master WHERE type = 'index' AND ` +
+            `tbl_name = 'lt_items' AND sql IS NOT NULL`,
+        );
+        asserts.assertEquals(indexes.data.length, 1);
+        asserts.assertMatch(indexes.data[0]!.sql, /\("?b"?\)/);
+        asserts.assertEquals((await migB.status()).dbVersion, 3);
+      } finally {
+        await close();
+      }
+    });
+  }
+});

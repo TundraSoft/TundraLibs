@@ -12,15 +12,24 @@
  * The lock file carries the owner's token AND the time it was taken, so
  * a lock left behind by a killed process self-heals: a contender
  * reclaims it once it is older than {@link DEFAULT_STALE_MS}. A LIVE
- * holder keeps its lock fresh by calling {@linkcode FileLock.touch}
- * between migration steps, so a long multi-version apply is never
- * mistaken for a corpse.
+ * holder keeps its lock fresh by calling {@linkcode FileLock.touch}, which
+ * also reports when a contender has taken the lock over.
+ *
+ * Reclaim and release move the file aside before deleting it, so of two
+ * processes removing the same file only one gets it, and a file that
+ * changed after it was read is put back instead of deleted. Taking a free
+ * lock is a write and a read-back, not an exclusive create (the portable
+ * file API has none), so two contenders can both believe they won; the
+ * token left on disk decides, and the other finds out at its next
+ * `touch()`.
  *
  * @since 1.0.0
  */
 
 import {
   deleteFile,
+  FileNotFound,
+  moveFile,
   pathExists,
   readTextFile,
   stat,
@@ -103,6 +112,9 @@ export class FileLock {
   private readonly __owner: string;
   private readonly __staleMs: number;
   private __held = false;
+  /** The touch in flight: a second caller shares it, so one touch never
+   * reads the file while another is rewriting it. */
+  private __touching: Promise<boolean> | undefined;
 
   /**
    * Bind a lock to a migrations directory's `migrator.lock` file.
@@ -169,17 +181,31 @@ export class FileLock {
 
   /**
    * Refresh our stamp so a long-running hold is not mistaken for an
-   * abandoned lock. No-op when we do not hold the lock; never throws —
-   * a failed refresh only risks an early reclaim, and losing the whole
-   * migration over it would be worse.
+   * abandoned lock, and report whether we still hold it. Never throws.
+   *
+   * @returns `false` when the lock is not held, or the file is gone or
+   *   carries another token (a contender judged it stale and took it
+   *   over); the lock then counts as released. `true` otherwise,
+   *   including when the file cannot be read or written for another
+   *   reason: that only leaves the stamp unrefreshed.
    */
-  async touch(): Promise<void> {
-    if (!this.__held) return;
+  touch(): Promise<boolean | void> {
+    this.__touching ??= this.__touch().finally(() => {
+      this.__touching = undefined;
+    });
+    return this.__touching;
+  }
+
+  private async __touch(): Promise<boolean> {
+    if (!this.__held) return false;
     try {
-      if (await this.__isOurs()) await this.__write();
-    } catch {
-      // Best effort — see above.
+      if (!this.__owns(await readTextFile(this.__path))) return this.__lost();
+      // `create: false`: a lock a contender has removed is never re-made.
+      await this.__write(false);
+    } catch (error) {
+      if (error instanceof FileNotFound) return this.__lost();
     }
+    return true;
   }
 
   /** Release if held by US; a foreign holder's lock is left alone.
@@ -187,34 +213,56 @@ export class FileLock {
   async release(): Promise<void> {
     if (!this.__held) return;
     this.__held = false;
-    try {
-      if (await this.__isOurs()) await deleteFile(this.__path);
-    } catch {
-      // Already gone.
-    }
+    await this.__removeIf((text) => this.__owns(text));
+  }
+
+  private __lost(): false {
+    this.__held = false;
+    return false;
   }
 
   /** Write (or re-stamp) the lock file with our token and NOW. */
-  private __write(): Promise<void> {
+  private __write(create = true): Promise<void> {
     const payload: LockPayload = {
       token: this.__token,
       stampedAt: Date.now(),
       owner: this.__owner,
     };
-    return writeTextFile(this.__path, JSON.stringify(payload));
+    return writeTextFile(this.__path, JSON.stringify(payload), { create });
+  }
+
+  /** Does lock file content `text` carry OUR token? */
+  private __owns(text: string): boolean {
+    const payload = parsePayload(text);
+    // A pre-JSON lock file held the bare token.
+    return payload === null
+      ? text === this.__token
+      : payload.token === this.__token;
   }
 
   /** Does the file on disk still carry OUR token? */
   private async __isOurs(): Promise<boolean> {
     try {
-      const text = await readTextFile(this.__path);
-      const payload = parsePayload(text);
-      // A pre-JSON lock file held the bare token.
-      return payload === null ? text === this.__token : payload.token ===
-        this.__token;
+      return this.__owns(await readTextFile(this.__path));
     } catch {
       return false;
     }
+  }
+
+  /** Delete the lock file when its content satisfies `match`. The file
+   * is first renamed to a name of our own, which is atomic: a second
+   * remover finds nothing to rename, and a file that changed since the
+   * caller read it is put back. */
+  private async __removeIf(match: (text: string) => boolean): Promise<void> {
+    const aside = `${this.__path}.${this.__token}`;
+    try {
+      await moveFile(this.__path, aside);
+    } catch {
+      return; // Already gone.
+    }
+    const text = await readTextFile(aside).catch(() => null);
+    if (text !== null && match(text)) await deleteFile(aside).catch(() => {});
+    else await moveFile(aside, this.__path).catch(() => {});
   }
 
   /**
@@ -240,11 +288,9 @@ export class FileLock {
     if (stampedAt === null || Date.now() - stampedAt < this.__staleMs) {
       return owner;
     }
-    try {
-      await deleteFile(this.__path);
-    } catch {
-      // Someone else reclaimed it first — either way it is gone.
-    }
+    // Only the exact file judged stale: a holder that re-stamped it, or a
+    // contender that already reclaimed and re-took it, keeps its lock.
+    await this.__removeIf((current) => current === text);
     return null;
   }
 

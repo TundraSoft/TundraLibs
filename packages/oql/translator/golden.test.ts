@@ -62,6 +62,18 @@ const PG_DATE_DIFF = `CAST(CASE :p_0: ` +
   `WHEN 'YEARS' THEN EXTRACT(YEAR FROM age("shippedAt", "createdAt")) ` +
   `ELSE TRUNC(EXTRACT(EPOCH FROM (CASE WHEN TRUE THEN "shippedAt" WHEN FALSE THEN "createdAt" ELSE CAST(NULL AS TIMESTAMP) END - "createdAt")) / CASE :p_0: WHEN 'DAYS' THEN 86400 WHEN 'HOURS' THEN 3600 WHEN 'MINUTES' THEN 60 WHEN 'SECONDS' THEN 1 END) END AS DOUBLE PRECISION)`;
 
+/** Distinct byte values for the binary filter cases. */
+const [BYTES, BYTES_B, BYTES_C, BYTES_D, BYTES_E, BYTES_F] = [1, 2, 3, 4, 5, 6]
+  .map((n) => new Uint8Array([n, 0, 255]));
+const BYTES_PARAMS = {
+  p_0: BYTES,
+  p_1: BYTES_B,
+  p_2: BYTES_C,
+  p_3: BYTES_D,
+  p_4: BYTES_E,
+  p_5: BYTES_F,
+};
+
 const CASES: Case[] = [
   // ---------------------------------------------------------------------------
   // SELECT
@@ -209,6 +221,116 @@ const CASES: Case[] = [
       maria: {
         sql:
           'SELECT `id` AS `id` FROM `users` WHERE `age` >= :p_0: AND `age` < :p_1: AND `role` IN (:p_2:, :p_3:)',
+      },
+    },
+  },
+  {
+    name:
+      'SELECT WHERE binds a Uint8Array as a value: direct, $eq, $ne, $in, $nin',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'files',
+      columns: ['id', 'hash', 'tag'],
+      projection: { '@id': true },
+      where: {
+        '@hash': BYTES,
+        '@tag': { $eq: BYTES_B, $ne: BYTES_C, $in: [BYTES_D], $nin: [BYTES_E] },
+        $or: [{ '@hash': [BYTES_F] }],
+      },
+    },
+    expected: {
+      sqlite: {
+        sql:
+          'SELECT "id" AS "id" FROM "files" WHERE "hash" = :p_0: AND "tag" = :p_1: AND "tag" <> :p_2: AND "tag" IN (:p_3:) AND "tag" NOT IN (:p_4:) AND (("hash" IN (:p_5:)))',
+        params: BYTES_PARAMS,
+      },
+      postgres: {
+        sql:
+          'SELECT "id" AS "id" FROM "files" WHERE "hash" = :p_0: AND "tag" = :p_1: AND "tag" <> :p_2: AND "tag" IN (:p_3:) AND "tag" NOT IN (:p_4:) AND (("hash" IN (:p_5:)))',
+        params: BYTES_PARAMS,
+      },
+      maria: {
+        sql:
+          'SELECT `id` AS `id` FROM `files` WHERE `hash` = :p_0: AND `tag` = :p_1: AND `tag` <> :p_2: AND `tag` IN (:p_3:) AND `tag` NOT IN (:p_4:) AND ((`hash` IN (:p_5:)))',
+        params: BYTES_PARAMS,
+      },
+    },
+  },
+  {
+    name: 'SELECT WHERE orders a Uint8Array: $gt, $between',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'files',
+      columns: ['id', 'hash'],
+      projection: { '@id': true },
+      where: { '@hash': { $gt: BYTES, $between: [BYTES_B, BYTES_C] } },
+    },
+    expected: {
+      sqlite: {
+        sql:
+          'SELECT "id" AS "id" FROM "files" WHERE "hash" > :p_0: AND "hash" BETWEEN :p_1: AND :p_2:',
+        params: { p_0: BYTES, p_1: BYTES_B, p_2: BYTES_C },
+      },
+      postgres: {
+        sql:
+          'SELECT "id" AS "id" FROM "files" WHERE "hash" > :p_0: AND "hash" BETWEEN :p_1: AND :p_2:',
+        params: { p_0: BYTES, p_1: BYTES_B, p_2: BYTES_C },
+      },
+      maria: {
+        sql:
+          'SELECT `id` AS `id` FROM `files` WHERE `hash` > :p_0: AND `hash` BETWEEN :p_1: AND :p_2:',
+        params: { p_0: BYTES, p_1: BYTES_B, p_2: BYTES_C },
+      },
+    },
+  },
+  {
+    name: 'UPDATE WHERE a Uint8Array value',
+    method: 'update',
+    query: {
+      type: 'UPDATE',
+      table: 'files',
+      columns: ['id', 'hash'],
+      data: { hash: BYTES_B },
+      where: { '@hash': { $eq: BYTES } },
+    } satisfies Query<'UPDATE'>,
+    expected: {
+      sqlite: {
+        sql: 'UPDATE "files" SET "hash" = :p_0: WHERE "hash" = :p_1:',
+        params: { p_0: BYTES_B, p_1: BYTES },
+      },
+      postgres: {
+        sql: 'UPDATE "files" SET "hash" = :p_0: WHERE "hash" = :p_1:',
+        params: { p_0: BYTES_B, p_1: BYTES },
+      },
+      maria: {
+        sql: 'UPDATE `files` SET `hash` = :p_0: WHERE `hash` = :p_1:',
+        params: { p_0: BYTES_B, p_1: BYTES },
+      },
+    },
+  },
+  {
+    name: 'DELETE WHERE a Uint8Array value',
+    method: 'delete',
+    query: {
+      type: 'DELETE',
+      table: 'files',
+      columns: ['id', 'hash'],
+      where: { '@hash': BYTES },
+    } satisfies Query<'DELETE'>,
+    expected: {
+      sqlite: {
+        sql: 'DELETE FROM "files" WHERE "hash" = :p_0:',
+        params: { p_0: BYTES },
+      },
+      postgres: {
+        sql: 'DELETE FROM "files" WHERE "hash" = :p_0:',
+        params: { p_0: BYTES },
+      },
+      maria: {
+        sql: 'DELETE FROM `files` WHERE `hash` = :p_0:',
+        params: { p_0: BYTES },
       },
     },
   },

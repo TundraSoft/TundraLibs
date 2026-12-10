@@ -1210,7 +1210,17 @@ export function diffSnapshots(
     for (const [col, c] of Object.entries(cur.columns)) {
       if (pairs.has(col)) continue;
       addColumns[col] = columnDef(c);
-      if (c.nullable !== true) {
+      if (c.nullable !== true && dialect === 'mongo') {
+        // No NOT NULL on MongoDB: the add is a no-op, and only norm's
+        // write validation stands for the constraint.
+        warnings.push(
+          `${currKey}.${col}: MongoDB has no NOT NULL, so adding this ` +
+            `column cannot fail: documents already in '${cur.name}' have ` +
+            `no '${col}' and read it as null until a write sets it. norm ` +
+            `refuses an insert that leaves it without a value and a write ` +
+            `that sets it to null.`,
+        );
+      } else if (c.nullable !== true) {
         // Norm never emits DDL defaults (system-generated at write
         // time), so the database itself refuses this on populated
         // tables. The diff cannot know the row count — warn, always.

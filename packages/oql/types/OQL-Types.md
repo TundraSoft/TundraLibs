@@ -362,14 +362,17 @@ Comparison and value operators. The operator surface is **gated by
 the column's TS type** — string-only operators don't apply to numeric
 columns:
 
-| Operator                                                                        | Available on                         |
-| ------------------------------------------------------------------------------- | ------------------------------------ |
-| `$eq`, `$ne`, `$in`, `$nin`, `$null`                                            | every column type                    |
-| `$gt`, `$gte`, `$lt`, `$lte`, `$between`                                        | `string`, `number`, `bigint`, `Date` |
-| `$like`, `$nlike`, `$ilike`, `$nilike`, `$startsWith`, `$endsWith`, `$contains` | `string`                             |
+| Operator                                                                        | Available on                                       |
+| ------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `$eq`, `$ne`, `$in`, `$nin`, `$null`                                            | every column type                                  |
+| `$gt`, `$gte`, `$lt`, `$lte`, `$between`                                        | `string`, `number`, `bigint`, `Date`, `Uint8Array` |
+| `$like`, `$nlike`, `$ilike`, `$nilike`, `$startsWith`, `$endsWith`, `$contains` | `string`                                           |
 
 A string column orders by its collation, which each engine sets its own
 way, so the same `$gt` can return different rows on two engines. A
+`Uint8Array` binds as bytes; SQLite, Postgres and MariaDB order bytes one
+byte at a time, while MongoDB orders binary data by length first, so
+`$gt` there can return different rows too. A
 `bigint` column also takes a `number` wherever it takes a literal; above
 `Number.MAX_SAFE_INTEGER` pass a `bigint`, because the number has
 already lost precision. Every list (`$in`, `$nin`, `$between`, `$and`,

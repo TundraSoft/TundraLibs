@@ -65,6 +65,12 @@ describe('oql.asserts.Filters.Joins', () => {
       });
     });
 
+    it('valid: with Uint8Array constant', () => {
+      assertJoinFilter({
+        '@left.@hash': new Uint8Array([1, 2]),
+      });
+    });
+
     it('valid: with null constant', () => {
       assertJoinFilter({
         '@left.@deleted': null,
@@ -569,7 +575,9 @@ describe('oql.asserts.Filters.Joins', () => {
     });
 
     it('invalid: value is a literal', () => {
-      for (const literal of ['acme', 7, true, new Date(0)]) {
+      for (
+        const literal of ['acme', 7, true, new Date(0), new Uint8Array([1])]
+      ) {
         asserts.assertThrows(
           () =>
             assertJoinDetails(

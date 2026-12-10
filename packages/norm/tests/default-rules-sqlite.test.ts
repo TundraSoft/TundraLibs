@@ -137,7 +137,7 @@ describe('norm: a default outside the pick-list obeys its column (live sqlite)',
     asserts.assertEquals([unlisted.code, unlisted.at, unlisted.tag], [
       'abc',
       '10:00:00',
-      'b!',
+      'b !',
     ]);
     asserts.assertNotEquals(secret, 'TopSecret', 'the default is encrypted');
 

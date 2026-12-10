@@ -336,6 +336,14 @@ export type CompiledEntity = {
    */
   readonly postInsertDefaults: ReadonlyMap<string, unknown>;
   readonly postUpdateDefaults: ReadonlyMap<string, unknown>;
+  /**
+   * JS defaults (literal / function) on columns the entity guardian
+   * includes. The repo fills them before `beforeWrite`, so a default
+   * takes the steps a value the caller writes takes. Literals are
+   * pre-rehydrated; functions called per row.
+   */
+  readonly insertDefaults: ReadonlyMap<string, unknown>;
+  readonly updateDefaults: ReadonlyMap<string, unknown>;
   /** Cell guardian per column with a JS default in either map above:
    * the entity guardian excludes these columns, so the repo checks the
    * filled default against the column's own rules. */
@@ -757,6 +765,8 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
   const keyedDigests = new Set<string>();
   const postInsertDefaults = new Map<string, unknown>();
   const postUpdateDefaults = new Map<string, unknown>();
+  const insertDefaults = new Map<string, unknown>();
+  const updateDefaults = new Map<string, unknown>();
   const defaultGuards = new Map<string, FinishedGuardian<unknown>>();
   const beforeWrite = new Map<string, (v: unknown) => unknown>();
   const afterRead = new Map<string, (v: unknown) => unknown>();
@@ -781,15 +791,15 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
     }
     // Post-validation defaults: expression markers always (the
     // Guardian cannot represent them); JS defaults only when the
-    // Guardian EXCLUDES the column (scope-disabled) — included
-    // columns get theirs via `.optional(default)` inside the Guardian.
+    // Guardian EXCLUDES the column (scope-disabled). Included columns
+    // get theirs before beforeWrite, ahead of the Guardian.
     const ins = spec.default?.insert;
     if (ins !== undefined) {
       if (isExpressionValue(ins)) postInsertDefaults.set(name, ins);
       else if (spec.disableInsert === true) {
         postInsertDefaults.set(name, rehydrateDefault(spec, ins));
         defaultGuards.set(name, buildCellGuardian(spec));
-      }
+      } else insertDefaults.set(name, rehydrateDefault(spec, ins));
     }
     const upd = spec.default?.update;
     if (upd !== undefined) {
@@ -797,7 +807,7 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
       else if (spec.disableUpdate === true) {
         postUpdateDefaults.set(name, rehydrateDefault(spec, upd));
         defaultGuards.set(name, buildCellGuardian(spec));
-      }
+      } else updateDefaults.set(name, rehydrateDefault(spec, upd));
     }
     if (spec.transforms?.beforeWrite !== undefined) {
       beforeWrite.set(name, spec.transforms.beforeWrite as never);
@@ -842,6 +852,8 @@ function compileEntity(def: AnyDefinition, key: string): CompiledEntity {
     joinTargets,
     postInsertDefaults,
     postUpdateDefaults,
+    insertDefaults,
+    updateDefaults,
     defaultGuards,
     insertableColumns,
     updatableColumns,
