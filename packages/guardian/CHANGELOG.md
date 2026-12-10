@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.4.0](https://github.com/TundraSoft/TundraLibs/compare/guardian-v1.3.3...guardian-v1.4.0) (2026-12-10)
+
+
+### Features
+
+* **guardian:** a guardian sets its own message for a missing value and a wrong type ([#1168](https://github.com/TundraSoft/TundraLibs/issues/1168)) ([191c343](https://github.com/TundraSoft/TundraLibs/commit/191c343ca65d2d364cb9ee4d95e69d8f411b3b77))
+* **guardian:** a strict object reports each unknown key at its own path, beside the field errors ([#1165](https://github.com/TundraSoft/TundraLibs/issues/1165)) ([34dec57](https://github.com/TundraSoft/TundraLibs/commit/34dec5734e249fee6986425f1c0b5f91e158eb9e))
+
+
+### Bug Fixes
+
+* every error class names its own instances, so a bundler cannot rename err.name ([#1219](https://github.com/TundraSoft/TundraLibs/issues/1219)) ([d54ef74](https://github.com/TundraSoft/TundraLibs/commit/d54ef7402608ef2a39f7d624c042d350ee750cfa))
+* **guardian:** an error keeps a cause keyed __proto__ in listCauses, toJSON and addCause ([#1208](https://github.com/TundraSoft/TundraLibs/issues/1208)) ([938be2c](https://github.com/TundraSoft/TundraLibs/commit/938be2cb02eb0b65161572cfd1103f0c101fa0c6))
+* **guardian:** Guardian.type() keeps the class name in a bundle that renames classes ([#1221](https://github.com/TundraSoft/TundraLibs/issues/1221)) ([76ae76e](https://github.com/TundraSoft/TundraLibs/commit/76ae76edccbca54b7a186edbe3f84a13b5f9d3c3))
+* **guardian:** toJSON() keeps the type label a guard reports instead of redacting it ([#1164](https://github.com/TundraSoft/TundraLibs/issues/1164)) ([4cef5e9](https://github.com/TundraSoft/TundraLibs/commit/4cef5e99c5317a731e5a0c471e55854b5f842572))
+
 ## [1.3.3](https://github.com/TundraSoft/TundraLibs/compare/guardian-v1.3.2...guardian-v1.3.3) (2026-09-18)
 
 

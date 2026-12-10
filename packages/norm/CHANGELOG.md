@@ -1,5 +1,120 @@
 # Changelog
 
+## [1.16.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.15.1...norm-v1.16.0) (2026-12-10)
+
+
+### Features
+
+* **norm:** a temporal entity can replace a scheduled version that has not started ([#1162](https://github.com/TundraSoft/TundraLibs/issues/1162)) ([21666e2](https://github.com/TundraSoft/TundraLibs/commit/21666e2a76d35627dd9c4bc72f1701a4abd9da8e))
+* **norm:** EngineError is exported, and the docs say database errors arrive as it ([#1116](https://github.com/TundraSoft/TundraLibs/issues/1116)) ([55628e4](https://github.com/TundraSoft/TundraLibs/commit/55628e421f67203229caef041823f64f4c367e87))
+* **norm:** Migrator.verify reports where the live database differs from the applied snapshot ([#1163](https://github.com/TundraSoft/TundraLibs/issues/1163)) ([3da8e61](https://github.com/TundraSoft/TundraLibs/commit/3da8e61ebb7c4514835bf73e0e50a52ef7455c7e))
+* **norm:** rotateKey can skip cells that will not decrypt and report them ([#1110](https://github.com/TundraSoft/TundraLibs/issues/1110)) ([017d824](https://github.com/TundraSoft/TundraLibs/commit/017d824ba5eefbab2f486a89385826870c28244a))
+* **norm:** the engine's capabilities are readable from Norm and NormDb ([#1096](https://github.com/TundraSoft/TundraLibs/issues/1096)) ([0473925](https://github.com/TundraSoft/TundraLibs/commit/047392583f83b394d718fcf80ec127ced0d8f3f7))
+* **norm:** truncate cascade empties the referencing tables on every engine ([#1082](https://github.com/TundraSoft/TundraLibs/issues/1082)) ([94e3ca9](https://github.com/TundraSoft/TundraLibs/commit/94e3ca9eaf29790a866a02d14899dc4ce30eabbe))
+
+
+### Bug Fixes
+
+* every error class names its own instances, so a bundler cannot rename err.name ([#1219](https://github.com/TundraSoft/TundraLibs/issues/1219)) ([d54ef74](https://github.com/TundraSoft/TundraLibs/commit/d54ef7402608ef2a39f7d624c042d350ee750cfa))
+* **norm:** a binary column filters by its bytes and reads as a Uint8Array ([#1197](https://github.com/TundraSoft/TundraLibs/issues/1197)) ([cf5b686](https://github.com/TundraSoft/TundraLibs/commit/cf5b68680d875db99e63527add245b609c0b55a3))
+* **norm:** a binary column read through a relation is a Uint8Array ([#1212](https://github.com/TundraSoft/TundraLibs/issues/1212)) ([d102d55](https://github.com/TundraSoft/TundraLibs/commit/d102d550b47286f1afe8cbb13b0f0b99eaf8fc3b))
+* **norm:** a bit column is a SMALLINT on Postgres ([#1223](https://github.com/TundraSoft/TundraLibs/issues/1223)) ([89278bc](https://github.com/TundraSoft/TundraLibs/commit/89278bc24816881248a93737fbfa00c8800ad612))
+* **norm:** a cached read no longer returns another projection's masked or unmasked value ([#1087](https://github.com/TundraSoft/TundraLibs/issues/1087)) ([ae4a55c](https://github.com/TundraSoft/TundraLibs/commit/ae4a55c355281b009c75010f86d5a1c82ea407cc))
+* **norm:** a dbSchema on MongoDB is no longer reported as ignored ([#1135](https://github.com/TundraSoft/TundraLibs/issues/1135)) ([bc4153b](https://github.com/TundraSoft/TundraLibs/commit/bc4153bf3bdbff1e508a21149c4862ecc04f3ed9))
+* **norm:** a decimal column reads as a number on Postgres ([#1214](https://github.com/TundraSoft/TundraLibs/issues/1214)) ([ecce83c](https://github.com/TundraSoft/TundraLibs/commit/ecce83c4a248cf88bc353fa9fbf7f407bb502a6c))
+* **norm:** a default on a column outside the pick-list is stored as the column's guardian returns it ([#1143](https://github.com/TundraSoft/TundraLibs/issues/1143)) ([57f9146](https://github.com/TundraSoft/TundraLibs/commit/57f91462882f89b28fd1a803c28018ba10539ba9))
+* **norm:** a default on a column outside the pick-list obeys the column's rules ([#1101](https://github.com/TundraSoft/TundraLibs/issues/1101)) ([0a9a03d](https://github.com/TundraSoft/TundraLibs/commit/0a9a03dd72852efa8cc2cdf162810504da6d2ad3))
+* **norm:** a default takes beforeWrite before its guard, as a written value does ([#1193](https://github.com/TundraSoft/TundraLibs/issues/1193)) ([de151bd](https://github.com/TundraSoft/TundraLibs/commit/de151bd3dc482c7f2c8ceff5a647a714cf71b6b3))
+* **norm:** a failed migration resumes at the statement that failed ([#1115](https://github.com/TundraSoft/TundraLibs/issues/1115)) ([26722cd](https://github.com/TundraSoft/TundraLibs/commit/26722cd131a72a5d70f99f17ff3f70ed98443338))
+* **norm:** a filter through a to-many relation can ask for rows with no related row, and can compare with a column of the row itself ([#1113](https://github.com/TundraSoft/TundraLibs/issues/1113)) ([5211364](https://github.com/TundraSoft/TundraLibs/commit/52113648b3c24012f563e242ad176c9cac9fcc8c))
+* **norm:** a filter value spelled like a relation column is text again on update and delete ([#1149](https://github.com/TundraSoft/TundraLibs/issues/1149)) ([2827d06](https://github.com/TundraSoft/TundraLibs/commit/2827d06473ce221fac549076acc9281b496ff917))
+* **norm:** a foreign key to a view no longer creates a constraint that fails every insert ([#1099](https://github.com/TundraSoft/TundraLibs/issues/1099)) ([1a0b1b7](https://github.com/TundraSoft/TundraLibs/commit/1a0b1b758146b40be3c13ad4f6e19fcb0261cdad))
+* **norm:** a foreign key to columns that are not unique no longer creates a constraint the database cannot hold ([#1132](https://github.com/TundraSoft/TundraLibs/issues/1132)) ([654990f](https://github.com/TundraSoft/TundraLibs/commit/654990f264d996a0c5ddc728e746b28795901675))
+* **norm:** a foreign key whose columns are in another order than its target key now migrates on MariaDB ([#1138](https://github.com/TundraSoft/TundraLibs/issues/1138)) ([c4bd3de](https://github.com/TundraSoft/TundraLibs/commit/c4bd3dea145b2733e9ed7ddfd02a4e0d216cd4f9))
+* **norm:** a JSON column can be filtered by a whole value ([#1119](https://github.com/TundraSoft/TundraLibs/issues/1119)) ([5511f59](https://github.com/TundraSoft/TundraLibs/commit/5511f59d0afa1206a9a19d4726362111c9bf727b))
+* **norm:** a JSON column declared with a shape can be filtered without a cast ([#1141](https://github.com/TundraSoft/TundraLibs/issues/1141)) ([da840a6](https://github.com/TundraSoft/TundraLibs/commit/da840a61f4b3cbe0303ee1c49e033e582b229bd3))
+* **norm:** a key or scope value that spells a column is data ([#1080](https://github.com/TundraSoft/TundraLibs/issues/1080)) ([e26e00f](https://github.com/TundraSoft/TundraLibs/commit/e26e00fba6b9952109735be07f8d31cc07b47ecb))
+* **norm:** a migration source on Neon no longer runs without a lock ([#1111](https://github.com/TundraSoft/TundraLibs/issues/1111)) ([8a45103](https://github.com/TundraSoft/TundraLibs/commit/8a4510319cafae80ffa1eece5f63917db3797c65))
+* **norm:** a migration stops when the server closes the connection holding its advisory lock ([#1153](https://github.com/TundraSoft/TundraLibs/issues/1153)) ([28a8146](https://github.com/TundraSoft/TundraLibs/commit/28a8146abecce63604e8d7457fe6db2460fde6e8))
+* **norm:** a migration with a dbSchema applies on MongoDB instead of throwing ([#1130](https://github.com/TundraSoft/TundraLibs/issues/1130)) ([a7abc1d](https://github.com/TundraSoft/TundraLibs/commit/a7abc1de6a1c6cf8040c78d83cfcdb29b5417a13))
+* **norm:** a migrator whose lock was taken over stops with LOCK_LOST ([#1194](https://github.com/TundraSoft/TundraLibs/issues/1194)) ([b083498](https://github.com/TundraSoft/TundraLibs/commit/b083498bf7be4d0754dce06730bcce9ce16b592d))
+* **norm:** a MongoDB unique index over a nullable column lets in any number of documents without a value ([#1181](https://github.com/TundraSoft/TundraLibs/issues/1181)) ([5c3ddc9](https://github.com/TundraSoft/TundraLibs/commit/5c3ddc957c2d287451252ec37af0ec466757412c))
+* **norm:** a NOT NULL column outside the insert pick-list with no value fails validation before any query ([#1161](https://github.com/TundraSoft/TundraLibs/issues/1161)) ([ff77243](https://github.com/TundraSoft/TundraLibs/commit/ff7724395fe9759dad9a1a48e6f6f161acb39d9f))
+* **norm:** a numeric expression written to a text column is stored as text on every engine ([#1078](https://github.com/TundraSoft/TundraLibs/issues/1078)) ([904e8c7](https://github.com/TundraSoft/TundraLibs/commit/904e8c70983d7c1c85138c1d02d4fe3ce8a64378))
+* **norm:** a pattern on find that names no relation column is matched as text ([#1188](https://github.com/TundraSoft/TundraLibs/issues/1188)) ([f4ac47f](https://github.com/TundraSoft/TundraLibs/commit/f4ac47f76a8a5f3aaad6c0ce04e3c13a30155237))
+* **norm:** a pending migration snapshot edited by hand is refused before it is applied ([#1147](https://github.com/TundraSoft/TundraLibs/issues/1147)) ([ed475e3](https://github.com/TundraSoft/TundraLibs/commit/ed475e324d8930bf9b5bc8d3e83c226ec5fe6178))
+* **norm:** a projection that returns two values under one key is refused before the query is built ([#1098](https://github.com/TundraSoft/TundraLibs/issues/1098)) ([03325b9](https://github.com/TundraSoft/TundraLibs/commit/03325b934a504f748c61671a4ed3180228f04448))
+* **norm:** a read in flight during a write no longer leaves stale rows in the cache ([#1108](https://github.com/TundraSoft/TundraLibs/issues/1108)) ([9ed56d9](https://github.com/TundraSoft/TundraLibs/commit/9ed56d9bda7560553660536acf4e6fd89174f8bb))
+* **norm:** a rebuilt table keeps its rows when its parent is dropped, and views over it keep working ([#1084](https://github.com/TundraSoft/TundraLibs/issues/1084)) ([e2a0e84](https://github.com/TundraSoft/TundraLibs/commit/e2a0e844d650f377569ec89bfa370b16114002df))
+* **norm:** a relation column as a filter value on update or delete is refused ([#1140](https://github.com/TundraSoft/TundraLibs/issues/1140)) ([582664b](https://github.com/TundraSoft/TundraLibs/commit/582664b30cad8b328dceaddeed9713427abc094e))
+* **norm:** a renamed projected column comes back as the same type as the unrenamed one ([#1105](https://github.com/TundraSoft/TundraLibs/issues/1105)) ([b579d30](https://github.com/TundraSoft/TundraLibs/commit/b579d30ba617bb99f5dca19cf645178c970c1b5b))
+* **norm:** a renamed table's foreign keys can be dropped in a later version ([#1107](https://github.com/TundraSoft/TundraLibs/issues/1107)) ([8b1c794](https://github.com/TundraSoft/TundraLibs/commit/8b1c794951467d0880443bcb8610d5be686b044f))
+* **norm:** a table or view can move to another dbSchema ([#1103](https://github.com/TundraSoft/TundraLibs/issues/1103)) ([c218eaa](https://github.com/TundraSoft/TundraLibs/commit/c218eaab78672fa429329d8f1d38e85f017b4dc2))
+* **norm:** a table rebuild no longer deletes or orphans rows in tables that reference it ([#1074](https://github.com/TundraSoft/TundraLibs/issues/1074)) ([3d33b4b](https://github.com/TundraSoft/TundraLibs/commit/3d33b4b48730beb3bbf97fbaba5060cd43c20567))
+* **norm:** a table rebuild works when a foreign key points at a unique column of the same table ([#1190](https://github.com/TundraSoft/TundraLibs/issues/1190)) ([1cccc28](https://github.com/TundraSoft/TundraLibs/commit/1cccc283b39b9abc93b3a396a895c43ab8895d48))
+* **norm:** a table with a foreign key to itself rebuilds on Postgres and MariaDB ([#1215](https://github.com/TundraSoft/TundraLibs/issues/1215)) ([db57098](https://github.com/TundraSoft/TundraLibs/commit/db5709850137432e8757f86abaae14d70d80c94c))
+* **norm:** a temporal key can be written before its scheduled first version, and twice in one batch ([#1102](https://github.com/TundraSoft/TundraLibs/issues/1102)) ([56ccf4d](https://github.com/TundraSoft/TundraLibs/commit/56ccf4d53ae4258598df86f0766c85285196b594))
+* **norm:** a temporal key on a peppered digest closes the version written before the pepper ([#1144](https://github.com/TundraSoft/TundraLibs/issues/1144)) ([32b3edc](https://github.com/TundraSoft/TundraLibs/commit/32b3edc1fd2489339208f6e403f065b9240f9e02))
+* **norm:** a temporal table keyed on a hashed column can take a second version ([#1097](https://github.com/TundraSoft/TundraLibs/issues/1097)) ([ea6b838](https://github.com/TundraSoft/TundraLibs/commit/ea6b838f02ecf3dab84052d7fd8f34489e87b116))
+* **norm:** a value filter on a view's encrypted hashed column fails with a clear error ([#1104](https://github.com/TundraSoft/TundraLibs/issues/1104)) ([db1842e](https://github.com/TundraSoft/TundraLibs/commit/db1842e7b04e70db1a9bffd660056aef21e57ae5))
+* **norm:** an applied snapshot edited by hand is reported as drift ([#1122](https://github.com/TundraSoft/TundraLibs/issues/1122)) ([a715399](https://github.com/TundraSoft/TundraLibs/commit/a7153997acb9112d8a3206b34fb5ae4ac0db8b6c))
+* **norm:** an audited truncate on MariaDB commits or rolls back with its audit replica ([#1173](https://github.com/TundraSoft/TundraLibs/issues/1173)) ([2af2558](https://github.com/TundraSoft/TundraLibs/commit/2af255876c1d9c79e1270758d93951a8d1669ea7))
+* **norm:** an enum column of numbers with a fraction is stored as DOUBLE ([#1127](https://github.com/TundraSoft/TundraLibs/issues/1127)) ([6c38ce7](https://github.com/TundraSoft/TundraLibs/commit/6c38ce7bdf3ba79e9bcb998553070da32732e6b0))
+* **norm:** an upsert batch with null conflict keys returns each row once ([#1187](https://github.com/TundraSoft/TundraLibs/issues/1187)) ([0b11aaa](https://github.com/TundraSoft/TundraLibs/commit/0b11aaa35bb02f6312112bdbe9eeed1ebf769be7))
+* **norm:** an upsert that leaves a conflict alone returns the row whatever form the engine holds its key in ([#1142](https://github.com/TundraSoft/TundraLibs/issues/1142)) ([c91c543](https://github.com/TundraSoft/TundraLibs/commit/c91c54356b88961a532ccbb513f21b79986e1ac4))
+* **norm:** an upsert that leaves a conflict alone returns the row when a conflict key is a boolean ([#1109](https://github.com/TundraSoft/TundraLibs/issues/1109)) ([60ecdcf](https://github.com/TundraSoft/TundraLibs/commit/60ecdcfd574e74f0d5a6dbbf519efee8df761ac9))
+* **norm:** an upsert with a JSON conflict key returns the row a conflict left alone ([#1201](https://github.com/TundraSoft/TundraLibs/issues/1201)) ([f829989](https://github.com/TundraSoft/TundraLibs/commit/f829989e5a10aeae559f1921e4143ed3c200fd2b))
+* **norm:** definitions that can never work are refused when they are defined ([#1126](https://github.com/TundraSoft/TundraLibs/issues/1126)) ([60da347](https://github.com/TundraSoft/TundraLibs/commit/60da34739db1020f27b19ff89e6635f726979e60))
+* **norm:** disconnect closes the read cache's backend connections ([#1112](https://github.com/TundraSoft/TundraLibs/issues/1112)) ([daa698b](https://github.com/TundraSoft/TundraLibs/commit/daa698b0b81ef502d2ecf8f498a4668cd2dcd8a9))
+* **norm:** empty payloads, empty filter lists, bad paging and relation filters on update or delete are norm errors with a code ([#1117](https://github.com/TundraSoft/TundraLibs/issues/1117)) ([2df07bf](https://github.com/TundraSoft/TundraLibs/commit/2df07bfd49f38559282e2282a8309a322b614c7e))
+* **norm:** every begun transaction ends with a commit or a rollback event ([#1106](https://github.com/TundraSoft/TundraLibs/issues/1106)) ([ec33b1b](https://github.com/TundraSoft/TundraLibs/commit/ec33b1b081672d6dd6b0ee2f22699d35480843f5))
+* **norm:** flipping a view's materialized flag recreates the view ([#1095](https://github.com/TundraSoft/TundraLibs/issues/1095)) ([af40902](https://github.com/TundraSoft/TundraLibs/commit/af40902d4c2abd5b2bd7ebc42c1f6c3dde894f27))
+* **norm:** hiding an encrypted hashed column hides its hash column too ([#1092](https://github.com/TundraSoft/TundraLibs/issues/1092)) ([f9ee136](https://github.com/TundraSoft/TundraLibs/commit/f9ee13613e9cc167dce60c6d864ccd51a200574c))
+* **norm:** Migrator.status lists pending snapshots edited by hand ([#1189](https://github.com/TundraSoft/TundraLibs/issues/1189)) ([3b72333](https://github.com/TundraSoft/TundraLibs/commit/3b72333295a4ea9dc23c5232d52549f181077e8b))
+* **norm:** on MariaDB a bit column reads as a number and relation bytes keep every byte ([#1213](https://github.com/TundraSoft/TundraLibs/issues/1213)) ([50ce33a](https://github.com/TundraSoft/TundraLibs/commit/50ce33a0d001a8c548cbb1bc66c556a23c4a05c4))
+* **norm:** on MariaDB a foreign key from a table with a dbSchema to a table without one reaches the right table ([#1134](https://github.com/TundraSoft/TundraLibs/issues/1134)) ([d62e5fa](https://github.com/TundraSoft/TundraLibs/commit/d62e5fa5d4d7e9c86b383d636a71e22f7c10e93d))
+* **norm:** on MariaDB a table with its own foreign keys can be rebuilt ([#1146](https://github.com/TundraSoft/TundraLibs/issues/1146)) ([9ec68ad](https://github.com/TundraSoft/TundraLibs/commit/9ec68ad35099c01884f9d356b9cd0d9c272ff643))
+* **norm:** on MongoDB an insert that leaves a NOT NULL column without a value fails validation ([#1196](https://github.com/TundraSoft/TundraLibs/issues/1196)) ([37d4983](https://github.com/TundraSoft/TundraLibs/commit/37d4983cfd39b6cdd706b32a5d7a076c67758ff9))
+* **norm:** replacing a scheduled temporal version updates it in place ([#1171](https://github.com/TundraSoft/TundraLibs/issues/1171)) ([b22def2](https://github.com/TundraSoft/TundraLibs/commit/b22def246bd2d4ca4befee52ae3d41589f63e90b))
+* **norm:** rolling back a rename keeps the data ([#1083](https://github.com/TundraSoft/TundraLibs/issues/1083)) ([c27ff5c](https://github.com/TundraSoft/TundraLibs/commit/c27ff5cc0504b34164517b57855f4c7733563782))
+* **norm:** rotateKey re-encrypts audit tables ([#1089](https://github.com/TundraSoft/TundraLibs/issues/1089)) ([05f7696](https://github.com/TundraSoft/TundraLibs/commit/05f76969fb8db97f0fac8e6234823ee2778259a1))
+* **norm:** silence the ping command in tests, removing a Node 22 test-runner trigger ([#1220](https://github.com/TundraSoft/TundraLibs/issues/1220)) ([cc42f4c](https://github.com/TundraSoft/TundraLibs/commit/cc42f4c58b9a1bab74b4c7d41db696a697bb0fd1))
+* **norm:** SQLite creates a table with a key to its own unique column, and two tables with keys to each other ([#1216](https://github.com/TundraSoft/TundraLibs/issues/1216)) ([29bfa80](https://github.com/TundraSoft/TundraLibs/commit/29bfa809fbcd860f84985afd81372ac94916b4d6))
+* **norm:** the audit table follows filter-changing updates, key changes and foreign-key cascades ([#1091](https://github.com/TundraSoft/TundraLibs/issues/1091)) ([3872caf](https://github.com/TundraSoft/TundraLibs/commit/3872caf4e3821c20b2a8e0833a8ca8208ea28d55))
+* **norm:** the migration advisory lock is released on the connection that took it ([#1124](https://github.com/TundraSoft/TundraLibs/issues/1124)) ([9aa4807](https://github.com/TundraSoft/TundraLibs/commit/9aa48074c8d523b6a1d5414b0628c7c2c83f9a97))
+* **norm:** the NOT NULL warning on MongoDB says what happens there ([#1191](https://github.com/TundraSoft/TundraLibs/issues/1191)) ([fc43213](https://github.com/TundraSoft/TundraLibs/commit/fc43213b57dc34c9184345ab2b95bccf7e19ac2a))
+* **norm:** the read cache of a child table follows every foreign-key action ([#1100](https://github.com/TundraSoft/TundraLibs/issues/1100)) ([6f215cb](https://github.com/TundraSoft/TundraLibs/commit/6f215cb5c44968b137c98a0e7d3b201ee9e9e73a))
+* **norm:** Turso and D1 rebuild a table with a foreign key to itself by copying parents first ([#1218](https://github.com/TundraSoft/TundraLibs/issues/1218)) ([b280a98](https://github.com/TundraSoft/TundraLibs/commit/b280a9815f0ee184f539629218c501fa138384ad))
+* **norm:** update and delete name an unknown relation in a filter key the way find does ([#1150](https://github.com/TundraSoft/TundraLibs/issues/1150)) ([509d0a0](https://github.com/TundraSoft/TundraLibs/commit/509d0a0ce40411aed657e5aa1c5a6d9482970c59))
+
+
+### Performance
+
+* **norm:** a table moves to another dbSchema in place, without a copy ([#1128](https://github.com/TundraSoft/TundraLibs/issues/1128)) ([b5a06f3](https://github.com/TundraSoft/TundraLibs/commit/b5a06f3e1139cc5e3378878e36a6d171f02a9b04))
+
+
+### Refactoring
+
+* **norm:** validateRows drops its workaround for guardian's old strict-mode error ([#1203](https://github.com/TundraSoft/TundraLibs/issues/1203)) ([2f766a8](https://github.com/TundraSoft/TundraLibs/commit/2f766a819f510d48a19d3c6824f88b8e85b9ffbf))
+
+
+### Documentation
+
+* **norm:** a MongoDB column rename moves the field in every document ([#1176](https://github.com/TundraSoft/TundraLibs/issues/1176)) ([8702883](https://github.com/TundraSoft/TundraLibs/commit/8702883f761d695cafd0a25cfa7f1074a532bacd))
+* **norm:** a scope does not reach related rows, and an unknown scope key is skipped ([#1088](https://github.com/TundraSoft/TundraLibs/issues/1088)) ([29ae18e](https://github.com/TundraSoft/TundraLibs/commit/29ae18e714116f9731cc2875f7607e0ec7493d71))
+* **norm:** char padding per engine, and a QUERY entity is outside a scope ([#1081](https://github.com/TundraSoft/TundraLibs/issues/1081)) ([7886568](https://github.com/TundraSoft/TundraLibs/commit/7886568548e5f8a6852533bb9aead95ea8cf4913))
+* **norm:** correct eleven statements the code does not back ([#1094](https://github.com/TundraSoft/TundraLibs/issues/1094)) ([6f8c448](https://github.com/TundraSoft/TundraLibs/commit/6f8c448c1221470ac7b31a1e00d785e6d8a2c05a))
+* **norm:** drop the identity-counter notes and correct the CREATE_SCHEMA comment ([#1182](https://github.com/TundraSoft/TundraLibs/issues/1182)) ([f6a970e](https://github.com/TundraSoft/TundraLibs/commit/f6a970ec366182b72f7792e5d08d31aae7628628))
+* **norm:** MariaDB TEXT and BLOB hold 64 KB, float and real are single precision on Postgres ([#1210](https://github.com/TundraSoft/TundraLibs/issues/1210)) ([182ebe6](https://github.com/TundraSoft/TundraLibs/commit/182ebe697492ea75ffa43f5284b3371eff858713))
+* **norm:** SQLite does not enforce integer width or binary length ([#1093](https://github.com/TundraSoft/TundraLibs/issues/1093)) ([2b39168](https://github.com/TundraSoft/TundraLibs/commit/2b3916808f0ab2444939bd98d44487a6c5e8474f))
+* **norm:** the docs say what the Migrator does on MongoDB instead of telling you not to run it ([#1137](https://github.com/TundraSoft/TundraLibs/issues/1137)) ([3ceb652](https://github.com/TundraSoft/TundraLibs/commit/3ceb65249fad0738cf0e4491b873f4be24f1b1e2))
+* **norm:** the project-tracker example runs again, and the guide says to use tx inside a transaction ([#1129](https://github.com/TundraSoft/TundraLibs/issues/1129)) ([d7c64fe](https://github.com/TundraSoft/TundraLibs/commit/d7c64fee84dee9b3d26e5a7ea5017d880d517b04))
+* **norm:** the README lists what a database migrated by 1.15 or earlier needs fixed by hand ([#1160](https://github.com/TundraSoft/TundraLibs/issues/1160)) ([d769f77](https://github.com/TundraSoft/TundraLibs/commit/d769f77913f521d2380927ba0aee2aa3b224c3fe))
+* **norm:** the README upgrade block points at verify() ([#1169](https://github.com/TundraSoft/TundraLibs/issues/1169)) ([61eae55](https://github.com/TundraSoft/TundraLibs/commit/61eae55bf863f5a8bd9f8fa57373098c1ef1f8d2))
+* **norm:** the subscription-billing example prints the strict guardian's per-key error ([#1166](https://github.com/TundraSoft/TundraLibs/issues/1166)) ([685b3fa](https://github.com/TundraSoft/TundraLibs/commit/685b3fa5a8693954699c17a1b103d6294be1c824))
+* **norm:** the upgrade notes say which rows a number enum with a fraction rounded, and how to find them ([#1155](https://github.com/TundraSoft/TundraLibs/issues/1155)) ([4b093ac](https://github.com/TundraSoft/TundraLibs/commit/4b093aceb07bfde9b92b0d400b98eb2825eeac73))
+* **norm:** with a hashPepper set, the pepper wins over a crypto.hash override ([#1121](https://github.com/TundraSoft/TundraLibs/issues/1121)) ([2455740](https://github.com/TundraSoft/TundraLibs/commit/245574010b5d3a9d49dbc6da1cb636a67c6d0ba7))
+
 ## [1.15.1](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.15.0...norm-v1.15.1) (2026-12-07)
 
 

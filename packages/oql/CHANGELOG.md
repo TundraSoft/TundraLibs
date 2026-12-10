@@ -1,5 +1,36 @@
 # Changelog
 
+## [1.7.0](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.6.4...oql-v1.7.0) (2026-12-10)
+
+
+### Features
+
+* **oql:** a LITERAL takes a JSON object or array as its value ([#1118](https://github.com/TundraSoft/TundraLibs/issues/1118)) ([f34fd4c](https://github.com/TundraSoft/TundraLibs/commit/f34fd4c64132dea0aad6bd4dfd9b59e7c72bf07f))
+* **oql:** a MongoDB unique index over nullable columns lets in documents without a value ([#1180](https://github.com/TundraSoft/TundraLibs/issues/1180)) ([77d30a6](https://github.com/TundraSoft/TundraLibs/commit/77d30a6dc3c48399583f0774180049d812eb74be))
+* **oql:** a TO_HEX expression reads a binary column as hex text ([#1207](https://github.com/TundraSoft/TundraLibs/issues/1207)) ([a799c55](https://github.com/TundraSoft/TundraLibs/commit/a799c55d5cd47b4fb5b27fe4a73f402d219da96f))
+* **oql:** ALTER_TABLE can move a table to another schema ([#1125](https://github.com/TundraSoft/TundraLibs/issues/1125)) ([50c2312](https://github.com/TundraSoft/TundraLibs/commit/50c2312cfc7073b368cf50f8fdc022bba321ba12))
+* **oql:** filter lists accept read-only arrays, so an as const list needs no spread ([#1063](https://github.com/TundraSoft/TundraLibs/issues/1063)) ([f2808f5](https://github.com/TundraSoft/TundraLibs/commit/f2808f57bc6df0244cda94fee3d23ad5f2fc8b71)), closes [#1054](https://github.com/TundraSoft/TundraLibs/issues/1054)
+* **oql:** LITERAL, a value that is never read as a column reference ([#1079](https://github.com/TundraSoft/TundraLibs/issues/1079)) ([44f7325](https://github.com/TundraSoft/TundraLibs/commit/44f7325b3b8867c27f8e60f14a5dbc77dd91b54d))
+* **oql:** TO_STRING takes a numeric expression ([#1077](https://github.com/TundraSoft/TundraLibs/issues/1077)) ([1deb806](https://github.com/TundraSoft/TundraLibs/commit/1deb806aaf38228d330a836c4e1dd688eb24fe70))
+
+
+### Bug Fixes
+
+* every error class names its own instances, so a bundler cannot rename err.name ([#1219](https://github.com/TundraSoft/TundraLibs/issues/1219)) ([d54ef74](https://github.com/TundraSoft/TundraLibs/commit/d54ef7402608ef2a39f7d624c042d350ee750cfa))
+* **oql:** a BIT column is a SMALLINT on Postgres ([#1217](https://github.com/TundraSoft/TundraLibs/issues/1217)) ([49474f8](https://github.com/TundraSoft/TundraLibs/commit/49474f8ce9fedad2e7c685ddc2ffc3ae90099d6b))
+* **oql:** a filter takes a Uint8Array as a value ([#1192](https://github.com/TundraSoft/TundraLibs/issues/1192)) ([ada3781](https://github.com/TundraSoft/TundraLibs/commit/ada3781e373474ed2c9b71b1272739562049fe6a))
+* **oql:** a MongoDB column rename moves the field in every document ([#1174](https://github.com/TundraSoft/TundraLibs/issues/1174)) ([cb51d6b](https://github.com/TundraSoft/TundraLibs/commit/cb51d6b9f88da6186f3582ccd77c70835db65100))
+* **oql:** a MongoDB filter on a joined column matches the rows a LEFT join returns ([#1139](https://github.com/TundraSoft/TundraLibs/issues/1139)) ([43fb957](https://github.com/TundraSoft/TundraLibs/commit/43fb9576c4c8197175ca9f406328727309fa3212))
+* **oql:** a SQLite JSON_ROW keeps every digit of a REAL and holds a BLOB ([#1211](https://github.com/TundraSoft/TundraLibs/issues/1211)) ([3333667](https://github.com/TundraSoft/TundraLibs/commit/3333667540079664b8ef4cb8286b75cd577410a6))
+* **oql:** a table's schema is part of its collection name on MongoDB ([#1133](https://github.com/TundraSoft/TundraLibs/issues/1133)) ([0676b94](https://github.com/TundraSoft/TundraLibs/commit/0676b94610b61f95a4325d7b92f1defc7de4f8d3))
+* **oql:** CREATE_SCHEMA and DROP_SCHEMA do nothing on MongoDB and SQLite instead of throwing ([#1152](https://github.com/TundraSoft/TundraLibs/issues/1152)) ([f07926d](https://github.com/TundraSoft/TundraLibs/commit/f07926dec49e3e9f4acc465ba4ae314940ccfdd4))
+* **oql:** dropping an index on a MariaDB table with a schema is valid SQL ([#1120](https://github.com/TundraSoft/TundraLibs/issues/1120)) ([b200d8f](https://github.com/TundraSoft/TundraLibs/commit/b200d8f819eef1a9c0f0f1905acb47bd123dd57f))
+
+
+### Documentation
+
+* **oql:** the upgrade notes say what a MongoDB column rename now does ([#1177](https://github.com/TundraSoft/TundraLibs/issues/1177)) ([d5bed26](https://github.com/TundraSoft/TundraLibs/commit/d5bed261515d7ccb66145a6824adaba09238be51))
+
 ## [1.6.4](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.6.3...oql-v1.6.4) (2026-12-06)
 
 

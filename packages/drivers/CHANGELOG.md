@@ -1,5 +1,40 @@
 # Changelog
 
+## [1.11.0](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.10.0...drivers-v1.11.0) (2026-12-10)
+
+
+### Features
+
+* **drivers:** engines report their pool ceiling as poolMax ([#1123](https://github.com/TundraSoft/TundraLibs/issues/1123)) ([307807b](https://github.com/TundraSoft/TundraLibs/commit/307807be58aeac57548ee1d35d1cd3a7a4a1cb95))
+
+
+### Bug Fixes
+
+* **drivers:** a MariaDB connection that died reports CONNECTION_LOST ([#1184](https://github.com/TundraSoft/TundraLibs/issues/1184)) ([7019825](https://github.com/TundraSoft/TundraLibs/commit/70198259d1b4d30c653a860b8df46ab78af59fbf))
+* **drivers:** a MariaDB transaction whose timeout fires under a running statement now rejects instead of hanging ([#1148](https://github.com/TundraSoft/TundraLibs/issues/1148)) ([dee13ea](https://github.com/TundraSoft/TundraLibs/commit/dee13ead59b3afb7cf922140fdb69aba1526b3fa))
+* **drivers:** a MariaDB value that cannot be decoded fails its query, not the process ([#1200](https://github.com/TundraSoft/TundraLibs/issues/1200)) ([1a21248](https://github.com/TundraSoft/TundraLibs/commit/1a212487f4241ae7767d6ffc66c5a7cbb3446837))
+* **drivers:** a nested transaction that swallows a statement failure no longer loses earlier writes silently ([#1086](https://github.com/TundraSoft/TundraLibs/issues/1086)) ([aac1a15](https://github.com/TundraSoft/TundraLibs/commit/aac1a15ce27e6fe1f47ab121aa4013b4ea0ba42c))
+* **drivers:** a pooled MariaDB connection the server closes no longer crashes the process ([#1145](https://github.com/TundraSoft/TundraLibs/issues/1145)) ([877389e](https://github.com/TundraSoft/TundraLibs/commit/877389ef754e24b24e7d2acde5c4cc96476f3998))
+* **drivers:** a Postgres connection that died reports CONNECTION_LOST on Bun and Node ([#1183](https://github.com/TundraSoft/TundraLibs/issues/1183)) ([af8d90c](https://github.com/TundraSoft/TundraLibs/commit/af8d90c3720cfb8e98cf8123bdbedbe70cc25b3d))
+* **drivers:** a Postgres session ended by an idle timeout reports CONNECTION_LOST ([#1179](https://github.com/TundraSoft/TundraLibs/issues/1179)) ([92292e1](https://github.com/TundraSoft/TundraLibs/commit/92292e1c135cee53fffec3642e2cbbcb59da9ecf))
+* **drivers:** a Redis or Memcached connection that died reports CONNECTION_LOST ([#1185](https://github.com/TundraSoft/TundraLibs/issues/1185)) ([7a322a2](https://github.com/TundraSoft/TundraLibs/commit/7a322a2603fabf19f26ea46d7995e8713aaac049))
+* **drivers:** MariaDB writes a Uint8Array as its bytes ([#1195](https://github.com/TundraSoft/TundraLibs/issues/1195)) ([0d1b464](https://github.com/TundraSoft/TundraLibs/commit/0d1b464cea3b5d8f5abb22865271191e761a77a5))
+* **drivers:** move to mongodb 7.8 for the critical SRV advisory CVE-2026-126837 ([#1170](https://github.com/TundraSoft/TundraLibs/issues/1170)) ([e0be807](https://github.com/TundraSoft/TundraLibs/commit/e0be807562ee34a9eecb049822759afc486e1f5a))
+* **drivers:** on Deno a whole number beyond the int64 range stores as that REAL ([#1205](https://github.com/TundraSoft/TundraLibs/issues/1205)) ([eb80918](https://github.com/TundraSoft/TundraLibs/commit/eb809181775317fc56aa62d2f773e5af40b01316))
+* **drivers:** Postgres keeps every digit of a long fraction in a numeric column ([#1202](https://github.com/TundraSoft/TundraLibs/issues/1202)) ([cde851a](https://github.com/TundraSoft/TundraLibs/commit/cde851aa716bf462845b0b9122c913c288a15131))
+* **drivers:** the MongoDB engine honours the ssl and pool options ([#1085](https://github.com/TundraSoft/TundraLibs/issues/1085)) ([0835f08](https://github.com/TundraSoft/TundraLibs/commit/0835f08c72eb8d7f0ea30ba018ec5ac3d0ddce1f))
+* every error class names its own instances, so a bundler cannot rename err.name ([#1219](https://github.com/TundraSoft/TundraLibs/issues/1219)) ([d54ef74](https://github.com/TundraSoft/TundraLibs/commit/d54ef7402608ef2a39f7d624c042d350ee750cfa))
+* **oql:** CREATE_SCHEMA and DROP_SCHEMA do nothing on MongoDB and SQLite instead of throwing ([#1152](https://github.com/TundraSoft/TundraLibs/issues/1152)) ([f07926d](https://github.com/TundraSoft/TundraLibs/commit/f07926dec49e3e9f4acc465ba4ae314940ccfdd4))
+
+
+### Documentation
+
+* **drivers:** comments say where a CONNECTION_LOST statement may have run ([#1186](https://github.com/TundraSoft/TundraLibs/issues/1186)) ([560330d](https://github.com/TundraSoft/TundraLibs/commit/560330d336f424838d08c269e126b68b0479a2be))
+* **drivers:** createSchema and dropSchema are documented as doing nothing on MongoDB and SQLite ([#1154](https://github.com/TundraSoft/TundraLibs/issues/1154)) ([74d2b0c](https://github.com/TundraSoft/TundraLibs/commit/74d2b0c9dccde3958318d493127cf8ce11168ef9))
+* **drivers:** MongoEngine.alterTable says a column rename moves the field in every document ([#1175](https://github.com/TundraSoft/TundraLibs/issues/1175)) ([126bd9f](https://github.com/TundraSoft/TundraLibs/commit/126bd9f7b605cd067c1d3eeddb2d4bef31ff4f45))
+* **drivers:** MongoEngine.createSchema is documented as always throwing ([#1131](https://github.com/TundraSoft/TundraLibs/issues/1131)) ([83ea1e1](https://github.com/TundraSoft/TundraLibs/commit/83ea1e13beedcc9cb6781f9702cdae30a4ed77d9))
+* **drivers:** what each engine does when the server closes an idle pooled connection ([#1151](https://github.com/TundraSoft/TundraLibs/issues/1151)) ([6819b32](https://github.com/TundraSoft/TundraLibs/commit/6819b3200b2d31bb496a29e6fadb65521840f23f))
+
 ## [1.10.0](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.9.0...drivers-v1.10.0) (2026-12-02)
 
 

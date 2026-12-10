@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.3](https://github.com/TundraSoft/TundraLibs/compare/radrouter-v1.3.2...radrouter-v1.3.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* every error class names its own instances, so a bundler cannot rename err.name ([#1219](https://github.com/TundraSoft/TundraLibs/issues/1219)) ([d54ef74](https://github.com/TundraSoft/TundraLibs/commit/d54ef7402608ef2a39f7d624c042d350ee750cfa))
+
 ## [1.3.2](https://github.com/TundraSoft/TundraLibs/compare/radrouter-v1.3.1...radrouter-v1.3.2) (2026-09-18)
 
 
