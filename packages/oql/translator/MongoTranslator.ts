@@ -26,8 +26,9 @@
  *   emits a `noop`.
  * - Mongo collections are schemaless, so CREATE_TABLE emits a
  *   `createCollection` action (also implicit on first write). ALTER_TABLE
- *   is a no-op except for `renameTo` and `moveToSchema`, which emit one
- *   `renameCollection`.
+ *   is a no-op except for `renameColumns`, which emits one `update` with a
+ *   `$rename` of every document, and `renameTo` and `moveToSchema`, which
+ *   emit one `renameCollection`.
  * - Bulk UPSERT (data: array) emits a `bulkWrite` action whose `params.ops`
  *   carries one `updateOne` operation per row. The Mongo driver dispatches
  *   this through MongoDB's native `bulkWrite` call — one round-trip, atomic
@@ -138,7 +139,8 @@ export type MongoInsertAction = {
 
 /**
  * An update. `params.data` is already wrapped in its Mongo update
- * operators (`$set`, and `$setOnInsert` on the upsert path), or is an
+ * operators (`$set`, `$setOnInsert` on the upsert path, and `$rename`
+ * for an ALTER_TABLE column rename), or is an
  * aggregation pipeline when a value is an expression — pass it through
  * untouched.
  */
@@ -241,8 +243,8 @@ export type MongoDropAction = {
 };
 
 /**
- * A `renameCollection` — the only ALTER_TABLE action Mongo can act on,
- * and how `alterView` handles a rename-only request.
+ * A `renameCollection` — what ALTER_TABLE emits for `renameTo` and
+ * `moveToSchema`, and how `alterView` handles a rename-only request.
  */
 export type MongoRenameCollectionAction = {
   sql: 'renameCollection';
@@ -953,23 +955,49 @@ export class MongoTranslator {
   }
 
   /**
-   * Translate an `ALTER_TABLE`. Only `renameTo` and `moveToSchema`
-   * produce anything — one `renameCollection` for either or both; column
-   * and constraint changes are silently dropped, so a request that only
-   * adds columns returns an empty array rather than throwing.
+   * Translate an `ALTER_TABLE`. `renameColumns` becomes one `update` of
+   * every document with a single `$rename` of all the pairs; `renameTo`
+   * and `moveToSchema` become one `renameCollection` for either or both,
+   * after it. Every other column and constraint change is silently
+   * dropped, so a request that only adds columns returns an empty array
+   * rather than throwing.
    *
    * @throws {TypeError} When `q` is not a valid `ALTER_TABLE` query.
+   * @throws {@link DialectUnsupportedError} When a `renameColumns` name
+   *   is both an old and a new name, as in a swap: one `$rename` cannot
+   *   move a field that another pair of it writes.
    */
   public alterTable(
     q: Query<'ALTER_TABLE'>,
-  ): MongoRenameCollectionAction[] {
+  ): Array<MongoUpdateAction | MongoRenameCollectionAction> {
     assertAlterTable(q);
     // Mongo collections are schemaless; addColumns/dropColumns are
     // no-ops at the DB level (the change is whatever you write/unset
     // in subsequent updates). `renameTo` and `moveToSchema` both change
     // the collection name, so together they are one `renameCollection`.
     // A rename alone keeps the schema prefix.
-    const out: MongoRenameCollectionAction[] = [];
+    const out: Array<MongoUpdateAction | MongoRenameCollectionAction> = [];
+    if (q.renameColumns) {
+      const targets = new Set(Object.values(q.renameColumns));
+      const clash = Object.keys(q.renameColumns).find((c) => targets.has(c));
+      if (clash !== undefined) {
+        throw new DialectUnsupportedError(
+          this.Dialect,
+          `renaming column '${clash}' in the same ALTER_TABLE that renames ` +
+            `a column to '${clash}' (use one ALTER_TABLE per rename, and a ` +
+            `temporary name for a swap)`,
+        );
+      }
+      out.push({
+        sql: 'update',
+        params: {
+          collection: this.__collection(q.table, q.schema),
+          filter: {},
+          data: { $rename: { ...q.renameColumns } },
+          options: { multiple: true },
+        },
+      });
+    }
     if (q.renameTo || q.moveToSchema) {
       out.push({
         sql: 'renameCollection',
