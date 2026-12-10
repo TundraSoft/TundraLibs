@@ -290,15 +290,21 @@ describe('norm.guardians (cell guardians + validateRows)', () => {
       () =>
         validateRows(
           insert,
-          [{ id: 1, ghost: true, phantom: 1 }],
+          [{ id: 1 }, { id: 2, ghost: true, phantom: 1 }],
           { model: 'rows', op: 'insert' },
-          false,
+          true,
         ),
       NormValidationError,
     );
-    const paths = unknown.context.issues.map((i) => i.path);
-    asserts.assertEquals(paths.includes('ghost'), true);
-    asserts.assertEquals(paths.includes('phantom'), true);
+    const issue = {
+      model: 'rows',
+      op: 'insert',
+      message: 'Unknown property',
+    } as const;
+    asserts.assertEquals(unknown.context.issues, [
+      { ...issue, path: '[1].ghost' },
+      { ...issue, path: '[1].phantom' },
+    ]);
   });
 
   it("guard(): ordering is the caller's — transforms run before validators run before the physical cap", () => {
