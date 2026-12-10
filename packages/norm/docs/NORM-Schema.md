@@ -318,7 +318,9 @@ const bits = Column.enum([1n, 2n]); // BIGINT, TS: 1n | 2n
 
 Width/kind is derived from the values (VARCHAR sized to the longest
 string, INTEGER, DOUBLE when a number has a fraction, or BIGINT);
-mixed-type value lists are rejected.
+mixed-type value lists are rejected. Before 1.16.0 a list with a
+fraction was INTEGER, and PostgreSQL and MariaDB rounded what it stored:
+see the [upgrade note](NORM-Upgrading.md#a-number-enum-with-a-fraction-is-stored-as-double).
 `.guard()` is unavailable on a `Column.enum(...)` column — the values
 already generated its `EnumGuardian`, which `.guard()`'s type pinning
 can't accept (an `EnumGuardian` isn't a `StringGuardian`/`NumberGuardian`
