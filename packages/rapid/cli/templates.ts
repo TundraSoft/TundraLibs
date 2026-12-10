@@ -890,7 +890,10 @@ route → handler; jobs take app-level middleware only. \`security\` documents,
 schemaOrValidate?)\` (a schema OBJECT also documents the path parameter),
 \`payload(schemaOrValidate?)\` (a schema OBJECT also documents the body;
 \`payload(Schema, { unknown: 'drop' | 'reject' | { api, ui } })\` handles keys the
-schema does not list — drop a page form's \`_csrf\` on ui, reject extras on api),
+schema does not list — drop a page form's \`_csrf\` on ui, reject extras on api;
+\`payload(Schema, { parse: { api: true, ui: false } })\` parses on the API only and
+hands the page its raw body for formState — the parameter is a
+\`RapidSurfacePayload\`, narrowed by checking \`surface\`),
 \`query(validate?)\` (the \`$op\` grammar, for lists) or \`query(Schema, { unknown?:
 'drop' | 'reject' })\` (the query FLATTENED by \`flatQuery\` — \`?next=/users\` →
 \`{ next: '/users' }\` — parsed by a guardian; for a page's plain parameters), \`paging()\`,

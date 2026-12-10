@@ -87,7 +87,9 @@ type BoundMethod = (...args: unknown[]) => unknown;
  * empty/default off their native transport, never an error). `payload`
  * awaits `ctx.payload` (the reserved lazy channel: HTTP's cached parse
  * promise, SOCKET's frame value, `undefined` on JOB — `await` treats
- * all three identically). `header` and `connection` differ per
+ * all three identically); with `parse` set it returns the body tagged
+ * by surface, parsed only where that surface says so. `header` and
+ * `connection` differ per
  * transport; `connection` is validated transport-exclusive at MOUNT
  * time (see `assertBindableOnKind`), so it only ever reaches this
  * function on a SOCKET context.
@@ -115,16 +117,23 @@ export async function extractBind<S extends RapidContextState>(
         });
       }
       break;
-    case 'payload':
+    case 'payload': {
       raw = await ctx.payload;
+      const surface = ctx.type === 'HTTP' ? ctx.surface : undefined;
       if (binder.unknownKeys !== undefined) {
-        raw = screenUnknownKeys(
-          raw,
-          binder.unknownKeys,
-          ctx.type === 'HTTP' ? ctx.surface : undefined,
-        );
+        raw = screenUnknownKeys(raw, binder.unknownKeys, surface);
+      }
+      if (binder.parse !== undefined) {
+        const on = surface ?? 'api';
+        return {
+          surface: on,
+          body: binder.parse[on] && binder.validate !== undefined
+            ? await binder.validate(raw)
+            : raw,
+        };
       }
       break;
+    }
     case 'query':
       raw = ctx.args.query;
       break;

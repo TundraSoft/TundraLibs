@@ -183,6 +183,7 @@ export type {
   RapidSocketEntry,
   RapidSOCKETHandler,
   RapidSOCKETMiddleware,
+  RapidSurfacePayload,
   RapidTemplate,
   RapidUiComposeOptions,
   RapidUiConfigOptions,

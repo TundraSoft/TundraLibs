@@ -898,6 +898,10 @@ secrets (they land in the address bar and browser history).
   return { content: { state: 'added' } };
   ```
 
+  On a route that also answers the API, bind
+  `payload(Schema, { parse: { api: true, ui: false } })`: the API keeps the
+  schema's 400, and the page gets its raw body for `formState()`.
+
 - **Post/Redirect/Get & no-JS forms** — give the form's route
   `prefer: 'html'`: with JavaScript the runtime swaps the fragment; without
   it the POST is a plain navigation, so return `redirect` on success (the

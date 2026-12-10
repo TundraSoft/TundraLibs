@@ -123,6 +123,44 @@ class Links {
 }
 ```
 
+A page form posts text, so a schema that suits the API can refuse it: a
+checkbox list with one box ticked arrives as a string, not a list. With
+`parse: { api: true, ui: false }` the schema parses only on the API, and the
+page gets the raw body for `formState()`. The method receives the body
+tagged with its surface; checking `surface` narrows `body`.
+
+```ts
+import { payload, POST } from '@tundralibs/rapid/decorators';
+import { formState } from '@tundralibs/rapid/ui';
+import type { RapidSchema, RapidSurfacePayload } from '@tundralibs/rapid';
+
+type Group = { name: string; perms?: string[] };
+declare const GroupSchema: RapidSchema<Group>;
+declare const GroupForm: RapidSchema<Group>; // takes one ticked box as a list
+
+class Groups {
+  @POST('/groups', {
+    bind: [
+      payload(GroupSchema, {
+        parse: { api: true, ui: false },
+        unknown: { api: 'reject', ui: 'drop' },
+      }),
+    ],
+  })
+  async create(input: RapidSurfacePayload<Group, unknown>) {
+    if (input.surface === 'api') {
+      return { content: input.body, status: 201 }; // already parsed
+    }
+    const form = await formState(GroupForm, input.body);
+    if (!form.ok) return { content: form.error }; // 200: the form, re-filled
+    return { content: form.data, status: 201 };
+  }
+}
+```
+
+A socket frame or a job counts as `api`. `invoke()` runs no binders, so its
+caller passes the tagged value itself.
+
 #### Route middleware on decorated routes
 
 A decorated route takes the same route-scoped chain a plain
@@ -230,6 +268,7 @@ parameter types.
 | `param(name, schemaOrValidate?)` | `ctx.args.params[name]` — `string` without a validator                                                | A present, non-string value with no validator is a 400 at invocation. A schema **object** (a guardian) also documents the path parameter's shape in OpenAPI.                                                                 |
 | `payload(schemaOrValidate?)`     | `await ctx.payload` — `unknown` without a validator                                                   | A schema **object** (anything with `.parse`) also documents the request body in OpenAPI.                                                                                                                                     |
 | `payload(Schema, { unknown })`   | the body parsed by the schema, after its undeclared keys are handled                                  | `unknown: 'drop'` removes top-level keys the schema does not list; `'reject'` answers 400 with a field error per key; `{ api, ui }` decides per surface (a socket frame always rejects). Needs a schema that lists its keys. |
+| `payload(Schema, { parse })`     | a `RapidSurfacePayload`: `{ surface, body }`, the body parsed only on a surface marked `true`         | `parse: { api, ui }` of booleans; a `false` surface gets the raw body (after `unknown`), for `formState()`. A socket frame or a job counts as `api`. The body documents as the schema.                                       |
 | `query(validate?)`               | `ctx.args.query` (`{ filters, sorting }`)                                                             | Untrusted as-is; the validator is where the allow-list lives. Not emitted into OpenAPI.                                                                                                                                      |
 | `query(Schema, { unknown? })`    | the query **flattened** (`flatQuery`: `?next=/users` → `{ next: '/users' }`) and parsed by the schema | For a page's plain parameters, documented in OpenAPI one per key. `unknown: 'drop'` removes keys the schema does not list before parsing; `'reject'` answers 400 naming them; either needs a schema that lists its keys.     |
 | `state(key, validate?)`          | `ctx.state[key]` — what a middleware wrote for this request                                           | `unknown` without a validator. A cached route must carry the same `state(key)` in `cache.key`.                                                                                                                               |
