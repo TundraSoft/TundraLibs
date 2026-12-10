@@ -1,4 +1,5 @@
 import * as asserts from '@std/asserts';
+import { isDeno } from '@tundralibs/compat';
 import { describe, it } from '@tundralibs/compat/test';
 import { listen } from '@tundralibs/compat/net';
 import { envArgs, getFreePort } from '@tundralibs/utils';
@@ -149,6 +150,9 @@ describe('drivers.PostgresEngine.error-mapping (no DB)', () => {
       ['08000', 'CONNECTION_LOST'],
       ['08006', 'CONNECTION_LOST'],
       ['57P01', 'CONNECTION_LOST'],
+      ['57P04', 'CONNECTION_LOST'],
+      ['57P05', 'CONNECTION_LOST'],
+      ['25P03', 'CONNECTION_LOST'],
     ];
     for (const [sqlState, expected] of cases) {
       asserts.assertEquals(
@@ -1426,6 +1430,63 @@ describe({
           asserts.assertEquals(r.data.length, 1);
           asserts.assertEquals(engine.poolStats.total, 0);
         }
+      } finally {
+        await engine.disconnect();
+      }
+    });
+  },
+});
+
+describe({
+  name: 'drivers.PostgresEngine session ended by a server timeout',
+  // On Bun and Node the next statement's write fails with EPIPE before the
+  // server's FATAL is read: QUERY_EXECUTION_FAILED with no sqlState.
+  ignore: !pgAvailable || !isDeno,
+  fn: () => {
+    it('idle_session_timeout fails the next statement with CONNECTION_LOST and the one after runs', async () => {
+      const engine = new PostgresEngine('pg-idle-session', {
+        ...TEST_CONFIG,
+        pool: { min: 0, max: 1 },
+      });
+      try {
+        await engine.execute({ sql: `SET idle_session_timeout = '1s'` });
+        await new Promise((r) => setTimeout(r, 2000));
+        const e = await asserts.assertRejects(
+          () => engine.execute({ sql: 'SELECT 1 AS v' }),
+          EngineError,
+        );
+        asserts.assertEquals(
+          [e.code, e.context.sqlState],
+          ['CONNECTION_LOST', '57P05'],
+        );
+        const r = await engine.execute({ sql: 'SELECT 1 AS v' });
+        asserts.assertEquals(r.data.length, 1);
+      } finally {
+        await engine.disconnect();
+      }
+    });
+
+    it('idle_in_transaction_session_timeout fails the transaction with CONNECTION_LOST and the next statement runs', async () => {
+      const engine = new PostgresEngine('pg-idle-in-tx', {
+        ...TEST_CONFIG,
+        pool: { min: 0, max: 1 },
+      });
+      try {
+        const tx = await engine.transaction();
+        await tx.execute({
+          sql: `SET LOCAL idle_in_transaction_session_timeout = '1s'`,
+        });
+        await new Promise((r) => setTimeout(r, 2000));
+        const e = await asserts.assertRejects(
+          () => tx.execute({ sql: 'SELECT 1 AS v' }),
+          EngineError,
+        );
+        asserts.assertEquals(
+          [e.code, e.context.sqlState],
+          ['CONNECTION_LOST', '25P03'],
+        );
+        const r = await engine.execute({ sql: 'SELECT 1 AS v' });
+        asserts.assertEquals(r.data.length, 1);
       } finally {
         await engine.disconnect();
       }

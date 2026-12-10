@@ -58,6 +58,9 @@ export function pgSqlStateToCode(sqlState: string): EngineErrorCode {
     case '57P01': // admin_shutdown
     case '57P02': // crash_shutdown
     case '57P03': // cannot_connect_now
+    case '57P04': // database_dropped
+    case '57P05': // idle_session_timeout
+    case '25P03': // idle_in_transaction_session_timeout
       return 'CONNECTION_LOST';
     default:
       return 'QUERY_EXECUTION_FAILED';
