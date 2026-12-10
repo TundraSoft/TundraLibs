@@ -27,9 +27,61 @@ function fresh(
   entities: Record<string, SnapEntity>,
   dialect: SqlDialect = 'postgres',
 ): string[] {
-  const { actions } = diffSnapshots(null, snap(entities));
+  const { actions } = diffSnapshots(null, snap(entities), { dialect });
   return renderPlan(1, dialect, actions).statements;
 }
+
+/** Two new tables whose foreign keys point at each other. */
+const CYCLE: Record<string, SnapEntity> = {
+  Bot: {
+    kind: 'TABLE',
+    name: 'Bot',
+    columns: {
+      Id: { type: 'UUID' },
+      ActiveConfigVersionId: { type: 'UUID', nullable: true },
+    },
+    primaryKeys: ['Id'],
+    foreignKeys: {
+      activeConfig: {
+        columns: ['ActiveConfigVersionId'],
+        references: { table: 'ConfigVersion', columns: ['Id'] },
+      },
+    },
+  },
+  ConfigVersion: {
+    kind: 'TABLE',
+    name: 'ConfigVersion',
+    columns: { Id: { type: 'UUID' }, BotId: { type: 'UUID' } },
+    primaryKeys: ['Id'],
+    foreignKeys: {
+      bot: {
+        columns: ['BotId'],
+        references: { table: 'Bot', columns: ['Id'] },
+      },
+    },
+  },
+};
+
+/** A new table whose foreign key points at a unique column of its own. */
+const SELF_REF: Record<string, SnapEntity> = {
+  User: {
+    kind: 'TABLE',
+    name: 'User',
+    columns: {
+      Id: { type: 'UUID' },
+      ReferralCode: { type: 'VARCHAR', length: 12 },
+      ReferredBy: { type: 'VARCHAR', length: 12, nullable: true },
+    },
+    primaryKeys: ['Id'],
+    uniques: { ReferralCode: ['ReferralCode'] },
+    foreignKeys: {
+      referredBy: {
+        columns: ['ReferredBy'],
+        references: { table: 'User', columns: ['ReferralCode'] },
+      },
+    },
+  },
+};
 
 describe('norm.migrations DDL ordering (MarketMaker field report)', () => {
   it('F1: a binary length is dropped on Postgres (BYTEA, never BYTEA(32))', () => {
@@ -69,35 +121,7 @@ describe('norm.migrations DDL ordering (MarketMaker field report)', () => {
   });
 
   it('F3: a circular FK pair is applyable — one edge ALTER-split after both CREATEs', () => {
-    const stmts = fresh({
-      Bot: {
-        kind: 'TABLE',
-        name: 'Bot',
-        columns: {
-          Id: { type: 'UUID' },
-          ActiveConfigVersionId: { type: 'UUID', nullable: true },
-        },
-        primaryKeys: ['Id'],
-        foreignKeys: {
-          activeConfig: {
-            columns: ['ActiveConfigVersionId'],
-            references: { table: 'ConfigVersion', columns: ['Id'] },
-          },
-        },
-      },
-      ConfigVersion: {
-        kind: 'TABLE',
-        name: 'ConfigVersion',
-        columns: { Id: { type: 'UUID' }, BotId: { type: 'UUID' } },
-        primaryKeys: ['Id'],
-        foreignKeys: {
-          bot: {
-            columns: ['BotId'],
-            references: { table: 'Bot', columns: ['Id'] },
-          },
-        },
-      },
-    });
+    const stmts = fresh(CYCLE);
     const inlineFk = stmts.filter((s) =>
       s.includes('CREATE TABLE') && s.includes('FOREIGN KEY')
     );
@@ -118,25 +142,7 @@ describe('norm.migrations DDL ordering (MarketMaker field report)', () => {
   });
 
   it('F5: a self-ref FK to a non-PK unique column defers past its unique index', () => {
-    const stmts = fresh({
-      User: {
-        kind: 'TABLE',
-        name: 'User',
-        columns: {
-          Id: { type: 'UUID' },
-          ReferralCode: { type: 'VARCHAR', length: 12 },
-          ReferredBy: { type: 'VARCHAR', length: 12, nullable: true },
-        },
-        primaryKeys: ['Id'],
-        uniques: { ReferralCode: ['ReferralCode'] },
-        foreignKeys: {
-          referredBy: {
-            columns: ['ReferredBy'],
-            references: { table: 'User', columns: ['ReferralCode'] },
-          },
-        },
-      },
-    });
+    const stmts = fresh(SELF_REF);
     const [create] = stmts.filter((s) => s.includes('CREATE TABLE'));
     asserts.assertFalse(
       create.includes('FOREIGN KEY'),
@@ -150,6 +156,21 @@ describe('norm.migrations DDL ordering (MarketMaker field report)', () => {
     );
     asserts.assert(uxIdx >= 0, 'the unique index is created');
     asserts.assert(fkIdx > uxIdx, 'the FK ALTER follows the unique index');
+  });
+
+  it('F3 and F5 on SQLite: every FK stays inline, as SQLite has no ALTER to add one', () => {
+    for (const [entities, keys] of [[CYCLE, 2], [SELF_REF, 1]] as const) {
+      const stmts = fresh(entities, 'sqlite');
+      asserts.assertFalse(
+        stmts.some((s) => s.startsWith('ALTER TABLE')),
+        stmts.join('\n'),
+      );
+      asserts.assertEquals(
+        stmts.filter((s) => s.startsWith('CREATE TABLE'))
+          .join('\n').split('FOREIGN KEY').length - 1,
+        keys,
+      );
+    }
   });
 
   it('a plain acyclic FK to a parent PK stays inline (no needless ALTER)', () => {
