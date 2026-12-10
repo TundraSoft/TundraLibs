@@ -36,5 +36,6 @@ export class NormMigrationError extends NormError<MigrationErrorMeta> {
    */
   constructor(message: string, meta: MigrationErrorMeta = {}, cause?: Error) {
     super(message, meta, cause);
+    if (new.target === NormMigrationError) this.name = 'NormMigrationError';
   }
 }

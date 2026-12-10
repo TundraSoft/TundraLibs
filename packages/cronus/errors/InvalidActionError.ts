@@ -16,4 +16,9 @@ export type InvalidActionContext = {
 };
 
 /** Thrown by `Cronus.add` when the supplied action is not a function. */
-export class InvalidActionError extends CronusError<InvalidActionContext> {}
+export class InvalidActionError extends CronusError<InvalidActionContext> {
+  /** `'InvalidActionError'` for a InvalidActionError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === InvalidActionError
+    ? 'InvalidActionError'
+    : this.constructor.name;
+}

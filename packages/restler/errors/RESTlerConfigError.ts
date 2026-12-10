@@ -31,5 +31,6 @@ export class RESTlerConfigError
     cause?: Error,
   ) {
     super(message, meta, cause);
+    if (new.target === RESTlerConfigError) this.name = 'RESTlerConfigError';
   }
 }

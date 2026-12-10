@@ -39,6 +39,10 @@ export type OqlErrorMeta = {
  */
 export class OqlError<M extends OqlErrorMeta = OqlErrorMeta>
   extends BaseError<M> {
+  /** `'OqlError'` for a OqlError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === OqlError
+    ? 'OqlError'
+    : this.constructor.name;
   /**
    * Stable error code, read from `context.code` and guarded to a known
    * {@link OqlErrorCode} (falls back to `'UNKNOWN'` when unset/out-of-band).

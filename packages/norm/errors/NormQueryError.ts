@@ -46,5 +46,6 @@ export class NormQueryError extends NormError<QueryErrorMeta> {
    */
   constructor(message: string, meta: QueryErrorMeta, cause?: Error) {
     super(message, meta, cause);
+    if (new.target === NormQueryError) this.name = 'NormQueryError';
   }
 }

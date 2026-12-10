@@ -22,5 +22,8 @@ export class ImapMessageTooLargeError extends MailError<{
       'IMAP message UID ${uid} is ${size} bytes, over the ${maxSize} byte limit',
       { uid, size, maxSize },
     );
+    if (new.target === ImapMessageTooLargeError) {
+      this.name = 'ImapMessageTooLargeError';
+    }
   }
 }

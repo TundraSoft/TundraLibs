@@ -99,7 +99,7 @@ export class BaseError<
     Object.setPrototypeOf(this, new.target.prototype);
 
     this._baseMessage = message;
-    this.name = this.constructor.name;
+    this.name = new.target === BaseError ? 'BaseError' : this.constructor.name;
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
     }

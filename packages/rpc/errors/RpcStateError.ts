@@ -14,4 +14,9 @@ import { RpcError } from './Base.ts';
  * lifecycle state — server closed, client not connected,
  * middleware calling `next()` more than once, …
  */
-export class RpcStateError extends RpcError {}
+export class RpcStateError extends RpcError {
+  /** `'RpcStateError'` for a RpcStateError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === RpcStateError
+    ? 'RpcStateError'
+    : this.constructor.name;
+}

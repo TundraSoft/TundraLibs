@@ -19,5 +19,6 @@ export class ImapParseError
       reason,
       line,
     });
+    if (new.target === ImapParseError) this.name = 'ImapParseError';
   }
 }
