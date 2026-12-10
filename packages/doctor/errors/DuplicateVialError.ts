@@ -23,4 +23,9 @@ export type DuplicateVialContext = {
  * intend to deduplicate — it almost always points to a setup bug like
  * a hot-reload that re-evaluated a module.
  */
-export class DuplicateVialError extends DoctorError<DuplicateVialContext> {}
+export class DuplicateVialError extends DoctorError<DuplicateVialContext> {
+  /** `'DuplicateVialError'` for a DuplicateVialError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === DuplicateVialError
+    ? 'DuplicateVialError'
+    : this.constructor.name;
+}

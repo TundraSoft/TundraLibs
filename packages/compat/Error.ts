@@ -53,6 +53,7 @@ export class CompatError extends Error {
     this.runtime = RUNTIME;
     this.os = OS;
     finalizeCompatError(this, new.target);
+    if (new.target === CompatError) this.name = 'CompatError';
   }
 
   /** Structured form for logging. Flattens `cause` to `name`/`message`. */
@@ -74,6 +75,7 @@ export class CompatTypeError extends TypeError {
     this.runtime = RUNTIME;
     this.os = OS;
     finalizeCompatError(this, new.target);
+    if (new.target === CompatTypeError) this.name = 'CompatTypeError';
   }
 
   /** Structured form for logging. Flattens `cause` to `name`/`message`. */
@@ -110,6 +112,9 @@ export class ConnectionTimeoutError extends CompatError {
     const location = path ? `path ${path}` : `${hostname}:${port}`;
     const timeoutInfo = timeoutMs ? ` after ${timeoutMs}ms` : '';
     super(`Connection to ${location} timed out${timeoutInfo}`);
+    if (new.target === ConnectionTimeoutError) {
+      this.name = 'ConnectionTimeoutError';
+    }
     this.hostname = hostname;
     this.port = port;
     this.path = path;
@@ -155,6 +160,9 @@ export class UnsupportedRuntimeError extends CompatError {
       ? `Operation '${operation}' is not supported in ${detectedRuntime} runtime: ${additionalDetails}`
       : `Operation '${operation}' is not supported in ${detectedRuntime} runtime`;
     super(message, cause);
+    if (new.target === UnsupportedRuntimeError) {
+      this.name = 'UnsupportedRuntimeError';
+    }
     this.operation = operation;
     this.detectedRuntime = detectedRuntime;
   }

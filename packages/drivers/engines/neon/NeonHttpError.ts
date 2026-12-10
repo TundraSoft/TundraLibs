@@ -56,7 +56,7 @@ export class NeonHttpError extends DriverError<NeonHttpErrorMeta> {
    */
   constructor(message: string, meta: NeonHttpErrorMeta, cause?: Error) {
     super(message, meta, cause);
-    this.name = 'NeonHttpError';
+    if (new.target === NeonHttpError) this.name = 'NeonHttpError';
     this.status = meta.status;
     this.code = meta.code;
   }

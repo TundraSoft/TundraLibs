@@ -84,5 +84,6 @@ export class NormCryptoError extends NormError<CryptoErrorMeta> {
    */
   constructor(meta: CryptoErrorMeta, cause?: Error) {
     super(cryptoMessage(meta), meta, cause);
+    if (new.target === NormCryptoError) this.name = 'NormCryptoError';
   }
 }

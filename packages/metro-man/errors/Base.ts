@@ -19,6 +19,10 @@ import { BaseError } from '@tundralibs/utils';
 export class MetroManError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
+  /** `'MetroManError'` for a MetroManError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === MetroManError
+    ? 'MetroManError'
+    : this.constructor.name;
   /**
    * Every MetroMan throw site passes an already-formed message, so the
    * template interpolates that and nothing else — the structured

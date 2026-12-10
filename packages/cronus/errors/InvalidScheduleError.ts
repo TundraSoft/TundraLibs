@@ -24,4 +24,9 @@ export type InvalidScheduleContext = {
  * expression is malformed — wrong field count, a value outside its
  * range, a malformed range/step, or an unknown month/day name.
  */
-export class InvalidScheduleError extends CronusError<InvalidScheduleContext> {}
+export class InvalidScheduleError extends CronusError<InvalidScheduleContext> {
+  /** `'InvalidScheduleError'` for a InvalidScheduleError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === InvalidScheduleError
+    ? 'InvalidScheduleError'
+    : this.constructor.name;
+}

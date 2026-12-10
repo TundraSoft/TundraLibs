@@ -22,4 +22,9 @@ export type DuplicateJobContext = {
  * otherwise let it surface — duplicate registration is almost always
  * a setup bug.
  */
-export class DuplicateJobError extends CronusError<DuplicateJobContext> {}
+export class DuplicateJobError extends CronusError<DuplicateJobContext> {
+  /** `'DuplicateJobError'` for a DuplicateJobError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === DuplicateJobError
+    ? 'DuplicateJobError'
+    : this.constructor.name;
+}

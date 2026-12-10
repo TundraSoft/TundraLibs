@@ -58,6 +58,7 @@ const STRING_TYPES = new Set<string>([
   'DECRYPT',
   'HASH',
   'TO_STRING',
+  'TO_HEX',
 ]);
 
 /** @internal */

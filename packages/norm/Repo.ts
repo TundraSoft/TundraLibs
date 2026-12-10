@@ -331,6 +331,12 @@ function toBoolean(v: unknown): unknown {
   return v;
 }
 
+/** A BIT value MariaDB returned as a `boolean`, which its connector reads
+ * `BIT(1)` as, as the `number` the column declares. */
+function bitNumber(v: unknown): unknown {
+  return typeof v === 'boolean' ? Number(v) : v;
+}
+
 /** A date inside relation JSON — always a string there. A zone-less
  * one is read as UTC: every engine renders it in UTC (the MariaDB
  * driver runs its session in UTC). */
@@ -1998,6 +2004,10 @@ export class ReadRepo<
     // is a JSON number the client parse rounds past 2^53 — read those as
     // text (decoded back to bigint on read). Mongo's $lookup keeps BSON.
     const textBigints = this._executor.capabilities.dialect !== 'mongo';
+    // MariaDB's JSON_OBJECT writes a BIT value as its raw bits, which is
+    // not JSON, and bytes as text, which loses every byte that is not
+    // UTF-8: `+ 0` reads the bits as a number, TO_HEX the bytes as hex.
+    const mariaJson = this._executor.capabilities.dialect === 'maria';
     const relCol = (
       alias: string,
       target: CompiledEntity,
@@ -2005,10 +2015,17 @@ export class ReadRepo<
     ): string | Row => {
       const ref = `@${alias}.@${col}`;
       const spec = (target.def.columns as Record<string, ColumnSpec>)[col];
-      return textBigints && spec?.type === 'BIGINT' &&
-          !target.localEncrypted.has(col)
-        ? { $$_expression: 'TO_STRING', args: ref }
-        : ref;
+      if (target.localEncrypted.has(col)) return ref;
+      if (textBigints && spec?.type === 'BIGINT') {
+        return { $$_expression: 'TO_STRING', args: ref };
+      }
+      if (mariaJson && spec?.type === 'BIT') {
+        return { $$_expression: 'ADD', args: [ref, 0] };
+      }
+      if (mariaJson && spec !== undefined && BINARY_TYPES.has(spec.type)) {
+        return { $$_expression: 'TO_HEX', args: ref };
+      }
+      return ref;
     };
 
     const fks = (compiled.def as { foreignKeys?: Record<string, unknown> })
@@ -3027,14 +3044,15 @@ export class ReadRepo<
   }
 
   /** Restore the declared JS type of every top-level `BIGINT`,
-   * `BOOLEAN` and binary column the driver returned as something else.
-   * A binary column: MongoDB returns a BSON `Binary`. BIGINT
+   * `BOOLEAN`, `BIT` and binary column the driver returned as something
+   * else. A binary column: MongoDB returns a BSON `Binary`. BIGINT
    * (incl. `simpleId` / bigint enums): SQLite reads integers within
    * ±(2^53 − 1) as `number`, Mongo promotes int64 to `number` when safe
    * and hands back a BSON `Long` beyond, and a string of digits is a
    * BIGINT from a driver without native bigint. BOOLEAN: SQLite and
-   * MariaDB store it as an integer and return `0`/`1`. Postgres and
-   * Mongo already return the declared type (no-op). Encrypted columns
+   * MariaDB store it as an integer and return `0`/`1`. BIT: MariaDB
+   * returns `true`/`false`. Postgres and Mongo already return the
+   * declared BIGINT and BOOLEAN (no-op). Encrypted columns
    * are skipped — `decryptCell` restores them. With a read's `plan`, a
    * column is decoded under the key the projection returned it as. */
   protected _decodeScalarColumns(rows: Row[], plan?: ProjectionPlan): void {
@@ -3048,6 +3066,8 @@ export class ReadRepo<
         ? toBigint
         : spec.type === 'BOOLEAN'
         ? toBoolean
+        : spec.type === 'BIT'
+        ? bitNumber
         : BINARY_TYPES.has(spec.type)
         ? toBytes
         : undefined;

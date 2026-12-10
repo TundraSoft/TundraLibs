@@ -512,6 +512,7 @@ The table below summarises the per-dialect emission. The general rule:
 | ROUND                 | native; with a precision, through `NUMERIC`                                         | native                                                 | native                                                           | native                                                                              |
 | CONCAT                | native (`\|\|`)                                                                     | native (`CONCAT`)                                      | native (`\|\|`)                                                  | native (`$concat`)                                                                  |
 | TO_STRING             | native (`CAST … AS TEXT`)                                                           | native (`CAST … AS CHAR`)                              | native (`CAST … AS TEXT`)                                        | native (`$toString`)                                                                |
+| TO_HEX                | native (`upper(encode(…, 'hex'))`)                                                  | native (`HEX`)                                         | native (`hex`; `NULL` kept `NULL`)                               | **throws**, see [TO_HEX](#to_hex)                                                   |
 | COALESCE / NULLIF     | native                                                                              | native                                                 | native                                                           | native (`$ifNull` / `$cond`)                                                        |
 | CASE                  | native                                                                              | native                                                 | native                                                           | native (`$switch`; `when` takes every column operator, a pattern via `$regexMatch`) |
 | LENGTH/LOWER/UPPER    | native                                                                              | native                                                 | native                                                           | native                                                                              |
@@ -698,6 +699,15 @@ per row — but inside a `SELECT`, every output row will share that single
 literal. If you need per-row uniqueness in a `SELECT`, generate the UUID
 client-side after fetch, or run on a dialect with a native UUID function.
 
+### TO_HEX
+
+`TO_HEX` reads a binary column's bytes as uppercase hex text: bytes
+`00 FF` read as `'00FF'`, no bytes as `''`, `NULL` as `NULL`. Give it a
+binary column; over another type the engines differ, MariaDB writing a
+number's value (`255` as `'FF'`), SQLite the bytes of its text (`'323535'`),
+and Postgres refusing. MongoDB 7 has no pipeline operator that turns binary
+data into text, so the translator throws `DialectUnsupportedError` there.
+
 ### HASH / ENCRYPT / DECRYPT gotcha
 
 On dialects that passthrough (SQLite, MongoDB) the value is emitted
@@ -746,6 +756,11 @@ MariaDB and SQLite join the numbers as text. The order of the values in
 STRING_AGG and ARRAY_AGG is not defined on any dialect. SQLite refuses
 STRING_AGG with `distinct` with `DialectUnsupportedError`: its
 `group_concat` takes `DISTINCT` only without a separator.
+
+On MariaDB, JSON_ROW and ARRAY_AGG write a `BIT` value as its raw bits,
+which is not JSON, and a binary value as text, which loses every byte
+that is not valid UTF-8. Wrap the column, `{ $$_expression: 'ADD', args:
+['@flag', 0] }` for a number and [`TO_HEX`](#to_hex) for the bytes.
 
 ### Aggregates over no values
 
@@ -932,6 +947,7 @@ We **throw** (as `DialectUnsupportedError`) when:
   one keyed on a joined column, on MongoDB, and a joined column as a
   filter value there.
 - `STRING_AGG` with `distinct` on SQLite.
+- `TO_HEX` on MongoDB.
 - `ALTER_TABLE` `alterColumns` (as `ALTER COLUMN`) and
   `addForeignKeys` / `dropForeignKeys` (as `ALTER CONSTRAINT`) on
   SQLite — in-place column/constraint changes need a full table rebuild.

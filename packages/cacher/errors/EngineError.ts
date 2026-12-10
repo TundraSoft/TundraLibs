@@ -54,6 +54,7 @@ export class CacherEngineError<M extends CacherErrorMeta = CacherErrorMeta>
       code = 'UNKNOWN_ERROR';
     }
     super(CacherEngineErrorCodes[code], meta, cause);
+    if (new.target === CacherEngineError) this.name = 'CacherEngineError';
     this.code = code;
   }
 }

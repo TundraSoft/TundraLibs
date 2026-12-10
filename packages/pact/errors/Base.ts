@@ -53,6 +53,7 @@ export class PactError<
    */
   constructor(code: PactErrorCode, context: M = {} as M, cause?: Error) {
     super(PactErrorCodes[code], context, cause);
+    if (new.target === PactError) this.name = 'PactError';
     this.code = code;
   }
 

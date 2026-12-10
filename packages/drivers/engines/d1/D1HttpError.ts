@@ -64,7 +64,7 @@ export class D1HttpError extends DriverError<D1HttpErrorMeta> {
    */
   constructor(message: string, meta: D1HttpErrorMeta = {}, cause?: Error) {
     super(message, meta, cause);
-    this.name = 'D1HttpError';
+    if (new.target === D1HttpError) this.name = 'D1HttpError';
     this.code = meta.code;
     this.status = meta.status;
   }
