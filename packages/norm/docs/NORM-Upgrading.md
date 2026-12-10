@@ -9,6 +9,7 @@ changelog has those.
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
+  - [A Postgres decimal column keeps every digit and reads as a number](#a-postgres-decimal-column-keeps-every-digit-and-reads-as-a-number)
   - [A NOT NULL column with no value fails before the insert](#a-not-null-column-with-no-value-fails-before-the-insert)
   - [Bytes written to MariaDB as JSON text](#bytes-written-to-mariadb-as-json-text)
   - [A MongoDB binary column reads as a `Uint8Array`](#a-mongodb-binary-column-reads-as-a-uint8array)
@@ -336,6 +337,27 @@ Then correct each with an `UPDATE`. On MariaDB the stored number tells
 the two apart in this example (`2` was `1.5`, `3` was `2.5`). On
 PostgreSQL both are `2`, so the value has to come from another record of
 what was written.
+
+### A Postgres decimal column keeps every digit and reads as a number
+
+PostgreSQL only. A `decimal()` or `numeric()` column read as the
+driver's decimal text, a string such as `'0.100000'`, though the column
+declares `number`. It now reads as a `number` in a row's own columns and
+in a write's returned rows, as on every other engine. Code that parsed
+the string, or compared it with another string, gets the number instead.
+A stored value of more than 15 significant digits reads as the nearest
+double.
+
+The driver sent a JS number with more than 15 significant digits so that
+PostgreSQL kept only 15 of them: `1234567890.123456` was stored as
+`1234567890.123460`, and a filter, update or upsert by the written value
+did not match the row. The Postgres driver now sends such a number
+whole. Rows written before keep the rounded value. norm cannot restore
+it, because the lost digits were never stored.
+
+An expression in a filter or an `update` payload that takes such a
+number as a value now receives it as a `numeric`, with the effects in
+[Postgres → Numbers as parameters](../../drivers/engines/postgres/Drivers-Postgres.md#numbers-as-parameters).
 
 ### A NOT NULL column with no value fails before the insert
 

@@ -1017,10 +1017,15 @@ export const Column = {
     new NumberColumnBuilder({ type: 'SMALLINT' }),
   bigint: (): NumberColumnBuilder<bigint> =>
     new NumberColumnBuilder<bigint>({ type: 'BIGINT' }),
+  /** `DECIMAL(precision, scale)` — fixed-point, read as a `number`. A
+   * value written as a JS number reads back as written unless the
+   * database rounds it to `scale`; a stored value of more than 15
+   * significant digits reads as the nearest double. */
   decimal: (precision: number, scale: number): NumberColumnBuilder =>
     new NumberColumnBuilder({ type: 'DECIMAL', precision, scale }),
   /** `NUMERIC(precision, scale)` — exact fixed-point (dialect synonym of
-   * `DECIMAL`; renders as `NUMERIC` / `DECIMAL` / `NUMERIC`). */
+   * `DECIMAL`, read the same way; renders as `NUMERIC` / `DECIMAL` /
+   * `NUMERIC`). */
   numeric: (precision: number, scale: number): NumberColumnBuilder =>
     new NumberColumnBuilder({ type: 'NUMERIC', precision, scale }),
   float: (): NumberColumnBuilder => new NumberColumnBuilder({ type: 'FLOAT' }),
