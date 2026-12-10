@@ -306,12 +306,9 @@ for (const fx of FIXTURES) {
           ['objectId', oid],
           ['object', { k: 'obj' }],
           ['array', ['arr1', 'arr2']],
-          [
-            'binData',
-            computed({
-              $convert: { input: 'AQID', to: 'binData', format: 'base64' },
-            }),
-          ],
+          // The driver stores a Uint8Array as binData; `$convert` to binData
+          // needs MongoDB 8, and CI runs 7.
+          ['binData', new Uint8Array([1, 2, 3])],
         ];
         let id = 100;
         for (const [type, value] of values) {
