@@ -821,6 +821,7 @@ describe('norm.migrations (real SQLite end to end)', () => {
       fsVersion: 1,
       pending: [],
       hashOk: true,
+      editedPending: [],
     });
   });
 
@@ -2028,7 +2029,7 @@ describe('norm.migrations drift check recomputes the hash', () => {
     });
   });
 
-  it('an edited pending snapshot is refused before any statement runs', async () => {
+  it('an edited pending snapshot is refused before any statement runs and listed by status()', async () => {
     await withDb('pending', async (norm, dir) => {
       const db = norm.use(Schema('App', { Users: UsersV1 }));
       await new Migrator(db, { dir }).snapshot();
@@ -2058,12 +2059,19 @@ describe('norm.migrations drift check recomputes the hash', () => {
         `SELECT name FROM sqlite_master WHERE name = 'events'`,
       );
       asserts.assertEquals(tables.data, []);
-      asserts.assertEquals(
-        (await new Migrator(next, { dir }).status()).dbVersion,
-        1,
-      );
+      asserts.assertEquals(await new Migrator(next, { dir }).status(), {
+        dbVersion: 1,
+        fsVersion: 2,
+        pending: [2],
+        hashOk: true,
+        editedPending: [2],
+      });
 
       await writeTextFile(path, original);
+      asserts.assertEquals(
+        (await new Migrator(next, { dir }).status()).editedPending,
+        [],
+      );
       asserts.assertEquals(
         (await new Migrator(next, { dir }).apply()).applied,
         [2],
