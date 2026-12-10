@@ -8,6 +8,7 @@ changelog has those.
 
 - [1.16.0](#1160)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
+  - [A NOT NULL column with no value fails before the insert](#a-not-null-column-with-no-value-fails-before-the-insert)
 - [1.13.0](#1130)
   - [A Postgres session runs in UTC](#a-postgres-session-runs-in-utc)
   - [MariaDB dates are written and read in UTC](#mariadb-dates-are-written-and-read-in-utc)
@@ -61,6 +62,21 @@ Then correct each with an `UPDATE`. On MariaDB the stored number tells
 the two apart in this example (`2` was `1.5`, `3` was `2.5`). On
 PostgreSQL both are `2`, so the value has to come from another record of
 what was written.
+
+### A NOT NULL column with no value fails before the insert
+
+A NOT NULL column outside the `insert` pick-list that no value, insert
+default or scope fills now fails `insert()` and `upsert()` with a
+`NormValidationError`, before a query is sent. Earlier versions sent the
+row and the database refused it.
+
+norm supports database structures its Migrator created. It does not yet
+import a structure made by other means, and it does not read the
+database's own defaults or triggers. A column the database fills itself
+(a `DEFAULT` the norm definition does not declare, or a trigger) worked
+before when it was outside the pick-list, and now fails. Declare the
+default on the column, or make it `.nullable()`. A table the Migrator
+created is not affected: its database default comes from the definition.
 
 ## 1.13.0
 
