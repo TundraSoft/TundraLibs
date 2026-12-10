@@ -132,6 +132,9 @@ export type NormErrorCode =
   /** A migration lock (file or server-side advisory) could not be
    * acquired within the timeout. */
   | 'LOCK_TIMEOUT'
+  /** The server closed the connection holding the migration advisory
+   * lock while `apply()` / `rollback()` was running. */
+  | 'LOCK_LOST'
   /** A rollback target is not below the applied head. */
   | 'INVALID_ROLLBACK'
   /** A one-way digest column's algorithm changed — there is no

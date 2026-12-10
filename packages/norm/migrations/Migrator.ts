@@ -290,9 +290,45 @@ export class Migrator {
    * mistaken for an abandoned lock and reclaimed by a contender — which,
    * on engines with no server-side advisory lock (Mongo, SQLite), is the
    * ONLY thing keeping two runners off the same version. No-op / never
-   * throws when no apply is in flight (touch() guards `__held`). */
-  private __touchLock(txId?: string): Promise<void> {
-    return this.__activeLock?.touch(txId) ?? Promise.resolve();
+   * throws when no apply is in flight (touch() guards `__held`). The
+   * same points check the advisory lock, which also keeps its otherwise
+   * idle connection in use. */
+  private async __touchLock(txId?: string): Promise<void> {
+    await this.__activeLock?.touch(txId);
+    await this.__assertLockHeld(txId);
+  }
+
+  /** Stop when the server-side advisory lock is gone. It dies with its
+   * connection, so a server that closed that connection has let another
+   * migrator in. No-op where no advisory lock is held.
+   *
+   * @throws {NormMigrationError} `LOCK_LOST`. */
+  private async __assertLockHeld(txId?: string): Promise<void> {
+    const ex = this.__runtime.executor;
+    if (!ex.capabilities.advisoryLock || !ex.advisoryLockHeld) return;
+    let cause: Error | undefined;
+    const held = await ex.advisoryLockHeld(ADVISORY_LOCK_KEY, txId).catch(
+      (error: unknown) => {
+        cause = error instanceof Error ? error : new Error(String(error));
+        return false;
+      },
+    );
+    if (held) return;
+    const timeouts = ex.capabilities.dialect === 'maria'
+      ? '`wait_timeout`'
+      : '`idle_in_transaction_session_timeout` or `idle_session_timeout`';
+    throw new NormMigrationError(
+      `The migration advisory lock ('${ADVISORY_LOCK_KEY}') was lost: the ` +
+        `server closed the connection that held it, so another migrator ` +
+        `may have run at the same time. A likely cause is ${timeouts} ` +
+        `ending an idle connection. Check the schema before applying again.`,
+      {
+        norm: this.__runtime.name,
+        dir: this.__source.location,
+        code: 'LOCK_LOST',
+      },
+      cause,
+    );
   }
 
   // ─── Snapshot ──────────────────────────────────────────────────────
@@ -469,7 +505,9 @@ export class Migrator {
    *   no longer hashes to its own or its recorded hash, or a pending
    *   snapshot's content to its own, `BLOCKED_DROPS`
    *   when drops are suppressed, `LOCK_TIMEOUT` when either lock cannot
-   *   be taken, or `PLAN_CHANGED` when a checkpointed version's plan has moved.
+   *   be taken, `LOCK_LOST` when the server closes the advisory lock's
+   *   connection mid-run, or `PLAN_CHANGED` when a checkpointed
+   *   version's plan has moved.
    */
   async apply(opts: ApplyOptions = {}): Promise<ApplyResult> {
     const started = Date.now();
@@ -521,6 +559,7 @@ export class Migrator {
         // steps.length === 0 → the loop is a no-op and `applied` stays
         // empty, yielding the same result as the old empty-plan return.
         for (const step of steps) {
+          await this.__assertLockHeld();
           await this.__verifyPlanArtifact(step.version, step.queries);
           warnings.push(...step.warnings);
           await this.__applyStep(step, opts.appliedBy, warnings);
@@ -584,6 +623,7 @@ export class Migrator {
             if (isRebuild(q)) {
               await this.__rebuild(q, inTx, session.id, warnings);
             } else await ex.ddl(q, session.id);
+            await this.__assertLockHeld(session.id);
           }
           await fks?.verify(session.id);
           await record(session.id);
@@ -595,6 +635,7 @@ export class Migrator {
     }
 
     await this.__runCheckpointed(step.version, step.queries, warnings);
+    await this.__assertLockHeld();
     await record();
     await this.__clearProgress(step.version);
   }
@@ -632,8 +673,9 @@ export class Migrator {
    *
    * @throws {NormMigrationError} `INVALID_ROLLBACK` when `to` is not
    *   below the applied head, `MISSING_SNAPSHOT` when a snapshot file
-   *   needed for the reverse diff is gone, or `LOCK_TIMEOUT` when
-   *   either lock cannot be taken.
+   *   needed for the reverse diff is gone, `LOCK_TIMEOUT` when
+   *   either lock cannot be taken, or `LOCK_LOST` when the server closes
+   *   the advisory lock's connection mid-run.
    */
   async rollback(
     opts: { to?: number; lockTimeoutMs?: number } = {},
@@ -664,6 +706,7 @@ export class Migrator {
       // must not strand migrator.lock on this host.
       await this.__withAdvisoryLock(opts.lockTimeoutMs ?? 30_000, async () => {
         for (let v = dbVersion; v > target; v--) {
+          await this.__assertLockHeld();
           if (!versions.includes(v)) {
             throw new NormMigrationError(
               `Cannot roll back version ${v}: its snapshot file is missing.`,
@@ -716,6 +759,7 @@ export class Migrator {
           for (const q of actions) {
             if (isRebuild(q)) await this.__rebuild(q, actions, session.id);
             else await ex.ddl(q, session.id);
+            await this.__assertLockHeld(session.id);
           }
           await fks?.verify(session.id);
           await this.__deleteHistory(version, session.id);
@@ -728,6 +772,7 @@ export class Migrator {
       return;
     }
     await this.__runCheckpointed(version, actions);
+    await this.__assertLockHeld();
     await this.__deleteHistory(version);
     await this.__clearProgress(version);
   }

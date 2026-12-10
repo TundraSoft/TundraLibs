@@ -171,6 +171,19 @@ export type Executor = {
     timeoutMs: number,
     fn: () => Promise<T>,
   ): Promise<T>;
+  /**
+   * Whether the connection that took `key` in a running
+   * {@link Executor.withAdvisoryLock} still holds it. The lock dies
+   * with its connection, and the server can close that connection
+   * while the guarded work runs. Resolves `false` when the lock is
+   * gone and rejects when its connection cannot be queried. Inside a
+   * transaction pass its id: on a single-connection pool that
+   * transaction has the only connection. Absent on executors with no
+   * advisory locks.
+   *
+   * @since 1.16.0
+   */
+  advisoryLockHeld?(key: string, txId?: string): Promise<boolean>;
   /** Execute a HAND-WRITTEN SQL string with named params. SQL engines
    * only — Mongo throws (no SQL). Rows come back exactly as the driver
    * returns them: NO decrypt, NO afterRead, NO hashed-filter rewrite.
@@ -276,6 +289,9 @@ export function sqlExecutor(
     dialect === 'maria' && database !== undefined
       ? inDefaultSchema(q, database)
       : q;
+  // Held advisory locks → the reserved connection each is pinned to
+  // (`undefined` on a single-connection pool, which reserves none).
+  const pins = new Map<string, string | undefined>();
   return {
     capabilities: {
       transactions: engine.Capabilities.transactions === true,
@@ -358,15 +374,16 @@ export function sqlExecutor(
         }
         await run(`SELECT pg_advisory_unlock(hashtext(${lit})::bigint)`, txId);
       };
-
       // Single-connection pool: every pooled statement reuses the one
       // backend, so a pooled acquire/release pair is already affine.
       // Pinning a connection here would only starve the guarded `fn`.
       if (effectivePoolMax(engine) <= 1) {
         await acquire();
+        pins.set(key, undefined);
         try {
           return await fn();
         } finally {
+          pins.delete(key);
           // Swallow release errors so they cannot mask `fn`'s own error;
           // the single backend that holds the lock is the one released.
           await release().catch(() => {});
@@ -394,8 +411,10 @@ export function sqlExecutor(
       try {
         await acquire(handle.id);
         acquired = true;
+        pins.set(key, handle.id);
         return await fn();
       } finally {
+        pins.delete(key);
         if (acquired) {
           // Release on the reserved connection (same backend). Swallowed
           // for the same reason as above; the release is connection-affine
@@ -405,6 +424,22 @@ export function sqlExecutor(
         // End the pinned transaction to return its connection to the pool.
         await handle.commit().catch(() => handle.rollback().catch(() => {}));
       }
+    },
+    async advisoryLockHeld(key: string, txId?: string): Promise<boolean> {
+      if (!pins.has(key)) return false;
+      const lit = lockLiteral(key);
+      // Asked of the connection the statement runs on: a session that
+      // replaced a closed one answers too, and does not hold the lock.
+      const res = await engine.execute<{ locked: unknown }>({
+        sql: dialect === 'maria'
+          ? `SELECT IS_USED_LOCK(${lit}) = CONNECTION_ID() AS locked`
+          : `SELECT EXISTS (SELECT 1 FROM pg_locks ` +
+            `WHERE locktype = 'advisory' AND pid = pg_backend_pid() ` +
+            `AND objsubid = 1 AND ((classid::bigint << 32) | ` +
+            `objid::bigint) = hashtext(${lit})::bigint) AS locked`,
+        transactionId: pins.get(key) ?? txId,
+      });
+      return Number(res.data[0]?.locked) === 1;
     },
     raw<R extends Record<string, unknown>>(
       sql: string,

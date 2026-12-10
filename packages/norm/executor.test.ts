@@ -430,6 +430,50 @@ describe('norm.executor (seam adapters)', () => {
     asserts.assertEquals(pg.commits.length, 0);
   });
 
+  it('advisory locks: advisoryLockHeld() asks the connection that took the lock', async () => {
+    // Pool above one: the reserved connection, whatever id the caller passes.
+    const pg = fakeLockEngine({
+      dialect: 'POSTGRES',
+      poolMax: 4,
+      answers: [{ locked: true }, { locked: true }, { locked: false }],
+    });
+    const held = (ex: Executor, txId?: string) =>
+      ex.advisoryLockHeld!('norm:migrator', txId);
+    const pinned = await pg.ex.withAdvisoryLock(
+      'norm:migrator',
+      5_000,
+      async () => [await held(pg.ex, 'work-tx'), await held(pg.ex)],
+    );
+    asserts.assertEquals(pinned, [true, false]);
+    const checks = pg.calls.filter((c) => c.sql.includes('pg_locks'));
+    asserts.assertEquals(checks.map((c) => c.txId), ['lock-tx-1', 'lock-tx-1']);
+    asserts.assertStringIncludes(checks[0]!.sql, 'pg_backend_pid()');
+    asserts.assertStringIncludes(checks[0]!.sql, "'norm:migrator'");
+
+    // One connection: the open transaction has it, so the check runs there.
+    const maria = fakeLockEngine({
+      dialect: 'MARIA',
+      poolMax: 1,
+      answers: [{ locked: 1 }, { locked: 1 }, { locked: null }],
+    });
+    const single = await maria.ex.withAdvisoryLock(
+      'norm:migrator',
+      5_000,
+      async () => [await held(maria.ex, 'work-tx'), await held(maria.ex)],
+    );
+    asserts.assertEquals(single, [true, false]);
+    const mChecks = maria.calls.filter((c) => c.sql.includes('IS_USED_LOCK'));
+    asserts.assertEquals(mChecks.map((c) => c.txId), ['work-tx', undefined]);
+    asserts.assertStringIncludes(mChecks[0]!.sql, 'CONNECTION_ID()');
+
+    // Outside withAdvisoryLock nothing is held, and nothing is asked.
+    asserts.assertEquals(await held(maria.ex), false);
+    asserts.assertEquals(
+      maria.calls.filter((c) => c.sql.includes('IS_USED_LOCK')).length,
+      2,
+    );
+  });
+
   it('advisory locks: SQLite / Mongo have none — withAdvisoryLock is loud and runs no work', async () => {
     // SQLite: file-local database — capability false, method loud.
     const lite = fakeLockEngine({
