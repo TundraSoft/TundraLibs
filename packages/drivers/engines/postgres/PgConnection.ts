@@ -10,6 +10,7 @@
 
 import type { Connection } from '@tundralibs/compat/net';
 import { EngineError } from '../../errors/mod.ts';
+import { withDeadline } from '../../deadline.ts';
 import { PgServerError } from './PgServerError.ts';
 import {
   type AuthRequest,
@@ -37,6 +38,12 @@ import {
   scramStart,
   scramVerifyFinal,
 } from './auth.ts';
+
+/**
+ * How long a failed write waits for the server's reason for closing the
+ * connection. That ErrorResponse has normally arrived already.
+ */
+const CLOSE_REASON_WAIT_MS = 100;
 
 /**
  * Shape of a single row in a query result. Each value is the raw text
@@ -95,6 +102,8 @@ export class PgConnection {
   private __readOff = 0;
   private __writeOff = 0;
   private __closed = false;
+  /** Set once the handshake reaches ReadyForQuery. */
+  private __ready = false;
   /** Server-supplied parameters captured during startup. */
   public readonly serverParams: Map<string, string> = new Map();
   /** Process id for cancel-request. */
@@ -239,6 +248,7 @@ export class PgConnection {
             });
           }
           this.txStatus = msg.status;
+          this.__ready = true;
           return;
         default:
           // ignore unknown startup messages
@@ -586,7 +596,12 @@ export class PgConnection {
 
   //#region IO helpers
 
-  /** Write raw bytes; marks the connection closed on transport failure. */
+  /**
+   * Write raw bytes; marks the connection closed on transport failure.
+   * After the handshake, a failed write throws the ErrorResponse the server
+   * sent before closing the connection, else `CONNECTION_LOST`. Each request
+   * goes out in one write, so the server never got this one.
+   */
   private async __write(bytes: Uint8Array): Promise<void> {
     if (this.__closed) {
       throw new EngineError('NO_CONNECTION', { instanceId: this.__instanceId });
@@ -601,8 +616,41 @@ export class PgConnection {
       // clean EOF (null read below) and a transport error would silently
       // permanently poison the pool.
       this.__closed = true;
-      throw e;
+      if (!this.__ready) throw e;
+      // Bun and Node fail the write once the server has closed its end, so
+      // its reason, usually already received, is still unread.
+      const reason = await withDeadline(
+        CLOSE_REASON_WAIT_MS,
+        this.__readCloseReason(),
+        () => new Error('no close reason'),
+      ).catch(() => undefined);
+      try {
+        this.__conn.close();
+      } catch {
+        // already closed
+      }
+      throw reason ?? this.__lost(e);
     }
+  }
+
+  /**
+   * The ErrorResponse the server sent before closing the connection.
+   *
+   * @throws {EngineError} `CONNECTION_LOST` when the stream ends without one.
+   */
+  private async __readCloseReason(): Promise<PgServerError> {
+    while (true) {
+      const msg = await this.__read();
+      if (msg.type === 'E') return _toServerError(msg.fields);
+    }
+  }
+
+  /** `CONNECTION_LOST` for a failed socket read or write. */
+  private __lost(cause: unknown): EngineError {
+    return new EngineError('CONNECTION_LOST', {
+      instanceId: this.__instanceId,
+      reason: cause instanceof Error ? cause.message : String(cause),
+    }, cause instanceof Error ? cause : undefined);
   }
 
   /** Read and decode the next backend message, buffering partial reads. */
@@ -628,7 +676,8 @@ export class PgConnection {
         // `__write`: mark closed so the poisoned connection fails validation
         // and is destroyed rather than handed back out mid-protocol.
         this.__closed = true;
-        throw e;
+        if (!this.__ready) throw e;
+        throw this.__lost(e);
       }
       if (chunk === null) {
         this.__closed = true;

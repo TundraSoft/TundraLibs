@@ -274,7 +274,7 @@ connection is next used.
 
 A Postgres connection closed by `idle_session_timeout` is discarded the same
 way, and the failed statement carries `CONNECTION_LOST` with
-`context.sqlState` `57P05`.
+`context.sqlState` `57P05` on Deno, Bun and Node.
 
 A transaction whose connection the server closes fails on its next statement
 and rejects, and its pool slot is free for other callers. The code is
@@ -282,12 +282,6 @@ and rejects, and its pool slot is free for other callers. The code is
 `idle_in_transaction_session_timeout` closed it, and `QUERY_EXECUTION_FAILED`
 on MariaDB, where `cause.code` is `ER_CMD_CONNECTION_CLOSED`. The server rolled
 the transaction back: rerun all of it.
-
-The Postgres codes above are what Deno reports. On Bun and Node, the next
-statement's write to a closed Postgres connection fails before the server's
-reason is read, so that statement carries `QUERY_EXECUTION_FAILED`, with the
-transport's message on `reason` and no `context.sqlState`. The connection is
-still discarded, and the statement after it runs on a new one.
 
 ## Hooks for subclasses
 
