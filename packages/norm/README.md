@@ -34,7 +34,7 @@ each case below stays until you fix it by hand.**
 | Documents still holding a renamed column's value under the old field            | MongoDB                           | Reads return `null` for the column; a unique index on it fails `DUPLICATE_KEY` |
 | A snapshot whose view `query` holds a `Date`                                    | every engine                      | `apply()` throws `DRIFT`                                                       |
 | Rows of a number enum with a fraction, rounded                                  | PostgreSQL, MariaDB               | Reads return a number outside the enum                                         |
-| A NOT NULL column that only a database `DEFAULT` or a trigger fills             | every engine                      | `insert()` and `upsert()` throw `NormValidationError`                          |
+| A NOT NULL column that only a database `DEFAULT` or a trigger fills             | every SQL engine                  | `insert()` and `upsert()` throw `NormValidationError`                          |
 | A plain unique index over a nullable column                                     | MongoDB                           | A second document without a value in the column fails with `DUPLICATE_KEY`     |
 
 `Entity()` also refuses, with `NormDefinitionError`, a definition that

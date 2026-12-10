@@ -156,6 +156,13 @@ describe('norm.migrations (real SQLite end to end)', () => {
     asserts.assertEquals(d.warnings.length, 1);
     asserts.assertStringIncludes(d.warnings[0]!, 'U.need');
     asserts.assertStringIncludes(d.warnings[0]!, 'NOT NULL');
+    asserts.assertStringIncludes(d.warnings[0]!, "will fail if 'u' has rows");
+
+    const [mongo] = diffSnapshots(before, after, { dialect: 'mongo' })
+      .warnings;
+    asserts.assertStringIncludes(mongo!, 'U.need: MongoDB has no NOT NULL');
+    asserts.assertStringIncludes(mongo!, 'cannot fail');
+    asserts.assertStringIncludes(mongo!, "documents already in 'u' have no");
   });
 
   it('FK referential actions reach the CREATE TABLE DDL on every SQL dialect', () => {
