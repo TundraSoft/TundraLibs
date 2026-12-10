@@ -305,6 +305,59 @@ describe({
         await engine.disconnect();
       });
 
+      it('stores, filters and updates a whole number beyond int64 exactly', async () => {
+        const engine = new SQLiteEngine('real-bind', TEST_CONFIG);
+        const values = [
+          1e19,
+          -1e19,
+          1e20,
+          1e100,
+          1.5e300,
+          Number.MAX_VALUE,
+          2 ** 53,
+          2 ** 63,
+        ];
+        try {
+          await engine.execute({
+            sql: 'CREATE TABLE f (id INTEGER PRIMARY KEY, v REAL)',
+          });
+          for (const [id, v] of values.entries()) {
+            await engine.execute({
+              sql: 'INSERT INTO f VALUES (:id:, :v:)',
+              params: { id, v },
+            });
+          }
+          for (const [id, v] of values.entries()) {
+            const found = await engine.execute({
+              sql: 'SELECT id FROM f WHERE v = :v:',
+              params: { v },
+            });
+            asserts.assertEquals(found.data, [{ id }]);
+          }
+          for (const [id, v] of values.entries()) {
+            const updated = await engine.execute({
+              sql: 'UPDATE f SET v = :w: WHERE id = :id: AND v = :v:',
+              params: { id, v, w: -v },
+            });
+            asserts.assertStrictEquals(updated.count, 1);
+          }
+          const after = await engine.execute<{ v: number }>({
+            sql: 'SELECT v FROM f ORDER BY id',
+          });
+          asserts.assertEquals(
+            after.data.map((r) => r.v),
+            values.map((v) => -v),
+          );
+          const echo = await engine.execute({
+            sql: 'SELECT :v: AS v, typeof(:v:) AS t',
+            params: { v: 1e19 },
+          });
+          asserts.assertEquals(echo.data, [{ v: 1e19, t: 'real' }]);
+        } finally {
+          await engine.disconnect();
+        }
+      });
+
       it('leaves a placeholder inside a string, identifier or comment as text', async () => {
         const engine = new SQLiteEngine('quoted', TEST_CONFIG);
         const r = await engine.execute({
