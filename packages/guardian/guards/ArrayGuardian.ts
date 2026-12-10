@@ -64,6 +64,7 @@ export class ArrayGuardian<T = unknown> extends BaseGuardian<Array<T>> {
         throw new GuardianError(`Expected array but got ${typeof input}`, {
           expected: 'array',
           got: typeof input,
+          gotIsLabel: true,
           comparison: 'type',
           type: 'array',
         });
@@ -625,6 +626,7 @@ export class ArrayGuardian<T = unknown> extends BaseGuardian<Array<T>> {
           {
             expected: 'array without null/undefined values',
             got: `null/undefined at index ${nullIndex}`,
+            gotIsLabel: true,
             comparison: 'noNulls',
             type: 'validation',
           },

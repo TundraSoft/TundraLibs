@@ -59,6 +59,7 @@ export class NumberGuardian extends BaseGuardian<number> {
           throw new GuardianError('Number must be finite', {
             expected: 'finite number',
             got: Number.isNaN(input) ? 'NaN' : input,
+            gotIsLabel: Number.isNaN(input),
             comparison: Number.isNaN(input) ? 'nan' : 'finite',
             type: 'number',
           });
@@ -143,6 +144,7 @@ export class NumberGuardian extends BaseGuardian<number> {
           {
             expected: 'number (no coercion)',
             got: typeof input,
+            gotIsLabel: true,
             comparison: 'strict',
             type: 'number',
           },

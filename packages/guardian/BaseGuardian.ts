@@ -366,6 +366,7 @@ export abstract class BaseGuardian<T> {
       {
         expected: `${method}() before refinements/transforms`,
         got: `${method}() after chained steps`,
+        gotIsLabel: true,
         comparison: 'method_order',
         type: 'validation',
       },
@@ -465,6 +466,7 @@ export abstract class BaseGuardian<T> {
         {
           expected: 'process() before nullable()',
           got: 'process() after nullable()',
+          gotIsLabel: true,
           comparison: 'method_order',
           type: 'validation',
         },
@@ -476,6 +478,7 @@ export abstract class BaseGuardian<T> {
         {
           expected: 'process() before optional()',
           got: 'process() after optional()',
+          gotIsLabel: true,
           comparison: 'method_order',
           type: 'validation',
         },
@@ -620,6 +623,7 @@ export abstract class BaseGuardian<T> {
         {
           expected: 'test() before nullable()',
           got: 'test() after nullable()',
+          gotIsLabel: true,
           comparison: 'method_order',
           type: 'validation',
         },
@@ -631,6 +635,7 @@ export abstract class BaseGuardian<T> {
         {
           expected: 'test() before optional()',
           got: 'test() after optional()',
+          gotIsLabel: true,
           comparison: 'method_order',
           type: 'validation',
         },
@@ -1004,6 +1009,7 @@ export abstract class BaseGuardian<T> {
           {
             expected: 'synchronous validation',
             got: 'async refinement',
+            gotIsLabel: true,
             comparison: 'refinement_validation',
             type: 'async_validation',
           },
@@ -1308,6 +1314,7 @@ export abstract class BaseGuardian<T> {
         {
           expected: 'synchronous guardian',
           got: 'guardian with async steps',
+          gotIsLabel: true,
           comparison: 'sync',
           type: 'usage',
         },
@@ -1337,6 +1344,7 @@ export abstract class BaseGuardian<T> {
           {
             expected: 'synchronous guardian',
             got: 'guardian with async steps',
+            gotIsLabel: true,
             comparison: 'sync',
             type: 'usage',
           },
@@ -1523,6 +1531,7 @@ export abstract class BaseGuardian<T> {
           {
             expected: 'synchronous guardian',
             got: 'guardian with async steps',
+            gotIsLabel: true,
             comparison: 'sync',
             type: 'usage',
           },
@@ -1546,6 +1555,7 @@ export abstract class BaseGuardian<T> {
           {
             expected: 'synchronous guardian',
             got: 'guardian with async steps',
+            gotIsLabel: true,
             comparison: 'sync',
             type: 'usage',
           },

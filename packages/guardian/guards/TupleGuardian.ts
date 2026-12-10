@@ -90,6 +90,7 @@ export class TupleGuardian<
         throw new GuardianError(`Expected array but got ${typeof input}`, {
           expected: 'array',
           got: typeof input,
+          gotIsLabel: true,
           comparison: 'type',
           type: 'tuple',
         });

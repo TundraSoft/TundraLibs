@@ -13,6 +13,13 @@ export type GuardianErrorMeta = {
   type?: string;
   /** Actual value received. */
   got: unknown;
+  /**
+   * `true` when `got` is a label guardian wrote — a `typeof` name such as
+   * `'string'`, `'null'`, `'NaN'`, `'invalid Date'`, or which misuse
+   * happened — rather than the caller's value. `toJSON()` keeps a label
+   * as it is; anything else in `got` is redacted.
+   */
+  gotIsLabel?: boolean;
   /** Expected value or label. */
   expected?: unknown;
   /** Constraint name — `'type'`, `'min'`, `'max'`, `'pattern'`, … */

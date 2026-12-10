@@ -1081,6 +1081,7 @@ export class Guardian {
           {
             expected: className,
             got: input === null ? 'null' : typeof input,
+            gotIsLabel: true,
             comparison: 'instanceof',
             type: 'instanceof',
           },

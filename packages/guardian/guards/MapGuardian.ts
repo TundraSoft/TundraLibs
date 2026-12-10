@@ -150,6 +150,7 @@ export class MapGuardian<K, V> extends BaseGuardian<Map<K, V>> {
       {
         expected: 'Map | Array<[K, V]> | object',
         got: input === null ? 'null' : typeof input,
+        gotIsLabel: true,
         comparison: 'type',
         type: 'map',
       },

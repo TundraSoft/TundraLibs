@@ -1083,6 +1083,7 @@ export class ObjectGuardian<
       throw new GuardianError(`Expected object but got ${got}`, {
         expected: 'object',
         got,
+        gotIsLabel: true,
         comparison: 'type',
         type: 'object',
       });

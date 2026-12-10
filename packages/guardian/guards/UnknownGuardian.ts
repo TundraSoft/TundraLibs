@@ -73,6 +73,7 @@ export class UnknownGuardian<T = unknown> extends BaseGuardian<T> {
         throw new GuardianError('Expected value but got null', {
           expected: 'non-null value',
           got: 'null',
+          gotIsLabel: true,
           comparison: 'type',
           type: 'unknown',
         });
@@ -81,6 +82,7 @@ export class UnknownGuardian<T = unknown> extends BaseGuardian<T> {
         throw new GuardianError('Expected value but got undefined', {
           expected: 'defined value',
           got: 'undefined',
+          gotIsLabel: true,
           comparison: 'type',
           type: 'unknown',
         });
@@ -129,6 +131,7 @@ export class UnknownGuardian<T = unknown> extends BaseGuardian<T> {
           {
             expected: 'stringifiable value',
             got: typeof value,
+            gotIsLabel: true,
             comparison: 'toString',
             type: 'conversion',
           },
@@ -162,6 +165,7 @@ export class UnknownGuardian<T = unknown> extends BaseGuardian<T> {
           {
             expected: 'JSON serializable value',
             got: typeof value,
+            gotIsLabel: true,
             comparison: 'toJSON',
             type: 'conversion',
           },
@@ -200,6 +204,7 @@ export class UnknownGuardian<T = unknown> extends BaseGuardian<T> {
           {
             expected: 'type guard match',
             got: typeof value,
+            gotIsLabel: true,
             comparison: 'narrow',
             type: 'validation',
           },
@@ -237,6 +242,7 @@ export class UnknownGuardian<T = unknown> extends BaseGuardian<T> {
         throw new GuardianError('Type assertion failed', {
           expected: 'type guard match',
           got: typeof value,
+          gotIsLabel: true,
           comparison: 'as',
           type: 'validation',
         });
@@ -270,6 +276,7 @@ export class UnknownGuardian<T = unknown> extends BaseGuardian<T> {
       throw new GuardianError('Expected null or undefined', {
         expected: 'null or undefined',
         got: typeof input === 'object' ? 'object' : typeof input,
+        gotIsLabel: true,
         comparison: 'nullish',
         type: 'unknown',
       });

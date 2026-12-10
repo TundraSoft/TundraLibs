@@ -89,6 +89,7 @@ export class BooleanGuardian extends BaseGuardian<boolean> {
           {
             expected: 'boolean (no coercion)',
             got: typeof input,
+            gotIsLabel: true,
             comparison: 'strict',
             type: 'boolean',
           },

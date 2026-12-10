@@ -38,6 +38,7 @@ export function thenableResultError(result: unknown): GuardianError {
     {
       expected: 'non-thenable validated value',
       got: typeof result,
+      gotIsLabel: true,
       comparison: 'thenable',
       type: 'usage',
     },

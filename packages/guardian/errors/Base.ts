@@ -18,8 +18,10 @@ import type { GuardianErrorMeta } from '../types/mod.ts';
  * failing field or element, so a whole object's failures arrive in a
  * single throw.
  *
- * {@link toJSON} redacts the raw offending value; `error.message` and
- * `error.context.got` keep it intact in memory.
+ * {@link toJSON} redacts the raw offending value but keeps a label a
+ * guard wrote (`gotIsLabel`, e.g. the `'string'` in "Expected array but
+ * got string"); `error.message` and `error.context.got` keep the raw
+ * value intact in memory.
  *
  * @example
  * ```ts
@@ -67,8 +69,9 @@ export class GuardianError extends BaseError<GuardianErrorMeta> {
    * Serialise for logs and error aggregators with the raw offending
    * value scrubbed out: string values in `context.got`, the message and
    * the stack are replaced by a `[redacted string, length N]` marker,
-   * and each nested cause is redacted against its own `got`. Scalars
-   * and structural labels survive so type diagnostics stay readable.
+   * and each nested cause is redacted against its own `got`. Scalars,
+   * and a `got` the guard marked `gotIsLabel`, survive so type
+   * diagnostics stay readable.
    * The unredacted value remains reachable in memory via
    * `error.message` / `error.context.got`.
    */
@@ -118,10 +121,11 @@ export class GuardianError extends BaseError<GuardianErrorMeta> {
    * free-form string (the message or the stack) so it can't leak
    * through the serialized form. Only string values are scrubbed —
    * they're the shape that can hold secrets / PII and the shape a
-   * default message interpolates verbatim; scalars (numbers, booleans,
-   * type-name markers stored as `typeof`) aren't sensitive and stay so
-   * type diagnostics survive. Mirrors {@link __redactValue}'s rule for
-   * `context.got`, keeping the message and the context consistent.
+   * default message interpolates verbatim. Scalars aren't sensitive,
+   * and a `got` marked `gotIsLabel` is text the guard wrote (a
+   * `typeof` name), so both stay and type diagnostics survive. Mirrors
+   * {@link __redactedContext}'s rule for `context.got`, keeping the
+   * message and the context consistent.
    *
    * **Whole-token matching only.** Default messages always embed the
    * value at a token boundary (`got r`, `Cannot coerce "t" to number`),
@@ -137,8 +141,10 @@ export class GuardianError extends BaseError<GuardianErrorMeta> {
    * @internal
    */
   private __redactMessage(message: string): string {
-    const got = this.context.got;
-    if (typeof got !== 'string' || got.length === 0) return message;
+    const { got, gotIsLabel } = this.context;
+    if (typeof got !== 'string' || got.length === 0 || gotIsLabel) {
+      return message;
+    }
     const marker = `[redacted string, length ${got.length}]`;
     let out = '';
     let copiedTo = 0;
@@ -171,7 +177,8 @@ export class GuardianError extends BaseError<GuardianErrorMeta> {
 
   /**
    * Build a copy of `context` safe to serialize. Only `got` (the raw
-   * received value) is redacted — `expected`, `comparison`, `type`,
+   * received value) is redacted, and not when the guard marked it
+   * `gotIsLabel` — `expected`, `comparison`, `type`,
    * `path`, `arrayIndex` are developer-authored labels / structural
    * markers and stay intact. The `cause` map is preserved by reference
    * so nested {@link GuardianError}s serialise through their own
@@ -183,7 +190,7 @@ export class GuardianError extends BaseError<GuardianErrorMeta> {
     const { got, cause, ...rest } = this.context;
     const redacted = {
       ...rest,
-      got: GuardianError.__redactValue(got),
+      got: rest.gotIsLabel ? got : GuardianError.__redactValue(got),
     } as GuardianErrorMeta;
     if (cause !== undefined) redacted.cause = cause;
     return redacted;
@@ -195,9 +202,8 @@ export class GuardianError extends BaseError<GuardianErrorMeta> {
    * structural containers (arrays / plain objects) are summarised —
    * these are the shapes that can hold secrets or PII. Scalar
    * primitives (number / boolean / bigint / null / undefined / symbol)
-   * and the short type-name markers Guardian stores for type
-   * mismatches pass through unchanged so type diagnostics survive;
-   * `Date` is rendered as its ISO string (non-sensitive, useful).
+   * pass through unchanged so type diagnostics survive; `Date` is
+   * rendered as its ISO string (non-sensitive, useful).
    *
    * @internal
    */

@@ -87,6 +87,7 @@ export const coerceNumber = (input: unknown): number => {
       throw new GuardianError('Cannot coerce invalid Date to number', {
         expected: 'valid Date',
         got: 'invalid Date',
+        gotIsLabel: true,
         comparison: 'coerce',
         type: 'number',
       });
@@ -98,6 +99,7 @@ export const coerceNumber = (input: unknown): number => {
     {
       expected: 'number-coercible value',
       got: input === null ? 'null' : typeof input,
+      gotIsLabel: true,
       comparison: 'coerce',
       type: 'number',
     },
@@ -125,6 +127,7 @@ export const coerceString = (input: unknown): string => {
       throw new GuardianError('Cannot coerce NaN to string', {
         expected: 'finite number',
         got: 'NaN',
+        gotIsLabel: true,
         comparison: 'coerce',
         type: 'string',
       });
@@ -138,6 +141,7 @@ export const coerceString = (input: unknown): string => {
       throw new GuardianError('Cannot coerce invalid Date to string', {
         expected: 'valid Date',
         got: 'invalid Date',
+        gotIsLabel: true,
         comparison: 'coerce',
         type: 'string',
       });
@@ -149,6 +153,7 @@ export const coerceString = (input: unknown): string => {
     {
       expected: 'string-coercible value',
       got: input === null ? 'null' : typeof input,
+      gotIsLabel: true,
       comparison: 'coerce',
       type: 'string',
     },
@@ -205,6 +210,7 @@ export const coerceBoolean = (input: unknown): boolean => {
     {
       expected: 'boolean-coercible value',
       got: input === null ? 'null' : typeof input,
+      gotIsLabel: true,
       comparison: 'coerce',
       type: 'boolean',
     },
@@ -230,6 +236,7 @@ export const coerceDate = (input: unknown): Date => {
       throw new GuardianError('Date is invalid', {
         expected: 'valid Date',
         got: 'invalid Date',
+        gotIsLabel: true,
         comparison: 'validity',
         type: 'date',
       });
@@ -266,6 +273,7 @@ export const coerceDate = (input: unknown): Date => {
     {
       expected: 'Date-coercible value',
       got: input === null ? 'null' : typeof input,
+      gotIsLabel: true,
       comparison: 'coerce',
       type: 'date',
     },
@@ -328,6 +336,7 @@ export const coerceBigInt = (input: unknown): bigint => {
     {
       expected: 'bigint-coercible value',
       got: input === null ? 'null' : typeof input,
+      gotIsLabel: true,
       comparison: 'coerce',
       type: 'bigint',
     },
