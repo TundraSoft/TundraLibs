@@ -122,6 +122,31 @@ describe('signed cookies + reply cookies', () => {
     asserts.assertStringIncludes(tokens[1]!, 'Max-Age=0');
   });
 
+  it('deleteCookie carries the secure it is given, and always Secure for a __Host- / __Secure- name', async () => {
+    const app = await make(SECRET);
+    app.get('/clear', (ctx) => {
+      ctx.deleteCookie('plain');
+      ctx.deleteCookie('secured', { secure: true });
+      ctx.deleteCookie('__Host-sid', { path: '/', secure: false });
+      ctx.deleteCookie('__secure-sid');
+      return { content: { ok: true } };
+    });
+    const res = await app.fetch(new Request('http://app/clear'));
+    await res.body?.cancel();
+    const secure = Object.fromEntries(
+      res.headers.getSetCookie().map((c) => [
+        c.split('=')[0],
+        c.includes('; Secure'),
+      ]),
+    );
+    asserts.assertEquals(secure, {
+      plain: false,
+      secured: true,
+      '__Host-sid': true,
+      '__secure-sid': true,
+    });
+  });
+
   it('a signed setCookie from a SYNC handler lands on the response — queued, never a dropped promise', async () => {
     const app = await make(SECRET);
     app.get('/sync', (ctx) => {

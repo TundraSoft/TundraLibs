@@ -49,7 +49,7 @@ import type {
   RapidHTTPHandler,
   RapidMiddleware,
 } from '../types/mod.ts';
-import { parseCookies } from '../utils/cookies.ts';
+import { assertCookieConfig, parseCookies } from '../utils/cookies.ts';
 import { mark, SESSION_ISSUED } from '../utils/requestMarks.ts';
 import { isStreamBody } from '../utils/streams.ts';
 
@@ -303,6 +303,20 @@ export function pactAuth<B extends PermissionBits, M extends string>(
   }
   const core = createPactMiddleware(pact, coreOptions);
   checkSurfaces(surfaces, cookie !== undefined, config.schemes);
+  // What the session and refresh cookies are set AND cleared with: a clear
+  // without the cookie's `Secure` is ignored for a `__Host-` name.
+  const clearAttrs = {
+    path: options.session?.cookie?.path ?? '/',
+    secure: options.session?.cookie?.secure ?? true,
+  } as const;
+  for (const name of [cookie, options.session?.refreshCookie]) {
+    if (name !== undefined) {
+      assertCookieConfig('pactAuth()', name, {
+        ...clearAttrs,
+        sameSite: options.session?.cookie?.sameSite,
+      });
+    }
+  }
   // One core per surface that narrows its schemes; the rest use `core`.
   const surfaceCores = new Map<RapidContextSurface, typeof core>();
   for (const [surface, narrowed] of Object.entries(surfaces ?? {})) {
@@ -548,9 +562,7 @@ export function pactAuth<B extends PermissionBits, M extends string>(
         ctx.app.log.info('stale session cookie cleared', {
           requestId: ctx.requestId,
         });
-        ctx.deleteCookie(cookie!, {
-          path: options.session?.cookie?.path ?? '/',
-        });
+        ctx.deleteCookie(cookie!, clearAttrs);
         // For csrf(): it runs after this prelude and must bind its token to
         // the cleared cookie, not the stale one the request carried.
         mark(ctx, SESSION_ISSUED, '');
@@ -708,9 +720,8 @@ export function pactAuth<B extends PermissionBits, M extends string>(
     ((p: PactPrincipal<string>) => ({ id: p.id }));
   const cookieAttrs = {
     httpOnly: true,
-    secure: session.cookie?.secure ?? true,
+    ...clearAttrs,
     sameSite: session.cookie?.sameSite ?? 'Lax',
-    path: session.cookie?.path ?? '/',
   } as const;
   /** Chrome / RFC 6265bis cap a cookie's lifetime at 400 days. */
   const MAX_COOKIE_AGE = 400 * 24 * 60 * 60;
@@ -818,11 +829,11 @@ export function pactAuth<B extends PermissionBits, M extends string>(
     // Idempotent: an unknown or already-ended token still clears the cookie.
     if (token !== undefined) await pact.logout(token).catch(() => {});
     if (cookie !== undefined) {
-      ctx.deleteCookie(cookie, { path: cookieAttrs.path });
+      ctx.deleteCookie(cookie, clearAttrs);
       mark(ctx, SESSION_ISSUED, '');
     }
     if (session.refreshCookie !== undefined) {
-      ctx.deleteCookie(session.refreshCookie, { path: cookieAttrs.path });
+      ctx.deleteCookie(session.refreshCookie, clearAttrs);
     }
     return { status: 204, content: '' };
   };
@@ -853,7 +864,7 @@ export function pactAuth<B extends PermissionBits, M extends string>(
       // The presented refresh token is dead (reused, expired, revoked) —
       // a browser must not keep replaying it for the cookie's lifetime.
       if (session.refreshCookie !== undefined) {
-        ctx.deleteCookie(session.refreshCookie, { path: cookieAttrs.path });
+        ctx.deleteCookie(session.refreshCookie, clearAttrs);
       }
       throw authFailure(ctx, error);
     }

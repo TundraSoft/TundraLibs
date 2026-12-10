@@ -936,17 +936,20 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
 
   /**
    * Expire a cookie on the client — a `Set-Cookie` with an epoch expiry.
-   * Pass the SAME `path`/`domain` the cookie was set with, or the
-   * browser won't match it.
+   * Pass the SAME `path`/`domain`/`secure` the cookie was set with, or the
+   * browser won't match it. A `__Host-` / `__Secure-` name is always
+   * cleared with `Secure`: browsers ignore that cookie, the clear
+   * included, without it.
    *
    * @throws {RapidError} RAPID_RESPONSE_INVALID after {@link respond}.
    */
   public deleteCookie(
     name: string,
-    options: Pick<CookieOptions, 'path' | 'domain'> = {},
+    options: Pick<CookieOptions, 'path' | 'domain' | 'secure'> = {},
   ): void {
     this.setCookie(name, '', {
       ...options,
+      ...(/^__(host|secure)-/i.test(name) ? { secure: true } : {}),
       expires: new Date(0),
       maxAge: 0,
     });
