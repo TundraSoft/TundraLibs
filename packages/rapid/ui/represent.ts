@@ -528,7 +528,9 @@ export function renderErrorFragment<S extends RapidContextState>(
  * The page template resolves through the CLOSED
  * `errorTemplates` registry (exact status → '4xx'/'5xx' → 'default' →
  * the built-in `DefaultErrorPage`); a swap renders the bare fragment, a
- * page wraps in the CORE only (module tier skipped). The disclosure
+ * page wraps in the CORE only (module tier skipped). Either carries
+ * `rapid-error: 1`, which keeps the runtime from swapping it even under a
+ * matching `data-swap-status`. The disclosure
  * rules are the caller's: `payload` is exactly what the JSON envelope
  * would have carried (PRODUCTION-collapsed, `requestId` included), with
  * `status` and `mode` joined for template branching.
@@ -624,6 +626,9 @@ export function representError<S extends RapidContextState>(
     headers: {
       'content-type': 'text/html; charset=UTF-8',
       vary,
+      // Marks an error page, so the runtime never swaps it over a form
+      // even when the form lists this status in `data-swap-status`.
+      'rapid-error': '1',
       // Same guard as the success path: `private` only when nothing
       // stricter was already set — these reply headers overwrite ctx's
       // at finalize, and downgrading an explicit `no-store` would let a

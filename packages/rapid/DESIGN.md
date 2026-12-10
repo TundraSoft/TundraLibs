@@ -435,9 +435,12 @@ Decisions that define it:
 - **Error pages are a closed registry** (exact status → `4xx`/`5xx` →
   `default` → the built-in page) rendered inside the core only, under the
   same disclosure rules as JSON. Recoverable form errors are the form's own
-  200-state, never an error page.
+  200-state by default, never an error page. A form that answers them with
+  a 4xx opts in per element with `data-swap-status` (2026-12, #1159); error
+  pages carry `rapid-error: 1`, so the runtime never swaps one over a form.
 - **The runtime is small and frozen**: `data-action` / `data-method` /
-  `data-target` / `data-swap` / `data-load` / `data-push`, no inline
+  `data-target` / `data-swap` / `data-swap-status` / `data-load` /
+  `data-push`, no inline
   handlers (`script-src 'self'` suffices), same-origin only, CSRF cookie
   echoed, View Transitions when available, `rapid.swap()` / `rapid.refresh()`
   as the two programmatic hooks, events (`rapid:swapped`, `rapid:error`,
