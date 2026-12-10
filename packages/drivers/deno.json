@@ -24,7 +24,7 @@
   },
   "imports": {
     "$maria": "npm:mariadb@^3.5.5",
-    "$mongo": "npm:mongodb@^7.8.0",
+    "$mongo": "npm:mongodb@^7.10.0",
     "$sqlite_deno": "jsr:@db/sqlite@^0.13.0"
   }
 }
