@@ -57,7 +57,7 @@ to run; ordering does not):
 { "snapshot": { "version": 2, "written": true }, "applied": [2], "preExistingInvoiceCurrency": null, "newInvoiceCurrency": "USD", ... }
 
 ▶ 10. guardians: validate a payload before it touches norm
-{ "missingNameRejected": true, "hashSiblingMessage": "Unknown property 'Email_hash' is not allowed in strict mode", "badStatusRejected": true, ... }
+{ "missingNameRejected": true, "hashSiblingFields": { "Email_hash": "Unknown property" }, "badStatusRejected": true, ... }
 ```
 
 ## What to take for your own project

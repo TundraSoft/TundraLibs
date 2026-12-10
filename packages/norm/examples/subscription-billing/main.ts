@@ -295,7 +295,7 @@ try {
     missingNameRejected: missingNameErr !== null,
     missingNameMessage: missingNameErr?.message,
     hashSiblingRejected: hashSiblingErr !== null,
-    hashSiblingMessage: hashSiblingErr?.message,
+    hashSiblingFields: hashSiblingErr?.listCauses(),
     badStatusRejected: badStatusErr !== null,
     badStatusMessage: badStatusErr?.message,
   });
