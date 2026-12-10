@@ -444,7 +444,8 @@ export type Query<
             /**
              * Optional column renames. Keys are existing column
              * names; values are the new names. Emits one
-             * `RENAME COLUMN` per entry. Independent of
+             * `RENAME COLUMN` per entry; MongoDB renames the field in
+             * every document with one `$rename`. Independent of
              * `addColumns` / `dropColumns`.
              *
              * @example
