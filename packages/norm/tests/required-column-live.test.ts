@@ -233,8 +233,9 @@ for (const [i, fx] of FIXTURES.entries()) {
     });
 
     afterAll(async () => {
+      if (norm === undefined) return;
       await dropAll();
-      await norm?.disconnect().catch(() => {});
+      await norm.disconnect().catch(() => {});
     });
 
     it('with no default it fails insert and upsert, one issue per row', async () => {
