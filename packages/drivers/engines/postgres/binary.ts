@@ -16,6 +16,9 @@
  *   …outside int4 range → int8 (20)         binary, 8 bytes BE
  *   …outside int8 range → float8 (701)      binary, 8 bytes BE IEEE 754
  * - non-integer `number`→ float8 (701)      binary, 8 bytes BE IEEE 754
+ *   …either of the float8 cases, finite, whose shortest text (`String(n)`)
+ *   has more than 15 significant digits
+ *                       → numeric (1700)    text, `String(n)`
  * - `bigint`            → int8 (20)         binary, 8 bytes BE
  *   …outside int8 range → unspecified (0)   text, exact decimal (numeric coercion)
  * - `Date`              → timestamptz (1184) binary, 8 bytes BE microseconds
@@ -40,6 +43,7 @@ export const OID = {
   TEXT: 25,
   FLOAT8: 701,
   TIMESTAMPTZ: 1184,
+  NUMERIC: 1700,
   JSONB: 3802,
 } as const;
 
@@ -61,6 +65,29 @@ const INT4_MAX = 2_147_483_647;
 // out-of-range value (it throws) or wrap silently.
 const INT8_MIN = -9_223_372_036_854_775_808n;
 const INT8_MAX = 9_223_372_036_854_775_807n;
+/**
+ * Postgres converts float8 to numeric through `%.15g` (`DBL_DIG`), so a
+ * double whose shortest text needs more digits than this loses them in a
+ * `numeric` column or comparison.
+ */
+const FLOAT8_NUMERIC_DIGITS = 15;
+
+/** Significant digits in a finite number's shortest round-trip text. */
+function significantDigits(text: string): number {
+  const mantissa = text.replace('-', '').split('e')[0]!.replace('.', '');
+  return mantissa.replace(/^0+/, '').replace(/0+$/, '').length;
+}
+
+/**
+ * True when `n` lies exactly halfway between two float4 values. A real
+ * column rounds that double to even, but its decimal text towards the
+ * side the text lies on.
+ */
+function isFloat4Tie(n: number): boolean {
+  const near = Math.fround(n);
+  const other = 2 * n - near;
+  return near !== n && Number.isFinite(near) && Math.fround(other) === other;
+}
 
 /**
  * Encode a JS value as a Postgres parameter — binary where it pays off,
@@ -98,12 +125,21 @@ export function encodeParam(value: unknown): EncodedParam {
         new DataView(buf.buffer).setBigInt64(0, asBigInt, false);
         return { oid: OID.INT8, format: 1, bytes: buf };
       }
-      // Larger than any Postgres integer type — fall through to float8,
-      // which is the only lossless-as-it-gets option left for the value the
-      // `number` actually holds.
+      // Larger than any Postgres integer type — fall through to the
+      // non-integer encoding.
     }
     // Non-integer (including NaN / ±Infinity, which `Number.isInteger`
     // rejects before the BigInt conversion could throw on them).
+    const text = String(value);
+    if (
+      Number.isFinite(value) &&
+      significantDigits(text) > FLOAT8_NUMERIC_DIGITS && !isFloat4Tie(value)
+    ) {
+      // As numeric text: the server turns it into the same double for a
+      // float8 operand, the same real for a real one, and keeps every
+      // digit for a numeric one.
+      return { oid: OID.NUMERIC, format: 0, bytes: enc.encode(text) };
+    }
     const buf = new Uint8Array(8);
     new DataView(buf.buffer).setFloat64(0, value, false);
     return { oid: OID.FLOAT8, format: 1, bytes: buf };

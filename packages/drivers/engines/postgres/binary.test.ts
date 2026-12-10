@@ -101,6 +101,34 @@ describe('drivers.postgres.binary.encodeParam', () => {
       asserts.assertEquals(readFloat64BE(encoded.bytes!), -0.25);
     });
 
+    // Postgres turns a float8 into numeric through 15 significant digits:
+    // 1234567890.123456 sent as float8 is stored as 1234567890.123460.
+    it('should send a number whose shortest text has more than 15 digits as numeric text', () => {
+      const cases: Array<[number, string]> = [
+        [1234567890.123456, '1234567890.123456'],
+        [0.30000000000000004, '0.30000000000000004'],
+        [-99999999999999.98, '-99999999999999.98'],
+        [1.2345678901234568e21, '1.2345678901234568e+21'],
+      ];
+      for (const [value, text] of cases) {
+        const encoded = encodeParam(value);
+        asserts.assertEquals(
+          [encoded.oid, encoded.format, dec.decode(encoded.bytes!)],
+          [OID.NUMERIC, 0, text],
+        );
+      }
+    });
+
+    // 1 + 2^-24 lies halfway between two reals: a real column rounds the
+    // double to even, its decimal text up.
+    it('should keep float8 for 15 significant digits or fewer, and for a real tie', () => {
+      for (const value of [0.1, 12345678901234.5, 1e-7, 1 + 2 ** -24]) {
+        const encoded = encodeParam(value);
+        asserts.assertEquals(encoded.oid, OID.FLOAT8, String(value));
+        asserts.assertEquals(readFloat64BE(encoded.bytes!), value);
+      }
+    });
+
     // `Number.isInteger` rejects these, which also keeps them away from the
     // `BigInt()` conversion on the integer path (it throws on both).
     it('should encode NaN and infinities as float8', () => {
