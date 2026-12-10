@@ -290,23 +290,6 @@ export function validateRows(
       firstError ??= e;
       const prefix = isBatch ? `[${i}].` : '';
       for (const { path, error } of e.leafErrors()) {
-        // Strict-mode unknown-key rejections surface as ONE root-level
-        // error whose context carries the offending keys — emit one
-        // ADDRESSABLE issue per key instead of a dangling '' path.
-        const ctx = (error as {
-          context?: { type?: string; got?: unknown };
-        }).context;
-        if (ctx?.type === 'unknown_property' && Array.isArray(ctx.got)) {
-          for (const key of ctx.got as string[]) {
-            issues.push({
-              model: meta.model,
-              op: meta.op,
-              path: prefix + key,
-              message: error.message,
-            });
-          }
-          continue;
-        }
         issues.push({
           model: meta.model,
           op: meta.op,
