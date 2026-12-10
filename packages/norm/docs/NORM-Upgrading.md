@@ -12,6 +12,7 @@ changelog has those.
   - [A NOT NULL column with no value fails before the insert](#a-not-null-column-with-no-value-fails-before-the-insert)
   - [Bytes written to MariaDB as JSON text](#bytes-written-to-mariadb-as-json-text)
   - [A MongoDB binary column reads as a `Uint8Array`](#a-mongodb-binary-column-reads-as-a-uint8array)
+  - [A binary column in a relation reads as a `Uint8Array`](#a-binary-column-in-a-relation-reads-as-a-uint8array)
   - [A default takes `beforeWrite` before its guard](#a-default-takes-beforewrite-before-its-guard)
 - [1.13.0](#1130)
   - [A Postgres session runs in UTC](#a-postgres-session-runs-in-utc)
@@ -395,6 +396,17 @@ relation row and in a write's returned rows. Code that called `Binary`
 methods such as `.value()` or `.toString('hex')` on it needs the
 `Uint8Array` equivalent. A value stored as another BSON binary subtype,
 a UUID among them, reads as its bytes too.
+
+### A binary column in a relation reads as a `Uint8Array`
+
+A `blob()`, `binary()` or `varbinary()` column read through a relation
+projection now reads as a `Uint8Array`, as it does in the row itself.
+Earlier versions returned the text `\x` and its hex digits on Postgres,
+failed the read with `QUERY_EXECUTION_FAILED` on SQLite, and returned the
+bytes as text on MariaDB, losing every byte that is not UTF-8. Code that
+decoded the Postgres text needs the `Uint8Array` instead. A Postgres
+server whose `bytea_output` is `escape` rather than the default `hex`
+still returns the text.
 
 ### A default takes `beforeWrite` before its guard
 

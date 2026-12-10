@@ -322,6 +322,23 @@ function toBytes(v: unknown): unknown {
 /** The column types whose values are bytes. */
 const BINARY_TYPES = new Set(['BLOB', 'BINARY', 'VARBINARY']);
 
+/** Bytes as relation JSON holds them on the SQL engines: hex digits,
+ * after `\x` on Postgres and SQLite. */
+const JSON_HEX_BYTES = /^(?:\\x)?(?:[0-9a-f]{2})*$/i;
+
+/** A binary column's value inside relation JSON, as a `Uint8Array`: its
+ * hex digits on the SQL engines, a BSON `Binary` on MongoDB. Anything
+ * else as it came. */
+function jsonBytes(v: unknown): unknown {
+  if (typeof v !== 'string' || !JSON_HEX_BYTES.test(v)) return toBytes(v);
+  const hex = v.startsWith('\\x') ? v.slice(2) : v;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
 /** A BOOLEAN value a driver returned as its storage integer — SQLite
  * (INTEGER 0/1) and MariaDB (TINYINT(1)), top-level and in relation
  * JSON — as `boolean`. */
@@ -2857,10 +2874,9 @@ export class ReadRepo<
    * the target column's type. The engine built each value as JSON, so a
    * date is a string there on every SQL dialect, a BIGINT is the digit
    * string `TO_STRING` rendered (a number on Mongo), a BOOLEAN is `0`/`1`
-   * on SQLite and MariaDB, a binary column a BSON `Binary` on Mongo, and
-   * on SQLite a JSON column is its stored TEXT. Encrypted columns are
-   * skipped —
-   * `decryptCell` restores them. */
+   * on SQLite and MariaDB, a binary column its hex digits (a BSON
+   * `Binary` on Mongo), and on SQLite a JSON column is its stored TEXT.
+   * Encrypted columns are skipped — `decryptCell` restores them. */
   protected _decodeRelationColumns(rows: Row[], plan: ProjectionPlan): void {
     if (rows.length === 0) return;
     const dialect = this._executor.capabilities.dialect;
@@ -2880,7 +2896,7 @@ export class ReadRepo<
         if (type === undefined || target.localEncrypted.has(col)) continue;
         if (type === 'BIGINT') decoders.push([key, toBigint]);
         else if (type === 'BOOLEAN') decoders.push([key, toBoolean]);
-        else if (BINARY_TYPES.has(type)) decoders.push([key, toBytes]);
+        else if (BINARY_TYPES.has(type)) decoders.push([key, jsonBytes]);
         else if (type === 'TIME') decoders.push([key, readTimeOfDay]);
         else if (type === 'DATE' && storesDays) decoders.push([key, day]);
         else if (DATE_TYPES.has(type)) decoders.push([key, jsonDate]);
