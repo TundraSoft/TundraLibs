@@ -709,6 +709,9 @@ Query execution encountered an error.
 - Invalid function arguments
 - Data type mismatches
 - Constraint violations (see specific codes)
+- On MariaDB, a returned value the connector cannot decode, such as text in a
+  JSON column that is not JSON. The statement ran; the decoder's error is the
+  `cause`.
 
 #### QUERY_TIMEOUT
 
