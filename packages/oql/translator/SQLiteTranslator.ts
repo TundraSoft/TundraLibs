@@ -63,6 +63,19 @@ const ISO_8601_UTC = "'%Y-%m-%dT%H:%M:%fZ'";
 const MONTH_SLOT_MS = 2_764_800_000;
 
 /**
+ * One `JSON_ROW` value as JSON can hold it. `json_object` prints a REAL
+ * with 15 significant digits, which changes a double such as
+ * `0.30000000000000004`, and refuses a BLOB. A REAL goes in as a JSON
+ * number with 17 significant digits, and a BLOB as `\x` and its hex
+ * digits, the text Postgres gives a `bytea` in JSON. `typeof` picks the
+ * form per value, so every other value goes in as before.
+ */
+function jsonRowValue(sql: string): string {
+  return `CASE typeof(${sql}) WHEN 'real' THEN json(printf('%!.17g', ${sql})) ` +
+    `WHEN 'blob' THEN '\\x' || hex(${sql}) ELSE ${sql} END`;
+}
+
+/**
  * SQL data-type map. SQLite's storage classes (TEXT, INTEGER, REAL, BLOB,
  * NUMERIC) are advisory but kept readable for portability.
  */
@@ -291,8 +304,14 @@ export class SQLiteTranslator extends AbstractTranslator {
     ['ARRAY_AGG', (a) => `json_group_array(${a[0]})`],
     // JSON_ROW is an *aggregate* — it collects rows into a JSON array, one
     // object per row. The inner json_object builds the per-row object;
-    // json_group_array aggregates them.
-    ['JSON_ROW', (a) => `json_group_array(json_object(${a.join(', ')}))`],
+    // json_group_array aggregates them. Args alternate key, value.
+    [
+      'JSON_ROW',
+      (a) =>
+        `json_group_array(json_object(${
+          a.map((v, i) => i % 2 === 1 ? jsonRowValue(v) : v).join(', ')
+        }))`,
+    ],
   ]);
 
   /**

@@ -354,7 +354,7 @@ const CASES: Case[] = [
     expected: {
       sqlite: {
         sql:
-          `SELECT __base__."id" AS "id", json_group_array(json_object(:p_0:, "Profile"."userId", :p_1:, "Profile"."bio")) AS "profile" FROM "users" AS __base__ LEFT JOIN "profiles" AS "Profile" ON "Profile"."userId" = __base__."id" GROUP BY __base__."id"`,
+          `SELECT __base__."id" AS "id", json_group_array(json_object(:p_0:, CASE typeof("Profile"."userId") WHEN 'real' THEN json(printf('%!.17g', "Profile"."userId")) WHEN 'blob' THEN '\\x' || hex("Profile"."userId") ELSE "Profile"."userId" END, :p_1:, CASE typeof("Profile"."bio") WHEN 'real' THEN json(printf('%!.17g', "Profile"."bio")) WHEN 'blob' THEN '\\x' || hex("Profile"."bio") ELSE "Profile"."bio" END)) AS "profile" FROM "users" AS __base__ LEFT JOIN "profiles" AS "Profile" ON "Profile"."userId" = __base__."id" GROUP BY __base__."id"`,
         params: { p_0: 'userId', p_1: 'bio' },
       },
       postgres: {
@@ -612,7 +612,7 @@ const CASES: Case[] = [
     expected: {
       sqlite: {
         sql:
-          `SELECT json_group_array(DISTINCT "tag") AS "tags", json_group_array(json_object(:p_0:, "id")) AS "rows" FROM "orders"`,
+          `SELECT json_group_array(DISTINCT "tag") AS "tags", json_group_array(json_object(:p_0:, CASE typeof("id") WHEN 'real' THEN json(printf('%!.17g', "id")) WHEN 'blob' THEN '\\x' || hex("id") ELSE "id" END)) AS "rows" FROM "orders"`,
         params: { p_0: 'id' },
       },
       postgres: {
@@ -4249,7 +4249,7 @@ const CASES: Case[] = [
     expected: {
       sqlite: {
         sql:
-          `SELECT __base__."id" AS "id", "o"."status" AS "status", json_group_array(json_object(:p_0:, "o"."userId", :p_1:, "o"."amount", :p_2:, "o"."status")) AS "orders" FROM "users" AS __base__ LEFT JOIN "orders" AS "o" ON "o"."userId" = __base__."id" GROUP BY __base__."id", "o"."status" ORDER BY "o"."status" ASC, MIN("o"."amount") ASC`,
+          `SELECT __base__."id" AS "id", "o"."status" AS "status", json_group_array(json_object(:p_0:, CASE typeof("o"."userId") WHEN 'real' THEN json(printf('%!.17g', "o"."userId")) WHEN 'blob' THEN '\\x' || hex("o"."userId") ELSE "o"."userId" END, :p_1:, CASE typeof("o"."amount") WHEN 'real' THEN json(printf('%!.17g', "o"."amount")) WHEN 'blob' THEN '\\x' || hex("o"."amount") ELSE "o"."amount" END, :p_2:, CASE typeof("o"."status") WHEN 'real' THEN json(printf('%!.17g', "o"."status")) WHEN 'blob' THEN '\\x' || hex("o"."status") ELSE "o"."status" END)) AS "orders" FROM "users" AS __base__ LEFT JOIN "orders" AS "o" ON "o"."userId" = __base__."id" GROUP BY __base__."id", "o"."status" ORDER BY "o"."status" ASC, MIN("o"."amount") ASC`,
       },
       postgres: {
         sql:
