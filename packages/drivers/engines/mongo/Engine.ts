@@ -48,10 +48,6 @@
  * ```
  */
 
-// mongodb is pinned to 6.x (see deno.json / package.json `$mongo`): mongodb 7
-// crashes on Bun — `node:v8` isBuildingSnapshot is unimplemented — and the
-// package.json version is shared with Bun, so every runtime stays on 6.
-// Dependabot ignores mongodb >= 7 until Bun implements the API.
 import {
   type Collection,
   type Db,

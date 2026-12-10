@@ -16,13 +16,6 @@ updates:
         update-types:
           - minor
           - patch
-    # mongodb 7 crashes on Bun (node:v8 isBuildingSnapshot is unimplemented)
-    # and package.json shares the version with Bun, so every runtime stays on
-    # mongodb 6. Ignore 7+ until Bun implements it. See engines/mongo/Engine.ts.
-    ignore:
-      - dependency-name: mongodb
-        versions:
-          - '>=7'
 
   # Keep GitHub Actions pinned-SHA references current.
   - package-ecosystem: github-actions
