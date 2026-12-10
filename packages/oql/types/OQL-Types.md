@@ -625,6 +625,7 @@ type Expressions<
     $$_expression: 'TO_STRING';
     args: keyof FT | string | number | bigint | boolean;
   }
+  | { $$_expression: 'TO_HEX'; args: GetColumnByType<FT, Uint8Array> | string }
   | { $$_expression: 'LOWER'; args: GetColumnByType<FT, string> | string }
   | { $$_expression: 'UPPER'; args: GetColumnByType<FT, string> | string }
   | { $$_expression: 'TRIM'; args: GetColumnByType<FT, string> | string }
@@ -731,6 +732,7 @@ type NumericExpressions =
 type StringExpressions =
   | 'CONCAT'
   | 'TO_STRING'
+  | 'TO_HEX'
   | 'LOWER'
   | 'UPPER'
   | 'TRIM'
@@ -773,12 +775,16 @@ is a number, a numeric column, a nested numeric expression, or a nested
 
 ### String expressions
 
-String operations returning a string: `CONCAT`, `TO_STRING`, `LOWER`,
-`UPPER`, `TRIM`, `LTRIM`, `RTRIM`, `SUBSTR`, `REPLACE`, `LPAD`, `RPAD`.
+String operations returning a string: `CONCAT`, `TO_STRING`, `TO_HEX`,
+`LOWER`, `UPPER`, `TRIM`, `LTRIM`, `RTRIM`, `SUBSTR`, `REPLACE`, `LPAD`,
+`RPAD`.
 
 - `TO_STRING` — `args`: one column or value; its text form. A BIGINT read
   through it keeps every digit inside a JSON aggregate, where a number
   past 2^53 would round.
+- `TO_HEX` — `args`: one binary column; its bytes as uppercase hex text,
+  `NULL` for `NULL`. Inside a JSON aggregate this keeps every byte.
+  MongoDB refuses it, see [TO_HEX](../docs/OQL-Compatibility.md#to_hex).
 
 - `SUBSTR` — `args: { string; start; length? }`. `start` is **1-based**
   (SQL-native); both `start` and `length` accept a number **or** a column

@@ -1275,6 +1275,55 @@ export const isToStringExpression: (
   passes(() => assertToStringExpression(x, columnList));
 
 /**
+ * Asserts that a value is a valid TO_HEX expression — the bytes of one
+ * binary column as uppercase hex text.
+ *
+ * @param x - The value to validate
+ * @param columnList - Optional list of valid column names (without '@' prefix) for validation
+ * @throws {TypeError} If `args` is missing or not a column identifier
+ *
+ * @example
+ * ```ts
+ * assertToHexExpression({ $$_expression: 'TO_HEX', args: '@key' }, ['key']);
+ * ```
+ */
+export const assertToHexExpression: (
+  x: unknown,
+  columnList?: string[],
+) => asserts x is Extract<Expressions, { $$_expression: 'TO_HEX' }> = (
+  x: unknown,
+  columnList?: string[],
+): asserts x is Extract<Expressions, { $$_expression: 'TO_HEX' }> => {
+  assertBaseExpression(x, 'TO_HEX');
+  if (!('args' in x) || !isColumnIdentifier(x.args, columnList)) {
+    throw new TypeError(
+      `Invalid Expression definition: args must be a column identifier in TO_HEX expression`,
+    );
+  }
+};
+
+/**
+ * Type guard to check if a value is a valid TO_HEX expression.
+ *
+ * @param x - The value to check
+ * @param columnList - Optional list of valid column names (without '@' prefix) for validation
+ * @returns `true` if the value is a valid TO_HEX expression, `false` otherwise
+ *
+ * @example
+ * ```ts
+ * isToHexExpression({ $$_expression: 'TO_HEX', args: '@key' }); // true
+ * ```
+ */
+export const isToHexExpression: (
+  x: unknown,
+  columnList?: string[],
+) => x is Extract<Expressions, { $$_expression: 'TO_HEX' }> = (
+  x: unknown,
+  columnList?: string[],
+): x is Extract<Expressions, { $$_expression: 'TO_HEX' }> =>
+  passes(() => assertToHexExpression(x, columnList));
+
+/**
  * Asserts that a value is a valid HASH expression.
  *
  * HASH creates a cryptographic hash of the provided data.
@@ -1361,6 +1410,7 @@ export const isHashExpression: (
  * - DECRYPT: Symmetric decryption
  * - HASH: Cryptographic hashing
  * - TO_STRING: Text form of a value
+ * - TO_HEX: Bytes of a binary column as hex text
  *
  * @param x - The value to validate
  * @param columnList - Optional list of valid column names (without '@' prefix) for validation
@@ -1423,6 +1473,8 @@ export const assertStringExpression: (
     assertHashExpression(x, columnList);
   } else if (x.$$_expression === 'TO_STRING') {
     assertToStringExpression(x, columnList);
+  } else if (x.$$_expression === 'TO_HEX') {
+    assertToHexExpression(x, columnList);
   } else {
     throw new TypeError(
       `Invalid Expression type: Expected a String expression type, got '${x.$$_expression}'`,

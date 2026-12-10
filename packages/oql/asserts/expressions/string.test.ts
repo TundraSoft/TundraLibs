@@ -13,6 +13,7 @@ import {
   assertRTrimExpression,
   assertStringExpression,
   assertSubstrExpression,
+  assertToHexExpression,
   assertToStringExpression,
   assertTrimExpression,
   assertUpperExpression,
@@ -1293,6 +1294,26 @@ describe('oql.asserts.Expressions.String', () => {
         TypeError,
         'got object',
       );
+    });
+  });
+
+  describe('TO_HEX expression', () => {
+    it('valid: a column, also through assertStringExpression', () => {
+      assertToHexExpression({ $$_expression: 'TO_HEX', args: '@key' }, [
+        'key',
+      ]);
+      assertStringExpression({ $$_expression: 'TO_HEX', args: '@F.@key' });
+    });
+
+    it('invalid: anything but a column', () => {
+      for (const args of ['key', '@other', 7, null, undefined]) {
+        asserts.assertThrows(
+          () =>
+            assertToHexExpression({ $$_expression: 'TO_HEX', args }, ['key']),
+          TypeError,
+          'args must be a column identifier in TO_HEX expression',
+        );
+      }
     });
   });
 
