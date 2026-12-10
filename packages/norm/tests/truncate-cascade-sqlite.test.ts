@@ -1,6 +1,8 @@
 /**
  * `truncate({ cascade: true })` on an engine with no native cascade
- * (SQLite, offline): norm empties the referencing tables itself.
+ * (SQLite, offline): norm empties the referencing tables itself. And
+ * `truncate()` of an audited table on the maria dialect, through a SQLite
+ * engine that reports it.
  *
  * @module
  */
@@ -14,6 +16,7 @@ import {
 } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { makeTempDir, removeDir } from '@tundralibs/compat/file';
+import { SQLiteEngine } from '@tundralibs/drivers/sqlite';
 import '@tundralibs/norm/engines/sqlite';
 import {
   Column,
@@ -24,6 +27,7 @@ import {
   Schema,
 } from '../mod.ts';
 import { Migrator } from '../migrations/mod.ts';
+import { registerEngine, resolveEngineFactory } from '../engines/mod.ts';
 
 const Orgs = Entity('tc_orgs', {
   id: Column.integer(),
@@ -57,7 +61,27 @@ const Rates = Entity('tc_rates', {
   temporal: { key: ['orgId'] },
 });
 
+const Folders = Entity('tc_folders', { id: Column.integer() }, {
+  pk: ['id'],
+  audit: { name: 'TcFolderAudit' },
+});
+const Files = Entity('tc_files', {
+  id: Column.integer(),
+  folderId: Column.integer(),
+}, {
+  pk: ['id'],
+  fk: { Folder: { model: 'Folders', on: { folderId: 'id' } } },
+});
+
 const Tree = Schema('TruncTree', { Orgs, Projects, Tasks, Notes });
+const MariaTree = Schema('TruncMaria', {
+  Orgs,
+  Projects,
+  Tasks,
+  Notes,
+  Folders,
+  Files,
+});
 const WithRates = Schema('TruncRates', { Orgs, Rates });
 
 describe('norm truncate cascade without a native cascade (live sqlite)', () => {
@@ -160,5 +184,73 @@ describe('norm truncate cascade without a native cascade (live sqlite)', () => {
     } finally {
       await other.disconnect();
     }
+  });
+});
+
+/** A Norm bound to this engine instance. */
+function normOn(engine: SQLiteEngine): Norm {
+  const stock = resolveEngineFactory('sqlite');
+  registerEngine('sqlite', () => engine as never);
+  try {
+    return new Norm({
+      database: { dialect: 'sqlite', path: ':memory:' },
+      secret: 'truncate-cascade-secret',
+    });
+  } finally {
+    registerEngine('sqlite', stock as never);
+  }
+}
+
+describe('norm truncate on the maria dialect (stand-in engine)', () => {
+  const dirs: string[] = [];
+  let engine: SQLiteEngine;
+  let db: NormDb<(typeof MariaTree)['entities']>;
+  /** The statement each table was emptied with, in order. */
+  const calls: string[] = [];
+
+  beforeAll(async () => {
+    for (let i = 0; i < 2; i++) {
+      dirs.push(await makeTempDir({ prefix: 'norm-trunc-maria-' }));
+    }
+    engine = new SQLiteEngine('trunc-maria', { path: dirs[0]! });
+    await engine.connect();
+    const mig = new Migrator(normOn(engine).use(MariaTree), { dir: dirs[1]! });
+    await mig.snapshot();
+    await mig.apply();
+    const record = (verb: 'truncate' | 'delete') => ({
+      value: (q: { table: string }, txId?: string) => {
+        calls.push(`${verb.toUpperCase()} ${q.table}`);
+        return engine[verb](q as never, txId);
+      },
+    });
+    const maria = Object.create(engine, {
+      Dialect: { value: 'maria' },
+      truncate: record('truncate'),
+      delete: record('delete'),
+    });
+    db = normOn(maria).use(MariaTree);
+  });
+
+  afterAll(async () => {
+    await engine.disconnect();
+    for (const d of dirs) await removeDir(d, { recursive: true });
+  });
+
+  it('empties an audited table with DELETE, not TRUNCATE', async () => {
+    calls.length = 0;
+    await db.repo('Tasks').truncate();
+    asserts.assertEquals(calls, ['DELETE tc_tasks']);
+  });
+
+  it('empties a table that is not audited with TRUNCATE', async () => {
+    calls.length = 0;
+    await db.repo('Notes').truncate();
+    asserts.assertEquals(calls, ['TRUNCATE tc_notes']);
+  });
+
+  it('keeps TRUNCATE, which MariaDB refuses, for an audited table another references', async () => {
+    calls.length = 0;
+    await db.repo('Folders').truncate();
+    asserts.assertEquals(calls, ['TRUNCATE tc_folders']);
   });
 });

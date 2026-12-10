@@ -5095,6 +5095,9 @@ export class Repo<
    * tables that reference it, through every level. Postgres does that
    * itself; on the other engines norm deletes from the referencing
    * tables of this schema, in one transaction where the engine has one.
+   * On MariaDB an audited table no table of this schema references is
+   * emptied with DELETE in one transaction with its audit replica,
+   * since TRUNCATE commits there.
    * Whether an identity counter restarts is the engine's choice.
    *
    * On a scoped handle this REFUSES: TRUNCATE cannot carry a scope
@@ -5151,9 +5154,16 @@ export class Repo<
         dialect: this._executor.capabilities.dialect,
       });
     }
+    // TRUNCATE commits on its own on MariaDB, so an audited table is
+    // emptied there with DELETE, in one transaction with its replica.
+    // A referenced one keeps TRUNCATE, which MariaDB refuses: DELETE
+    // would run the foreign key's ON DELETE action instead.
+    const viaDelete = (!native && referencing.length > 0) ||
+      (this._executor.capabilities.dialect === 'maria' &&
+        c.audit !== undefined && this.__referencingTables().length === 0);
     const steps: ExecutorQuery[] = [];
     for (const e of [...referencing, c]) {
-      if (native || referencing.length === 0) {
+      if (!viaDelete) {
         if (e === c) {
           steps.push(
             {

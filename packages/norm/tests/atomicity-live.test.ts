@@ -52,7 +52,8 @@ const TABLES = ['atom_task_audit', 'atom_tasks', 'atom_fees'];
 /**
  * The three tables. The replica refuses the status `reject` and the
  * temporal table refuses the amount 13, so a write of either fails at its
- * last statement.
+ * last statement. A replica version with the status `kept` cannot be
+ * closed, so a truncate fails at its last statement too.
  *
  * @param q Quotes an identifier for the dialect.
  * @param time The column type of the period columns.
@@ -65,7 +66,8 @@ const ddl = (q: (name: string) => string, time: string): string[] => [
   `${q('EffectiveFrom')} ${time} NOT NULL, ` +
   `${q('EffectiveTo')} ${time} NOT NULL, ` +
   `UNIQUE (${q('Id')}, ${q('EffectiveTo')}), ` +
-  `CHECK (${q('Status')} <> 'reject'))`,
+  `CHECK (${q('Status')} <> 'reject'), ` +
+  `CHECK (${q('Status')} <> 'kept' OR ${q('EffectiveTo')} > '2090-01-01'))`,
   `CREATE TABLE atom_fees (${q('Id')} VARCHAR(40) PRIMARY KEY, ` +
   `${q('Name')} VARCHAR(30) NOT NULL, ${q('Amount')} INTEGER NOT NULL, ` +
   `${q('EffectiveFrom')} ${time} NOT NULL, ` +
@@ -213,6 +215,36 @@ for (const [i, fx] of FIXTURES.entries()) {
         rows.map((r) => [r.Amount, ms(r.EffectiveTo) === SENTINEL]),
         [[100, true]],
       );
+    });
+
+    it('an audited truncate in a transaction that throws is rolled back', async () => {
+      const db = live();
+      if (db === undefined) return;
+      await asserts.assertRejects(() =>
+        db.transaction(async (tx) => {
+          await tx.repo('Tasks').insert({ Id: 3, Status: 'new' });
+          await tx.repo('Tasks').truncate();
+          throw new Error('caller fails');
+        })
+      );
+      asserts.assertEquals(await tasks(db), [[1, 'done']]);
+      asserts.assertEquals(await versions(db), [
+        [1, 'open', false],
+        [1, 'done', true],
+      ]);
+    });
+
+    it('an audited truncate whose replica close is refused removes nothing', async () => {
+      const db = live();
+      if (db === undefined) return;
+      await db.repo('Tasks').insert({ Id: 2, Status: 'kept' });
+      await asserts.assertRejects(() => db.repo('Tasks').truncate());
+      asserts.assertEquals(await tasks(db), [[1, 'done'], [2, 'kept']]);
+      asserts.assertEquals(await versions(db), [
+        [1, 'open', false],
+        [1, 'done', true],
+        [2, 'kept', true],
+      ]);
     });
   });
 }
