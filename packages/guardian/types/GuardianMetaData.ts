@@ -13,6 +13,20 @@ export type GuardianMetaData = {
   deprecated?: boolean;
   /** Format identifier for OpenAPI schema generation */
   format?: string;
+  /**
+   * Message for a missing value — `undefined`, which includes an absent
+   * object key — failing this guardian's type check. Falls back to
+   * `typeMessage`. Set it when creating the guardian; `describe()`
+   * refuses it.
+   */
+  requiredMessage?: string;
+  /**
+   * Message for any failure of this guardian's type check or coercion,
+   * replacing the default `Cannot coerce …` / `Expected …`. Constraint
+   * methods take their own message. Set it when creating the guardian;
+   * `describe()` refuses it.
+   */
+  typeMessage?: string;
   /** Whether this guardian is async */
   isAsync?: boolean;
   /**

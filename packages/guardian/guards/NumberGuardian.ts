@@ -11,6 +11,7 @@ import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
 import { coerceNumber } from '../helpers/coerce.ts';
 import { gateAsyncStepResult } from '../helpers/thenable.ts';
+import { typeMessage, withTypeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { DateGuardian } from './DateGuardian.ts';
 import { StringGuardian } from './StringGuardian.ts';
@@ -47,7 +48,7 @@ export class NumberGuardian extends BaseGuardian<number> {
     initialTransform?: GuardianTransform<unknown, number>,
     metaData?: GuardianMetaData,
   ) {
-    const defaultNumberValidation = (input: unknown): number => {
+    const checkNumber = (input: unknown): number => {
       // Hot path: already-a-number with finite value short-circuits
       // out before the `coerceNumber` call. Most production inputs to
       // `Number.parse(x)` are already numeric (post-JSON deserialise),
@@ -76,6 +77,7 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return n;
     };
+    const defaultNumberValidation = withTypeMessage(checkNumber, metaData);
 
     let finalTransform: GuardianTransform<unknown, number>;
     if (initialTransform) {
@@ -135,10 +137,11 @@ export class NumberGuardian extends BaseGuardian<number> {
    */
   strict(errorMessage?: string): this {
     const previousTransform = this._composedTransform;
+    const metaData = this._metaData;
     return this._cloneWith((input: unknown) => {
       if (typeof input !== 'number') {
         throw new GuardianError(
-          errorMessage ||
+          typeMessage(input, metaData, errorMessage) ||
             `Number must not be coerced (strict mode) — expected typeof "number", got ${typeof input}`,
           {
             expected: 'number (no coercion)',

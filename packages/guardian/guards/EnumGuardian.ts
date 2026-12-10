@@ -9,6 +9,7 @@
 
 import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
+import { typeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 
 /**
@@ -57,7 +58,8 @@ export class EnumGuardian<T> extends BaseGuardian<T> {
       }
 
       throw new GuardianError(
-        `Value must be one of: ${allowedValues.join(', ')}`,
+        typeMessage(input, metaData) ||
+          `Value must be one of: ${allowedValues.join(', ')}`,
         {
           expected: allowedValues.join(', '),
           got: input,
@@ -133,6 +135,7 @@ export class EnumGuardian<T> extends BaseGuardian<T> {
       lookup.set(key, v);
     }
     const allowed = this.__allowedValues;
+    const metaData = this._metaData;
     const ciTransform: GuardianTransform<unknown, T> = (input: unknown) => {
       if (typeof input === 'string') {
         const hit = lookup.get(input.toLowerCase());
@@ -148,7 +151,8 @@ export class EnumGuardian<T> extends BaseGuardian<T> {
         }
       }
       throw new GuardianError(
-        `Value must be one of: ${allowed.join(', ')} (case-insensitive)`,
+        typeMessage(input, metaData) ||
+          `Value must be one of: ${allowed.join(', ')} (case-insensitive)`,
         {
           expected: allowed.join(', '),
           got: input,

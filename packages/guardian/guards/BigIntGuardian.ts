@@ -10,6 +10,7 @@ import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
 import { coerceBigInt } from '../helpers/coerce.ts';
 import { gateAsyncStepResult } from '../helpers/thenable.ts';
+import { withTypeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { NumberGuardian } from './NumberGuardian.ts';
 import { StringGuardian } from './StringGuardian.ts';
@@ -53,7 +54,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
     // Coerce-by-default. Integer numbers, integer strings, and
     // booleans coerce to bigint; non-integer numbers / garbage strings
     // throw rather than silently truncating.
-    const defaultBigIntValidation = coerceBigInt;
+    const defaultBigIntValidation = withTypeMessage(coerceBigInt, metaData);
 
     let finalTransform: GuardianTransform<unknown, bigint>;
     if (initialTransform) {

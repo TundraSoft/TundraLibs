@@ -24,6 +24,7 @@
  */
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
+import { refuseTypeMessages } from '../helpers/mod.ts';
 import type {
   FinishedGuardian,
   GuardianMetaData,
@@ -112,6 +113,12 @@ export class LazyGuardian<T> extends BaseGuardian<T> {
     thunk: () => FinishedGuardian<T>,
     metaData?: GuardianMetaData,
   ) {
+    refuseTypeMessages(
+      metaData,
+      undefined,
+      'has no effect on Guardian.lazy(), which has no type check of its ' +
+        'own: set it on the guardian the thunk returns',
+    );
     const transform: GuardianTransform<unknown, T> = (input: unknown) => {
       const resolved = this.__resolve();
       // Same direct `_composedTransform` fast path used by

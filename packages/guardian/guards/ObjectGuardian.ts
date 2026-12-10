@@ -10,7 +10,7 @@
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
-import { gateAsyncStepResult } from '../helpers/mod.ts';
+import { gateAsyncStepResult, typeMessage } from '../helpers/mod.ts';
 import type {
   FinishedGuardian,
   GuardianMetaData,
@@ -1080,7 +1080,9 @@ export class ObjectGuardian<
       } else {
         got = typeof input;
       }
-      throw new GuardianError(`Expected object but got ${got}`, {
+      const message = typeMessage(input, this._metaData) ||
+        `Expected object but got ${got}`;
+      throw new GuardianError(message, {
         expected: 'object',
         got,
         comparison: 'type',
@@ -1155,7 +1157,8 @@ export class ObjectGuardian<
       // — the underlying transform still has the optional wrapper baked
       // in and would silently return undefined, so reject here.
       throw new GuardianError(
-        `Required field '${key}' is missing or undefined`,
+        typeMessage(undefined, guard.metaData) ||
+          `Required field '${key}' is missing or undefined`,
         {
           expected: 'defined value',
           got: undefined,

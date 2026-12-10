@@ -9,7 +9,7 @@
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
-import { gateAsyncStepResult } from '../helpers/mod.ts';
+import { gateAsyncStepResult, typeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { NumberGuardian } from './NumberGuardian.ts';
 import { StringGuardian } from './StringGuardian.ts';
@@ -61,7 +61,9 @@ export class ArrayGuardian<T = unknown> extends BaseGuardian<Array<T>> {
   constructor(elementGuardian?: BaseGuardian<T>, metaData?: GuardianMetaData) {
     super((input: unknown) => {
       if (!Array.isArray(input)) {
-        throw new GuardianError(`Expected array but got ${typeof input}`, {
+        const message = typeMessage(input, metaData) ||
+          `Expected array but got ${typeof input}`;
+        throw new GuardianError(message, {
           expected: 'array',
           got: typeof input,
           comparison: 'type',
