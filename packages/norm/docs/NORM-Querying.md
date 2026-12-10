@@ -976,8 +976,7 @@ reference this one: it is left as it is.
   in one transaction on MariaDB and SQLite. A table outside the schema
   that still references a row makes the call fail with nothing removed.
   MongoDB has no transaction here: a failure part-way leaves the tables
-  already emptied empty. MariaDB does not restart an identity counter
-  on this path.
+  already emptied empty.
 - A `temporal` table among the referencing tables makes norm refuse
   with `NormUnsupportedError`; PostgreSQL empties it.
 
