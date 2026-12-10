@@ -164,4 +164,40 @@ describe('norm caller mistakes (live sqlite)', () => {
     const res = await orders().find(undefined, { limit: 0, offset: 0 });
     asserts.assertEquals(res.count, 1);
   });
+
+  it('still compares two columns of the entity itself on update() and delete()', async () => {
+    const items = db.repo('Items');
+    await items.insert({ id: 2, orderId: 1, label: 'y' });
+    const updated = await items.update({ label: 'own' }, { '@id': '@orderId' });
+    asserts.assertEquals(updated.count, 1);
+    asserts.assertEquals((await items.getByPK({ id: 1 })).data!.label, 'own');
+    const deleted = await items.delete({ '@id': { $ne: '@orderId' } });
+    asserts.assertEquals(deleted.count, 1);
+    asserts.assertEquals((await items.getByPK({ id: 2 })).data, null);
+  });
+
+  it('compares a value spelled like a relation column as text on update() and delete()', async () => {
+    await orders().insert({ id: 3, name: '@Items.@label' });
+    const updated = await orders().update({ name: 'was text' }, {
+      '@name': '@Items.@label',
+    });
+    asserts.assertEquals(updated.count, 1);
+    asserts.assertEquals(
+      (await orders().getByPK({ id: 3 })).data!.name,
+      'was text',
+    );
+    await orders().update({ name: '@Items.@label' }, { '@id': 3 });
+    const deleted = await orders().delete({ '@name': '@Items.@label' });
+    asserts.assertEquals(deleted.count, 1);
+  });
+
+  it('takes a LITERAL spelled like a relation column as text', async () => {
+    const text = {
+      $eq: { $$_expression: 'LITERAL' as const, args: '@Items.@label' },
+    };
+    await orders().insert({ id: 2, name: '@Items.@label' });
+    const found = await orders().find({ '@name': text });
+    asserts.assertEquals(found.data.map((row) => row.id), [2]);
+    asserts.assertEquals((await orders().delete({ '@name': text })).count, 1);
+  });
 });

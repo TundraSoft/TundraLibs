@@ -438,11 +438,15 @@ const updatedAt = Column.timestamp()
 A literal or generated default is held to the column's own rules (its
 declared width, its `.guard()`) like a written value, whether or not the
 column is in the entity's `insert` / `update` pick-list. One that breaks
-them fails the write with a `NormValidationError`.
+them fails the write with a `NormValidationError`. One that fits is
+stored as the column's guardian returns it (trimmed or lower-cased by a
+`.guard()` that does so, a `time()` as `HH:MM:SS`), then passed through
+`beforeWrite`, and encrypted and hashed where the column is.
 
 An `ExpressionDefault` is `{ $$_expression: string, args?: unknown }`.
-It is never validated as a JS value and is passed through to the query
-as given, except on a `date()` column where norm stores the day (SQLite
+The database evaluates it, so no `.guard()` and no `beforeWrite` applies
+to its value. It is never validated as a JS value and is passed through
+to the query as given, except on a `date()` column where norm stores the day (SQLite
 and MongoDB): there a clock or `DATE_ADD` expression is reduced to its
 UTC day. A `.default()` expression cannot read a column of the row being
 inserted, such as `DATE_ADD` of `'@startsOn'`: `Entity()` throws
@@ -1125,9 +1129,9 @@ are the exception, on every dialect:
 - a FK whose target columns are not exactly the target's `pk` or one of
   its `unique` groups, in any order: a constraint needs a unique target.
   A column set that only contains a key, the `pk` plus one more column
-  for example, does not count. MariaDB also needs the `on` pairs in the
-  key's own column order, and refuses the constraint when the migration
-  runs if they are in another.
+  for example, does not count. The `on` pairs may be written in any order:
+  the migration lists them in the key's own column order, which MariaDB
+  needs, and each column still pairs with the same target column.
 
 Migrations skip the constraint for both and name the FK in the same
 warnings, in the version that introduces it. The relation still works

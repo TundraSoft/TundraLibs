@@ -1,0 +1,147 @@
+/**
+ * `upsert(..., { updateOnConflict: [] })` against REAL databases —
+ * SQLite, Postgres and MariaDB: the row a conflict left alone comes back
+ * whatever form the engine holds its conflict key in. Engines that are
+ * unreachable are skipped, not failed, unless `LIVE_DB_REQUIRED=true`.
+ *
+ * @module
+ */
+
+import { afterAll, beforeAll, describe, it } from '@tundralibs/compat/test';
+import * as asserts from '@std/asserts';
+import { envArgs } from '@tundralibs/utils';
+import '@tundralibs/norm/engines/sqlite';
+import { Column, type DatabaseConfig, Entity, Norm, Schema } from '../mod.ts';
+import { requireLive } from './requireLive.ts';
+
+const env = envArgs('./packages/norm/');
+
+const KEYS = ['amount', 'born', 'clock', 'code', 'ref'] as const;
+const Keys = Entity('ucl_keys', {
+  id: Column.integer(),
+  amount: Column.decimal(10, 2),
+  born: Column.date(),
+  clock: Column.time(),
+  code: Column.char(5),
+  ref: Column.uuid(),
+}, {
+  pk: ['id'],
+  unique: Object.fromEntries(KEYS.map((key) => [key, [key]])),
+});
+const DDL = 'id INTEGER PRIMARY KEY, amount DECIMAL(10,2) NOT NULL UNIQUE, ' +
+  'born DATE NOT NULL UNIQUE, clock TIME NOT NULL UNIQUE, ' +
+  'code CHAR(5) NOT NULL UNIQUE, ref UUID NOT NULL UNIQUE';
+const open = (norm: Norm) => norm.use(Schema('UCL', { Keys }));
+type Db = ReturnType<typeof open>;
+
+/** Row `n`, every key column different from every other row's. Row 1
+ * holds what each engine stores in another form than it is sent in: a
+ * number with fewer digits than the scale, a day with a time of day, a
+ * time without seconds, a text shorter than its CHAR, an upper-case
+ * UUID. */
+const row = (n: number) => ({
+  id: n,
+  amount: n + 0.5,
+  born: new Date(`2026-03-0${n}T10:30:00.000Z`),
+  clock: `1${n}:00`,
+  code: `c${n}`,
+  ref: `A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A1${n}`,
+});
+
+const dbName = () =>
+  env.get('DB_SCHEMA') ? `${env.get('DB_SCHEMA')}_norm` : undefined;
+
+const FIXTURES: Array<{ name: string; dbConfig: DatabaseConfig }> = [
+  { name: 'sqlite', dbConfig: { dialect: 'sqlite', path: ':memory:' } },
+  {
+    name: 'postgres',
+    dbConfig: {
+      dialect: 'postgres',
+      host: env.get('POSTGRES_HOST') || 'localhost',
+      port: Number.parseInt(env.get('POSTGRES_PORT') || '5432', 10),
+      database: dbName() || env.get('POSTGRES_DB') || 'postgres',
+      username: env.get('POSTGRES_USERNAME') || env.get('POSTGRES_USER') ||
+        'postgres',
+      password: env.get('POSTGRES_PASSWORD') || undefined,
+    },
+  },
+  {
+    name: 'maria',
+    dbConfig: {
+      dialect: 'maria',
+      host: env.get('MARIA_HOST') || 'localhost',
+      port: Number.parseInt(env.get('MARIA_PORT') || '3306', 10),
+      database: dbName() || env.get('MARIA_DB') || 'mysql',
+      username: env.get('MARIA_USERNAME') || env.get('MARIA_USER') || 'root',
+      password: env.get('MARIA_PASSWORD') || undefined,
+    },
+  },
+];
+
+/** Each fixture's connected Norm, or why it could not connect. Opened
+ * while the file loads, as in `temporal-live.test.ts`. */
+const OPENED = await Promise.all(FIXTURES.map(async (fx) => {
+  let norm: Norm | undefined;
+  try {
+    norm = new Norm({ database: fx.dbConfig });
+    await norm.connect();
+    return { norm, reason: '' };
+  } catch (e) {
+    await norm?.disconnect().catch(() => {});
+    return {
+      norm: undefined,
+      reason: `${fx.name} unavailable: ${(e as Error).message}`,
+    };
+  }
+}));
+
+for (const [i, fx] of FIXTURES.entries()) {
+  describe(`norm upsert that leaves a conflict alone — live ${fx.name}`, () => {
+    const { norm, reason } = OPENED[i]!;
+    let db: Db | undefined;
+
+    beforeAll(async () => {
+      if (norm === undefined) return;
+      db = open(norm);
+      await db.raw('DROP TABLE IF EXISTS ucl_keys');
+      await db.raw(`CREATE TABLE ucl_keys (${DDL})`);
+      await db.repo('Keys').insert(row(1));
+    });
+
+    afterAll(async () => {
+      await db?.raw('DROP TABLE IF EXISTS ucl_keys').catch(() => {});
+      await norm?.disconnect().catch(() => {});
+    });
+
+    for (const [n, key] of KEYS.entries()) {
+      it(`returns the existing row for a conflict on '${key}'`, async () => {
+        if (db === undefined) {
+          requireLive(reason);
+          console.warn(`  (skipped) ${reason}`);
+          return;
+        }
+        const incoming = { ...row(n + 2), [key]: row(1)[key] };
+        const one = await db.repo('Keys').upsert(incoming, {
+          conflictKeys: [key],
+          updateOnConflict: [],
+        });
+        asserts.assertEquals(one.count, 0, 'nothing was written');
+        asserts.assertEquals(one.data.map((r) => r.id), [1]);
+      });
+    }
+
+    it('returns a batch in the order passed, written rows included', async () => {
+      if (db === undefined) {
+        requireLive(reason);
+        console.warn(`  (skipped) ${reason}`);
+        return;
+      }
+      const batch = await db.repo('Keys').upsert(
+        [{ ...row(8), ref: row(1).ref }, row(9)],
+        { conflictKeys: ['ref'], updateOnConflict: [] },
+      );
+      asserts.assertEquals(batch.count, 1, 'only the new row was written');
+      asserts.assertEquals(batch.data.map((r) => r.id), [1, 9]);
+    });
+  });
+}

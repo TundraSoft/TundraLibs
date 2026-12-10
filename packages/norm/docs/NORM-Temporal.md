@@ -160,6 +160,13 @@ temporal: {
 }
 ```
 
+A key column is matched by value, so it cannot be `.encrypt()` or a
+salted `Column.hash('PBKDF2')`: `Entity()` refuses the first with an
+`Error` and the second with `INVALID_INDEX`. A deterministic
+`Column.hash()` works; the versions are matched by digest. With
+`{ keyed: true }` and `legacyHashes: true`, a new version also closes
+the one stored under the plain digest.
+
 Give `sentinel` an offset, as the default has. A string without one is
 read in the host's time zone, so hosts in different zones store
 different open-end instants. Off UTC, the same string passed as a
@@ -175,7 +182,8 @@ filter value matches no row, because a filter reads it as UTC.
 - **MongoDB** and the fetch-only dialects (Neon, Turso, D1) have no
   transactions, so the supersede is best-effort: a crash between the
   close and the insert can leave an inconsistent version state, and on
-  MongoDB there is no unique index to guard concurrent writers. Use
+  MongoDB the unique index that guards concurrent writers exists only
+  once the Migrator has applied the schema. Use
   temporal on a transaction-capable engine when the one-current
   guarantee matters.
 
@@ -201,8 +209,9 @@ filter value matches no row, because a filter reads it as UTC.
   tombstone value your app recognizes, or query only current rows.
 - **Backdating is rejected.** `EffectiveFrom` can only be "now" or the
   future (`TEMPORAL_PAST`). History is immutable on purpose.
-- **MongoDB is best-effort.** No transaction, no unique index; do not
-  rely on the one-current guarantee there under concurrency.
+- **MongoDB is best-effort.** No transaction, and the unique index
+  exists only once the Migrator has applied the schema; do not rely on
+  the one-current guarantee there under concurrency.
 - **Caching + `@AsOf` rarely hits.** A temporal table may also declare
   `cache` (see [Caching](NORM-Caching.md)), and writes still invalidate
   it correctly. But `'@AsOf': new Date()` bakes the exact millisecond

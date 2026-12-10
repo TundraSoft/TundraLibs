@@ -92,6 +92,10 @@ refuses to proceed rather than diff against a version that no longer
 means what the database recorded. The error message names which of the
 three it found.
 
+A pending snapshot has no recorded hash yet, so `apply()` checks each
+one against its own `hash` field and refuses with `DRIFT` before any
+statement runs. Restore the file from version control.
+
 #### One-time repair
 
 The hash is taken over the snapshot's JSON form, so what is written
@@ -122,6 +126,9 @@ the document with that `version`):
 ```sql
 UPDATE _norm_migrations SET hash = '<printed hash>' WHERE version = 3;
 ```
+
+A pending snapshot of that kind is refused the same way, and the
+file step alone repairs it.
 
 There is no Migrator command for this. Do it only for this case: for
 any other drift, restore the file from version control.
@@ -264,6 +271,9 @@ drop it yourself. PostgreSQL never created it.
 `apply()` refuses, before running anything, when:
 
 - the applied head has drifted (`hashOk: false`),
+- a pending snapshot's content no longer matches its own `hash` field
+  (edited after `snapshot()` wrote it; `status()` does not report
+  this),
 - a step contains blocked drops (`allowDrop` is `false`; see below),
 - a stored plan artifact's hash no longer matches the plan this apply
   would execute (see
@@ -343,8 +353,7 @@ database and is never created at all on Postgres and SQLite.
 > **Not covered:** a table rebuild (see
 > [The rebuild engine](#the-rebuild-engine)) that dies mid-flight on a
 > non-transactional dialect. Its `__pre_migrate` table survives and the
-> next apply refuses on the rename collision. That recovery is manual,
-> by design.
+> next apply fails on it. That recovery is manual, by design.
 
 **Dry run.** Compute and return the full plan without executing or
 recording anything; drift is still checked:
@@ -671,7 +680,8 @@ never guesses that a dropped-plus-added pair is a rename.
 
 Add `renamedFrom` to the new column. The diff pairs it to the old
 column and emits a `RENAME COLUMN`, so data survives, instead of a
-drop-plus-add:
+drop-plus-add. On MongoDB no document is touched, so the data stays
+under the old field name (see [Dialect notes](#dialect-notes)):
 
 ```typescript
 import { Column, Entity } from '@tundralibs/norm';
@@ -797,6 +807,12 @@ that differently:
 - **Postgres, MariaDB:** every foreign key that points at a rebuilt
   table is dropped before the rebuilds and added back after them. The
   statements are part of the plan.
+- **MariaDB:** the rebuilt table's own foreign keys are dropped as the
+  first step of its rebuild, before the old indexes. MariaDB refuses to
+  drop an index a foreign key needs, and an older server (11.4 does,
+  13.1 does not) refuses the new table's constraints while the aside
+  table still holds their names. The new table is created with them,
+  under the same names.
 - **SQLite:** the Migrator switches foreign-key enforcement off for the
   version's transaction and back on afterwards. Before the commit it
   runs `PRAGMA foreign_key_check`; a broken reference refuses the
@@ -819,9 +835,10 @@ Two more rules keep a rebuild from breaking what depends on the table:
 ### Caveats
 
 - **MariaDB is not crash-safe here.** MariaDB/MySQL implicitly commit on
-  DDL, so a crash mid-rebuild leaves `<name>__pre_migrate` behind. That
-  is deliberate: the next apply fails loudly on the rename collision
-  rather than guessing, and you recover the aside table manually.
+  DDL, so a crash mid-rebuild leaves `<name>__pre_migrate` behind,
+  without the foreign keys the rebuild dropped first. That is
+  deliberate: the next apply fails loudly rather than guessing, and you
+  recover the aside table manually.
 - **Digest-algorithm changes are rejected.** Changing a one-way digest's
   algorithm (`Column.hash('SHA-256')` to `Column.hash('SHA-512')`, say)
   throws at diff time, since a one-way digest has no plaintext to
@@ -877,9 +894,22 @@ foreign keys in place, so those changes go through the rebuild engine.
 rebuild for crypto-marker flips (a data rewrite). ³ SQLite is a local
 file, so the `migrator.lock` file lock is sufficient. ⁴ MongoDB has no
 SQL surface, so no reviewable `.sql` is rendered and the artifact check
-is skipped. ⁵ MongoDB is schemaless, so the Migrator does not own its
-schema. Create indexes directly against the collection; do not run the
-Migrator against a Mongo engine. ⁶ An entity's `dbSchema` names a real
+is skipped. ⁵ The Migrator runs on MongoDB, with history, checkpoints
+and the drift check as on any engine, but it manages collections,
+indexes and views, never the fields of a document. A new table is a
+collection with a unique `_pk` index on its primary key; `index` and
+`unique` entries are created and dropped as indexes; a table rename
+renames the collection; a view is a MongoDB view, a plain one even
+when declared `materialized`; a dropped table drops the collection,
+behind `allowDrop`. Adding, dropping, retyping or renaming a column
+changes no document: `NOT NULL` is not enforced, a dropped column's
+field stays, and a renamed column reads `null` until you move the
+field yourself, because the data is still under the old name. A unique
+index counts a missing field as `null`, so building one over a field
+two or more documents lack fails with `DUPLICATE_KEY`. A crypto
+rebuild rewrites each document with the declared columns only, so any
+other field is discarded. Foreign keys are skipped and named in
+`warnings`. `rollback()` reverses the same subset. ⁶ An entity's `dbSchema` names a real
 namespace the Migrator provisions before any table placed in it on
 PostgreSQL (`CREATE SCHEMA`) and MariaDB/MySQL (`CREATE DATABASE`,
 where a schema is a database); SQLite has no such namespace to

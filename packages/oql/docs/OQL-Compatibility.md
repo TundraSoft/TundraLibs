@@ -791,7 +791,11 @@ missing `a`.
 On MongoDB a join is a `$lookup`, which leaves the joined documents in an
 array on each base document; it is not unwound. A result row is a base
 document, a projected joined column is the array of that column's values,
-and a filter on a joined column holds when any joined document meets it.
+and the filter conditions on one join's columns hold when one joined
+document meets them all, as one joined row does on SQL. A base document a
+LEFT join found no document for meets `$null: true` on a joined column and
+no other condition. Conditions on the same join in different `$and` or
+`$or` branches are each met by any joined document, not by the same one.
 A joined column as a filter value, `{ '@a': { $gt: '@J.@b' } }`, would
 compare with that array, so it throws `DialectUnsupportedError`.
 An INNER join drops a base document whose array is empty; a LEFT join

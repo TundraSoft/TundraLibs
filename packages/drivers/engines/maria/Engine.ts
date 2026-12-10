@@ -141,15 +141,22 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
   /**
    * Open one fresh `mariadb` connection.
    *
+   * A connection the server closes while no statement is running on it
+   * (`KILL`, `wait_timeout`, a restart) leaves the pool at once. The
+   * connector reports that close as an `error` event, and throws it as an
+   * uncaught exception when nothing listens.
+   *
    * @throws {EngineError} `INVALID_AUTH`, `DATABASE_NOT_FOUND` or
    *   `PERMISSION_DENIED` when the server refuses the login or the
    *   database; `CONNECTION_FAILED` for any other failure.
    */
   protected async _createResource(): Promise<Connection> {
     try {
-      return await createConnection(
+      const conn = await createConnection(
         this.__buildMariaConfig() as Parameters<typeof createConnection>[0],
       );
+      conn.on('error', () => void this._destroy(conn));
+      return conn;
     } catch (e) {
       const error = this._wrapDriverError(e, { sql: '' });
       if (LOGIN_CODES.has(error.code)) throw error;

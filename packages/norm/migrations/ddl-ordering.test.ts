@@ -281,3 +281,123 @@ describe('norm.migrations VIEW ordering', () => {
     asserts.assertEquals(err.code, 'VIEW_CYCLE');
   });
 });
+
+describe('norm.migrations foreign key column order', () => {
+  const slots: SnapEntity = {
+    kind: 'TABLE',
+    name: 'slots',
+    columns: {
+      room: { type: 'INTEGER' },
+      hour: { type: 'INTEGER' },
+      code: { type: 'VARCHAR', length: 10 },
+      zone: { type: 'VARCHAR', length: 10 },
+    },
+    primaryKeys: ['room', 'hour'],
+    uniques: { place: ['code', 'zone'] },
+  };
+  // Both keys list their columns in the other order from their target.
+  const bookings: SnapEntity = {
+    kind: 'TABLE',
+    name: 'bookings',
+    columns: {
+      id: { type: 'INTEGER' },
+      atHour: { type: 'INTEGER' },
+      inRoom: { type: 'INTEGER' },
+      zone: { type: 'VARCHAR', length: 10 },
+      code: { type: 'VARCHAR', length: 10 },
+    },
+    primaryKeys: ['id'],
+    foreignKeys: {
+      Slot: {
+        columns: ['atHour', 'inRoom'],
+        references: { table: 'slots', columns: ['hour', 'room'] },
+      },
+      Place: {
+        columns: ['zone', 'code'],
+        references: { table: 'slots', columns: ['zone', 'code'] },
+        onDelete: 'CASCADE',
+      },
+    },
+  };
+  const entities = { Slots: slots, Bookings: bookings };
+
+  for (const dialect of ['postgres', 'maria', 'sqlite'] as const) {
+    it(`${dialect}: both lists follow the target key, pairs kept`, () => {
+      const q = dialect === 'maria' ? '`' : '"';
+      const list = (...cols: string[]) =>
+        `(${cols.map((c) => `${q}${c}${q}`).join(', ')})`;
+      const sql = fresh(entities, dialect).join('\n');
+      asserts.assertStringIncludes(
+        sql,
+        `FOREIGN KEY ${list('inRoom', 'atHour')} REFERENCES ${q}slots${q} ${
+          list('room', 'hour')
+        }`,
+      );
+      asserts.assertStringIncludes(
+        sql,
+        `FOREIGN KEY ${list('code', 'zone')} REFERENCES ${q}slots${q} ${
+          list('code', 'zone')
+        } ON DELETE CASCADE`,
+      );
+    });
+  }
+
+  it('plans nothing for a key already applied in its declared order', () => {
+    asserts.assertEquals(
+      diffSnapshots(snap(entities), snap(entities)).actions,
+      [],
+    );
+    const widened: Record<string, SnapEntity> = {
+      ...entities,
+      Bookings: {
+        ...bookings,
+        columns: {
+          ...bookings.columns,
+          note: { type: 'VARCHAR', length: 20, nullable: true },
+        },
+      },
+    };
+    const stmts = renderPlan(
+      2,
+      'postgres',
+      diffSnapshots(snap(entities), snap(widened)).actions,
+    ).statements;
+    asserts.assertEquals(stmts.length, 1, stmts.join('\n'));
+    asserts.assertStringIncludes(stmts[0]!, 'ADD COLUMN "note"');
+  });
+
+  it('a rebuild recreates the key in the target key order', () => {
+    const relaxed: Record<string, SnapEntity> = {
+      ...entities,
+      Bookings: {
+        ...bookings,
+        columns: {
+          ...bookings.columns,
+          zone: { type: 'VARCHAR', length: 10, nullable: true },
+        },
+      },
+    };
+    const { actions } = diffSnapshots(snap(entities), snap(relaxed), {
+      inPlaceAlter: false,
+    });
+    const rebuild = actions.find((a) => 'kind' in a);
+    asserts.assertEquals(rebuild?.to.foreignKeys?.Slot, {
+      columns: ['inRoom', 'atHour'],
+      references: { table: 'slots', columns: ['room', 'hour'] },
+    });
+  });
+
+  it('keeps the declared order when a unique group already has it', () => {
+    const both = {
+      Slots: {
+        ...slots,
+        uniques: { place: ['code', 'zone'], back: ['zone', 'code'] },
+      },
+      Bookings: bookings,
+    };
+    asserts.assertStringIncludes(
+      fresh(both).join('\n'),
+      'FOREIGN KEY ("zone", "code") REFERENCES "slots" ("zone", "code")',
+    );
+  });
+});

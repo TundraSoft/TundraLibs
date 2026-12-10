@@ -38,7 +38,25 @@ const Good = Entity('dr_good', {
   code: Column.varchar(3).default('abc'),
   at: Column.timestamp().default(() => new Date('2026-01-02T03:04:05Z')),
 }, { pk: ['id'], insert: ['id'] });
-const App = Schema('DefaultRules', { Bad, Touched, Good });
+// The same columns twice: every one in the pick-lists, and none but the
+// key and `note`.
+const shaped = () => ({
+  id: Column.integer(),
+  note: Column.varchar(9).nullable(),
+  code: Column.varchar(20).guard(Guardian.string().trim().toLowerCase())
+    .default('  ABC ').defaultOnUpdate('  UPD '),
+  at: Column.time().default('10:00'),
+  tag: Column.varchar(20).guard(Guardian.string().trim())
+    .beforeWrite((v) => `${v}!`).default(() => ' b '),
+  secret: Column.varchar(40).encrypt().hash().default('TopSecret'),
+});
+const Listed = Entity('dr_listed', shaped(), { pk: ['id'] });
+const Unlisted = Entity('dr_unlisted', shaped(), {
+  pk: ['id'],
+  insert: ['id'],
+  update: ['note'],
+});
+const App = Schema('DefaultRules', { Bad, Touched, Good, Listed, Unlisted });
 
 describe('norm: a default outside the pick-list obeys its column (live sqlite)', () => {
   let norm: Norm;
@@ -50,7 +68,10 @@ describe('norm: a default outside the pick-list obeys its column (live sqlite)',
   };
 
   beforeAll(async () => {
-    norm = new Norm({ database: { dialect: 'sqlite', path: await dir() } });
+    norm = new Norm({
+      database: { dialect: 'sqlite', path: await dir() },
+      secret: 'default-rules-live-secret',
+    });
     db = norm.use(App);
     await norm.connect();
     const mig = new Migrator(db, { dir: await dir() });
@@ -99,6 +120,29 @@ describe('norm: a default outside the pick-list obeys its column (live sqlite)',
       (await db.repo('Touched').getByPK({ id: 1 })).data!.rev,
       1,
     );
+  });
+
+  it('a default is stored the same in and out of the pick-list', async () => {
+    const stored = async (table: string) =>
+      (await db.raw<Record<string, unknown>>(
+        `SELECT code, at, tag, secret, secret_hash FROM ${table}`,
+      )).data[0]!;
+    await db.repo('Listed').insert({ id: 1 });
+    await db.repo('Unlisted').insert({ id: 1 });
+    const { secret, ...unlisted } = await stored('dr_unlisted');
+    const { secret: _, ...listed } = await stored('dr_listed');
+    asserts.assertEquals(unlisted, listed);
+    asserts.assertEquals([unlisted.code, unlisted.at, unlisted.tag], [
+      'abc',
+      '10:00:00',
+      'b!',
+    ]);
+    asserts.assertNotEquals(secret, 'TopSecret', 'the default is encrypted');
+
+    await db.repo('Listed').update({ note: 'x' }, { '@id': 1 });
+    await db.repo('Unlisted').update({ note: 'x' }, { '@id': 1 });
+    asserts.assertEquals((await stored('dr_unlisted')).code, 'upd');
+    asserts.assertEquals((await stored('dr_listed')).code, 'upd');
   });
 
   it('a default that fits is stored as before', async () => {

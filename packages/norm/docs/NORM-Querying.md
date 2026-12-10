@@ -370,6 +370,12 @@ await db.repo('Links').find({ '@createdAt': { $gt: '@Owner.@createdAt' } });
 await db.repo('Owners').find({ '@name': { $gt: '@Items.@label' } });
 ```
 
+`update()` and `delete()` join nothing: a relation column as a filter
+key throws `NormQueryError` `INVALID_FILTER` there. As a filter value it
+names no column of the statement, so it is compared as that text. A
+column of the entity itself in value position (`{ '@a': '@b' }`) works
+in both.
+
 When the to-one relation can match several rows, the read groups by the
 row's primary key, so each row comes back once, kept when at least one
 matched row passes the comparison. `count()` and `total: true` count
@@ -496,9 +502,9 @@ and each engine compares in its own way:
 | SQLite     | text      | the text is the same, so the keys are in the written order |
 | MongoDB    | document  | the documents are the same, key order included             |
 
-A column declared with a shape, `Column.json<Shape>()`, has no
-whole-value key in the filter type yet, so the filter above needs a
-cast there.
+On a column declared with a shape, `Column.json<Shape>()` or
+`Column.json(schema)`, the filter type checks each value against that
+shape.
 
 ## Projections
 
@@ -902,6 +908,13 @@ When a conflict has nothing to write (you passed only keys and insert-only
 columns, or `updateOnConflict: []`), the row is untouched: no
 `defaultOnUpdate` stamp and no audit version. `count` includes only the
 rows actually written.
+
+With `updateOnConflict: []`, norm reads the rows that already exist
+before the statement and matches them to the rows you passed by their
+conflict key values. An engine may hold a key in another form than you
+passed it in: Postgres pads a `char()`, Postgres and MariaDB store a
+`uuid()` in lower case, a MariaDB collation may ignore case. Such a row
+is returned too, at the cost of one more read for each.
 
 An `update` payload suits counters, since its expressions read the
 existing row:

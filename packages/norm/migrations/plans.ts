@@ -115,7 +115,7 @@ export function renderPlan(
       }
       continue;
     }
-    const plan = rebuildDdlPlan(action, dialect);
+    const plan = rebuildDdlPlan(action, dialect, actions);
     lines.push(
       `-- REBUILD '${action.entityKey}' (${
         action.transform ? 'crypto transform' : 'structural'

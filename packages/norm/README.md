@@ -725,8 +725,10 @@ walkthrough.
 | `$exists` to-many filter lift | ✅         | ✅   | ✅            | ✅     | ✅    | ✅  | ✅³     |
 | Raw SQL (`db.raw`)            | ✅         | ✅   | ✅            | ✅     | ✅    | ✅  | ❌⁴     |
 
-¹ MongoDB is schemaless, so the Migrator does not own its schema; create
-indexes directly. ² MongoDB transactions require a replica set and are
+¹ On MongoDB the Migrator manages collections, indexes and views, not
+document fields: a column change or column rename touches no document.
+See [Dialect notes](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Migrations#dialect-notes).
+² MongoDB transactions require a replica set and are
 not exposed. ³ On MongoDB the lift runs as a `$lookup` stage.
 ⁴ MongoDB has no SQL surface; use `db.query()` with OQL IR. ⁵ Neon,
 Turso, and D1 migrate without the advisory lock and without transactional

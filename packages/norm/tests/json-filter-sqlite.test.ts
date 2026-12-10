@@ -99,3 +99,111 @@ describe('norm JSON whole-value filter (live sqlite)', () => {
     asserts.assertEquals((await docs.getByPK({ id: 2 })).data, null);
   });
 });
+
+type Plan = { plan: string; seats?: number };
+const Accounts = Entity('jf_accounts', {
+  id: Column.integer(),
+  settings: Column.json<Plan>().nullable(),
+}, { pk: ['id'] });
+const Users = Entity('jf_users', {
+  id: Column.integer(),
+  accountId: Column.integer(),
+  prefs: Column.json<{ theme: string }>().nullable(),
+}, {
+  pk: ['id'],
+  fk: { Account: { model: 'Accounts', on: { accountId: 'id' } } },
+});
+
+function shaped() {
+  return use(Schema('JsonShaped', { Accounts, Users }));
+}
+
+describe('norm JSON whole-value filter on a column with a shape (live sqlite)', () => {
+  let db: NormDb<ReturnType<typeof shaped>>;
+  let norm: Norm;
+  let dbDir = '';
+  let migDir = '';
+
+  beforeAll(async () => {
+    dbDir = await makeTempDir({ prefix: 'norm-json-shaped-db-' });
+    migDir = await makeTempDir({ prefix: 'norm-json-shaped-mig-' });
+    norm = new Norm({ database: { dialect: 'sqlite', path: dbDir } });
+    db = norm.use(Schema('JsonShaped', { Accounts, Users }));
+    await norm.connect();
+    const mig = new Migrator(db, { dir: migDir });
+    await mig.snapshot();
+    await mig.apply();
+    await db.repo('Accounts').insert([
+      { id: 1, settings: { plan: 'pro', seats: 3 } },
+      { id: 2, settings: { plan: 'free' } },
+      { id: 3, settings: null },
+    ]);
+    await db.repo('Users').insert([
+      { id: 1, accountId: 1, prefs: { theme: 'dark' } },
+      { id: 2, accountId: 2, prefs: null },
+      { id: 3, accountId: 3, prefs: { theme: 'light' } },
+    ]);
+  });
+
+  afterAll(async () => {
+    await norm.disconnect();
+    await removeDir(dbDir, { recursive: true });
+    await removeDir(migDir, { recursive: true });
+  });
+
+  // No cast anywhere below: each filter is checked against the repo's
+  // own filter type before it runs.
+  it('find() takes every whole-value form the filter type accepts', async () => {
+    const accounts = db.repo('Accounts');
+    const ids = async (res: Promise<{ data: Array<{ id: number }> }>) =>
+      (await res).data.map((r) => r.id).sort();
+    const pro = { plan: 'pro', seats: 3 };
+    const free = { plan: 'free' };
+    asserts.assertEquals(await ids(accounts.find({ '@settings': pro })), [1]);
+    asserts.assertEquals(
+      await ids(accounts.find({ '@settings': { $eq: free } })),
+      [2],
+    );
+    asserts.assertEquals(
+      await ids(accounts.find({ '@settings': { $ne: free } })),
+      [1],
+    );
+    asserts.assertEquals(
+      await ids(accounts.find({ '@settings': { $in: [pro, free] } })),
+      [1, 2],
+    );
+    asserts.assertEquals(
+      await ids(accounts.find({ '@settings': { $nin: [free] } })),
+      [1],
+    );
+    asserts.assertEquals(
+      await ids(accounts.find({ '@settings': { $null: true } })),
+      [3],
+    );
+  });
+
+  it('find() takes the same forms through a relation', async () => {
+    const ids = async (res: Promise<{ data: Array<{ id: number }> }>) =>
+      (await res).data.map((r) => r.id).sort();
+    asserts.assertEquals(
+      await ids(
+        db.repo('Users').find({ '@Account.@settings': { plan: 'free' } }),
+      ),
+      [2],
+    );
+    asserts.assertEquals(
+      await ids(
+        db.repo('Users').find({ '@Account.@settings': { $null: true } }),
+      ),
+      [3],
+    );
+    asserts.assertEquals(
+      await ids(
+        db.repo('Accounts').find({
+          '@Users.@prefs': { $in: [{ theme: 'light' }] },
+        }),
+      ),
+      [3],
+    );
+  });
+});

@@ -66,8 +66,8 @@ import {
 } from './executor.ts';
 import {
   DATE_TYPES,
-  defaultIssues,
   isExpressionValue,
+  parseDefault,
   validateRows,
 } from './guardians.ts';
 import {
@@ -137,8 +137,17 @@ function asData(value: unknown): unknown {
  * about to be written holds for a `Column.hash()` column. The filter
  * compares it as it is, where a plain value would be digested first. */
 class Stored {
-  constructor(public readonly value: unknown) {}
+  constructor(
+    public readonly value: unknown,
+    /** The plain digest of the same value, which a version written before
+     * the pepper holds. Set only in the `legacyHashes` window. */
+    public readonly legacy?: unknown,
+  ) {}
 }
+
+/** Per row out of `__encryptRow`: the plain digest of each keyed digest
+ * column, kept only in the `legacyHashes` window. */
+const LEGACY_DIGESTS = new WeakMap<Row, Row>();
 
 /** Expressions whose result is a number. */
 const NUMERIC_EXPRESSIONS: ReadonlySet<string> = new Set([
@@ -1353,7 +1362,9 @@ export class ReadRepo<
         continue;
       }
       if (value instanceof Stored) {
-        out[key] = value.value;
+        out[key] = value.legacy === undefined
+          ? value.value
+          : { $in: [value.value, value.legacy] };
         continue;
       }
       const lists = Array.isArray(value)
@@ -4043,7 +4054,7 @@ export class Repo<
     const filter: Row = {};
     for (const col of c.temporal!.key) {
       filter[`@${col}`] = c.digestColumns.has(col)
-        ? new Stored(row[col])
+        ? new Stored(row[col], LEGACY_DIGESTS.get(row)?.[col])
         : asData(row[col]);
     }
     return filter;
@@ -4483,16 +4494,8 @@ export class Repo<
     } as Query<'UPSERT'>;
     // DO NOTHING returns no row for a conflict (Postgres/SQLite), and a
     // conflicted row must not reach the audit replica as a new version.
-    // Both need to know which rows already exist, read first. A boolean
-    // is keyed as the 0/1 SQLite and MariaDB return it as, so the row
-    // passed in and the row read back share a key.
-    const keyOf = (row: Row) =>
-      JSON.stringify(conflictCols.map((col) => {
-        const v = row[col];
-        return v instanceof Date
-          ? v.toISOString()
-          : String(typeof v === 'boolean' ? Number(v) : v);
-      }));
+    // Both need to know which rows already exist, read first.
+    const keyOf = (row: Row) => this.__conflictKey(row, conflictCols);
     const run = async (txId: string | undefined) => {
       const existing = doNothing
         ? await this.__selectByConflict(rows, conflictCols, scopeApplied, txId)
@@ -4500,12 +4503,38 @@ export class Repo<
       const before = new Set(existing.data.map(keyOf));
       const r = await this._executor.execute<Row>(q, txId);
       const written = r.data.filter((row) => !before.has(keyOf(row)));
-      return {
+      const res = {
         written,
-        existing: existing.data,
+        returned: written,
         time: existing.time + r.time,
         isSlow: existing.isSlow || r.isSlow,
       };
+      if (!doNothing) return res;
+      // Rows in input order: each written row, or the existing row a
+      // conflict left in place. An engine may hold a key in another form
+      // than it was sent in (a padded CHAR, a UUID in another case, a
+      // collation that ignores case): no stored value equals the one
+      // sent, so the database is asked which row it is.
+      const byKey = new Map<string, Row>();
+      for (const row of existing.data) byKey.set(keyOf(row), row);
+      for (const row of written) byKey.set(keyOf(row), row);
+      res.returned = [];
+      for (const row of rows) {
+        let stored = byKey.get(keyOf(row));
+        if (stored === undefined) {
+          const asked = await this.__selectByConflict(
+            [row],
+            conflictCols,
+            scopeApplied,
+            txId,
+          );
+          stored = asked.data[0];
+          res.time += asked.time;
+          res.isSlow ||= asked.isSlow;
+        }
+        if (stored !== undefined) res.returned.push(stored);
+      }
+      return res;
     };
     let res: Awaited<ReturnType<typeof run>>;
     if (c.audit !== undefined) {
@@ -4526,16 +4555,8 @@ export class Repo<
       ...copied,
       ...Object.keys(updateSet ?? {}),
     ]);
-    // Rows in input order: each written row, or the existing row a
-    // DO NOTHING conflict left in place.
-    const byKey = new Map<string, Row>();
-    for (const row of res.existing) byKey.set(keyOf(row), row);
-    for (const row of res.written) byKey.set(keyOf(row), row);
-    const ordered = doNothing
-      ? rows.map((row) => byKey.get(keyOf(row))).filter((r) => r !== undefined)
-      : res.written;
     const returned = await this.__finishReturning(
-      ordered,
+      res.returned,
       opts.decrypt !== false,
     );
     return makeResult<ReadRowOf<D>[]>({
@@ -4550,9 +4571,32 @@ export class Repo<
     });
   }
 
+  /** A row's conflict-key values as one text, the same for a row about
+   * to be written and for that row as the engine returns it: each value
+   * decoded the way a read decodes its column, a `DATE` as its UTC day,
+   * and a number an engine returns as text (Postgres `NUMERIC`) as that
+   * number. */
+  private __conflictKey(row: Row, conflictCols: string[]): string {
+    const specs = this._compiled.def.columns as Record<string, ColumnSpec>;
+    const key: Row = {};
+    for (const col of conflictCols) key[col] = row[col];
+    this._decodeDateColumns([key]);
+    this._decodeScalarColumns([key]);
+    return JSON.stringify(conflictCols.map((col) => {
+      const v = key[col];
+      const type = specs[col]?.type;
+      if (v instanceof Date) {
+        return (type === 'DATE' ? utcDay(v) : v).toISOString();
+      }
+      const numeric = type === 'DECIMAL' || type === 'NUMERIC';
+      return String(numeric && typeof v === 'string' ? Number(v) : v);
+    }));
+  }
+
   /** The stored rows whose conflict columns match any of `rows`, read in
    * scope. Rows with a null conflict value can never conflict and are
-   * skipped. */
+   * skipped. A conflict value is data, and a `DATE` is compared as the
+   * UTC day the write stores. */
   private async __selectByConflict(
     rows: Row[],
     conflictCols: string[],
@@ -4560,10 +4604,15 @@ export class Repo<
     txId: string | undefined,
   ): Promise<{ data: Row[]; time: number; isSlow: boolean }> {
     const c = this._compiled;
+    const specs = c.def.columns as Record<string, ColumnSpec>;
+    const sent = (col: string, v: unknown) =>
+      v instanceof Date && specs[col]?.type === 'DATE' ? utcDay(v) : asData(v);
     const matches = rows
       .filter((row) => conflictCols.every((col) => row[col] != null))
       .map((row) =>
-        Object.fromEntries(conflictCols.map((col) => [`@${col}`, row[col]]))
+        Object.fromEntries(
+          conflictCols.map((col) => [`@${col}`, sent(col, row[col])]),
+        )
       );
     if (matches.length === 0) return { data: [], time: 0, isSlow: false };
     const where = await this._mergeScopeWhere(
@@ -5432,20 +5481,20 @@ export class Repo<
       for (const [col, d] of postDefaults) {
         if (row[col] !== undefined) continue;
         const v = typeof d === 'function' ? (d as () => unknown)() : d;
-        row[col] = v;
-        // The entity guardian never saw this column: hold the default
-        // to the column's own rules, as it would a written value.
+        // The entity guardian never saw this column: its own guardian
+        // parses the default, as the entity guardian does one it fills,
+        // and what it returns is stored.
         const guard = c.defaultGuards.get(col);
-        if (guard !== undefined && v !== undefined && !isExpressionValue(v)) {
-          issues.push(
-            ...defaultIssues(
+        row[col] =
+          guard !== undefined && v !== undefined && !isExpressionValue(v)
+            ? parseDefault(
               guard,
               v,
               { model: c.key, op },
               (isBatch ? `[${i}].` : '') + col,
-            ),
-          );
-        }
+              issues,
+            )
+            : v;
       }
       if (issues.length > 0) throw new NormValidationError({ issues });
       // Guardian-filled and post-injected defaults never saw the
@@ -5540,6 +5589,14 @@ export class Repo<
           algorithm,
           c.keyedDigests.has(name),
         );
+      if (
+        algorithm !== 'PBKDF2' && crypto.legacyHashes &&
+        c.keyedDigests.has(name)
+      ) {
+        const legacy = LEGACY_DIGESTS.get(out) ?? {};
+        legacy[name] = await digestOf(crypto, canonical, algorithm, false);
+        LEGACY_DIGESTS.set(out, legacy);
+      }
     }
     return out;
   }
@@ -5848,7 +5905,8 @@ function assertPaging(entity: string, limit: unknown, offset: unknown): void {
 }
 
 /** An UPDATE or DELETE joins nothing, so its filter keys can only be
- * the entity's own columns.
+ * the entity's own columns. A value spelled `'@Alias.@col'` is not
+ * checked: with no such column in the statement it is compared as text.
  *
  * @throws {@link NormQueryError} `INVALID_FILTER` for an `@Alias.@col`
  *   key. */
@@ -5883,6 +5941,8 @@ function walkJoinRefs(
     return;
   }
   if (typeof obj !== 'object') return;
+  // Data, never a reference.
+  if (isExpressionValue(obj) && obj.$$_expression === 'LITERAL') return;
   for (const [k, v] of Object.entries(obj as Row)) {
     // Key-position joined ref.
     if (k.startsWith('@')) visitJoinRef(k.slice(1), 'key', visit);

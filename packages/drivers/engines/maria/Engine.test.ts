@@ -1388,6 +1388,57 @@ describe({
   },
 });
 
+describe({
+  name: 'drivers.MariaEngine server-closed connection',
+  ignore: !mariaAvailable,
+  fn: () => {
+    const connectionId = async (
+      on: { execute: MariaEngine['execute'] },
+    ): Promise<unknown> =>
+      (await on.execute({ sql: 'SELECT CONNECTION_ID() AS id' })).data[0]!.id;
+
+    it('KILL on an idle pooled connection removes it, and the next query runs on a new one', async () => {
+      const engine = new MariaEngine('maria-killed-idle', {
+        ...TEST_CONFIG,
+        pool: { min: 0, max: 2 },
+      });
+      const killer = new MariaEngine('maria-killer', TEST_CONFIG);
+      try {
+        const id = await connectionId(engine);
+        await killer.execute({ sql: `KILL ${id}` });
+        await until(() => engine.poolStats.total === 0);
+        asserts.assertNotEquals(await connectionId(engine), id);
+      } finally {
+        await engine.disconnect();
+        await killer.disconnect();
+      }
+    });
+
+    it('KILL on a connection idle inside a transaction fails its next statement and frees the slot', async () => {
+      const engine = new MariaEngine('maria-killed-tx', {
+        ...TEST_CONFIG,
+        pool: { min: 0, max: 1 },
+      });
+      const killer = new MariaEngine('maria-killer', TEST_CONFIG);
+      try {
+        const tx = await engine.transaction();
+        const id = await connectionId(tx);
+        await killer.execute({ sql: `KILL ${id}` });
+        await until(() => engine.poolStats.total === 0);
+        await asserts.assertRejects(
+          () => tx.execute({ sql: 'SELECT 1' }),
+          EngineError,
+        );
+        await tx.rollback();
+        asserts.assertNotEquals(await connectionId(engine), id);
+      } finally {
+        await engine.disconnect();
+        await killer.disconnect();
+      }
+    });
+  },
+});
+
 describe('drivers.MariaEngine connectTimeoutMs (no DB)', () => {
   it('fails CONNECTION_FAILED at connectTimeoutMs when the server never sends its greeting', async () => {
     const server = await fakeServer();
@@ -1424,5 +1475,54 @@ describe('drivers.MariaEngine connectTimeoutMs (no DB)', () => {
       __buildMariaConfig(): Record<string, unknown>;
     }).__buildMariaConfig();
     asserts.assertEquals(config.connectTimeout, 10_000);
+  });
+});
+
+describe('drivers.MariaEngine server-closed connection (no DB)', () => {
+  const engineOn = (port: number) =>
+    new MariaEngine('maria-dropped', {
+      host: '127.0.0.1',
+      port,
+      database: 'app',
+      username: 'app',
+      pool: { min: 0, max: 1 },
+    });
+  const logins = (statements: string[]) =>
+    statements.filter((sql) => sql.startsWith('SET time_zone')).length;
+
+  it('removes an idle pooled connection the server closes, and runs the next query on a new one', async () => {
+    const server = await fakeMariaServer();
+    const engine = engineOn(server.port);
+    try {
+      await engine.execute({ sql: 'SELECT 1' });
+      asserts.assertEquals(engine.poolStats.idle, 1);
+      server.drop();
+      await until(() => engine.poolStats.total === 0);
+      await engine.execute({ sql: 'SELECT 2' });
+      asserts.assertEquals(logins(server.statements), 2);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+
+  it('frees the slot of a connection the server closes inside a transaction', async () => {
+    const server = await fakeMariaServer();
+    const engine = engineOn(server.port);
+    try {
+      const tx = await engine.transaction();
+      server.drop();
+      await until(() => engine.poolStats.total === 0);
+      await asserts.assertRejects(
+        () => tx.execute({ sql: 'SELECT 1' }),
+        EngineError,
+      );
+      await tx.rollback();
+      await engine.execute({ sql: 'SELECT 2' });
+      asserts.assertEquals(logins(server.statements), 2);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
   });
 });
