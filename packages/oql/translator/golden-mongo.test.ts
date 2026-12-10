@@ -4480,6 +4480,71 @@ const CASES: Case[] = [
     expected: [],
   },
   {
+    name: 'ALTER_TABLE renameColumns → one $rename of every document',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 'users',
+      schema: 's1',
+      renameColumns: { email: 'email_address', nick: 'handle' },
+      addColumns: { phone: { type: 'VARCHAR', length: 20 } },
+    },
+    expected: [{
+      sql: 'update',
+      params: {
+        collection: 's1_users',
+        filter: {},
+        data: { $rename: { email: 'email_address', nick: 'handle' } },
+        options: { multiple: true },
+      },
+    }],
+  },
+  {
+    name: 'ALTER_TABLE renameColumns with renameTo → $rename, then rename',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 'users',
+      renameColumns: { email: 'email_address' },
+      renameTo: 'app_users',
+    },
+    expected: [
+      {
+        sql: 'update',
+        params: {
+          collection: 'users',
+          filter: {},
+          data: { $rename: { email: 'email_address' } },
+          options: { multiple: true },
+        },
+      },
+      {
+        sql: 'renameCollection',
+        params: { collection: 'users', target: 'app_users' },
+      },
+    ],
+  },
+  {
+    name: 'ALTER_TABLE renameColumns swap throws (one $rename cannot swap)',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 'users',
+      renameColumns: { a: 'b', b: 'a' },
+    },
+    throws: true,
+  },
+  {
+    name: 'ALTER_TABLE renameColumns chain throws (a name is old and new)',
+    method: 'alterTable',
+    query: {
+      type: 'ALTER_TABLE',
+      table: 'users',
+      renameColumns: { a: 'b', b: 'c' },
+    },
+    throws: true,
+  },
+  {
     name: 'ALTER_TABLE moveToSchema with renameTo → one renameCollection',
     method: 'alterTable',
     query: {
