@@ -172,6 +172,41 @@ describe('guardian.GuardianError', () => {
     });
   });
 
+  // On Node and Bun, `map['__proto__'] = value` calls the `__proto__`
+  // setter and drops the entry; Deno has no such setter.
+  describe('a cause keyed __proto__', () => {
+    const strict = Guardian.object({ id: Guardian.number() }).strict();
+    const [err] = strict.safeParse(JSON.parse('{"id":1,"__proto__":{}}'));
+
+    it('listCauses() keeps it', () => {
+      asserts.assertEquals(Object.entries(err!.listCauses()), [
+        ['__proto__', 'Unknown property'],
+      ]);
+    });
+
+    it('toJSON() keeps it in causes', () => {
+      asserts.assertEquals(Object.entries(err!.toJSON().causes ?? {}), [
+        ['__proto__', 'Unknown property'],
+      ]);
+    });
+
+    it('addCause() stores it without changing the cause map prototype', () => {
+      const parent = new GuardianError('parent', {
+        got: {},
+        comparison: 'object',
+      });
+      parent.addCause(
+        '__proto__',
+        new GuardianError('child', { got: 1, comparison: 'type' }),
+      );
+      asserts.assertEquals(parent.causeSize(), 1);
+      asserts.assertStrictEquals(
+        Object.getPrototypeOf(parent.context.cause),
+        Object.prototype,
+      );
+    });
+  });
+
   describe('JSON serialization', () => {
     it('should serialize basic error to JSON', () => {
       const meta: GuardianErrorMeta = {

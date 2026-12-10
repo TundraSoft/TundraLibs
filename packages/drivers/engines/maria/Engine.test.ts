@@ -489,6 +489,36 @@ describe({
         ]);
         await engine.disconnect();
       });
+
+      it('fails a statement whose value cannot be decoded, and keeps the connection', async () => {
+        const engine = new MariaEngine('undecodable', {
+          ...TEST_CONFIG,
+          pool: { min: 0, max: 1 },
+        });
+        const t = tableName('undecodable');
+        const connectionId = async () =>
+          (await engine.execute({ sql: 'SELECT CONNECTION_ID() AS id' }))
+            .data[0]!.id;
+        try {
+          await engine.execute({ sql: `CREATE TABLE ${t} (v BIT)` });
+          await engine.execute({ sql: `INSERT INTO ${t} VALUES (1)` });
+          const before = await connectionId();
+          // JSON_OBJECT writes a BIT value as its raw bits, which is not JSON.
+          const e = await asserts.assertRejects(
+            () =>
+              engine.execute({
+                sql: `SELECT JSON_OBJECT('v', v) AS j FROM ${t}`,
+              }),
+            EngineError,
+          );
+          asserts.assertEquals(e.code, 'QUERY_EXECUTION_FAILED');
+          asserts.assertInstanceOf(e.cause, SyntaxError);
+          asserts.assertEquals(await connectionId(), before);
+        } finally {
+          await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
+          await engine.disconnect();
+        }
+      });
     });
   },
 });
@@ -1620,6 +1650,43 @@ describe('drivers.MariaEngine server-closed connection (no DB)', () => {
       await tx.rollback();
       await engine.execute({ sql: 'SELECT 2' });
       asserts.assertEquals(logins(server.statements), 2);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+});
+
+describe('drivers.MariaEngine undecodable value (no DB)', () => {
+  it('fails the statement and runs the next one on the same connection', async () => {
+    const server = await fakeMariaServer(undefined, {
+      'SELECT bad;': '[{"v": \\u0001}]',
+      'SELECT good;': '[{"v": 1}]',
+    });
+    const engine = new MariaEngine('maria-undecodable', {
+      host: '127.0.0.1',
+      port: server.port,
+      database: 'app',
+      username: 'app',
+      pool: { min: 0, max: 1 },
+    });
+    const logins = () =>
+      server.statements.filter((sql) => sql.startsWith('SET time_zone'))
+        .length;
+    try {
+      const e = await asserts.assertRejects(
+        () => within(2000, engine.execute({ sql: 'SELECT bad' })),
+        EngineError,
+      );
+      asserts.assertEquals(e.code, 'QUERY_EXECUTION_FAILED');
+      asserts.assertStringIncludes(
+        e.message,
+        'column `j` could not be decoded',
+      );
+      asserts.assertInstanceOf(e.cause, SyntaxError);
+      const r = await engine.execute({ sql: 'SELECT good' });
+      asserts.assertEquals(r.data, [{ j: [{ v: 1 }] }]);
+      asserts.assertEquals(logins(), 1);
     } finally {
       await engine.disconnect();
       server.close();

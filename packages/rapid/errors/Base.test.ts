@@ -232,6 +232,21 @@ describe('rapid.errors.asValidationError', () => {
     });
   });
 
+  it('keeps a leaf at __proto__ as an own field', () => {
+    const err = asValidationError(
+      new FakeGuardianError('bad', [
+        { path: ['__proto__'], message: 'Unknown property' },
+      ]),
+    );
+    const { fields } = err!.context.details as {
+      fields: Record<string, string>;
+    };
+    asserts.assertEquals(Object.entries(fields), [
+      ['__proto__', 'Unknown property'],
+    ]);
+    asserts.assertStrictEquals(Object.getPrototypeOf(fields), Object.prototype);
+  });
+
   it('defaults a leaf with no message to "Invalid value"', () => {
     const err = asValidationError(
       new FakeGuardianError('bad', [{ path: ['name'] }]),

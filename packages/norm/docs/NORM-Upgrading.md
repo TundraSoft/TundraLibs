@@ -13,6 +13,7 @@ changelog has those.
   - [Bytes written to MariaDB as JSON text](#bytes-written-to-mariadb-as-json-text)
   - [A MongoDB binary column reads as a `Uint8Array`](#a-mongodb-binary-column-reads-as-a-uint8array)
   - [A binary column in a relation reads as a `Uint8Array`](#a-binary-column-in-a-relation-reads-as-a-uint8array)
+  - [A MariaDB `bit()` column reads as a number](#a-mariadb-bit-column-reads-as-a-number)
   - [A default takes `beforeWrite` before its guard](#a-default-takes-beforewrite-before-its-guard)
 - [1.13.0](#1130)
   - [A Postgres session runs in UTC](#a-postgres-session-runs-in-utc)
@@ -407,6 +408,17 @@ bytes as text on MariaDB, losing every byte that is not UTF-8. Code that
 decoded the Postgres text needs the `Uint8Array` instead. A Postgres
 server whose `bytea_output` is `escape` rather than the default `hex`
 still returns the text.
+
+### A MariaDB `bit()` column reads as a number
+
+A `bit()` column on MariaDB read as `true` or `false`, the MariaDB
+connector's reading of `BIT(1)`. It now reads as `0` or `1`, the
+`number` the column declares, in a row, in a relation row and in a
+write's returned rows. Code that compares it with `true` or `false`
+needs `1` or `0`; a truthiness test reads the same. A relation that
+projected a `bit()` column could not be read on MariaDB, whose
+`JSON_OBJECT` writes the raw bits, which are not JSON; it now reads the
+number.
 
 ### A default takes `beforeWrite` before its guard
 

@@ -155,7 +155,15 @@ export function asValidationError(error: unknown): RapidError | undefined {
       const key = Array.isArray(leaf?.path) && leaf.path.length > 0
         ? leaf.path.join('.')
         : '(root)';
-      fields[key] = leaf?.error?.message ?? 'Invalid value';
+      // Defined, not assigned: on Node and Bun `fields['__proto__'] = …`
+      // calls the `__proto__` setter, and a strict guardian's leaf for
+      // that key would vanish from the map.
+      Object.defineProperty(fields, key, {
+        value: leaf?.error?.message ?? 'Invalid value',
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   } catch {
     // A leafErrors() that throws / yields junk — fall back to the message.

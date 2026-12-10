@@ -347,6 +347,14 @@ export type Expressions<
     | boolean
     | Extract<Expressions<T, FT>, { $$_expression: NumericExpressions }>;
 } | {
+  /**
+   * The bytes of a binary column as uppercase hex text, `NULL` for `NULL`.
+   * Bytes survive JSON (a relation's `JSON_ROW`) this way. MongoDB refuses
+   * it with `DialectUnsupportedError`.
+   */
+  $$_expression: 'TO_HEX';
+  args: GetColumnByType<FT, Uint8Array> | string;
+} | {
   /** Lowercase. */
   $$_expression: 'LOWER';
   args: GetColumnByType<FT, string> | string | ConditionalExpressionArg<T, FT>;
