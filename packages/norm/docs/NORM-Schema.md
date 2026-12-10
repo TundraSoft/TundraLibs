@@ -424,8 +424,8 @@ import { Column } from '@tundralibs/norm';
 // 1. Literal — used as-is.
 const isActive = Column.boolean().default(true);
 
-// 2. Local generator — a plain JS function, called per row by the
-//    generated Guardian (great for timestamps / ULIDs client-side).
+// 2. Local generator — a plain JS function, called per row by norm
+//    (great for timestamps / ULIDs client-side).
 const createdAt = Column.timestamp().default(() => new Date());
 
 // 3. DB-side expression — evaluated by the database.
@@ -437,13 +437,15 @@ const updatedAt = Column.timestamp()
   .defaultOnUpdate(() => new Date());
 ```
 
-A literal or generated default is held to the column's own rules (its
-declared width, its `.guard()`) like a written value, whether or not the
-column is in the entity's `insert` / `update` pick-list. One that breaks
-them fails the write with a `NormValidationError`. One that fits is
-stored as the column's guardian returns it (trimmed or lower-cased by a
-`.guard()` that does so, a `time()` as `HH:MM:SS`), then passed through
-`beforeWrite`, and encrypted and hashed where the column is.
+A literal or generated default takes the steps a written value takes,
+whether or not the column is in the entity's `insert` / `update`
+pick-list: `beforeWrite` first, then the column's own rules (its
+declared width, its `.guard()`). One that breaks them after
+`beforeWrite` fails the write with a `NormValidationError`. One that
+fits is stored as the column's guardian returns it (trimmed or
+lower-cased by a `.guard()` that does so, a `time()` as `HH:MM:SS`),
+and encrypted and hashed where the column is. A default is stored as
+the same value written by the caller would be.
 
 An `ExpressionDefault` is `{ $$_expression: string, args?: unknown }`.
 The database evaluates it, so no `.guard()` and no `beforeWrite` applies
@@ -482,9 +484,9 @@ database on every dialect.
 
 ### Transforms
 
-`.beforeWrite(fn)` normalizes a value before it is validated,
-encrypted, and written; `.afterRead(fn)` transforms it as it comes back
-from a read. Both are runtime-only callbacks and are stripped from the
+`.beforeWrite(fn)` normalizes a value, written or a literal or
+generated default, before it is validated, encrypted, and written;
+`.afterRead(fn)` transforms it as it comes back from a read. Both are runtime-only callbacks and are stripped from the
 JSON and snapshot export. Write-side normalization is usually better
 expressed inside `.guard()`'s own Guardian (`.trim().toLowerCase()` runs
 in the exact order you wrote it, alongside validation) — `.beforeWrite()`

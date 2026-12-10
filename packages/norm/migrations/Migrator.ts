@@ -22,6 +22,7 @@
  */
 
 import type { Query } from '@tundralibs/oql/types';
+import { unrefTimer } from '@tundralibs/compat/runtime';
 import { runtimeOf } from '../Norm.ts';
 import { readTimeOfDay, utcDay } from '../calendar.ts';
 import { digestOf, type Runtime } from '../compile.ts';
@@ -92,8 +93,11 @@ export type MigrationLock = {
   acquire(timeoutMs?: number): Promise<void>;
   /** Refresh a held lock so a long step is not reclaimed as stale.
    * `txId` is the migration transaction open at the time, if any: a
-   * lock stored in the database must write inside it. */
-  touch(txId?: string): Promise<void>;
+   * lock stored in the database must write inside it. The Migrator also
+   * calls it on a timer, about every `lockStaleMs / 3`, with no `txId`.
+   * Resolve `false` when the lock is no longer held, and the Migrator
+   * stops with `LOCK_LOST`; any other value counts as still held. */
+  touch(txId?: string): Promise<boolean | void>;
   /** Release a held lock; idempotent. */
   release(): Promise<void>;
 };
@@ -133,12 +137,12 @@ export type MigratorOptions = MigratorSourceOptions & {
    * review gate). Generate the SQL from the JSON on demand at any time
    * with {@linkcode Migrator.renderPlans}. */
   renderSql?: boolean;
-  /** Age at which an untouched `migrator.lock` (or default
+  /** Age at which an unstamped `migrator.lock` (or default
    * {@link TableLock} row) is treated as abandoned and reclaimed
-   * (default 15 min). A live apply re-stamps the file
-   * between versions AND at mid-step checkpoints (per statement / per
-   * rebuild chunk), so this only has to outlast the slowest single
-   * uninterruptible operation. `Infinity` disables stale reclaim. */
+   * (default 15 min). A live apply re-stamps its lock on a timer every
+   * `lockStaleMs / 3` and at every check, so only a stopped process, or
+   * one statement that blocks the process (local SQLite), has to fit in
+   * it. `Infinity` disables stale reclaim and the timer. */
   lockStaleMs?: number;
   /** Per-version transaction timeout, in ms, on transactional-DDL
    * engines (Postgres/SQLite). `0` (the default — omitted or passed
@@ -243,6 +247,12 @@ export class Migrator {
   /** The lock held by the in-flight apply()/rollback(), so long
    * single steps can re-stamp it mid-run (see __touchLock). */
   private __activeLock: MigrationLock | undefined;
+  /** Set when a touch of the active lock reported it lost. */
+  private __lockLost = false;
+  /** Re-stamps the active lock while a step runs (see __startHeartbeat). */
+  private __heartbeat: ReturnType<typeof setInterval> | undefined;
+  /** The heartbeat's touch in flight, awaited before release. */
+  private __beat: Promise<void> | undefined;
   private __historyEnsured = false;
   private __progressEnsured = false;
   /** Parsed snapshots by version — files are write-once per version, so
@@ -298,17 +308,65 @@ export class Migrator {
       : Math.max(1, Math.ceil(txMs / 1000));
   }
 
-  /** Re-stamp the in-flight apply/rollback's file lock so a long single
-   * step (a chunked rebuild copy, a per-statement checkpoint loop) is not
-   * mistaken for an abandoned lock and reclaimed by a contender — which,
-   * on engines with no server-side advisory lock (Mongo, SQLite), is the
-   * ONLY thing keeping two runners off the same version. No-op / never
-   * throws when no apply is in flight (touch() guards `__held`). The
-   * same points check the advisory lock, which also keeps its otherwise
-   * idle connection in use. */
+  /** Re-stamp the in-flight apply/rollback's lock and stop when it is
+   * gone. On engines with no server-side advisory lock (Mongo, SQLite)
+   * that lock is the ONLY thing keeping two runners off the same
+   * version, so this runs before every statement. No-op when no apply is
+   * in flight. The same points check the advisory lock, which also keeps
+   * its otherwise idle connection in use.
+   *
+   * @throws {NormMigrationError} `LOCK_LOST`. */
   private async __touchLock(txId?: string): Promise<void> {
-    await this.__activeLock?.touch(txId);
+    if ((await this.__activeLock?.touch(txId)) === false) {
+      this.__lockLost = true;
+    }
+    if (this.__lockLost) {
+      throw new NormMigrationError(
+        `The migration lock was lost: another migrator found it not ` +
+          `re-stamped for lockStaleMs (${this.__lockStaleMs}ms), took it ` +
+          `over, and may be running at the same time. This process was ` +
+          `stopped or starved for that long. Check the schema before ` +
+          `applying again.`,
+        {
+          norm: this.__runtime.name,
+          dir: this.__source.location,
+          code: 'LOCK_LOST',
+        },
+      );
+    }
     await this.__assertLockHeld(txId);
+  }
+
+  /** Make `lock`, just acquired, the active lock, and re-stamp it on a
+   * timer about every `lockStaleMs / 3`, so only a stopped process looks
+   * abandoned. A re-stamp that finds the lock lost records it for the
+   * next {@link __touchLock} to throw; one that fails is left to the
+   * next. */
+  private __startHeartbeat(lock: MigrationLock | undefined): void {
+    this.__activeLock = lock;
+    this.__lockLost = false;
+    const every = this.__lockStaleMs / 3;
+    if (lock === undefined || !(every > 0) || !Number.isFinite(every)) return;
+    this.__heartbeat = setInterval(() => {
+      this.__beat ??= Promise.resolve()
+        .then(() => lock.touch())
+        .then((held) => {
+          if (held === false) this.__lockLost = true;
+        }, () => {})
+        .finally(() => {
+          this.__beat = undefined;
+        });
+    }, every);
+    unrefTimer(this.__heartbeat);
+  }
+
+  /** Stop the heartbeat and wait out its touch in flight, so the lock
+   * can be released. */
+  private async __stopHeartbeat(): Promise<void> {
+    clearInterval(this.__heartbeat);
+    this.__heartbeat = undefined;
+    await this.__beat;
+    this.__activeLock = undefined;
   }
 
   /** Stop when the server-side advisory lock is gone. It dies with its
@@ -592,7 +650,8 @@ export class Migrator {
    *   snapshot's content to its own, `BLOCKED_DROPS`
    *   when drops are suppressed, `LOCK_TIMEOUT` when either lock cannot
    *   be taken, `LOCK_LOST` when the server closes the advisory lock's
-   *   connection mid-run, or `PLAN_CHANGED` when a checkpointed
+   *   connection mid-run or another migrator reclaims the file or table
+   *   lock, or `PLAN_CHANGED` when a checkpointed
    *   version's plan has moved.
    */
   async apply(opts: ApplyOptions = {}): Promise<ApplyResult> {
@@ -613,7 +672,7 @@ export class Migrator {
     // it runs.
     const lock = this.__newLock();
     await lock?.acquire(opts.lockTimeoutMs);
-    this.__activeLock = lock;
+    this.__startHeartbeat(lock);
     const applied: number[] = [];
     const warnings: string[] = [];
     try {
@@ -645,18 +704,15 @@ export class Migrator {
         // steps.length === 0 → the loop is a no-op and `applied` stays
         // empty, yielding the same result as the old empty-plan return.
         for (const step of steps) {
-          await this.__assertLockHeld();
+          await this.__touchLock();
           await this.__verifyPlanArtifact(step.version, step.queries);
           warnings.push(...step.warnings);
           await this.__applyStep(step, opts.appliedBy, warnings);
           applied.push(step.version);
-          // Keep the lock fresh so a long multi-version apply is never
-          // mistaken for an abandoned one.
-          await lock?.touch();
         }
       });
     } finally {
-      this.__activeLock = undefined;
+      await this.__stopHeartbeat();
       await lock?.release();
     }
     return { applied, durationMs: Date.now() - started, warnings };
@@ -706,12 +762,13 @@ export class Migrator {
       try {
         await ex.transaction(async (session) => {
           for (const q of inTx) {
+            await this.__touchLock(session.id);
             if (isRebuild(q)) {
               await this.__rebuild(q, inTx, session.id, warnings);
             } else await ex.ddl(q, session.id);
-            await this.__assertLockHeld(session.id);
           }
           await fks?.verify(session.id);
+          await this.__touchLock(session.id);
           await record(session.id);
         }, { timeout: this.__txTimeoutSec });
       } finally {
@@ -721,7 +778,7 @@ export class Migrator {
     }
 
     await this.__runCheckpointed(step.version, step.queries, warnings);
-    await this.__assertLockHeld();
+    await this.__touchLock();
     await record();
     await this.__clearProgress(step.version);
   }
@@ -740,14 +797,10 @@ export class Migrator {
     let done = await this.__readProgress(version, planHash, actions);
     for (let i = done; i < units.length; i++) {
       const q = units[i]!;
+      await this.__touchLock();
       if (isRebuild(q)) await this.__rebuild(q, units, undefined, warnings);
       else await this.__runtime.executor.ddl(q);
       await this.__writeProgress(version, planHash, i + 1, done > 0);
-      // Re-stamp the file lock per statement: on advisory-lock-less
-      // engines (Mongo) it is the sole guard, and a version whose
-      // statements exceed the stale TTL would otherwise look abandoned
-      // mid-run.
-      await this.__touchLock();
       done = i + 1;
     }
   }
@@ -761,7 +814,8 @@ export class Migrator {
    *   below the applied head, `MISSING_SNAPSHOT` when a snapshot file
    *   needed for the reverse diff is gone, `LOCK_TIMEOUT` when
    *   either lock cannot be taken, or `LOCK_LOST` when the server closes
-   *   the advisory lock's connection mid-run.
+   *   the advisory lock's connection mid-run or another migrator
+   *   reclaims the file or table lock.
    */
   async rollback(
     opts: { to?: number; lockTimeoutMs?: number } = {},
@@ -785,14 +839,14 @@ export class Migrator {
     const versions = await this.__fsVersions();
     const lock = this.__newLock();
     await lock?.acquire(opts.lockTimeoutMs);
-    this.__activeLock = lock;
+    this.__startHeartbeat(lock);
     const reverted: number[] = [];
     try {
       // Same reasoning as apply(): a LOCK_TIMEOUT from the advisory lock
       // must not strand migrator.lock on this host.
       await this.__withAdvisoryLock(opts.lockTimeoutMs ?? 30_000, async () => {
         for (let v = dbVersion; v > target; v--) {
-          await this.__assertLockHeld();
+          await this.__touchLock();
           if (!versions.includes(v)) {
             throw new NormMigrationError(
               `Cannot roll back version ${v}: its snapshot file is missing.`,
@@ -819,11 +873,10 @@ export class Migrator {
           });
           await this.__revertStep(v, diff.actions);
           reverted.push(v);
-          await lock?.touch();
         }
       });
     } finally {
-      this.__activeLock = undefined;
+      await this.__stopHeartbeat();
       await lock?.release();
     }
     return { reverted, durationMs: Date.now() - started };
@@ -843,11 +896,12 @@ export class Migrator {
       try {
         await ex.transaction(async (session) => {
           for (const q of actions) {
+            await this.__touchLock(session.id);
             if (isRebuild(q)) await this.__rebuild(q, actions, session.id);
             else await ex.ddl(q, session.id);
-            await this.__assertLockHeld(session.id);
           }
           await fks?.verify(session.id);
+          await this.__touchLock(session.id);
           await this.__deleteHistory(version, session.id);
         }, { timeout: this.__txTimeoutSec });
       } finally {
@@ -858,7 +912,7 @@ export class Migrator {
       return;
     }
     await this.__runCheckpointed(version, actions);
-    await this.__assertLockHeld();
+    await this.__touchLock();
     await this.__deleteHistory(version);
     await this.__clearProgress(version);
   }

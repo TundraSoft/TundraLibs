@@ -36,6 +36,7 @@ each case below stays until you fix it by hand.**
 | Rows of a number enum with a fraction, rounded                                  | PostgreSQL, MariaDB               | Reads return a number outside the enum                                         |
 | A NOT NULL column that only a database `DEFAULT` or a trigger fills             | every engine                      | `insert()` and `upsert()` throw `NormValidationError`                          |
 | A plain unique index over a nullable column                                     | MongoDB                           | A second document without a value in the column fails with `DUPLICATE_KEY`     |
+| Rows holding a default the column's guard saw before its `beforeWrite`          | every engine                      | New rows store the default as a written value, or throw `NormValidationError`  |
 
 `Entity()` also refuses, with `NormDefinitionError`, a definition that
 could never work and that 1.15 accepted, such as an index on an
