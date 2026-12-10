@@ -120,6 +120,8 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
   /** Emits MariaDB/MySQL-dialect SQL. */
   protected readonly _translator: MariaTranslator = new MariaTranslator();
 
+  protected override readonly _timeoutIsQueryTimeout = true;
+
   /** Connections with a statement on the wire. */
   private readonly __inFlight: WeakSet<Connection> = new WeakSet();
 

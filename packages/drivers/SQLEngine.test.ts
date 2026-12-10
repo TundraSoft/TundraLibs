@@ -990,8 +990,11 @@ describe('SQLEngine', () => {
       await engine.disconnect();
     });
 
-    it('rejects the statement the timeout fired under with QUERY_TIMEOUT', async () => {
-      const engine = new FakeSQLEngine('tx-timeout-typed', {
+    it('rejects the statement the timeout fired under with QUERY_TIMEOUT when the engine asks for it', async () => {
+      class TypedTimeoutEngine extends FakeSQLEngine {
+        protected override readonly _timeoutIsQueryTimeout = true;
+      }
+      const engine = new TypedTimeoutEngine('tx-timeout-typed', {
         executeDelay: 150,
       });
       await engine.connect();
@@ -1010,6 +1013,25 @@ describe('SQLEngine', () => {
         (error.cause as Error).message.includes('socket closed'),
         true,
       );
+
+      await engine.disconnect();
+    });
+
+    it('keeps the driver error code for that statement by default', async () => {
+      const engine = new FakeSQLEngine('tx-timeout-untyped', {
+        executeDelay: 150,
+      });
+      await engine.connect();
+
+      const error = await asserts.assertRejects(
+        () =>
+          engine.transaction(
+            (tx) => tx.execute({ sql: 'SELECT 1;' }),
+            { timeout: 0.05 },
+          ),
+        EngineError,
+      );
+      asserts.assertStrictEquals(error.code, 'QUERY_EXECUTION_FAILED');
 
       await engine.disconnect();
     });
