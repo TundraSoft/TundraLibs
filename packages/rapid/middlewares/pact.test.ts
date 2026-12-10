@@ -903,17 +903,88 @@ describe('rapid.middlewares.pactAuth() — carriers', () => {
   });
 });
 
+describe('rapid.middlewares.pactAuth() — clearing the cookies', () => {
+  it('every clear carries the Secure its cookie is set with', async () => {
+    const jwt = await makePact({ strategy: 'JWT', secret: 'a'.repeat(40) });
+    const { binding, logout, refresh } = pactAuth(jwt, {
+      bearer: { cookie: 'session' },
+      session: { refreshCookie: 'refresh' },
+    });
+    const app = await Application.initialize({
+      name: 'pact-clear-secure',
+      server: { port: 0, hostname: '127.0.0.1' },
+      logger: { handlers: [] },
+    });
+    app.auth(binding);
+    app.get('/anon', () => ({ content: {} }));
+    app.post('/logout', logout());
+    app.post('/refresh', refresh());
+    const clears = async (method: string, path: string, cookie: string) => {
+      const res = await app.fetch(
+        new Request(`http://app${path}`, { method, headers: { cookie } }),
+      );
+      await res.body?.cancel();
+      const lines = res.headers.getSetCookie().filter((c) =>
+        /^[^=]+=;/.test(c)
+      );
+      for (const line of lines) asserts.assertMatch(line, /; Secure/, path);
+      return lines.map((c) => c.split('=')[0]);
+    };
+    try {
+      asserts.assertEquals(await clears('GET', '/anon', 'session=stale'), [
+        'session',
+      ]);
+      asserts.assertEquals(await clears('POST', '/logout', ''), [
+        'session',
+        'refresh',
+      ]);
+      asserts.assertEquals(
+        await clears('POST', '/refresh', 'refresh=not-a-token'),
+        ['refresh'],
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('a __Host- / __Secure- cookie name that cannot be Secure is RAPID_CONFIG at build', async () => {
+    const pact = await makePact();
+    for (
+      const session of [
+        { cookie: { secure: false } },
+        { cookie: { path: '/app' } },
+      ]
+    ) {
+      const error = asserts.assertThrows(
+        () => pactAuth(pact, { bearer: { cookie: '__Host-session' }, session }),
+        RapidError,
+      );
+      asserts.assertEquals(error.code, 'RAPID_CONFIG');
+    }
+    const refresh = asserts.assertThrows(
+      () =>
+        pactAuth(pact, {
+          bearer: { cookie: 'session' },
+          session: { cookie: { secure: false }, refreshCookie: '__Secure-r' },
+        }),
+      RapidError,
+    );
+    asserts.assertEquals(refresh.code, 'RAPID_CONFIG');
+  });
+});
+
 describe('rapid.middlewares.pactAuth() — csrf() follows the bearer cookie', () => {
   /**
    * pactAuth + csrf bound to its cookie, driven by a minimal cookie jar the
    * way a browser would: every response's Set-Cookie lands in the jar, and
    * the page's form token is the one `view.csrfToken` rendered.
    */
-  async function browser() {
+  async function browser(cookie = 'session') {
     const pact = await makePact();
     const { binding, login, logout } = pactAuth(pact, {
-      bearer: { cookie: 'session' },
-      session: { cookie: { secure: false } },
+      bearer: { cookie },
+      // A __Host- name must be Secure; the jar below does not check scheme.
+      session: { cookie: { secure: cookie.startsWith('__Host-') } },
     });
     const app = await Application.initialize({
       name: 'pact-csrf',
@@ -922,7 +993,7 @@ describe('rapid.middlewares.pactAuth() — csrf() follows the bearer cookie', ()
       logger: { handlers: [] },
     });
     app.auth(binding);
-    app.use(csrf({ session: 'session', secure: false }));
+    app.use(csrf({ session: cookie, secure: false }));
     const Form = template<unknown>(
       (_d, view) => html`<i>${view.csrfToken ?? ''}</i>`,
       'Form',
@@ -956,6 +1027,9 @@ describe('rapid.middlewares.pactAuth() — csrf() follows the bearer cookie', ()
           string,
           string,
         ];
+        // As a browser does: a __Host- cookie without Secure is ignored,
+        // a clear included.
+        if (name.startsWith('__Host-') && !line.includes('; Secure')) continue;
         if (value === '') jar.delete(name);
         else jar.set(name, value);
       }
@@ -989,6 +1063,33 @@ describe('rapid.middlewares.pactAuth() — csrf() follows the bearer cookie', ()
       const first = await send('POST', '/login', page.token, creds);
       asserts.assertEquals(first.res.status, 200);
       await first.res.body?.cancel();
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('a __Host- bearer cookie is cleared with Secure, so the browser drops it when stale and on logout', async () => {
+    const { app, pact, jar, send, formToken, creds } = await browser(
+      '__Host-session',
+    );
+    try {
+      const signIn = async () => {
+        const { res } = await send(
+          'POST',
+          '/login',
+          (await formToken()).token,
+          creds,
+        );
+        asserts.assertEquals(res.status, 200);
+        await res.body?.cancel();
+      };
+      await signIn();
+      await pact.logout(jar.get('__Host-session')!); // ended elsewhere
+      await signIn(); // GET /login clears the stale cookie, so csrf passes
+      const out = await send('POST', '/logout', jar.get('csrf'));
+      asserts.assertEquals(out.res.status, 204);
+      await out.res.body?.cancel();
+      asserts.assertEquals(jar.has('__Host-session'), false);
     } finally {
       await app.stop();
     }

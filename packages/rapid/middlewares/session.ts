@@ -401,7 +401,10 @@ export function session(options: SessionOptions = {}): RapidMiddleware {
             // die too, or the fixation window survives the logout.
             if (evict !== undefined) await hooks.deleteSession(evict);
             if (id !== undefined) await hooks.deleteSession(id);
-            ctx.deleteCookie(name, { path: options.path ?? '/' });
+            ctx.deleteCookie(name, {
+              path: options.path ?? '/',
+              secure: options.secure ?? true,
+            });
             mark(ctx, SESSION_ISSUED, '');
           } else if (loaded && dirty) {
             const fresh = id === undefined;

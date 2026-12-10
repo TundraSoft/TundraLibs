@@ -369,7 +369,11 @@ app.get('/me', me());
 
 Rules worth knowing: the principal projection defaults to `{ id }` on purpose
 (grants, status and metadata are yours to expose field by field, and grants
-are BigInts); `sameSite: 'None'` needs `secure: true`; the handlers are
+are BigInts); `sameSite: 'None'` needs `secure: true`; a `__Host-` or
+`__Secure-` name for `bearer.cookie` or `refreshCookie` needs `secure` (and
+`__Host-` the path `/`), or `pactAuth()` refuses it with `RAPID_CONFIG`; every
+clear (a stale cookie, `logout`, a dead refresh token) carries the cookie's
+`path` and `secure`; the handlers are
 ordinary routes, so `csrf()` applies to the POSTs if installed and
 `idempotency()` should not sit in front of `login` (`set-cookie` is never
 replayed). API clients ignore the cookie and send the same token as

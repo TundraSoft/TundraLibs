@@ -4752,13 +4752,14 @@ export class Repo<
   /** A row's conflict-key values as one text, the same for a row about
    * to be written and for that row as the engine returns it: each value
    * decoded the way a read decodes its column, a `DATE` as its UTC day,
-   * bytes as their hex, and a number an engine returns as text
-   * (Postgres `NUMERIC`) as that number. */
+   * bytes as their hex, a JSON value as its JSON text, and a number an
+   * engine returns as text (Postgres `NUMERIC`) as that number. */
   private __conflictKey(row: Row, conflictCols: string[]): string {
     const specs = this._compiled.def.columns as Record<string, ColumnSpec>;
     const key: Row = {};
     for (const col of conflictCols) key[col] = row[col];
     this._decodeDateColumns([key]);
+    this._decodeJsonColumns([key]);
     this._decodeScalarColumns([key]);
     return JSON.stringify(conflictCols.map((col) => {
       const v = key[col];
@@ -4769,6 +4770,7 @@ export class Repo<
       if (v instanceof Uint8Array) {
         return Array.from(v, (b) => b.toString(16).padStart(2, '0')).join('');
       }
+      if (type === 'JSON' || type === 'JSONB') return JSON.stringify(v);
       const numeric = type === 'DECIMAL' || type === 'NUMERIC';
       return String(numeric && typeof v === 'string' ? Number(v) : v);
     }));
@@ -4776,8 +4778,9 @@ export class Repo<
 
   /** The stored rows whose conflict columns match any of `rows`, read in
    * scope. Rows with a null conflict value can never conflict and are
-   * skipped. A conflict value is data, and a `DATE` is compared as the
-   * UTC day the write stores. */
+   * skipped. A conflict value is data, a `DATE` is compared as the UTC
+   * day the write stores, and a JSON value as a filter on its column
+   * compares it. */
   private async __selectByConflict(
     rows: Row[],
     conflictCols: string[],
@@ -4786,8 +4789,14 @@ export class Repo<
   ): Promise<{ data: Row[]; time: number; isSlow: boolean }> {
     const c = this._compiled;
     const specs = c.def.columns as Record<string, ColumnSpec>;
-    const sent = (col: string, v: unknown) =>
-      v instanceof Date && specs[col]?.type === 'DATE' ? utcDay(v) : asData(v);
+    const sent = (col: string, v: unknown) => {
+      const type = specs[col]?.type;
+      if (v instanceof Date && type === 'DATE') return utcDay(v);
+      if ((type === 'JSON' || type === 'JSONB') && typeof v === 'object') {
+        return jsonCondition(`@${col}`, { $eq: v }).cond;
+      }
+      return asData(v);
+    };
     const matches = rows
       .filter((row) => conflictCols.every((col) => row[col] != null))
       .map((row) =>

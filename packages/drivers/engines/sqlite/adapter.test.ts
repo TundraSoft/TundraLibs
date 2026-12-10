@@ -145,6 +145,34 @@ describe({
       },
     });
 
+    // @db/sqlite binds a whole number as an int64, which wraps beyond ±2^63;
+    // the adapter wraps that parameter in a SQL function that returns a REAL.
+    // Binding `?N` and names by position is per binding, so Deno only.
+    describe({
+      name: '_wrapDeno() - a whole number beyond int64',
+      deno: true,
+      bun: false,
+      node: false,
+      fn: () => {
+        it('binds it as REAL at its own parameter index', async () => {
+          const db = await openDatabase(':memory:');
+          try {
+            // ?2 is index 2, then ? is 3, :n is 4 and ? is 5; a ? in quotes
+            // or a comment is no parameter.
+            const rows = db.prepare(
+              "SELECT '?' AS q, ?2 AS b, ? AS c, :n AS n, ? AS d, " +
+                '?2 AS b2, 1 AS [?] /* ? */ -- ?',
+            ).all([0, 1e19, 3, 4, -1e100]);
+            asserts.assertEquals(rows, [
+              { q: '?', b: 1e19, c: 3, n: 4, d: -1e100, b2: 1e19, '?': 1 },
+            ]);
+          } finally {
+            db.close();
+          }
+        });
+      },
+    });
+
     // Installed from npm, Deno cannot resolve the `$sqlite_deno` alias inside
     // node_modules (ERR_MODULE_NOT_FOUND) — the adapter must fall back to
     // Deno's built-in node:sqlite with the same INTEGER read contract.
