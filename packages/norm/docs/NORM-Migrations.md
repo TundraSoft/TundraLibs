@@ -95,7 +95,8 @@ three it found.
 
 A pending snapshot has no recorded hash yet, so `apply()` checks each
 one against its own `hash` field and refuses with `DRIFT` before any
-statement runs. Restore the file from version control.
+statement runs; `status()` lists such versions in `editedPending`.
+Restore the file from version control.
 
 #### One-time repair
 
@@ -199,11 +200,13 @@ definitions and move on.
 ### `status()`
 
 Compares the filesystem against the database: what is applied, what is
-pending, and whether the applied head still matches its recorded hash.
+pending, whether the applied head still matches its recorded hash, and
+which pending snapshots were edited.
 
 ```typescript ignore
 const st = await mig.status();
-// { dbVersion: 1, fsVersion: 3, pending: [2, 3], hashOk: true }
+// { dbVersion: 1, fsVersion: 3, pending: [2, 3], hashOk: true,
+//   editedPending: [] }
 ```
 
 - `dbVersion`: highest applied version (`0` = fresh database).
@@ -213,6 +216,9 @@ const st = await mig.status();
   hashed again on every call, no longer matches the file's own `hash`
   field or the hash recorded when it was applied (edited, replaced or
   deleted).
+- `editedPending`: pending versions whose content, hashed again on every
+  call, no longer matches the file's own `hash` field, ascending.
+  `apply()` refuses while it is not empty.
 
 ### `verify()`
 
@@ -328,8 +334,7 @@ drop it yourself. PostgreSQL never created it.
 
 - the applied head has drifted (`hashOk: false`),
 - a pending snapshot's content no longer matches its own `hash` field
-  (edited after `snapshot()` wrote it; `status()` does not report
-  this),
+  (edited after `snapshot()` wrote it; listed in `editedPending`),
 - a step contains blocked drops (`allowDrop` is `false`; see below),
 - a stored plan artifact's hash no longer matches the plan this apply
   would execute (see
@@ -1115,6 +1120,7 @@ status(): Promise<{
   fsVersion: number;
   pending: ReadonlyArray<number>;
   hashOk: boolean;
+  editedPending: ReadonlyArray<number>;
 }>;
 
 verify(): Promise<VerifyResult>; // { version, findings, notChecked }
