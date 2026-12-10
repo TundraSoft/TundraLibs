@@ -60,6 +60,32 @@ import { GuardianError } from './errors/Base.ts';
 import { refuseTypeMessages, typeMessage } from './helpers/mod.ts';
 
 /**
+ * Each guardian class's name as a literal. A bundler may rename a class
+ * (esbuild emits `class _StringGuardian`), so `constructor.name` alone
+ * would change what `Guardian.type()` returns.
+ */
+const GUARDIAN_TYPE_NAMES: ReadonlyMap<unknown, string> = new Map<
+  unknown,
+  string
+>([
+  [ArrayGuardian, 'ArrayGuardian'],
+  [BigIntGuardian, 'BigIntGuardian'],
+  [BooleanGuardian, 'BooleanGuardian'],
+  [DateGuardian, 'DateGuardian'],
+  [DiscriminatedUnionGuardian, 'DiscriminatedUnionGuardian'],
+  [EnumGuardian, 'EnumGuardian'],
+  [LazyGuardian, 'LazyGuardian'],
+  [MapGuardian, 'MapGuardian'],
+  [NumberGuardian, 'NumberGuardian'],
+  [ObjectGuardian, 'ObjectGuardian'],
+  [RecordGuardian, 'RecordGuardian'],
+  [SetGuardian, 'SetGuardian'],
+  [StringGuardian, 'StringGuardian'],
+  [TupleGuardian, 'TupleGuardian'],
+  [UnknownGuardian, 'UnknownGuardian'],
+]);
+
+/**
  * Static factories for building validators. The five primitives
  * (`string`, `number`, `boolean`, `date`, `bigint`) coerce inputs to
  * their declared type — useful at API / DB / form-data boundaries
@@ -92,7 +118,8 @@ export class Guardian {
    * Useful for debugging and runtime type introspection.
    *
    * @param guardian - Guardian instance to inspect
-   * @returns Type information string
+   * @returns The guardian's class name, such as `"StringGuardian"`. A
+   *   guardian class of your own gives its own class name.
    *
    * @example
    * ```ts
@@ -103,7 +130,8 @@ export class Guardian {
    * ```
    */
   static type(guardian: BaseGuardian<unknown>): string {
-    return guardian.constructor.name;
+    return GUARDIAN_TYPE_NAMES.get(guardian.constructor) ??
+      guardian.constructor.name;
   }
   /**
    * Creates a string validator.

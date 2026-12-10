@@ -1103,7 +1103,9 @@ export function diffSnapshots(
   //    stripped from the CREATE and re-added by ALTER once every
   //    dependency exists: a cycle back-edge (the referenced table is
   //    created later) or a self-referential non-PK target (its backing
-  //    UNIQUE index is created after the table). ──────────────────────
+  //    UNIQUE index is created after the table). SQLite has no such
+  //    ALTER and needs none: it looks for a key's parent only when a
+  //    row is written, so it keeps both inline. ───────────────────────
   const prevSchemas = new Set<string>();
   for (const e of Object.values(prevEntities)) {
     if (e.dbSchema !== undefined) prevSchemas.add(e.dbSchema);
@@ -1166,7 +1168,7 @@ export function diffSnapshots(
       if (addsLate(e, fk)) {
         deferred.add(alias);
         afterRebuilds[fkName(e.name, alias)] = fkConstraint(fk);
-      } else if (refIsNewLater || selfNonPk) {
+      } else if ((refIsNewLater || selfNonPk) && dialect !== 'sqlite') {
         deferred.add(alias);
         addForeignKeys[fkName(e.name, alias)] = {
           columns: [...fk.columns],

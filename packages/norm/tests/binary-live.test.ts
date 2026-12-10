@@ -253,20 +253,14 @@ for (const fx of FIXTURES) {
       asserts.assertEquals(queries - before, 2, 'one read, one upsert');
     });
 
-    // A SQL engine builds a relation row as JSON, which holds no bytes:
-    // SQLite refuses a BLOB there, Postgres returns `\x` hex text and
-    // MariaDB the raw bytes as text. MongoDB returns the document's own
-    // binary value.
-    if (fx.name === 'mongo') {
-      it('reads a binary column inside a relation as a Uint8Array', async () => {
-        await db!.repo('Owners').insert({ id: 1, key: new Uint8Array([5, 6]) });
-        await files().update({ ownerId: 1 }, { '@id': 1 });
-        const [row] = (await files().find({ '@id': 1 }, {
-          project: { '@id': true, '@Owner': { '@key': true } },
-        })).data;
-        asserts.assertEquals(bytesOf(row!.Owner!.key), [5, 6]);
-      });
-    }
+    it('reads a binary column inside a relation as a Uint8Array', async () => {
+      await db!.repo('Owners').insert({ id: 1, key: new Uint8Array([5, 6]) });
+      await files().update({ ownerId: 1 }, { '@id': 1 });
+      const [row] = (await files().find({ '@id': 1 }, {
+        project: { '@id': true, '@Owner': { '@key': true } },
+      })).data;
+      asserts.assertEquals(bytesOf(row!.Owner!.key), [5, 6]);
+    });
 
     it('deletes the row by its bytes', async () => {
       const r = await files().delete({ '@tag': { $eq: tag() } });

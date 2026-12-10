@@ -6,6 +6,8 @@ not listed; the changelog has those.
 
 ## Table of Contents
 
+- [1.11.0](#1110)
+  - [A Postgres number of more than 15 significant digits is sent as `numeric`](#a-postgres-number-of-more-than-15-significant-digits-is-sent-as-numeric)
 - [1.9.0](#190)
   - [A Postgres session runs in UTC](#a-postgres-session-runs-in-utc)
   - [Neon types a `Date` parameter as `timestamptz`](#neon-types-a-date-parameter-as-timestamptz)
@@ -14,6 +16,40 @@ not listed; the changelog has those.
   - [A colon after a colon never opens a placeholder](#a-colon-after-a-colon-never-opens-a-placeholder)
   - [Error codes and messages](#error-codes-and-messages)
   - [SQLite binds `-0` as `0` and whole numbers as integers](#sqlite-binds--0-as-0-and-whole-numbers-as-integers)
+
+## 1.11.0
+
+### A Postgres number of more than 15 significant digits is sent as `numeric`
+
+The Postgres engine sent every non-integer `number` as `float8`, which
+Postgres converts to `numeric` with 15 digits: `1234567890.123456` was
+stored in a `numeric(20,6)` column as `1234567890.123460`, and a filter,
+update or upsert by the written value missed the row. A number whose
+shortest text has more than 15 significant digits is now sent as
+`numeric` text, so the column keeps every digit. Rows written before keep
+the rounded value.
+
+Numbers of 15 significant digits or fewer, integers in the `int8` range,
+`bigint` values, and a number halfway between two `real` values are sent
+as before. A `float8` or `real` column stores the same value as before.
+
+Only for a number of more than 15 significant digits:
+
+- In an expression such as `SELECT :v:`, `2 + :v:`, `SQRT(:v:)` or
+  `COALESCE(int_col, :v:)`, the result is `numeric`, so the driver returns
+  a `string` where it returned a `number`.
+- `ROUND(:v:, 2)` works. It failed, because Postgres has no `round` for
+  `float8` with digits.
+- Written to an integer column, a value exactly halfway between two
+  integers rounds half away from zero, not half to even:
+  `123456789012344.5` stores `123456789012345`, not `123456789012344`.
+- Written to a `text` column, it is stored as plain digits,
+  `1234567890123456800000`, not `1.2345678901234568e+21`.
+
+The Neon engine is unchanged: Neon binds each parameter as text that
+Postgres types from where it is used, so a `numeric` column already
+received every digit. See
+[Postgres → Numbers as parameters](../engines/postgres/Drivers-Postgres.md#numbers-as-parameters).
 
 ## 1.9.0
 

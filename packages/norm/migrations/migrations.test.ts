@@ -1232,6 +1232,101 @@ describe('norm.migrations (real SQLite end to end)', () => {
     }
   });
 
+  for (const tenant of [false, true]) {
+    it(
+      `an engine with no session copies a table with a key to itself parent first${
+        tenant ? ', by a primary key of two columns' : ''
+      }`,
+      async () => {
+        const dir = await makeTempDir({ prefix: 'norm-mig-self-fk-' });
+        const dbDir2 = await makeTempDir({ prefix: 'norm-mig-self-fk-db-' });
+        const engine2 = new SQLiteEngine('mig-self-fk', { path: dbDir2 });
+        await engine2.connect();
+        // Turso and D1 report no transactions; stand in for them here.
+        const stateless = Object.create(engine2, {
+          Capabilities: {
+            value: { ...engine2.Capabilities, transactions: false },
+          },
+        });
+        const nodes = (encrypt: boolean) =>
+          Entity('nodes', {
+            Tenant: Column.integer(),
+            Id: Column.integer(),
+            ParentId: Column.integer().nullable(),
+            Note: encrypt ? Column.varchar(20).encrypt() : Column.varchar(20),
+          }, {
+            pk: tenant ? ['Tenant', 'Id'] : ['Id'],
+            fk: {
+              Parent: {
+                model: 'Nodes',
+                on: tenant
+                  ? { Tenant: 'Tenant', ParentId: 'Id' }
+                  : { ParentId: 'Id' },
+              },
+            },
+          });
+        // 1 → 2 → 3, then 4 ⇄ 5, then 6 → 6. The copy writes one row per
+        // page, and each page is one INSERT the server checks.
+        const ROWS = [[1, 2], [2, 3], [3, null], [4, 5], [5, 4], [6, 6]];
+        const norm = normOn(stateless, SECRET);
+        const open = (encrypt: boolean) =>
+          norm.use(Schema('App', { Nodes: nodes(encrypt) }));
+        const check = async (encrypt: boolean) => {
+          const rows = await open(encrypt).repo('Nodes').find({}, {
+            orderBy: { '@Id': 'ASC' },
+          });
+          asserts.assertEquals(
+            rows.data.map((r) => [r.Id, r.ParentId, r.Note]),
+            ROWS.map(([id, parent]) => [id, parent, `n${id}`]),
+          );
+          asserts.assertEquals(
+            (await engine2.execute({ sql: 'PRAGMA foreign_key_check' })).data,
+            [],
+          );
+          await asserts.assertRejects(() =>
+            open(encrypt).repo('Nodes').insert({
+              Tenant: 1,
+              Id: 9,
+              ParentId: 99,
+              Note: 'x',
+            })
+          );
+        };
+        try {
+          const m1 = new Migrator(open(false), { dir, rebuildChunkSize: 1 });
+          await m1.snapshot();
+          await m1.apply();
+          for (const [id] of ROWS) {
+            await open(false).repo('Nodes').insert({
+              Tenant: 1,
+              Id: id!,
+              ParentId: null,
+              Note: `n${id}`,
+            });
+          }
+          for (const [id, parent] of ROWS) {
+            await engine2.execute({
+              sql:
+                `UPDATE "nodes" SET "ParentId" = ${parent} WHERE "Id" = ${id}`,
+            });
+          }
+          await check(false);
+
+          const m2 = new Migrator(open(true), { dir, rebuildChunkSize: 1 });
+          await m2.snapshot();
+          await m2.apply();
+          await check(true);
+          await m2.rollback();
+          await check(false);
+        } finally {
+          await engine2.disconnect();
+          await removeDir(dir, { recursive: true });
+          await removeDir(dbDir2, { recursive: true });
+        }
+      },
+    );
+  }
+
   it('table rename via STABLE KEY: RENAME TO + index re-name; blocked drops refuse apply', async () => {
     const dir = await makeTempDir({ prefix: 'norm-mig-tblrename-' });
     const dbDir4 = await makeTempDir({ prefix: 'norm-mig-tblrename-db-' });
@@ -2968,6 +3063,133 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
       await engine.disconnect();
       await removeDir(dir, { recursive: true });
       await removeDir(dbDir, { recursive: true });
+    }
+  });
+});
+
+// SQLite has no ALTER to add a foreign key, and needs none on a fresh
+// table: it looks for a key's parent only when a row is written.
+describe('norm.migrations SQLite: a fresh table keeps every foreign key inline', () => {
+  const nodes = (encrypt: boolean) =>
+    Entity('nodes', {
+      Id: Column.integer(),
+      Code: Column.varchar(20),
+      ParentCode: Column.varchar(20).nullable(),
+      Note: encrypt ? Column.varchar(200).encrypt() : Column.varchar(200),
+    }, {
+      pk: ['Id'],
+      unique: { code: ['Code'] },
+      fk: { Parent: { model: 'Nodes', on: { ParentCode: 'Code' } } },
+    });
+  const bots = Entity('bots', {
+    Id: Column.integer(),
+    ConfigId: Column.integer().nullable(),
+  }, {
+    pk: ['Id'],
+    fk: { Config: { model: 'Configs', on: { ConfigId: 'Id' } } },
+  });
+  const configs = Entity('configs', {
+    Id: Column.integer(),
+    BotId: Column.integer(),
+  }, { pk: ['Id'], fk: { Bot: { model: 'Bots', on: { BotId: 'Id' } } } });
+  const rejected = (p: Promise<unknown>) => p.then(() => false, () => true);
+
+  it('creates a table with a key to its own unique column, and two tables with keys to each other', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-inline-fk-' });
+    const norm = new Norm({
+      database: { dialect: 'sqlite', path: ':memory:' },
+    });
+    try {
+      const db = norm.use(Schema('App', {
+        Nodes: nodes(false),
+        Bots: bots,
+        Configs: configs,
+      }));
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      const plan = await readTextFile(
+        (await mig.renderPlans()).flatMap((r) => r.files)
+          .find((f) => f.endsWith('0001.sqlite.sql'))!,
+      );
+      asserts.assertFalse(plan.includes('ALTER TABLE'), plan);
+      await mig.apply();
+
+      // One INSERT: SQLite checks the child at the end of the statement.
+      await db.repo('Nodes').insert([
+        { Id: 1, Code: 'a', ParentCode: 'b', Note: 'one' },
+        { Id: 2, Code: 'b', ParentCode: null, Note: 'two' },
+      ]);
+      asserts.assert(
+        await rejected(
+          db.repo('Nodes').insert({
+            Id: 9,
+            Code: 'z',
+            ParentCode: 'x',
+            Note: '',
+          }),
+        ),
+        'the key to its own unique column is enforced',
+      );
+      await db.repo('Bots').insert({ Id: 1, ConfigId: null });
+      await db.repo('Configs').insert({ Id: 1, BotId: 1 });
+      asserts.assert(
+        await rejected(db.repo('Configs').insert({ Id: 9, BotId: 99 })),
+        'the cycle edge created first is enforced',
+      );
+      asserts.assert(
+        await rejected(db.repo('Bots').insert({ Id: 9, ConfigId: 99 })),
+        'the cycle edge created last is enforced',
+      );
+    } finally {
+      await norm.disconnect();
+      await removeDir(dir, { recursive: true });
+    }
+  });
+
+  it('rebuilds and rolls back the table with a key to its own unique column', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-inline-fk-' });
+    const norm = new Norm({
+      database: { dialect: 'sqlite', path: ':memory:' },
+      secret: SECRET,
+    });
+    const open = (encrypt: boolean) =>
+      norm.use(Schema('App', { Nodes: nodes(encrypt) }));
+    const check = async (encrypt: boolean) => {
+      const db = open(encrypt);
+      const rows = await db.repo('Nodes').find({}, {
+        orderBy: { '@Id': 'ASC' },
+      });
+      asserts.assertEquals(
+        rows.data.map((r) => [r.Code, r.ParentCode, r.Note]),
+        [['a', 'b', 'one'], ['b', null, 'two']],
+      );
+      asserts.assert(
+        await rejected(
+          db.raw(
+            `INSERT INTO "nodes" ("Id", "Code", "ParentCode", "Note") ` +
+              `VALUES (9, 'z', 'x', '')`,
+          ),
+        ),
+        'the key to its own unique column is enforced',
+      );
+    };
+    try {
+      const v1 = new Migrator(open(false), { dir, rebuildChunkSize: 1 });
+      await v1.snapshot();
+      await v1.apply();
+      await open(false).repo('Nodes').insert([
+        { Id: 1, Code: 'a', ParentCode: 'b', Note: 'one' },
+        { Id: 2, Code: 'b', ParentCode: null, Note: 'two' },
+      ]);
+      const v2 = new Migrator(open(true), { dir, rebuildChunkSize: 1 });
+      await v2.snapshot();
+      await v2.apply();
+      await check(true);
+      await v2.rollback();
+      await check(false);
+    } finally {
+      await norm.disconnect();
+      await removeDir(dir, { recursive: true });
     }
   });
 });
