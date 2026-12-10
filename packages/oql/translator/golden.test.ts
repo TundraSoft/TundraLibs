@@ -3904,6 +3904,24 @@ const CASES: Case[] = [
     },
   },
   {
+    // A SQL unique index already lets in any number of NULL rows.
+    name: 'CREATE_INDEX unique with nullable columns is a plain unique index',
+    method: 'createIndex',
+    query: {
+      type: 'CREATE_INDEX',
+      index: 'idx_email',
+      table: 'users',
+      columns: ['@email'],
+      unique: true,
+      nullable: ['@email'],
+    } satisfies Query<'CREATE_INDEX'>,
+    expected: {
+      sqlite: { sql: 'CREATE UNIQUE INDEX "idx_email" ON "users" ("email")' },
+      postgres: { sql: 'CREATE UNIQUE INDEX "idx_email" ON "users" ("email")' },
+      maria: { sql: 'CREATE UNIQUE INDEX `idx_email` ON `users` (`email`)' },
+    },
+  },
+  {
     name: 'TRUNCATE',
     method: 'truncate',
     query: {
