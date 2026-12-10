@@ -13,8 +13,8 @@ export type QueryFilter<
   PT extends TableType = TableType,
   FPT extends FlattenEntity<PT, '', '@'> = FlattenEntity<PT, '', '@'>,
 > = {
-  $and?: Array<QueryFilter<PT, FPT>>;
-  $or?: Array<QueryFilter<PT, FPT>>;
+  $and?: ReadonlyArray<QueryFilter<PT, FPT>>;
+  $or?: ReadonlyArray<QueryFilter<PT, FPT>>;
   /** Rows must have at least one matching row in the subquery table. */
   $exists?: ExistsFilter<PT, FPT>;
   /** Rows must have NO matching row in the subquery table. */

@@ -256,6 +256,39 @@ describe('oql.types.FilterOperator', () => {
     asserts.assert(where && unknownColumn);
   });
 
+  it('accepts a filter kept as an `as const` constant', () => {
+    type Account = { id: number; code: string; status: 'ACTIVE' | 'CLOSED' };
+    const OPEN = ['ACTIVE'] as const;
+    const where = {
+      $or: [
+        { '@status': { $in: OPEN } },
+        { $and: [{ '@code': ['A', 'B'] }, { '@id': { $between: [1, 9] } }] },
+        { '@status': { $nin: OPEN } },
+      ],
+    } as const;
+    const query = {
+      type: 'SELECT',
+      table: 'accounts',
+      columns: ['id', 'code', 'status'],
+      projection: { '@id': true },
+      where,
+    } satisfies Query<'SELECT', Account>;
+    const { sql, params } = translate(query);
+    asserts.assertStringIncludes(sql, '"id" BETWEEN');
+    asserts.assertEquals(Object.values(params), ['ACTIVE', 'A', 'B', 1, 9]);
+
+    const BAD = ['OPEN'] as const;
+    const wrongMember = {
+      type: 'SELECT',
+      table: 'accounts',
+      columns: ['id', 'status'],
+      projection: { '@id': true },
+      // @ts-expect-error a read-only list is still checked against the column
+      where: { '@status': { $in: BAD } },
+    } satisfies Query<'SELECT', Account>;
+    asserts.assert(wrongMember);
+  });
+
   it('still accepts operator objects on a query with no declared schema', () => {
     // Regression guard for the catch-all fallback: a query built
     // against the defaulted `TableType` has no concrete column keys,

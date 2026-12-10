@@ -372,7 +372,9 @@ A string column orders by its collation, which each engine sets its own
 way, so the same `$gt` can return different rows on two engines. A
 `bigint` column also takes a `number` wherever it takes a literal; above
 `Number.MAX_SAFE_INTEGER` pass a `bigint`, because the number has
-already lost precision.
+already lost precision. Every list (`$in`, `$nin`, `$between`, `$and`,
+`$or`, the array form) is read-only in the type, so a filter kept as an
+`as const` constant fits.
 
 Plus three non-object filter forms accepted on every column:
 
