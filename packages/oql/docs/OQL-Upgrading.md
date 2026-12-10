@@ -6,6 +6,8 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.7.0](#170)
+  - [A MongoDB column rename moves the field in every document](#a-mongodb-column-rename-moves-the-field-in-every-document)
 - [1.6.0](#160)
   - [`COUNT` is a number](#count-is-a-number)
   - [`MODULO` and `ROUND` results](#modulo-and-round-results)
@@ -21,6 +23,32 @@ changelog has those.
   - [An unknown `UNIX_TIMESTAMP` unit throws](#an-unknown-unix_timestamp-unit-throws)
   - [Errors that changed](#errors-that-changed)
   - [Equal values in a write bind separately](#equal-values-in-a-write-bind-separately)
+
+## 1.7.0
+
+### A MongoDB column rename moves the field in every document
+
+An `ALTER_TABLE` with `renameColumns` on MongoDB translated to index
+work only: no document changed, so every existing document kept its
+value under the old field. It now translates to one
+`updateMany({}, { $rename: { … } })` carrying every pair, before any
+`renameCollection`. What this changes for a caller:
+
+- The rename rewrites every document of the collection. It is not
+  atomic: a failure midway leaves some documents renamed, and running
+  it again finishes the job.
+- A document that already holds a field under the new name loses that
+  value to the renamed one, as `$rename` does.
+- A name that is both an old and a new name in one query, as in a swap
+  or a chain, throws `DialectUnsupportedError`. Rename through separate
+  queries, with a temporary name for a swap.
+- `MongoTranslator.alterTable()` returns
+  `Array<MongoUpdateAction | MongoRenameCollectionAction>`. Code that
+  typed the result as `MongoRenameCollectionAction[]` must widen it.
+
+A collection renamed by an earlier version still has the old field in
+its documents; run the same `$rename` by hand. See
+[Compatibility § ALTER TABLE](OQL-Compatibility.md#alter-table).
 
 ## 1.6.0
 
