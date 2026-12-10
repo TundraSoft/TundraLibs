@@ -124,16 +124,6 @@ describe('norm caller mistakes (live sqlite)', () => {
         () => orders().delete({ $or: [{ '@id': 9 }, through] }),
       ],
       [
-        'a relation value on update()',
-        'INVALID_FILTER',
-        () => orders().update({ name: 'b' }, { '@name': '@Items.@label' }),
-      ],
-      [
-        'a relation value in a list on delete()',
-        'INVALID_FILTER',
-        () => orders().delete({ '@name': { $nin: ['a', '@Items.@label'] } }),
-      ],
-      [
         'a negative limit',
         'INVALID_PAGING',
         () => orders().find(undefined, { limit: -1 }),
@@ -184,6 +174,21 @@ describe('norm caller mistakes (live sqlite)', () => {
     const deleted = await items.delete({ '@id': { $ne: '@orderId' } });
     asserts.assertEquals(deleted.count, 1);
     asserts.assertEquals((await items.getByPK({ id: 2 })).data, null);
+  });
+
+  it('compares a value spelled like a relation column as text on update() and delete()', async () => {
+    await orders().insert({ id: 3, name: '@Items.@label' });
+    const updated = await orders().update({ name: 'was text' }, {
+      '@name': '@Items.@label',
+    });
+    asserts.assertEquals(updated.count, 1);
+    asserts.assertEquals(
+      (await orders().getByPK({ id: 3 })).data!.name,
+      'was text',
+    );
+    await orders().update({ name: '@Items.@label' }, { '@id': 3 });
+    const deleted = await orders().delete({ '@name': '@Items.@label' });
+    asserts.assertEquals(deleted.count, 1);
   });
 
   it('takes a LITERAL spelled like a relation column as text', async () => {
