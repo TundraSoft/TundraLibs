@@ -204,7 +204,7 @@ All **31** codes in `EngineErrorCode`, grouped the way `EngineErrorCodes.ts` gro
 | [`CONNECTION_FAILED`](#connection_failed)                     | Connection    | `connect()` could not establish a connection — bad host/port, network failure, or the server is down. Also a Postgres server error during startup or login that has no code of its own, such as a pooler refusing a startup parameter.                  | `reason`                     |
 | [`DISCONNECTION_FAILED`](#disconnection_failed)               | Connection    | `disconnect()` could not close cleanly.                                                                                                                                                                                                                 | —                            |
 | [`NO_CONNECTION`](#no_connection)                             | Connection    | Internal safety net — a pooled connection was written to after it was already marked closed, or (Mongo only) the shared client was still `null` immediately after `connect()` resolved. **Not** the "you forgot to call `connect()`" error — see below. | —                            |
-| [`CONNECTION_LOST`](#connection_lost)                         | Connection    | An established connection dropped — also mapped from Postgres `08xxx` and `57P01`–`57P03` SQLSTATEs.                                                                                                                                                    | `reason`                     |
+| [`CONNECTION_LOST`](#connection_lost)                         | Connection    | An established connection dropped — also mapped from Postgres `08xxx`, `57P01`–`57P05` and `25P03` SQLSTATEs.                                                                                                                                           | `reason`                     |
 | [`POOL_DRAINING`](#pool_draining)                             | Pool          | A connection was requested while the pool is shutting down (during `disconnect()`).                                                                                                                                                                     | —                            |
 | [`POOL_ACQUIRE_TIMEOUT`](#pool_acquire_timeout)               | Pool          | The wait for a free pooled connection exceeded `acquireTimeoutSeconds`.                                                                                                                                                                                 | `timeoutMs`                  |
 | [`POOL_RESOURCE_FAILED`](#pool_resource_failed)               | Pool          | Reserved for a failure to create a new pool resource. **No throw site raises it today** — the pool reports that as `CONNECTION_FAILED`.                                                                                                                 | —                            |
@@ -455,6 +455,15 @@ const users = await retryOnce(() =>
 One cause is a server that closed an idle pooled connection. Which
 engines report that as `CONNECTION_LOST`, and which do not, is in
 [BaseEngine → When the server closes an idle connection](Drivers-BaseEngine.md#when-the-server-closes-an-idle-connection).
+
+On Postgres, `context.sqlState` names the server's reason when the engine read
+it before the connection failed, which on Bun and Node it does not (see the
+page linked above). `57P05` is `idle_session_timeout` closing an idle connection outside a
+transaction. `25P03` is `idle_in_transaction_session_timeout` ending a session
+that sat idle inside a transaction: the server rolled the transaction back, so
+retrying the failed statement is wrong. Rerun the whole transaction. `57P04` is
+a hot standby ending sessions on a database the primary dropped; a retry fails
+with `DATABASE_NOT_FOUND`.
 
 ### Pool Errors
 
