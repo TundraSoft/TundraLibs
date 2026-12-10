@@ -81,6 +81,37 @@ either was not UTC, a `DATETIME` they wrote holds that clock and is now read
 as UTC, and a `TIMESTAMP` reads as the instant stored, which can differ from
 what those versions returned.
 
+A `Uint8Array` parameter is sent as its bytes. Up to drivers 1.10.0 one that
+was not a Node `Buffer` was sent as its JSON text, `{"0":1,"1":2,…}`: a narrow
+`BINARY` / `VARBINARY` column refused it with `QUERY_EXECUTION_FAILED`
+(`ER_DATA_TOO_LONG`), and a `BLOB` or a wide column stored the text. Such rows
+are not converted. This finds them in column `data` of table `files`:
+
+```sql
+SELECT id FROM files
+WHERE CONVERT(data USING utf8mb4)
+  REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
+```
+
+and this writes each one back as its bytes (MariaDB 10.6 or later, for
+`JSON_TABLE`). `GROUP_CONCAT` cuts its result at `group_concat_max_len`, 1 MiB
+by default, so raise it for the session first if a value can exceed 512 KiB:
+
+```sql
+UPDATE files SET data = (
+  SELECT UNHEX(GROUP_CONCAT(LPAD(HEX(j.b), 2, '0') ORDER BY j.i SEPARATOR ''))
+  FROM JSON_TABLE(
+    CONVERT(data USING utf8mb4), '$.*'
+    COLUMNS (i FOR ORDINALITY, b INT PATH '$')
+  ) AS j
+)
+WHERE CONVERT(data USING utf8mb4)
+  REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
+```
+
+An empty `Uint8Array` was stored as `{}`, the same two bytes as `0x7B7D`, so
+neither query touches it: check such values by hand.
+
 ## Errors
 
 MariaDB error codes (`ER_*`) are mapped to standard `EngineError.code`
