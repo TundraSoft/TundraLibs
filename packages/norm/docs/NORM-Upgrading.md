@@ -276,6 +276,11 @@ A `.sql` artifact rendered by 1.15 for a version not yet applied is
 refused with `PLAN_HASH_MISMATCH` where 1.16 plans that version
 differently. Run `renderPlans()`, review the new statements, then apply.
 
+One such version rebuilds a table with a foreign key to its own primary
+key. On Postgres and MariaDB, 1.16 adds that key after the copy, with
+`ALTER TABLE … ADD CONSTRAINT` before the aside table is dropped, where
+1.15 put it inside the `CREATE TABLE`.
+
 #### Other changes that need a manual step
 
 - MongoDB: an entity with a `dbSchema` now reads and writes the
