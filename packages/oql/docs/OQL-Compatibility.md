@@ -153,14 +153,15 @@ Per-operation emission. The four column-shape ops (`addColumns`,
 on every SQL dialect; the in-place **column redefinition** and **foreign-key** ops
 diverge.
 
-| Operation                                | Postgres                                                   | MariaDB                             | SQLite                              | MongoDB               |
-| ---------------------------------------- | ---------------------------------------------------------- | ----------------------------------- | ----------------------------------- | --------------------- |
-| addColumns / dropColumns / renameColumns | ✅ `ADD` / `DROP` / `RENAME COLUMN`                        | ✅ `ADD` / `DROP` / `RENAME COLUMN` | ✅ `ADD` / `DROP` / `RENAME COLUMN` | no-op (schemaless)    |
-| renameTo                                 | ✅ `RENAME TO`                                             | ✅ `RENAME TO`                      | ✅ `RENAME TO`                      | ✅ `renameCollection` |
-| moveToSchema                             | ✅ `SET SCHEMA`                                            | ✅ `RENAME TO` across databases     | ✅ `RENAME TO` (prefix change)      | ✅ `renameCollection` |
-| alterColumns                             | ✅ `ALTER COLUMN … TYPE … USING` + `SET` / `DROP NOT NULL` | ✅ `MODIFY COLUMN`                  | ❌ throws                           | no-op                 |
-| addForeignKeys                           | ✅ `ADD CONSTRAINT … FOREIGN KEY`                          | ✅ `ADD CONSTRAINT … FOREIGN KEY`   | ❌ throws                           | no-op                 |
-| dropForeignKeys                          | ✅ `DROP CONSTRAINT`                                       | ✅ `DROP FOREIGN KEY`               | ❌ throws                           | no-op                 |
+| Operation                | Postgres                                                   | MariaDB                           | SQLite                         | MongoDB                        |
+| ------------------------ | ---------------------------------------------------------- | --------------------------------- | ------------------------------ | ------------------------------ |
+| addColumns / dropColumns | ✅ `ADD` / `DROP`                                          | ✅ `ADD` / `DROP`                 | ✅ `ADD` / `DROP`              | no-op (schemaless)             |
+| renameColumns            | ✅ `RENAME COLUMN`                                         | ✅ `RENAME COLUMN`                | ✅ `RENAME COLUMN`             | ✅ `$rename` in every document |
+| renameTo                 | ✅ `RENAME TO`                                             | ✅ `RENAME TO`                    | ✅ `RENAME TO`                 | ✅ `renameCollection`          |
+| moveToSchema             | ✅ `SET SCHEMA`                                            | ✅ `RENAME TO` across databases   | ✅ `RENAME TO` (prefix change) | ✅ `renameCollection`          |
+| alterColumns             | ✅ `ALTER COLUMN … TYPE … USING` + `SET` / `DROP NOT NULL` | ✅ `MODIFY COLUMN`                | ❌ throws                      | no-op                          |
+| addForeignKeys           | ✅ `ADD CONSTRAINT … FOREIGN KEY`                          | ✅ `ADD CONSTRAINT … FOREIGN KEY` | ❌ throws                      | no-op                          |
+| dropForeignKeys          | ✅ `DROP CONSTRAINT`                                       | ✅ `DROP FOREIGN KEY`             | ❌ throws                      | no-op                          |
 
 - **Postgres** emits one statement per action. `alterColumns` renders a
   `TYPE` change with an explicit `USING <col>::<type>` cast (Postgres
@@ -177,9 +178,22 @@ diverge.
   touch constraints on an existing table — both need the full
   table-rebuild dance (create new shape, copy, drop, rename). It refuses
   loudly instead of emitting SQL that silently does nothing.
-- **MongoDB** honours only `renameTo` and `moveToSchema`
-  (`renameCollection`); every column/constraint op is a no-op because
-  collections are schemaless.
+- **MongoDB** honours `renameColumns`, `renameTo` and `moveToSchema`;
+  every other column/constraint op is a no-op because collections are
+  schemaless. `renameColumns` is one `updateMany({}, { $rename: { … } })`
+  with every pair, before any `renameCollection`. It rewrites every
+  document of the collection, so it takes time on a large one, and it is
+  not atomic: a failure midway leaves some documents renamed. Running it
+  again finishes the job, because `$rename` skips a document that no
+  longer has the old field. A document that already holds a field under
+  the new name loses that value to the renamed one. A name that is both
+  an old and a new name in one query, as in a swap, throws
+  `DialectUnsupportedError`: one `$rename` cannot read a field another of
+  its pairs writes. Rename through separate queries, with a temporary
+  name for a swap. An index on the old name is not renamed: drop it
+  before the rename and create it under the new name after. A unique one
+  left in place fails the rename, because every renamed document then
+  has no value under the indexed name.
 
 When a `renameTo` is combined with a `schema`, **MariaDB qualifies the
 target with that schema** (`ALTER TABLE \`s\`.\`t\` RENAME TO \`s\`.\`t2\``,
