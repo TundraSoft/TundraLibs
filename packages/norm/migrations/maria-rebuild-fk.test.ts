@@ -204,3 +204,49 @@ describe('norm.migrations: MariaDB rebuild of a table with its own foreign keys'
     ]);
   });
 });
+
+// The foreign key comes with the rebuild: on Postgres a key the table
+// already holds stops the drop of the unique index first.
+const nodes = (encrypt: boolean) =>
+  Entity('nodes', {
+    Id: Column.integer(),
+    Code: Column.varchar(20),
+    ParentCode: Column.varchar(20).nullable(),
+    Note: note(encrypt),
+  }, {
+    pk: ['Id'],
+    unique: { code: ['Code'] },
+    ...(encrypt
+      ? { fk: { Parent: { model: 'Nodes', on: { ParentCode: 'Code' } } } }
+      : {}),
+  });
+
+describe('norm.migrations: rebuild of a table with a foreign key to a unique column of its own', () => {
+  for (const dialect of ['maria', 'postgres'] as const) {
+    it(`${dialect}: adds it after the copy, once the unique index exists`, async () => {
+      const { norm, executed } = recording(dialect);
+      const dir = await makeTempDir({ prefix: 'norm-rebuild-self-fk-' });
+      try {
+        for (const encrypt of [false, true]) {
+          executed.length = 0;
+          const mig = new Migrator(
+            norm().use(Schema('App', { Nodes: nodes(encrypt) })),
+            { dir },
+          );
+          await mig.snapshot();
+          await mig.apply();
+        }
+      } finally {
+        await removeDir(dir, { recursive: true });
+      }
+      const q = dialect === 'maria' ? '`' : '"';
+      const create = executed.find((sql) => sql.startsWith('CREATE TABLE'))!;
+      asserts.assert(!create.includes('FOREIGN KEY'), create);
+      asserts.assertEquals(executed.slice(-2), [
+        `ALTER TABLE ${q}nodes${q} ADD CONSTRAINT ${q}fk_nodes_Parent${q} ` +
+        `FOREIGN KEY (${q}ParentCode${q}) REFERENCES ${q}nodes${q} (${q}Code${q})`,
+        `DROP TABLE ${q}nodes__pre_migrate${q}`,
+      ]);
+    });
+  }
+});

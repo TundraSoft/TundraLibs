@@ -171,6 +171,10 @@ export type MigratorStatus = {
   /** Applied head snapshot's content still hashes to both its own
    * `hash` field and the hash recorded when it was applied. */
   hashOk: boolean;
+  /** Pending versions whose content no longer hashes to their own
+   * `hash` field, ascending: edited after `snapshot()` wrote them.
+   * `apply()` refuses them with `DRIFT`. */
+  editedPending: ReadonlyArray<number>;
 };
 
 /** One version's planned DDL, suppressed drops, and warnings. */
@@ -415,15 +419,22 @@ export class Migrator {
    * applied head vs. filesystem head, the pending versions between
    * them, and whether the applied head still hashes to what was
    * recorded (`hashOk: false` means the snapshot file was edited,
-   * replaced or deleted after apply). The hash is recomputed from the
-   * file's content on every call. */
+   * replaced or deleted after apply), and which pending snapshots were
+   * edited (`editedPending`). Hashes are recomputed from the files'
+   * content on every call. */
   async status(): Promise<MigratorStatus> {
     const versions = await this.__fsVersions();
     const fsVersion = versions.at(-1) ?? 0;
     const dbVersion = await this.__dbHeadVersion();
     const pending = versions.filter((v) => v > dbVersion);
     const hashOk = (await this.__headDrift(dbVersion)) === undefined;
-    return { dbVersion, fsVersion, pending, hashOk };
+    const editedPending: number[] = [];
+    for (const version of pending) {
+      if (ownHashDrift(await this.__readSnapshot(version)) !== undefined) {
+        editedPending.push(version);
+      }
+    }
+    return { dbVersion, fsVersion, pending, hashOk, editedPending };
   }
 
   /**
