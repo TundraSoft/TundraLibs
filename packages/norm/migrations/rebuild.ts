@@ -12,7 +12,8 @@
  * aside (`<name>__pre_migrate`) → create the new shape (+ indexes) →
  * copy rows (single `INSERT … SELECT` when structural; streamed
  * decrypt/re-encrypt/digest-backfill when crypto changes) → verify
- * row counts → drop the aside table.
+ * row counts → on MariaDB and Postgres, add the foreign keys to the
+ * table's own non-primary-key columns → drop the aside table.
  *
  * NOT crash-safe on MariaDB (DDL implicitly commits); a failed run
  * leaves `<name>__pre_migrate` behind for manual recovery — the next
@@ -77,7 +78,9 @@ export type RebuildPlan = {
   /** Single INSERT…SELECT for structural rebuilds; null when the
    * copy needs per-row JS (crypto transform). */
   readonly structuralCopy: Query<'INSERT_FROM_QUERY'> | null;
-  /** Drop the aside table (runs AFTER row-count verification). */
+  /** Runs AFTER row-count verification: on MariaDB and Postgres, add
+   * the foreign keys from the table to its own non-primary-key columns,
+   * then drop the aside table. */
   readonly postCopy: DdlQuery[];
   /** FK constraints skipped because `dialect` can't physically honor
    * them (see `diff.ts`'s `fkPhysicalSkipReason`) — the rebuilt table
@@ -103,8 +106,8 @@ export function rebuildDdlPlan(
   // MariaDB refuses to drop an index a foreign key of the table needs,
   // and an older server (11.4 does, 13.1 does not) refuses the new
   // table's constraints while the aside table still holds their names.
-  // The table's own foreign keys go first; the new table's CREATE
-  // brings them back.
+  // The table's own foreign keys go first; the new table gets them
+  // back.
   if (dialect === 'maria') {
     const dropped = new Set<string>();
     for (const a of actions) {
@@ -154,7 +157,29 @@ export function rebuildDdlPlan(
     r.deferredFks !== undefined ? new Set(r.deferredFks) : undefined,
     dialect,
   );
-  preCopy.push(created.action);
+  // A foreign key to a UNIQUE column of the table itself needs that
+  // column's index, which comes after the CREATE: MariaDB and Postgres
+  // refuse it inside the CREATE. It is added once the rows are copied,
+  // as InnoDB would check each copied row against the rows before it.
+  const { foreignKeys = {}, ...create } = created
+    .action as Query<'CREATE_TABLE'>;
+  const selfFks: typeof foreignKeys = {};
+  if (dialect === 'maria' || dialect === 'postgres') {
+    const pk = JSON.stringify([...(r.to.primaryKeys ?? [])].sort());
+    for (const [name, fk] of Object.entries(foreignKeys)) {
+      if (
+        fk.references.table === r.to.name &&
+        fk.references.schema === r.to.dbSchema &&
+        JSON.stringify([...fk.references.columns].sort()) !== pk
+      ) {
+        selfFks[name] = fk;
+        delete foreignKeys[name];
+      }
+    }
+  }
+  preCopy.push(
+    Object.keys(foreignKeys).length > 0 ? { ...create, foreignKeys } : create,
+  );
   preCopy.push(...indexActions(r.to, dialect));
 
   let structuralCopy: Query<'INSERT_FROM_QUERY'> | null = null;
@@ -176,11 +201,16 @@ export function rebuildDdlPlan(
     };
   }
 
-  const postCopy: DdlQuery[] = [{
-    type: 'DROP_TABLE',
-    table: aside,
-    ...schema,
-  }];
+  const postCopy: DdlQuery[] = [];
+  if (Object.keys(selfFks).length > 0) {
+    postCopy.push({
+      type: 'ALTER_TABLE',
+      table: r.to.name,
+      ...(r.to.dbSchema !== undefined ? { schema: r.to.dbSchema } : {}),
+      addForeignKeys: selfFks,
+    });
+  }
+  postCopy.push({ type: 'DROP_TABLE', table: aside, ...schema });
   return {
     aside,
     preCopy,
