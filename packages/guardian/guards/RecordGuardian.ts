@@ -421,6 +421,7 @@ export class RecordGuardian<
       throw new GuardianError(`Expected record but got ${got}`, {
         expected: 'record',
         got,
+        gotIsLabel: true,
         comparison: 'type',
         type: 'record',
       });

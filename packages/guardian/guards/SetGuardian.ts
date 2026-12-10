@@ -134,6 +134,7 @@ export class SetGuardian<T> extends BaseGuardian<Set<T>> {
       {
         expected: 'Set or array',
         got: input === null ? 'null' : typeof input,
+        gotIsLabel: true,
         comparison: 'type',
         type: 'set',
       },

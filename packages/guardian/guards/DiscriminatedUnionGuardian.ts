@@ -170,6 +170,7 @@ export class DiscriminatedUnionGuardian<
           {
             expected: 'object',
             got: input === null ? 'null' : typeof input,
+            gotIsLabel: true,
             comparison: 'type',
             type: 'discriminatedUnion',
           },

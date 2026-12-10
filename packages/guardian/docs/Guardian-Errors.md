@@ -22,18 +22,19 @@
 
 `GuardianError` extends the project's `BaseError`. Each instance carries:
 
-| Field                | Type                                         | Description                                                                                       |
-| -------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `message`            | `string`                                     | the human-readable error (template-substituted)                                                   |
-| `name`               | `'GuardianError'`                            | error class name                                                                                  |
-| `path`               | `ReadonlyArray<string \| number>`            | absolute path from the validation root to this error's failure site (empty for root-level errors) |
-| `context.got`        | `unknown`                                    | the value that failed validation                                                                  |
-| `context.expected`   | `unknown`                                    | what was expected (constraint value or label)                                                     |
-| `context.comparison` | `string`                                     | type of validation (`'min'`, `'pattern'`, `'enum'`, etc.)                                         |
-| `context.type`       | `string \| undefined`                        | category of the failure (`'string'`, `'object'`, `'refinement_failure'`, …)                       |
-| `context.cause`      | `Record<string, GuardianError> \| undefined` | nested errors keyed by field path                                                                 |
-| `context.arrayIndex` | `number \| undefined`                        | for array-element failures, the failing index                                                     |
-| `timeStamp`          | `Date`                                       | when the error was constructed                                                                    |
+| Field                | Type                                         | Description                                                                                          |
+| -------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `message`            | `string`                                     | the human-readable error (template-substituted)                                                      |
+| `name`               | `'GuardianError'`                            | error class name                                                                                     |
+| `path`               | `ReadonlyArray<string \| number>`            | absolute path from the validation root to this error's failure site (empty for root-level errors)    |
+| `context.got`        | `unknown`                                    | the value that failed validation                                                                     |
+| `context.gotIsLabel` | `boolean \| undefined`                       | `true` when `got` is a label the guard wrote (`'string'`, `'null'`, `'NaN'`), not the caller's value |
+| `context.expected`   | `unknown`                                    | what was expected (constraint value or label)                                                        |
+| `context.comparison` | `string`                                     | type of validation (`'min'`, `'pattern'`, `'enum'`, etc.)                                            |
+| `context.type`       | `string \| undefined`                        | category of the failure (`'string'`, `'object'`, `'refinement_failure'`, …)                          |
+| `context.cause`      | `Record<string, GuardianError> \| undefined` | nested errors keyed by field path                                                                    |
+| `context.arrayIndex` | `number \| undefined`                        | for array-element failures, the failing index                                                        |
+| `timeStamp`          | `Date`                                       | when the error was constructed                                                                       |
 
 ### About `path`
 
@@ -45,7 +46,7 @@ The `context.*` fields are populated by Guardian's validators — you don't cons
 
 `GuardianError.toJSON()` (and therefore `JSON.stringify(error)`) is designed to be **safe to write to logs and error aggregators**. The value that failed validation is a common carrier of secrets / PII (passwords, tokens, request bodies), so it is **redacted out of the serialized form**:
 
-- `context.got` is replaced with a type + size descriptor — `"[redacted string, length 13]"`, `"[redacted object, 2 key(s)]"`, etc. Scalars (numbers, booleans) and the short type-name markers Guardian stores for type mismatches pass through, so type diagnostics survive.
+- `context.got` is replaced with a type + size descriptor — `"[redacted string, length 13]"`, `"[redacted object, 2 key(s)]"`, etc. Scalars (numbers, booleans) pass through, and so does a label the guard wrote in place of the value (`context.gotIsLabel`), so `Expected array but got string` stays readable. A string the caller sent is always redacted, even one that reads like a type name.
 - The same raw value is stripped from the serialized `message`, `stack`, and every entry of the `causes` map. Many default validator messages interpolate the failing value at construction time (`` `Cannot coerce "…" to number` ``), so redacting `context.got` alone would still leak it through the message — the serialized message/stack/causes are scrubbed the same way.
 - That scrub matches **whole tokens only**: an occurrence is replaced when the characters on both sides are non-word characters (or it sits at a string edge), which is how every default message embeds the value (`got r`, `Cannot coerce "t" to number`). A blind substring replace would destroy the diagnostics redaction exists to protect — a one-character value such as `'a'` would shred `String does not match pattern …` into `String does not m[redacted…]tch p[redacted…]ttern …`, mangle developer-authored constraint text (`.isIn(['foo','bar'])` → `ba[redacted…]`), and inflate the serialized `stack` roughly threefold by hitting every `a` in `GuardianError`, the package name and the file paths.
 - `context.expected` is **not** redacted — it holds developer-authored constraint values / labels (a comparand passed to `.equals(secret)` therefore still appears in `context.expected`; keep that in mind when comparing against secrets).

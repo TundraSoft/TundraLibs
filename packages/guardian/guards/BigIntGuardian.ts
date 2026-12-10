@@ -793,6 +793,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
           {
             expected: 'non-zero divisor',
             got: 'zero divisor',
+            gotIsLabel: true,
             comparison: 'division',
             type: 'validation',
           },
@@ -817,6 +818,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
           {
             expected: 'non-zero modulo',
             got: 'zero modulo',
+            gotIsLabel: true,
             comparison: 'modulo',
             type: 'validation',
           },

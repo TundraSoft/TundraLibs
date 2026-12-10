@@ -1,6 +1,9 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { GuardianError } from '../errors/Base.ts';
+import { Guardian } from '../Guardian.ts';
+import type { StringGuardian } from '../guards/mod.ts';
+import { thenableResultError } from '../helpers/thenable.ts';
 import type { GuardianErrorMeta } from '../types/mod.ts';
 
 describe('guardian.GuardianError', () => {
@@ -275,6 +278,236 @@ describe('guardian.GuardianError', () => {
       });
       parent.addCause('password', child);
       asserts.assertEquals(JSON.stringify(parent).includes(secret), false);
+    });
+  });
+
+  describe('type labels in the serialised form', () => {
+    const thrown = (run: () => unknown): GuardianError => {
+      try {
+        run();
+      } catch (error) {
+        if (error instanceof GuardianError) return error;
+        throw error;
+      }
+      throw new Error('expected a GuardianError');
+    };
+    const isString = (value: unknown): value is string =>
+      typeof value === 'string';
+    // process() / test() after a finisher is a compile error; the runtime
+    // check (and its label) is for untyped callers.
+    const untyped = (guard: unknown) => guard as StringGuardian;
+
+    // One row per site that stores a label it wrote (what KIND of value
+    // arrived, or which misuse happened) as `got`, not the caller's value.
+    const LABEL_SITES: ReadonlyArray<[string, () => unknown, string]> = [
+      ['array', () => Guardian.array(Guardian.string()).parse('x'), 'string'],
+      ['object', () => Guardian.object({}).parse(null), 'null'],
+      [
+        'record',
+        () => Guardian.record(Guardian.string(), Guardian.string()).parse([]),
+        'array',
+      ],
+      ['tuple', () => Guardian.tuple([Guardian.string()]).parse('x'), 'string'],
+      ['set', () => Guardian.set(Guardian.string()).parse('x'), 'string'],
+      [
+        'map',
+        () => Guardian.map(Guardian.string(), Guardian.string()).parse('x'),
+        'string',
+      ],
+      [
+        'discriminatedUnion',
+        () =>
+          Guardian.discriminatedUnion('kind', [
+            Guardian.object({ kind: Guardian.enum(['a']) }),
+          ]).parse('x'),
+        'string',
+      ],
+      ['instanceof', () => Guardian.instanceof(Date).parse(null), 'null'],
+      ['string coerce', () => Guardian.string().parse(undefined), 'undefined'],
+      ['string coerce NaN', () => Guardian.string().parse(NaN), 'NaN'],
+      [
+        'string coerce invalid Date',
+        () => Guardian.string().parse(new Date('x')),
+        'invalid Date',
+      ],
+      ['number coerce', () => Guardian.number().parse(null), 'null'],
+      [
+        'number coerce invalid Date',
+        () => Guardian.number().parse(new Date('x')),
+        'invalid Date',
+      ],
+      ['number NaN', () => Guardian.number().parse(NaN), 'NaN'],
+      ['number strict', () => Guardian.number().strict().parse('1'), 'string'],
+      ['bigint coerce', () => Guardian.bigint().parse(undefined), 'undefined'],
+      [
+        'boolean coerce',
+        () => Guardian.boolean().parse(undefined),
+        'undefined',
+      ],
+      [
+        'boolean strict',
+        () => Guardian.boolean().strict().parse('true'),
+        'string',
+      ],
+      ['date coerce', () => Guardian.date().parse(undefined), 'undefined'],
+      [
+        'date validity',
+        () => Guardian.date().parse(new Date('x')),
+        'invalid Date',
+      ],
+      ['unknown null', () => Guardian.unknown().parse(null), 'null'],
+      [
+        'unknown undefined',
+        () => Guardian.unknown().parse(undefined),
+        'undefined',
+      ],
+      [
+        'unknown nullish',
+        () => Guardian.unknown().nullish().parse(1),
+        'number',
+      ],
+      [
+        'unknown toStringValue',
+        () =>
+          Guardian.unknown().toStringValue().parse({
+            toJSON() {
+              throw new Error('unserialisable');
+            },
+          }),
+        'object',
+      ],
+      ['unknown toJSON', () => Guardian.unknown().toJSON().parse(1n), 'bigint'],
+      [
+        'unknown narrow',
+        () => Guardian.unknown().narrow(isString).parse(1),
+        'number',
+      ],
+      ['unknown as', () => Guardian.unknown().as(isString).parse(1), 'number'],
+      [
+        'array noNulls',
+        () =>
+          Guardian.array(Guardian.string().nullable()).noNulls().parse([
+            'a',
+            null,
+          ]),
+        'null/undefined at index 1',
+      ],
+      [
+        'bigint divide',
+        () => Guardian.bigint().divide(0n).parse(1n),
+        'zero divisor',
+      ],
+      ['bigint mod', () => Guardian.bigint().mod(0n).parse(1n), 'zero modulo'],
+      [
+        'process() after nullable()',
+        () => untyped(Guardian.string().nullable()).process((v) => v),
+        'process() after nullable()',
+      ],
+      [
+        'process() after optional()',
+        () => untyped(Guardian.string().optional()).process((v) => v),
+        'process() after optional()',
+      ],
+      [
+        'test() after nullable()',
+        () => untyped(Guardian.string().nullable()).test((v) => v !== ''),
+        'test() after nullable()',
+      ],
+      [
+        'test() after optional()',
+        () => untyped(Guardian.string().optional()).test((v) => v !== ''),
+        'test() after optional()',
+      ],
+      [
+        'rebuild after chained steps',
+        () => Guardian.object({}).refine(() => true, 'm').strict(),
+        'strict() after chained steps',
+      ],
+      [
+        'async refinement on the sync path',
+        () =>
+          Guardian.string().superRefine([{
+            validator: () => Promise.resolve(true) as unknown as boolean,
+            message: 'never reached',
+          }]).parse('x'),
+        'async refinement',
+      ],
+      [
+        'parse() of an async guardian',
+        () => Guardian.string().refine(async () => true, 'm').parse('x'),
+        'guardian with async steps',
+      ],
+      [
+        'parse() of a step that returned a Promise',
+        () =>
+          Guardian.string().process((v) =>
+            Promise.resolve(v) as unknown as string
+          ).parse('x'),
+        'guardian with async steps',
+      ],
+      [
+        'safeParse() of an async guardian',
+        () => {
+          throw Guardian.string().refine(async () => true, 'm').safeParse(
+            'x',
+          )[0];
+        },
+        'guardian with async steps',
+      ],
+      [
+        'safeParse() of a step that returned a Promise',
+        () => {
+          throw Guardian.string().process((v) =>
+            Promise.resolve(v) as unknown as string
+          ).safeParse('x')[0];
+        },
+        'guardian with async steps',
+      ],
+      [
+        'thenable result',
+        () => {
+          throw thenableResultError({ then() {} });
+        },
+        'object',
+      ],
+    ];
+
+    for (const [site, run, label] of LABEL_SITES) {
+      it(`${site}: the '${label}' label survives in message, context and stack`, () => {
+        const error = thrown(run);
+        const json = error.toJSON();
+        asserts.assertEquals(json.context.got, label);
+        asserts.assertEquals(json.message, error.message);
+        asserts.assertEquals(json.stack, error.stack);
+      });
+    }
+
+    it('a nested type label survives JSON.stringify of the aggregate', () => {
+      const error = thrown(() =>
+        Guardian.object({
+          perms: Guardian.array(Guardian.string()).optional(),
+          name: Guardian.string(),
+        }).strict().parse({ perms: 'Links:VIEW' })
+      );
+      const json = JSON.parse(JSON.stringify(error));
+      asserts.assertEquals(json.causes, {
+        perms: 'Expected array but got string',
+        name: 'Cannot coerce undefined to string',
+      });
+      asserts.assertEquals(JSON.stringify(json).includes('Links:VIEW'), false);
+    });
+
+    it('a caller string that reads like a type name is still redacted', () => {
+      const error = thrown(() =>
+        Guardian.string().isIn(['a', 'b']).parse('string')
+      );
+      asserts.assertStringIncludes(error.message, 'got string');
+      const json = error.toJSON();
+      const marker = '[redacted string, length 6]';
+      asserts.assertEquals(json.context.got, marker);
+      asserts.assertStringIncludes(json.message, `got ${marker}`);
+      asserts.assertStringIncludes(json.stack ?? '', `got ${marker}`);
+      asserts.assertEquals(/\bgot string\b/.test(JSON.stringify(json)), false);
     });
   });
 
