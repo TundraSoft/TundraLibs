@@ -9,10 +9,10 @@
  * find():    filterable guard → plan → SELECT IR → execute
  *            → parse join JSON → decrypt → unwrap relations
  *            → afterRead column transforms → afterRead row hook
- * insert():  beforeInsert row hook → beforeWrite column transforms
- *            → GENERATED-GUARDIAN validation (fills declared defaults
- *            via .optional(default); rejects out-of-scope columns)
- *            → post-validation defaults (DB expressions +
+ * insert():  beforeInsert row hook → declared JS defaults
+ *            → beforeWrite column transforms
+ *            → GENERATED-GUARDIAN validation (rejects out-of-scope
+ *            columns) → post-validation defaults (DB expressions +
  *            scope-excluded system columns) → encrypt + hash
  *            → INSERT IR → execute → decrypt RETURNING → hidden strip
  *            → afterRead transforms → afterRead row hook
@@ -5537,13 +5537,13 @@ export class Repo<
   }
 
   /**
-   * Shared write steps: beforeWrite column transforms → strip
-   * caller-supplied expression markers from the validation view →
-   * GENERATED-GUARDIAN validation (returns parsed rows with declared
-   * defaults filled) → merge markers back + post-validation defaults
-   * (expressions + scope-excluded system columns) → on insert/upsert,
-   * every NOT NULL column outside the pick-list has a value → encrypt +
-   * hash.
+   * Shared write steps: JS defaults of absent pick-list columns →
+   * beforeWrite column transforms → strip caller-supplied expression
+   * markers from the validation view → GENERATED-GUARDIAN validation →
+   * merge markers back + post-validation defaults (expressions +
+   * scope-excluded system columns, each through beforeWrite and then
+   * its column's guardian) → on insert/upsert, every NOT NULL column
+   * outside the pick-list has a value → encrypt + hash.
    */
   private async __prepareValidated(
     payload: Row[],
@@ -5551,11 +5551,17 @@ export class Repo<
     op: 'insert' | 'upsert' | 'update',
   ): Promise<Row[]> {
     const c = this._compiled;
+    const defaults = op === 'update' ? c.updateDefaults : c.insertDefaults;
 
+    // A default goes in where the caller left the column out, then
     // beforeWrite transforms (present values only; markers skipped).
     const transformed = payload.map((row) => {
-      if (c.beforeWrite.size === 0) return row;
       let out = row;
+      for (const [col, d] of defaults) {
+        if (out[col] !== undefined) continue;
+        if (out === row) out = { ...row };
+        out[col] = typeof d === 'function' ? (d as () => unknown)() : d;
+      }
       for (const [col, fn] of c.beforeWrite) {
         const v = out[col];
         if (v === null || v === undefined) continue;
@@ -5577,12 +5583,9 @@ export class Repo<
     //    columns may carry one, and NEVER an encrypted column (the
     //    database would compute and store plaintext, skipping the
     //    hash sibling).
-    // (Guardian itself fills `.optional(default)` for ABSENT keys —
-    // upstream ObjectGuardian fix — so no seeding is needed here.)
     const writable = op === 'update' ? c.updatableColumns : c.insertableColumns;
     const specs = c.def.columns as Record<string, ColumnSpec>;
     const markers: Array<Row | undefined> = [];
-    const presentKeys: Array<Set<string>> = [];
     const markerIssues: ValidationIssue[] = [];
     const views = transformed.map((row, i) => {
       let extracted: Row | undefined;
@@ -5629,19 +5632,13 @@ export class Repo<
         delete view[k];
       }
       markers.push(extracted);
-      // Which columns the CALLER actually supplied (post-transform) —
-      // system-filled values are normalized separately below.
-      presentKeys.push(
-        new Set(Object.keys(view).filter((k) => view[k] !== undefined)),
-      );
       return view;
     });
     if (markerIssues.length > 0) {
       throw new NormValidationError({ issues: markerIssues });
     }
 
-    // Guardian validation — parsed output carries the declared
-    // defaults (.optional(default)) for in-scope columns.
+    // Guardian validation.
     const parsed = validateRows(
       c.guardians![op === 'update' ? 'update' : 'insert'],
       views,
@@ -5650,8 +5647,7 @@ export class Repo<
     );
 
     // Merge markers back + post-validation defaults (expression
-    // defaults and scope-excluded system defaults), normalize
-    // system-filled values through beforeWrite, then encrypt.
+    // defaults and scope-excluded system defaults), then encrypt.
     const postDefaults = op === 'update'
       ? c.postUpdateDefaults
       : c.postInsertDefaults;
@@ -5677,10 +5673,12 @@ export class Repo<
       if (markers[i] !== undefined) row = { ...row, ...markers[i] };
       for (const [col, d] of postDefaults) {
         if (row[col] !== undefined) continue;
-        const v = typeof d === 'function' ? (d as () => unknown)() : d;
-        // The entity guardian never saw this column: its own guardian
-        // parses the default, as the entity guardian does one it fills,
-        // and what it returns is stored.
+        let v = typeof d === 'function' ? (d as () => unknown)() : d;
+        // The entity guardian never saw this column: the default takes
+        // beforeWrite, then the column's own guardian, as a value in the
+        // pick-list does, and what the guardian returns is stored.
+        const fn = c.beforeWrite.get(col);
+        if (fn !== undefined && v != null && !isExpressionValue(v)) v = fn(v);
         const guard = c.defaultGuards.get(col);
         row[col] =
           guard !== undefined && v !== undefined && !isExpressionValue(v)
@@ -5704,21 +5702,6 @@ export class Repo<
         });
       }
       if (issues.length > 0) continue;
-      // Guardian-filled and post-injected defaults never saw the
-      // caller-payload beforeWrite pass — normalize them now, or the
-      // stored plaintext/hash sibling of a defaulted value would
-      // diverge from an identical explicitly-written value (and
-      // findByHash would silently miss defaulted rows).
-      if (c.beforeWrite.size > 0) {
-        const present = presentKeys[i]!;
-        for (const [col, fn] of c.beforeWrite) {
-          if (present.has(col)) continue;
-          const v = row[col];
-          if (v === null || v === undefined) continue;
-          if (isExpressionValue(v)) continue;
-          row[col] = fn(v);
-        }
-      }
       for (const col of dayColumns) {
         const v = row[col];
         if (v instanceof Date) row[col] = utcDay(v);
@@ -5742,11 +5725,9 @@ export class Repo<
    * the temporal period columns; a column the active scope sets to a
    * value; and a primary key column, which the database may generate
    * without norm knowing (the SQLite rowid, identity, auto-increment).
-   * None on MongoDB, which has no NOT NULL.
    */
   private __requiredOutsidePickList(): string[] {
     const c = this._compiled;
-    if (this._executor.capabilities.dialect === 'mongo') return [];
     const specs = c.def.columns as Record<string, ColumnSpec>;
     const filled = new Set<string>([
       ...((c.def as { primaryKeys?: readonly string[] }).primaryKeys ?? []),

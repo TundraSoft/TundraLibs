@@ -12,6 +12,7 @@ changelog has those.
   - [A NOT NULL column with no value fails before the insert](#a-not-null-column-with-no-value-fails-before-the-insert)
   - [Bytes written to MariaDB as JSON text](#bytes-written-to-mariadb-as-json-text)
   - [A MongoDB binary column reads as a `Uint8Array`](#a-mongodb-binary-column-reads-as-a-uint8array)
+  - [A default takes `beforeWrite` before its guard](#a-default-takes-beforewrite-before-its-guard)
 - [1.13.0](#1130)
   - [A Postgres session runs in UTC](#a-postgres-session-runs-in-utc)
   - [MariaDB dates are written and read in UTC](#mariadb-dates-are-written-and-read-in-utc)
@@ -333,9 +334,10 @@ what was written.
 
 A NOT NULL column outside the `insert` pick-list that no value, insert
 default or scope fills now fails `insert()` and `upsert()` with a
-`NormValidationError` on every SQL engine, before a query is sent.
-MongoDB has no NOT NULL, and norm does not check such a column there. Earlier versions sent the
-row and the database refused it.
+`NormValidationError` on every engine, before a query is sent. Earlier
+versions sent the row and the database refused it. MongoDB has no NOT
+NULL and stored the document without the field: there such an insert or
+upsert now throws.
 
 norm supports database structures its Migrator created. It does not yet
 import a structure made by other means, and it does not read the
@@ -393,6 +395,31 @@ relation row and in a write's returned rows. Code that called `Binary`
 methods such as `.value()` or `.toString('hex')` on it needs the
 `Uint8Array` equivalent. A value stored as another BSON binary subtype,
 a UUID among them, reads as its bytes too.
+
+### A default takes `beforeWrite` before its guard
+
+A literal or generated default, on insert or as a `defaultOnUpdate`, now
+takes the steps a written value takes: `beforeWrite`, then the column's
+`.guard()` and declared width. Earlier versions ran the guard on the
+default first and `beforeWrite` on what it returned, so the guard never
+saw the value that was stored.
+
+A column with both a `beforeWrite` and a default is affected when the
+two steps give a different result in the other order:
+
+| Column                                                                           | Before        | Now                   |
+| -------------------------------------------------------------------------------- | ------------- | --------------------- |
+| `.guard()` trims, `beforeWrite` turns spaces into `-`, default `' hello world '` | `hello-world` | `-hello-world-`       |
+| `.guard()` allows 6 characters, `beforeWrite` adds `SKU-`, default `'ABCDE'`     | `SKU-ABCDE`   | `NormValidationError` |
+| `.guard()` allows at most 5, `beforeWrite` doubles, `defaultOnUpdate(4)`         | `8`           | `NormValidationError` |
+
+The first shape stores a different value for new rows, the one a caller
+writing the default would get. The other two now fail `insert()`,
+`upsert()` or `update()` with a `NormValidationError` naming the column,
+where the stored value breaks the column's own rules: the same error a
+caller writing that value gets. Rows written earlier keep the value they
+hold. A column whose guard and `beforeWrite` give the same result in
+either order, such as a trim with a lower-case, is not affected.
 
 ## 1.13.0
 

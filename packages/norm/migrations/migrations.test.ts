@@ -163,6 +163,7 @@ describe('norm.migrations (real SQLite end to end)', () => {
     asserts.assertStringIncludes(mongo!, 'U.need: MongoDB has no NOT NULL');
     asserts.assertStringIncludes(mongo!, 'cannot fail');
     asserts.assertStringIncludes(mongo!, "documents already in 'u' have no");
+    asserts.assertStringIncludes(mongo!, 'and a write that sets it to null.');
   });
 
   it('FK referential actions reach the CREATE TABLE DDL on every SQL dialect', () => {

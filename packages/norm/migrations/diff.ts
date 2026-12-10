@@ -1218,8 +1218,7 @@ export function diffSnapshots(
             `column cannot fail: documents already in '${cur.name}' have ` +
             `no '${col}' and read it as null until a write sets it. norm ` +
             `refuses an insert that leaves it without a value and a write ` +
-            `that sets it to null, but does not check an insert for a ` +
-            `column outside the insert pick-list.`,
+            `that sets it to null.`,
         );
       } else if (c.nullable !== true) {
         // Norm never emits DDL defaults (system-generated at write

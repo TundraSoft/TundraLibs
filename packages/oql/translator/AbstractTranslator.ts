@@ -2433,8 +2433,8 @@ export abstract class AbstractTranslator {
 
   /**
    * Translate the right-hand side of a `'@col': RHS` filter entry.
-   * RHS may be a literal, an array (implicit `$in`), `null` (implicit
-   * IS NULL), or an Operators object.
+   * RHS may be a literal (a `Date` or `Uint8Array` included), an array
+   * (implicit `$in`), `null` (implicit IS NULL), or an Operators object.
    */
   private __translateColumnCondition(
     colSql: string,
@@ -2450,7 +2450,10 @@ export abstract class AbstractTranslator {
     if (Array.isArray(rhs)) {
       return `${colSql} IN (${rhs.map(render).join(', ')})`;
     }
-    if (typeof rhs !== 'object' || rhs instanceof Date) {
+    if (
+      typeof rhs !== 'object' || rhs instanceof Date ||
+      rhs instanceof Uint8Array
+    ) {
       return `${colSql} = ${render(rhs)}`;
     }
     const opParts: string[] = [];

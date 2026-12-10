@@ -8,5 +8,6 @@ export type ColumnTypes =
   | bigint
   | Date
   | boolean
+  | Uint8Array
   | Record<string, unknown>
   | null;

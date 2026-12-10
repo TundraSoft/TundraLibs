@@ -28,7 +28,7 @@ describe('oql.asserts.Filters.Exists', () => {
         });
       });
 
-      it('with literal on values (string, number, boolean, bigint, Date, null)', () => {
+      it('with literal on values (string, number, boolean, bigint, Date, Uint8Array, null)', () => {
         assertExistsFilter({
           table: 'orders',
           on: {
@@ -38,6 +38,7 @@ describe('oql.asserts.Filters.Exists', () => {
             '@active': true,
             '@big': 10n,
             '@createdAt': new Date('2024-01-01'),
+            '@hash': new Uint8Array([1, 2]),
             '@deletedAt': null,
           },
         });

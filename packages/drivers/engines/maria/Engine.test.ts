@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { envArgs } from '@tundralibs/utils';
@@ -342,6 +343,18 @@ describe('drivers.MariaEngine.parameter-encoding (no DB)', () => {
       'Invalid Date',
     );
   });
+
+  it('sends a Uint8Array as a Buffer over its bytes, alone and in a list', async () => {
+    const bytes = new Uint8Array([0, 1, 2, 3, 255]).subarray(1, 4);
+    const sent = await engine.sentParams({
+      sql: 'SELECT :b:, :list:',
+      params: { b: bytes, list: [bytes] },
+    }) as { b: Uint8Array; list: Uint8Array[] };
+    asserts.assert(Buffer.isBuffer(sent.b));
+    asserts.assert(Buffer.isBuffer(sent.list[0]));
+    asserts.assertEquals([...sent.b], [1, 2, 3]);
+    asserts.assertEquals([...sent.list[0]!], [1, 2, 3]);
+  });
 });
 
 describe('drivers.MariaEngine transaction timeout (no DB)', () => {
@@ -430,6 +443,38 @@ describe({
         });
         asserts.assertEquals(typeof r.data[0]?.n, 'bigint');
         await engine.disconnect();
+      });
+
+      it('stores a Uint8Array as its bytes in VARBINARY and BLOB, and finds the row by it', async () => {
+        const engine = new MariaEngine('bytes', TEST_CONFIG);
+        const t = tableName('bytes');
+        const tag = new Uint8Array([1, 2, 3, 4]);
+        const body = new Uint8Array([0, 255, 0x7b, 0x22]);
+        try {
+          await engine.execute({
+            sql: `CREATE TABLE ${t} (id INT PRIMARY KEY, ` +
+              'tag VARBINARY(4) NOT NULL, body BLOB)',
+          });
+          await engine.execute({
+            sql: `INSERT INTO ${t} VALUES (1, :tag:, :body:)`,
+            params: { tag, body },
+          });
+          const r = await engine.execute<
+            { id: number; tag: Uint8Array; body: Uint8Array; hex: string }
+          >({
+            sql: `SELECT id, tag, body, HEX(body) AS hex FROM ${t} ` +
+              'WHERE tag = :tag:',
+            params: { tag },
+          });
+          asserts.assertEquals(
+            r.data.map((row) => [row.id, [...row.tag], [...row.body], row.hex]),
+            [[1, [...tag], [...body], '00FF7B22']],
+          );
+          asserts.assertInstanceOf(r.data[0]!.body, Uint8Array);
+        } finally {
+          await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
+          await engine.disconnect();
+        }
       });
 
       it('leaves a placeholder inside a string or comment as text', async () => {

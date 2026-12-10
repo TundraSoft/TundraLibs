@@ -530,7 +530,10 @@ It is read-only: `snapshot()` and `renderPlans()` throw
 Without a directory there is no `migrator.lock`, so `source` takes a
 `lock` (`{ acquire(timeoutMs?), touch(txId?), release() }`). `touch`
 receives the open migration transaction's id, if any; a lock stored in
-the database writes inside it. On every SQL engine without a
+the database writes inside it. The Migrator also calls `touch()` on a
+timer with no id (see [Stale lock reclaim](#stale-lock-reclaim)). When
+`touch` resolves `false` the lock is gone and the run stops with
+`LOCK_LOST`; any other value counts as still held. On every SQL engine without a
 server-side advisory lock (SQLite, Turso, D1, Neon) the lock defaults
 to a `TableLock`: one row of `_norm_migration_lock` claimed by
 primary-key insert, with the same token and stale-reclaim behaviour as
@@ -678,8 +681,7 @@ MongoDB has no NOT NULL, so there the add cannot fail and the warning
 says what happens instead: documents already in the collection have no
 such field and read it as `null` until a write sets it. norm's
 validation refuses an insert that leaves the column without a value and
-a write that sets it to `null`; on MongoDB it does not check an insert
-for a NOT NULL column outside the entity's `insert` pick-list.
+a write that sets it to `null`, on MongoDB as on every other engine.
 
 ### The two locks
 
@@ -731,9 +733,9 @@ it then (`idle_session_timeout` on PostgreSQL, `wait_timeout` on
 MariaDB), the next statement fails.
 
 `apply()` and `rollback()` ask the lock's connection whether it still
-holds the lock before each version starts, after each statement and
-rebuild chunk, and before the version is recorded (or, on rollback,
-un-recorded). If it does not, they throw a `NormMigrationError` with
+holds the lock before each version starts, before each statement, after
+each rebuild chunk, and before the version is recorded (or, on
+rollback, un-recorded). If it does not, they throw a `NormMigrationError` with
 code `LOCK_LOST`; its `cause` is the server's error when the connection
 is gone. Each check also uses the connection, which restarts the
 server's idle timer, so the lock is lost only when one statement runs
@@ -742,8 +744,8 @@ longer than the timeout.
 What the check cannot undo:
 
 - A statement that outlasts the timeout runs to its end without the
-  lock. The check comes after it, so a second migrator can overlap that
-  one statement but not the rest of the run.
+  lock. The next check comes after it, so a second migrator can overlap
+  that one statement but not the rest of the run.
 - On PostgreSQL the version in flight rolls back with its transaction.
   Versions recorded before the loss stay applied.
 - On MariaDB the statements already run stay, as does their checkpoint,
@@ -759,11 +761,13 @@ the stamp described next.
 
 #### Stale lock reclaim
 
-`migrator.lock` carries its owner and the time it was last stamped, and
-a live `apply()` re-stamps it between versions. A lock file that has
-gone untouched for `lockStaleMs` (default 15 minutes) is treated as
-abandoned, after a killed pod, an OOM, or a `kill -9`, and the next
-contender reclaims it instead of waiting forever:
+`migrator.lock`, like the `TableLock` row, carries its owner and the
+time it was last stamped. While `apply()` or `rollback()` holds it, a
+timer re-stamps it every `lockStaleMs / 3`, and so does each check
+described below. A lock that has gone unstamped for `lockStaleMs`
+(default 15 minutes) is treated as abandoned, after a killed pod, an
+OOM, or a `kill -9`, and the next contender reclaims it instead of
+waiting forever:
 
 ```typescript ignore
 const mig = new Migrator(db, {
@@ -773,15 +777,37 @@ const mig = new Migrator(db, {
 });
 ```
 
-Because the stamp is refreshed between versions, the TTL only has to
-outlast the slowest single step, not the whole run. A
-crypto-transforming [rebuild](#the-rebuild-engine) re-stamps the lock
-after every chunk (`rebuildChunkSize` rows), so it can safely run past
-`lockStaleMs`. A structural rebuild's single `INSERT … SELECT` copy (no
-crypto change) has no mid-flight checkpoint, though: if that one
-statement runs longer than `lockStaleMs` on a huge table, raise the
-value for it. A lock file written by an older norm (bare token, no
-stamp) falls back to the file's mtime.
+The timer keeps running while a statement waits on the server, so a
+long statement does not make the lock look abandoned. A process that
+stops running for `lockStaleMs` does: one that is suspended, paused in
+a debugger, or starved of CPU. Local SQLite runs a statement inside the
+process and blocks it until the statement returns, so the timer cannot
+fire during it; there a single statement longer than `lockStaleMs`,
+such as a structural rebuild's `INSERT … SELECT` copy of a huge table,
+still needs a larger value. A re-stamp that fails, on a file that cannot
+be written or an `UPDATE` that errors, does not count as a loss; the
+next one tries again. A lock file written by an older norm (bare token,
+no stamp) falls back to the file's mtime.
+
+A migrator whose lock was reclaimed finds out at its next check: before
+each version, before each statement, after each rebuild chunk, and
+before it records the version. The check re-stamps the lock only while
+it still carries the migrator's own token, so it never takes the lock
+back. When the lock is gone, `apply()` and `rollback()` throw a
+`NormMigrationError` with code `LOCK_LOST` and run nothing more. The
+version in flight is left as described for the advisory lock above.
+Limits:
+
+- A statement already running when the lock is reclaimed runs to its
+  end, and can overlap the other migrator.
+- Taking a free `migrator.lock` writes the file and reads it back. It
+  is not an exclusive create, which the portable file API lacks, so two
+  processes that both find no lock file can both believe they took it.
+  The token left in the file decides, and the other process stops with
+  `LOCK_LOST` at its first check. Reclaiming and releasing move the
+  file aside to `migrator.lock.<token>` before deleting it, so only one
+  process removes a given file, and a file that changed after it was
+  read is put back.
 
 ## Renames
 

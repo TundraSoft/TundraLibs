@@ -2596,7 +2596,10 @@ export class MongoTranslator {
       }
       return { spec: { [fieldPath]: { $in: rhs } }, exprs, clashes };
     }
-    if (typeof rhs !== 'object' || rhs instanceof Date) {
+    if (
+      typeof rhs !== 'object' || rhs instanceof Date ||
+      rhs instanceof Uint8Array
+    ) {
       const ref = this.__valueFieldRef(rhs, columns);
       if (ref !== null) {
         exprs.push(this.__notNull({ $eq: [lhs, ref] }, lhs, ref));
@@ -3146,8 +3149,8 @@ export class MongoTranslator {
    */
   private __conditionOps(value: unknown): Record<string, unknown> {
     const isOps = typeof value === 'object' && value !== null &&
-      !(value instanceof Date) && !Array.isArray(value) &&
-      !('$$_expression' in value);
+      !(value instanceof Date) && !(value instanceof Uint8Array) &&
+      !Array.isArray(value) && !('$$_expression' in value);
     return isOps
       ? value as Record<string, unknown>
       : value === null

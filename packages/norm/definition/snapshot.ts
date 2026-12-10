@@ -14,8 +14,8 @@
  * from it.
  *
  * Deliberately EXCLUDED (runtime-only, no DDL footprint):
- * - defaults — system-generated at write time (the generated Guardian
- *   supplies them via `.optional()`), never `DEFAULT` clauses;
+ * - defaults — system-generated at write time (norm fills them on
+ *   each write), never `DEFAULT` clauses;
  * - transforms, hooks — callbacks;
  * - validators (`lov`/`pattern`/`min`/…) — enforced by the generated
  *   Guardian, not by CHECK constraints;

@@ -52,7 +52,7 @@ const validateOnEntry = (key: string, value: unknown): void => {
   if (
     typeof value === 'string' || typeof value === 'number' ||
     typeof value === 'boolean' || typeof value === 'bigint' ||
-    value instanceof Date
+    value instanceof Date || value instanceof Uint8Array
   ) {
     return;
   }
@@ -65,7 +65,7 @@ const validateOnEntry = (key: string, value: unknown): void => {
     );
   }
   throw new TypeError(
-    `Invalid ExistsFilter: 'on' value for key '${key}' must be null, a primitive value, a Date, or a column identifier, got ${typeof value}`,
+    `Invalid ExistsFilter: 'on' value for key '${key}' must be null, a primitive value, a Date, a Uint8Array, or a column identifier, got ${typeof value}`,
   );
 };
 

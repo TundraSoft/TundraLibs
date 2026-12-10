@@ -1499,8 +1499,8 @@ describe('norm.Repo — a NOT NULL column outside the insert pick-list', () => {
     (await asserts.assertRejects(run, NormValidationError)).context.issues
       .map((i) => i.path);
 
-  it('is reported for every row before a query is sent, on the SQL engines', async () => {
-    for (const dialect of ['sqlite', 'postgres', 'maria'] as const) {
+  it('is reported for every row before a query is sent, on every engine', async () => {
+    for (const dialect of ['sqlite', 'postgres', 'maria', 'mongo'] as const) {
       const { db, exec } = mock(dialect);
       const notes = db.repo('Notes');
       asserts.assertEquals(await paths(() => notes.insert({})), MISSING);
@@ -1535,13 +1535,6 @@ describe('norm.Repo — a NOT NULL column outside the insert pick-list', () => {
       ['[0].n', '[0].body', '[1].n', '[1].body'],
     );
     asserts.assertEquals(exec.calls.length, 0);
-  });
-
-  it('is left to MongoDB, which has no NOT NULL', async () => {
-    const { db, exec } = mock('mongo');
-    await db.repo('Notes').insert({});
-    const { data } = exec.lastOf('INSERT') as unknown as { data: Row[] };
-    asserts.assertEquals([data[0]!.lit, data[0]!.body], ['x', undefined]);
   });
 });
 
