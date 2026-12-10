@@ -255,6 +255,32 @@ const pooled = new MyEngine('many', {
 });
 ```
 
+### When the server closes an idle connection
+
+A server can close a pooled connection while it sits idle: an admin kill
+(`pg_terminate_backend`, `KILL`, `CLIENT KILL`), a server-side idle timeout,
+a restart or a failover. No engine crashes the process. What the next caller
+sees depends on how the engine learns of the close:
+
+| Engine                     | Next command outside a transaction                                                                                                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Postgres, Redis, Memcached | Fails with [`CONNECTION_LOST`](Drivers-Errors.md#connection_lost). The pool destroys that connection, and the command after it runs on a new one. Each closed connection fails one command. |
+| MariaDB                    | Succeeds. The connector reports the close when it happens and the engine removes the connection from the pool at once, so the next query opens a new one.                                   |
+| MongoDB                    | The official `mongodb` driver owns its sockets and its pool; `drivers` does not see them. See that driver's documentation.                                                                  |
+
+Postgres, Redis and Memcached validate a connection on checkout by a local
+flag, with no round trip to the server, so a close is noticed only when the
+connection is next used.
+
+A Postgres connection closed by `idle_session_timeout` is discarded the same
+way, but the failed statement carries `QUERY_EXECUTION_FAILED` with
+`context.sqlState` `57P05`.
+
+A transaction whose connection the server closes fails on its next statement
+and rejects, and its pool slot is free for other callers. The code is
+`CONNECTION_LOST` on Postgres and `QUERY_EXECUTION_FAILED` on MariaDB, where
+`cause.code` is `ER_CMD_CONNECTION_CLOSED`.
+
 ## Hooks for subclasses
 
 | Hook                | Required | Default | Purpose                                                                                                        |
