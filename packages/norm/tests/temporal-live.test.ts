@@ -50,6 +50,7 @@ const FeePlans = Entity('fee_plans', {
   Name: Column.varchar(30),
   Token: Column.hash('SHA-256'),
   Fees: Column.integer(),
+  Note: Column.varchar(20).nullable(),
 }, {
   pk: ['Id'],
   temporal: { key: ['Name', 'Token'], replaceScheduled: true },
@@ -102,7 +103,7 @@ const FIXTURES: Fixture[] = [
       UNIQUE (Token, EffectiveTo))`,
     plansDdl: `CREATE TABLE fee_plans (
       Id TEXT PRIMARY KEY, Name TEXT NOT NULL, Token TEXT NOT NULL,
-      Fees INTEGER NOT NULL,
+      Fees INTEGER NOT NULL, Note TEXT,
       EffectiveFrom TEXT NOT NULL, EffectiveTo TEXT NOT NULL,
       UNIQUE (Name, Token, EffectiveTo))`,
   },
@@ -130,6 +131,7 @@ const FIXTURES: Fixture[] = [
     plansDdl: `CREATE TABLE fee_plans (
       "Id" VARCHAR(40) PRIMARY KEY, "Name" VARCHAR(30) NOT NULL,
       "Token" VARCHAR(128) NOT NULL, "Fees" INTEGER NOT NULL,
+      "Note" VARCHAR(20),
       "EffectiveFrom" TIMESTAMP NOT NULL, "EffectiveTo" TIMESTAMP NOT NULL,
       UNIQUE ("Name", "Token", "EffectiveTo"))`,
   },
@@ -156,7 +158,7 @@ const FIXTURES: Fixture[] = [
       'UNIQUE (`Token`, `EffectiveTo`))',
     plansDdl: 'CREATE TABLE fee_plans (' +
       '`Id` VARCHAR(40) PRIMARY KEY, `Name` VARCHAR(30) NOT NULL, ' +
-      '`Token` VARCHAR(128) NOT NULL, `Fees` INT NOT NULL, ' +
+      '`Token` VARCHAR(128) NOT NULL, `Fees` INT NOT NULL, `Note` VARCHAR(20), ' +
       '`EffectiveFrom` DATETIME(6) NOT NULL, `EffectiveTo` DATETIME(6) NOT NULL, ' +
       'UNIQUE (`Name`, `Token`, `EffectiveTo`))',
   },
@@ -284,8 +286,13 @@ for (const [i, fx] of FIXTURES.entries()) {
       const s1 = new Date(Date.now() + 3_600_000);
       const s2 = new Date(s1.getTime() + 3_600_000);
       const now = await repo.insert({ ...key, Fees: 1 });
-      await repo.insert({ ...key, Fees: 2, EffectiveFrom: s1 });
-      await repo.insert({ ...key, Fees: 3, EffectiveFrom: s2 });
+      const mid = await repo.insert({
+        ...key,
+        Fees: 2,
+        Note: 'first',
+        EffectiveFrom: s1,
+      });
+      const last = await repo.insert({ ...key, Fees: 3, EffectiveFrom: s2 });
       await repo.insert({ ...key, Fees: 20, EffectiveFrom: s1 }); // middle
       await repo.insert({ ...key, Fees: 30, EffectiveFrom: s2 }); // last
 
@@ -293,11 +300,19 @@ for (const [i, fx] of FIXTURES.entries()) {
         orderBy: { '@EffectiveFrom': 'ASC' },
       });
       asserts.assertEquals(
-        all.data.map((r) => [r.Fees, ms(r.EffectiveFrom), ms(r.EffectiveTo)]),
+        all.data.map((
+          r,
+        ) => [r.Id, r.Fees, r.Note, ms(r.EffectiveFrom), ms(r.EffectiveTo)]),
         [
-          [1, ms(now.data[0]!.EffectiveFrom), s1.getTime()],
-          [20, s1.getTime(), s2.getTime()],
-          [30, s2.getTime(), ms(SENTINEL)],
+          [
+            now.data[0]!.Id,
+            1,
+            null,
+            ms(now.data[0]!.EffectiveFrom),
+            s1.getTime(),
+          ],
+          [mid.data[0]!.Id, 20, null, s1.getTime(), s2.getTime()],
+          [last.data[0]!.Id, 30, null, s2.getTime(), ms(SENTINEL)],
         ],
         fx.name,
       );
@@ -321,19 +336,17 @@ for (const [i, fx] of FIXTURES.entries()) {
         console.warn(`  (skipped) ${reason}`);
         return;
       }
-      // MongoDB has no transaction, and here no unique index: both rows
-      // can stay.
-      if (fx.ddl === undefined) return;
       const repo = db.repo('FeePlans');
       const key = { Name: 'Race', Token: 'race' };
       const s1 = new Date(Date.now() + 3_600_000);
-      await repo.insert({ ...key, Fees: 1, EffectiveFrom: s1 });
+      const first = await repo.insert({ ...key, Fees: 1, EffectiveFrom: s1 });
       const results = await Promise.allSettled([
         repo.insert({ ...key, Fees: 2, EffectiveFrom: s1 }),
         repo.insert({ ...key, Fees: 3, EffectiveFrom: s1 }),
       ]);
       const all = await repo.find({ '@Name': 'Race', '@Token': 'race' });
-      asserts.assertEquals(all.count, 1, fx.name);
+      asserts.assertEquals(all.data.map((r) => r.Id), [first.data[0]!.Id]);
+      asserts.assert([2, 3].includes(all.data[0]!.Fees), fx.name);
       asserts.assert(results.some((r) => r.status === 'fulfilled'));
     });
 

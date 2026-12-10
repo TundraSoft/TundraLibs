@@ -272,13 +272,14 @@ describe('norm peppered digests — hashPepper, legacyHashes, rehash', () => {
       token: 'later',
       EffectiveFrom: start,
     });
-    await bridged.repo('Rates').insert({
-      id: 4,
+    const replaced = await bridged.repo('Rates').insert({
+      id: 3,
       token: 'later',
       EffectiveFrom: start,
     });
+    asserts.assertEquals(replaced.data.map((r) => r.id), [3]);
     const later = await bridged.repo('Rates').find({ '@token': 'later' });
-    asserts.assertEquals(later.data.map((r) => r.id), [4]);
+    asserts.assertEquals(later.data.map((r) => r.id), [3]);
   });
 
   it('a keyed digest column stores HMAC-algo; it needs the pepper, and keyed PBKDF2 is refused', async () => {

@@ -3539,9 +3539,15 @@ export class Repo<
     // pull the raw value out (on a copy — never mutate the caller's
     // object) BEFORE validation, and drive the supersede's cutover with it.
     let suppliedFroms: unknown[] | undefined;
+    // The primary-key columns each row names, checked against a version
+    // it replaces.
+    let suppliedPks: Array<readonly string[]> | undefined;
     if (c.temporal !== undefined) {
       const fromCol = c.temporal.from;
       suppliedFroms = callerRows.map((r) => r[fromCol]);
+      suppliedPks = callerRows.map((r) =>
+        pkColsOf(c).filter((col) => r[col] !== undefined)
+      );
       for (let i = 0; i < callerRows.length; i++) {
         if (fromCol in (callerRows[i] as Row)) {
           const copy = { ...callerRows[i] };
@@ -3595,6 +3601,7 @@ export class Repo<
       return await this.__temporalSupersede(
         rows,
         suppliedFroms ?? [],
+        suppliedPks ?? [],
         id,
         scopeApplied,
         opts.decrypt !== false,
@@ -3896,8 +3903,8 @@ export class Repo<
    * at the cutover, only scheduled ones, gets a version that ends where the
    * first scheduled one starts. With `replaceScheduled`, a supplied
    * `EffectiveFrom` equal to the start of a version that has not started
-   * replaces it: the scheduled row is deleted and the new one takes its
-   * period. A batch applies its rows in order: a row
+   * replaces it in place: that row takes the new row's other columns and
+   * keeps its primary key and period. A batch applies its rows in order: a row
    * after the first is planned again inside the run, so it sees the rows
    * before it. Runs in ONE transaction on a
    * transaction-capable engine; best-effort on a no-transaction engine
@@ -3907,6 +3914,7 @@ export class Repo<
   private async __temporalSupersede(
     rows: Row[],
     suppliedFroms: unknown[],
+    suppliedPks: Array<readonly string[]>,
     id: string,
     scopeApplied: Map<string, unknown> | null,
     decrypt: boolean,
@@ -3943,6 +3951,9 @@ export class Repo<
     const written = new Set<string>();
     const versionId = (row: Row, cutover: Date) =>
       JSON.stringify([...t.key.map((col) => row[col]), cutover.getTime()]);
+    // A replaced version keeps these; it takes every other column.
+    const kept = new Set([...pkColsOf(c), ...t.key, t.from, t.to]);
+    const replacedCols = c.columnNames.filter((col) => !kept.has(col));
     let replaced = false;
 
     const run = async (txId: string | undefined): Promise<void> => {
@@ -3971,31 +3982,71 @@ export class Repo<
                 `on '${c.key}' to replace it.`,
             );
           }
-          // The scheduled version never came into force: remove it, and
-          // the insert below takes its period.
+          // The scheduled version never came into force: it takes the new
+          // row's values in place, so rows that reference it stay. A column
+          // the new row leaves unset is stored as the insert would: NULL.
+          const pks = suppliedPks[i] ?? [];
           const where = await this._mergeScopeWhere(
             await this._prepareWhere({
               ...this.__temporalKeyFilter(row),
               [`@${t.from}`]: cutover,
+              ...Object.fromEntries(
+                pks.map((col) => [`@${col}`, asData(row[col])]),
+              ),
             }),
             scopeApplied,
           );
-          const dependents = this.__auditEdges(c, 'delete').length > 0
-            ? await this.__auditDependents([scheduled], 'delete', txId)
-            : [];
-          const dres = await this._executor.execute<Row>(
+          if (replacedCols.length > 0) {
+            const dependents = this.__auditEdges(c, 'update').length > 0
+              ? await this.__auditDependents(
+                [scheduled],
+                'update',
+                txId,
+                replacedCols,
+              )
+              : [];
+            const ures = await this._executor.execute<Row>(
+              {
+                type: 'UPDATE',
+                ...this._irBase(),
+                columns: c.columnNames,
+                data: Object.fromEntries(
+                  replacedCols.map((col) => [col, row[col] ?? null]),
+                ) as never,
+                ...(where !== undefined ? { where } : {}),
+              } as Query<'UPDATE'>,
+              txId,
+            );
+            time += ures.time;
+            isSlow ||= ures.isSlow;
+            await this.__auditReconcile(dependents, txId);
+          }
+          const sres = await this._executor.execute<Row>(
             {
-              type: 'DELETE',
+              type: 'SELECT',
               ...this._irBase(),
               columns: c.columnNames,
+              projection: Object.fromEntries(
+                c.columnNames.map((col) => [`@${col}`, true]),
+              ),
               ...(where !== undefined ? { where } : {}),
-            } as Query<'DELETE'>,
+            } as Query<'SELECT'>,
             txId,
           );
-          time += dres.time;
-          isSlow ||= dres.isSlow;
-          await this.__auditReconcile(dependents, txId);
+          time += sres.time;
+          isSlow ||= sres.isSlow;
+          // Only a primary key the caller supplied can match nothing.
+          if (sres.data.length === 0) {
+            throw this.__temporalOverlap(
+              `The version it replaces keeps its primary key: omit ` +
+                `${pks.map((col) => `'${col}'`).join(', ')} or pass the ` +
+                `stored value.`,
+            );
+          }
+          returned.push(...sres.data);
+          written.add(versionId(row, cutover));
           replaced = true;
+          continue;
         }
         // 1. Close the version in force at the cutover (the `@AsOf`
         //    predicate selects exactly it — the current version in the
@@ -4043,8 +4094,9 @@ export class Repo<
     }
 
     this._emitCall('INSERT', time, isSlow, id);
-    // A replaced version's delete can remove rows of other tables too.
-    await this._invalidateCache(replaced);
+    // A replaced version is updated: a foreign key's onUpdate can change
+    // rows of other tables too.
+    await this._invalidateCache(replaced ? replacedCols : false);
     const out = await this.__finishReturning(returned, decrypt);
     return makeResult<ReadRowOf<D>[]>({
       id,
