@@ -10,6 +10,7 @@ import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
 import { GET, Module } from '../decorators/mod.ts';
+import { RapidError } from '../errors/mod.ts';
 import type {
   RapidContextResponse,
   RapidTemplate,
@@ -202,6 +203,40 @@ describe('rapid.ui.app', () => {
     asserts.assertStringIncludes(bodyText, '<b>');
     asserts.assertEquals(bodyText.includes('kaput'), false);
 
+    await app.stop();
+  });
+
+  it('an error page carries rapid-error, so no data-swap-status lands it; a handler-rendered 4xx does not', async () => {
+    const app = await make();
+    app.ui({ prefer: 'html' });
+    app.post('/refused', { template: Item }, () => ({
+      status: 422,
+      content: { name: 'A name is needed.' },
+    }));
+    app.post('/broken', { template: Item }, () => {
+      throw new RapidError('RAPID_VALIDATION_FAILED', { message: 'bad body' });
+    });
+    const swap = (path: string) =>
+      app.fetch(
+        new Request(`http://app${path}`, {
+          method: 'POST',
+          headers: { 'rapid-swap': '1' },
+        }),
+      );
+
+    const refused = await swap('/refused');
+    asserts.assertEquals(refused.status, 422);
+    asserts.assertStringIncludes(await refused.text(), 'A name is needed.');
+    asserts.assertEquals(refused.headers.get('rapid-error'), null);
+
+    const broken = await swap('/broken');
+    asserts.assertEquals(broken.status, 400);
+    asserts.assertEquals(
+      broken.headers.get('content-type'),
+      'text/html; charset=UTF-8',
+    );
+    asserts.assertEquals(broken.headers.get('rapid-error'), '1');
+    await broken.body?.cancel();
     await app.stop();
   });
 
@@ -772,6 +807,7 @@ describe('rapid.ui runtime — executed against a minimal DOM shim', () => {
   class FakeForm extends FakeElement {}
   type Rapid = {
     swap(url: string, target: unknown, opts?: unknown): Promise<boolean>;
+    refresh(target: unknown): Promise<boolean>;
   };
   const boot = (fetchImpl: typeof fetch, xhrImpl?: unknown) => {
     const document = {
@@ -892,6 +928,71 @@ describe('rapid.ui runtime — executed against a minimal DOM shim', () => {
       errors.map((e) => (e.detail as { status: number }).status),
       [200, 500],
     );
+  });
+
+  const refusal = (status: number, headers: Record<string, string> = {}) =>
+    new Response('<form>A name is needed.</form>', {
+      status,
+      headers: { 'content-type': 'text/html; charset=UTF-8', ...headers },
+    });
+  const outcomes = (target: FakeElement) =>
+    target.events
+      .filter((e) => e.type !== 'rapid:request')
+      .map((e) => [e.type, (e.detail as { status: number }).status]);
+
+  it('a status listed in swapStatus swaps its HTML like a 2xx and fires rapid:swapped; unlisted, it still fails', async () => {
+    const { rapid } = boot(
+      (() => Promise.resolve(refusal(422))) as typeof fetch,
+    );
+    const target = new FakeElement();
+    const post = { method: 'post' };
+    asserts.assertEquals(await rapid.swap('/f', target, post), false);
+    asserts.assertEquals(target.innerHTML, '');
+    asserts.assertEquals(
+      await rapid.swap('/f', target, { ...post, swapStatus: [400, 422] }),
+      true,
+    );
+    asserts.assertEquals(target.innerHTML, '<form>A name is needed.</form>');
+    asserts.assertEquals(outcomes(target), [
+      ['rapid:error', 422],
+      ['rapid:swapped', 422],
+    ]);
+  });
+
+  it("a listed status never swaps rapid's own error page (rapid-error) or a non-HTML body", async () => {
+    const bodies = [
+      refusal(400, { 'rapid-error': '1' }),
+      new Response('{"code":"RAPID_VALIDATION_FAILED"}', {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ];
+    const { rapid } = boot(
+      (() => Promise.resolve(bodies.shift()!)) as typeof fetch,
+    );
+    const target = new FakeElement();
+    const opts = { method: 'post', swapStatus: [400] };
+    asserts.assertEquals(await rapid.swap('/a', target, opts), false);
+    asserts.assertEquals(await rapid.swap('/b', target, opts), false);
+    asserts.assertEquals(target.innerHTML, '');
+    asserts.assertEquals(outcomes(target), [
+      ['rapid:error', 400],
+      ['rapid:error', 400],
+    ]);
+  });
+
+  it('refresh() repeats the swapStatus of the GET swap it replays', async () => {
+    const bodies = [htmlResponse('<p>a</p>'), refusal(404)];
+    const { rapid } = boot(
+      (() => Promise.resolve(bodies.shift()!)) as typeof fetch,
+    );
+    const target = new FakeElement();
+    asserts.assertEquals(
+      await rapid.swap('/region', target, { swapStatus: [404] }),
+      true,
+    );
+    asserts.assertEquals(await rapid.refresh(target), true);
+    asserts.assertEquals(target.innerHTML, '<form>A name is needed.</form>');
   });
 
   it('last write wins: a newer swap on the same target aborts the older request', async () => {
@@ -1109,10 +1210,14 @@ describe('rapid.ui runtime — executed against a minimal DOM shim', () => {
 describe('rapid.ui runtime — form submission (fake DOM)', () => {
   /** Runs the real runtime script against the few browser globals a form
    * submission touches, recording every fetch. */
-  const boot = () => {
+  const boot = (
+    reply: () => unknown = () => new Response('', { status: 500 }),
+  ) => {
     const listeners: Record<string, ((e: unknown) => void)[]> = {};
     const fetched: { url: string; init: RequestInit }[] = [];
+    const warned: unknown[][] = [];
     class FakeForm {
+      innerHTML = '';
       constructor(
         public dataset: Record<string, string>,
         public fields: [string, string][],
@@ -1121,6 +1226,12 @@ describe('rapid.ui runtime — form submission (fake DOM)', () => {
       removeAttribute() {}
       dispatchEvent() {
         return true;
+      }
+      matches() {
+        return false;
+      }
+      querySelectorAll() {
+        return [];
       }
     }
     const globals = {
@@ -1147,11 +1258,12 @@ describe('rapid.ui runtime — form submission (fake DOM)', () => {
       },
       fetch: (url: string, init: RequestInit) => {
         fetched.push({ url, init });
-        return Promise.resolve(new Response('', { status: 500 }));
+        return Promise.resolve(reply());
       },
       CustomEvent: class {
         constructor(public type: string, public init: unknown) {}
       },
+      console: { warn: (...args: unknown[]) => warned.push(args) },
     };
     new Function(...Object.keys(globals), UI_RUNTIME)(
       ...Object.values(globals),
@@ -1162,7 +1274,7 @@ describe('rapid.ui runtime — form submission (fake DOM)', () => {
       }
       await new Promise((r) => setTimeout(r, 0));
     };
-    return { FakeForm, fetched, submit };
+    return { FakeForm, fetched, submit, warned };
   };
 
   it('a GET form sends its fields as the query string, not a body', async () => {
@@ -1185,5 +1297,25 @@ describe('rapid.ui runtime — form submission (fake DOM)', () => {
     asserts.assertEquals(fetched[0]!.url, '/notes');
     asserts.assertEquals(fetched[0]!.init.method, 'POST');
     asserts.assertEquals(fetched[0]!.init.body, 'text=hi');
+  });
+
+  it('data-swap-status on the form lets its listed refusal swap in; a token that is not a status warns', async () => {
+    // A settled stand-in for a Response: the swap lands within one tick.
+    const { FakeForm, submit, warned } = boot(() => ({
+      ok: false,
+      status: 422,
+      url: '',
+      headers: new Headers({ 'content-type': 'text/html' }),
+      text: () => Promise.resolve('<p>A name is needed.</p>'),
+    }));
+    const form = new FakeForm(
+      { action: '/links', swapStatus: '400, 422 oops' },
+      [['name', '']],
+    );
+    await submit(form);
+    asserts.assertEquals(form.innerHTML, '<p>A name is needed.</p>');
+    asserts.assertEquals(warned, [
+      ['[rapid] data-swap-status: not a status code', 'oops'],
+    ]);
   });
 });

@@ -31,7 +31,10 @@ import { djb2 } from '../utils/hash.ts';
  * the query string, replacing any on the action, like a native form),
  * `data-target` (selector;
  * default: the element itself), `data-swap` = `replace` (default) |
- * `outer` | `append` | `prepend`, `data-load` (present → the element
+ * `outer` | `append` | `prepend`, `data-swap-status` (statuses besides
+ * 2xx whose HTML reply swaps too, e.g. `"400 422"` for a form that answers
+ * its own refusal with the form again; never rapid's own error page,
+ * which the server marks `rapid-error`), `data-load` (present → the element
  * fetches its own action on DOM ready, or right after the swap that
  * inserted it — a lazy region; GET only), `data-compose` (on a
  * `data-load` placeholder a composed page emitted: ONE fetch per distinct
@@ -44,7 +47,8 @@ import { djb2 } from '../utils/hash.ts';
  * `data-redirect-header` likewise). The target carries `aria-busy="true"`
  * while its request is in flight. Emits `rapid:request` (`{ url,
  * method }`) as a request leaves, `rapid:swapped` after a
- * successful swap — detail `{ status, url, method, swap, title? }`, the
+ * successful swap (a listed status included; check `status`) — detail
+ * `{ status, url, method, swap, title? }`, the
  * full swap identity (`title` decoded from the server's `rapid-title`
  * header when present) so listeners and the history module never
  * re-derive it — `rapid:error` (with `{ status, body }`) when the
@@ -53,10 +57,12 @@ import { djb2 } from '../utils/hash.ts';
  * relative / same-origin URLs only.
  *
  * Programmatic: `window.rapid.swap(url, target, { method?, swap?,
- * body? })` — `target` a selector or Element; resolves `true` when the
+ * swapStatus?, body? })` — `target` a selector or Element, `swapStatus`
+ * the list `data-swap-status` gives; resolves `true` when the
  * swap happened, `false` otherwise (error event fired, redirect
  * followed, or no such target) — and `window.rapid.refresh(target)`,
- * which re-fetches the last GET fragment swapped into `target`.
+ * which re-fetches the last GET fragment swapped into `target` with the
+ * same `swap` and `swapStatus`.
  */
 export const UI_RUNTIME: string = `(() => {
   if (window.rapid && window.rapid.swap) return; // idempotent double load
@@ -108,6 +114,21 @@ export const UI_RUNTIME: string = `(() => {
 
   const emit = (target, name, detail) =>
     target.dispatchEvent(new CustomEvent(name, { bubbles: true, detail }));
+
+  // The statuses besides 2xx a caller lets swap: { swapStatus: [400, 422] }
+  // or data-swap-status="400 422" (spaces or commas). A token that is not
+  // a number would silently do nothing, so it warns.
+  const swapStatuses = (list) => {
+    if (Array.isArray(list)) return list;
+    const out = [];
+    for (const token of String(list || '').replace(/,/g, ' ').split(' ')) {
+      if (token === '') continue;
+      const status = Number(token);
+      if (Number.isInteger(status)) out.push(status);
+      else console.warn('[rapid] data-swap-status: not a status code', token);
+    }
+    return out;
+  };
 
   // A FormData body (a file upload) goes over XMLHttpRequest — the one
   // browser API that reports UPLOAD progress — surfaced as rapid:progress
@@ -247,7 +268,13 @@ export const UI_RUNTIME: string = `(() => {
         return false;
       }
       const type = res.headers.get('content-type') || '';
-      if (!res.ok || type.indexOf('text/html') !== 0) {
+      // A listed status (a form's own refusal, re-rendered as a 400) swaps
+      // like a 2xx, but never rapid's own error page: the server marks it
+      // rapid-error, and a CSRF 403 or a framework 400 must not replace a
+      // half-filled form.
+      const listed = !res.ok && !res.headers.get('rapid-error') &&
+        swapStatuses(opts.swapStatus).includes(res.status);
+      if (!(res.ok || listed) || type.indexOf('text/html') !== 0) {
         // Never swap a non-HTML body (a JSON error envelope) into the page.
         fail(target, { status: res.status, body });
         return false;
@@ -323,7 +350,11 @@ export const UI_RUNTIME: string = `(() => {
           opts.swap !== 'append' && opts.swap !== 'prepend' &&
           target.dataset.compose === undefined
         ) {
-          sources.set(swapped, { url, swap: opts.swap });
+          sources.set(swapped, {
+            url,
+            swap: opts.swap,
+            swapStatus: opts.swapStatus,
+          });
         }
       } else if (swapped !== target) {
         // A non-GET outer swap discarded the keyed element — carry its
@@ -414,6 +445,7 @@ export const UI_RUNTIME: string = `(() => {
     return request(url, target, {
       method,
       swap: el.dataset.swap,
+      swapStatus: el.dataset.swapStatus,
       body,
     });
   };
@@ -490,7 +522,10 @@ export const UI_RUNTIME: string = `(() => {
         : target;
       const source = el && sources.get(el);
       return source
-        ? request(source.url, el, { swap: source.swap })
+        ? request(source.url, el, {
+          swap: source.swap,
+          swapStatus: source.swapStatus,
+        })
         : Promise.resolve(false);
     },
   }));

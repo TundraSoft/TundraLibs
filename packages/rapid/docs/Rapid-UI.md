@@ -419,14 +419,15 @@ stylesheet caches forever.
 One delegated `click` + one `submit` listener over `data-action` elements —
 no inline handlers anywhere, so `script-src 'self'` suffices.
 
-| attribute      | meaning                                                                                                                                                                                                                  |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `data-action`  | URL to fetch                                                                                                                                                                                                             |
-| `data-method`  | default `get`; forms default `post`. A GET form sends its fields as the query string, replacing any on the action, like a native form                                                                                    |
-| `data-target`  | selector to swap into (default: the element itself)                                                                                                                                                                      |
-| `data-swap`    | `replace` (default) \| `outer` \| `append` \| `prepend`                                                                                                                                                                  |
-| `data-load`    | present → fetch the action on DOM ready / when swapped in (a lazy region; GET only)                                                                                                                                      |
-| `data-compose` | on a composed page's placeholder: one fetch per distinct action URL, and the response's `[data-part]` elements replace the placeholders of the same name (see [Composed pages](#composed-pages--one-request-many-tiles)) |
+| attribute          | meaning                                                                                                                                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `data-action`      | URL to fetch                                                                                                                                                                                                             |
+| `data-method`      | default `get`; forms default `post`. A GET form sends its fields as the query string, replacing any on the action, like a native form                                                                                    |
+| `data-target`      | selector to swap into (default: the element itself)                                                                                                                                                                      |
+| `data-swap`        | `replace` (default) \| `outer` \| `append` \| `prepend`                                                                                                                                                                  |
+| `data-swap-status` | statuses besides 2xx whose HTML reply swaps too (`"400 422"`, spaces or commas): a form that answers its own refusal with the form again. rapid's own error pages carry `rapid-error: 1` and never swap                  |
+| `data-load`        | present → fetch the action on DOM ready / when swapped in (a lazy region; GET only)                                                                                                                                      |
+| `data-compose`     | on a composed page's placeholder: one fetch per distinct action URL, and the response's `[data-part]` elements replace the placeholders of the same name (see [Composed pages](#composed-pages--one-request-many-tiles)) |
 
 Requests carry `rapid-swap: 1` (the only header the representer reads) plus
 `Accept: text/html` as a courtesy. Forms post
@@ -449,7 +450,8 @@ Requests carry `rapid-swap: 1` (the only header the representer reads) plus
   its request leaves until the outcome lands (swap or error) — style the
   pending state off `[aria-busy]`, no script needed — and `rapid:request`
   fires on it with `{ url, method }`.
-- **Events:** `rapid:swapped` after a successful swap — detail
+- **Events:** `rapid:swapped` after a successful swap (a
+  `data-swap-status` status included, so read `detail.status`) — detail
   `{ status, url, method, swap, title? }`, the full swap identity, so
   listeners (and the history module) never re-derive it (re-init widgets
   there — for `data-swap="outer"` it fires on the REPLACEMENT node, since
@@ -493,9 +495,11 @@ Requests carry `rapid-swap: 1` (the only header the representer reads) plus
   of `<body>` or with `defer` — the `<body data-…>` config overrides are
   read once at evaluation.
 - **Programmatic:** `window.rapid.swap(url, target, { method?, swap?,
-  body? })` — `target` a selector or Element; resolves `true` when the swap
+  swapStatus?, body? })` — `target` a selector or Element, `swapStatus` the
+  list `data-swap-status` gives (`[400, 422]`); resolves `true` when the swap
   happened. `window.rapid.refresh(target)` re-fetches the last GET
-  fragment swapped into `target` (POST sources are never replayed, and
+  fragment swapped into `target` with the same `swap` and `swapStatus`
+  (POST sources are never replayed, and
   `append`/`prepend` swaps never register — a "refresh" would re-append;
   refresh on a target with no recorded source resolves `false`). These
   two functions are the base runtime's whole public API (`live.js` adds
@@ -1033,6 +1037,12 @@ input problems are the form union's own 200-state (`formState`), and a
 hard swap failure fires `rapid:error` without touching the region
 (swapping an error page over a half-filled form would destroy it) — show
 a toast or badge from that event (see the blog example's `blog.js`).
+A form whose handler answers a refusal with a 4xx instead
+(`return { status: 422, content: form.error }`, rendered by the route's
+own template) lists that status: `data-swap-status="422"` swaps it like a
+2xx. The error pages above still never swap, even with their status
+listed: each carries `rapid-error: 1`, so a CSRF 403 or a framework 400
+cannot replace the form.
 
 ## Bytes and streams
 
