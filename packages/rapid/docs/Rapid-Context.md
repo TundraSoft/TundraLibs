@@ -198,16 +198,16 @@ app.get('/moved', () => ({
 
 ### Helpers (HTTP)
 
-| Helper                                                         | Produces                                                                                                                                                   |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ctx.setHeader(name, value)` / `appendHeader` / `deleteHeader` | Outbound headers, merged into the reply at finalize. Set before `next()` when a header must survive an error.                                              |
-| `ctx.responseHeaders`                                          | A **copy** of the outbound headers (read only — mutating it does nothing).                                                                                 |
-| `ctx.setCookie(name, value, options)`                          | Queued `Set-Cookie`, applied in call order at finalize; `{ signed: true }` uses the app `secret`.                                                          |
-| `ctx.deleteCookie(name, { path, domain })`                     | An expiring `Set-Cookie`; pass the same path/domain the cookie was set with.                                                                               |
-| `ctx.redirect(url, permanent?)`                                | A 302 (301 when permanent) reply object. Return it from a handler; in middleware, assign it to `ctx.response`.                                             |
-| `ctx.serve(filePath, { download?, contentType?, status? })`    | Streams a file with a real `content-length`; 404 when missing. **No traversal guard** — trusted paths only; use `server.static` for request-derived paths. |
-| `ctx.sse(asyncIterable)`                                       | A `text/event-stream` reply; a client disconnect cancels the source so an `async function*`'s `finally` runs.                                              |
-| `ctx.html(string, status?)`                                    | A `text/html; charset=UTF-8` reply.                                                                                                                        |
+| Helper                                                         | Produces                                                                                                                                                                          |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.setHeader(name, value)` / `appendHeader` / `deleteHeader` | Outbound headers, merged into the reply at finalize. Set before `next()` when a header must survive an error.                                                                     |
+| `ctx.responseHeaders`                                          | A **copy** of the outbound headers (read only — mutating it does nothing).                                                                                                        |
+| `ctx.setCookie(name, value, options)`                          | Queued `Set-Cookie`, applied in call order at finalize; `{ signed: true }` uses the app `secret`.                                                                                 |
+| `ctx.deleteCookie(name, { path, domain, secure })`             | An expiring `Set-Cookie`; pass the same path/domain/secure the cookie was set with. A `__Host-` / `__Secure-` name is always cleared with `Secure`, or browsers ignore the clear. |
+| `ctx.redirect(url, permanent?)`                                | A 302 (301 when permanent) reply object. Return it from a handler; in middleware, assign it to `ctx.response`.                                                                    |
+| `ctx.serve(filePath, { download?, contentType?, status? })`    | Streams a file with a real `content-length`; 404 when missing. **No traversal guard** — trusted paths only; use `server.static` for request-derived paths.                        |
+| `ctx.sse(asyncIterable)`                                       | A `text/event-stream` reply; a client disconnect cancels the source so an `async function*`'s `finally` runs.                                                                     |
+| `ctx.html(string, status?)`                                    | A `text/html; charset=UTF-8` reply.                                                                                                                                               |
 
 ### Streams
 

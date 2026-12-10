@@ -11,14 +11,14 @@ import { Application } from '../Application.ts';
 import { getSession, session } from './session.ts';
 import { memorySessionHooks, type SessionHooks } from './session.ts';
 
-const makeApp = async () => {
+const makeApp = async (secure = false) => {
   const app = await Application.initialize({
     name: 'sess',
     secret: 'test-secret-0123456789-abcdefghijklmnop',
     server: { port: 0, hostname: '127.0.0.1' },
     logger: { handlers: [] },
   });
-  app.use(session({ secure: false })); // http test → Secure off
+  app.use(session({ secure })); // http test → Secure off by default
   app.get(
     '/read',
     async (ctx) => ({
@@ -503,6 +503,29 @@ describe('rapid session() — cookie attributes', () => {
         /sid=;.*Max-Age=0/,
       );
       await gone.body?.cancel();
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('destroy() clears the cookie with the Secure it was set with', async () => {
+    const app = await makeApp(true);
+    try {
+      const hit = await app.fetch(
+        new Request('http://app/hit', { method: 'POST' }),
+      );
+      await hit.body?.cancel();
+      const gone = await app.fetch(
+        new Request('http://app/logout', {
+          method: 'POST',
+          headers: { cookie: `sid=${sidFrom(hit)}` },
+        }),
+      );
+      await gone.body?.cancel();
+      asserts.assertMatch(
+        gone.headers.get('set-cookie') ?? '',
+        /^sid=;.*; Secure/,
+      );
     } finally {
       await app.stop();
     }
