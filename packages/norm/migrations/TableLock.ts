@@ -168,23 +168,35 @@ export class TableLock {
     }
   }
 
-  /** Refresh our stamp. No-op when not held; never throws (a failed
-   * refresh only risks an early reclaim). Pass the open migration
-   * transaction's `txId`: on SQLite a write outside it waits for it to
-   * finish, which stalls the step that is waiting on this touch. */
-  async touch(txId?: string): Promise<void> {
-    if (!this.__held) return;
+  /** Refresh our stamp and report whether we still hold the lock. The
+   * UPDATE matches our token, so it never re-stamps a row a contender
+   * took over. Never throws. Pass the open migration transaction's
+   * `txId`: on SQLite a write outside it waits for it to finish, which
+   * stalls the step that is waiting on this touch.
+   *
+   * @returns `false` when the lock is not held, or the row is gone or
+   *   carries another token; the lock then counts as released. `true`
+   *   otherwise, including when the statement fails: that only leaves
+   *   the stamp unrefreshed. */
+  async touch(txId?: string): Promise<boolean> {
+    if (!this.__held) return false;
     try {
-      await this.__executor.execute({
+      const res = await this.__executor.execute({
         type: 'UPDATE',
         table: LOCK_TABLE_NAME,
         columns: ['name', 'token', 'stampedAt'],
         data: { stampedAt: Date.now() },
         where: { '@name': LOCK_NAME, '@token': this.__token },
       }, txId);
+      if (res.count > 0) return true;
+      // No row counted. MariaDB counts only rows whose value changed, so
+      // the row itself says whether it is still ours.
+      if ((await this.__read(txId))?.token === this.__token) return true;
     } catch {
-      // Best effort — see above.
+      return true;
     }
+    this.__held = false;
+    return false;
   }
 
   /** Release if held by US; a foreign holder's row is left alone.
@@ -205,14 +217,14 @@ export class TableLock {
   }
 
   /** The current holder's row, or `null` when the lock is free. */
-  private async __read(): Promise<LockRow | null> {
+  private async __read(txId?: string): Promise<LockRow | null> {
     const res = await this.__executor.execute<Record<string, unknown>>({
       type: 'SELECT',
       table: LOCK_TABLE_NAME,
       columns: ['name', 'token', 'owner', 'stampedAt'],
       projection: { '@token': true, '@owner': true, '@stampedAt': true },
       where: { '@name': LOCK_NAME },
-    });
+    }, txId);
     const row = res.data[0];
     return row === undefined ? null : {
       token: String(row.token),
