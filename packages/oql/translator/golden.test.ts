@@ -3761,6 +3761,31 @@ const CASES: Case[] = [
     },
   },
   {
+    // Postgres BIT is a bit string: a number written to it or compared
+    // with it fails. SMALLINT holds the 0 or 1 as a number.
+    name: 'CREATE_TABLE: BIT is an integer column on SQLite and Postgres',
+    method: 'createTable',
+    query: {
+      type: 'CREATE_TABLE',
+      table: 'flags',
+      columns: {
+        id: { type: 'INTEGER', nullable: false },
+        lit: { type: 'BIT', nullable: true },
+      },
+      primaryKey: ['id'],
+    } satisfies Query<'CREATE_TABLE'>,
+    expected: {
+      sqlite: [{
+        sql:
+          'CREATE TABLE "flags" ("id" INTEGER NOT NULL, "lit" INTEGER, PRIMARY KEY ("id"))',
+      }],
+      postgres: [{
+        sql:
+          'CREATE TABLE "flags" ("id" INTEGER NOT NULL, "lit" SMALLINT, PRIMARY KEY ("id"))',
+      }],
+    },
+  },
+  {
     // The headline behavior of the SQLite prefix scheme: `schema` folds
     // into the physical name (table AND the FK's REFERENCES target), so
     // a FK crossing a `schema` boundary is a same-file, physically
