@@ -297,8 +297,9 @@ export class ColumnBuilder<
    * Insert default — fires when the payload OMITS the column (or
    * passes explicit `undefined`); explicit `null` is validated as a
    * value. Literal used as-is, local generator (`() => v`) called per
-   * row by the generated Guardian, expression evaluated by the
-   * database. Makes the column omittable on insert.
+   * row, expression evaluated by the database. A literal or generated
+   * default then takes `beforeWrite` and the column's guard, as a
+   * written value does. Makes the column omittable on insert.
    */
   public default(
     v: DefaultInput<NonNullable<T>>,
@@ -353,7 +354,8 @@ export class ColumnBuilder<
     return this._clone({ renamedFrom: oldName });
   }
 
-  /** Normalize before the value is validated/encrypted/written. */
+  /** Normalize before the value, written or a literal / generated
+   * default, is validated/encrypted/written. */
   public beforeWrite(fn: (v: NonNullable<T>) => NonNullable<T>): this {
     return this._clone({
       transforms: { ...this.spec.transforms, beforeWrite: fn },
