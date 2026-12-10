@@ -190,6 +190,12 @@ jobs:
         with:
           deno-version: v2.x
 
+      - name: Resolve dependencies into a lock
+        # deno.lock is gitignored, and with no lock deno audit has no
+        # versions to check: it reported nothing for the critical mongodb
+        # advisory that #1170 fixed. deno install writes one.
+        run: deno install
+
       - name: Audit (all severities)
         run: deno audit
 
