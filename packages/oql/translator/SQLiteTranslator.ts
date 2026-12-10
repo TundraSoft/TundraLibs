@@ -4,7 +4,8 @@
  *
  * Compatibility notes (full breakdown in `packages/oql/docs/OQL-Compatibility.md`):
  * - Schemas: SQLite has no schema object at all, so `CREATE_SCHEMA` /
- *   `DROP_SCHEMA` are refused (`DialectUnsupportedError`). The OQL
+ *   `DROP_SCHEMA` are a no-op `SELECT 1`: creating one does nothing and
+ *   dropping one removes nothing. The OQL
  *   `schema` a query carries is instead folded into the physical
  *   identifier as a `<schema>_<name>` prefix — see `_qualifiedTable`
  *   below — so every table, view, and index lives in the one physical
@@ -125,17 +126,16 @@ export class SQLiteTranslator extends AbstractTranslator {
   };
 
   /**
-   * `schema` is genuinely off — SQLite has no schema object to create or
-   * drop, so `CREATE_SCHEMA` / `DROP_SCHEMA` throw
-   * `DialectUnsupportedError` (see `_buildCreateSchema` /
-   * `_buildDropSchema`). This does NOT stop a query from carrying a
-   * `schema` field elsewhere (CREATE_TABLE, SELECT, …) — `schema` there
-   * is folded into the physical name as a prefix by `_qualifiedTable`,
-   * unconditionally on every dialect. `truncate` reads as supported
-   * because it's emulated, not native — see `_buildTruncate`.
+   * `schema` reads as supported because `CREATE_SCHEMA` / `DROP_SCHEMA`
+   * translate, to a no-op: SQLite has no schema object to create or
+   * drop (see `_buildCreateSchema` / `_buildDropSchema`). The `schema`
+   * field any other query carries (CREATE_TABLE, SELECT, …) is folded
+   * into the physical name as a prefix by `_qualifiedTable`. `truncate`
+   * reads as supported because it's emulated, not native — see
+   * `_buildTruncate`.
    */
   protected override readonly _support: DialectSupport = {
-    schema: false,
+    schema: true, // no schema object: both statements are a no-op
     materializedView: false, // emulated as regular view (see _buildCreateView)
     truncate: true, // emulated as `DELETE FROM` (see _buildTruncate)
     rightJoin: true,
@@ -413,20 +413,21 @@ export class SQLiteTranslator extends AbstractTranslator {
   // ---------------------------------------------------------------------------
 
   /**
-   * Unreachable in practice — `_support.schema` is `false`, so the public
-   * {@link AbstractTranslator.createSchema} throws first. Kept only to
-   * satisfy the abstract contract; throws directly as a defense-in-depth
-   * backstop.
-   *
-   * @throws {@link DialectUnsupportedError} always.
+   * No-op `SELECT 1`: a schema is only the `<schema>_<name>` prefix
+   * {@link _qualifiedTable} puts on a name, so there is nothing to
+   * create.
    */
   protected override _buildCreateSchema(_q: Query<'CREATE_SCHEMA'>): string {
-    throw new DialectUnsupportedError(this.Dialect, 'CREATE_SCHEMA');
+    return 'SELECT 1';
   }
 
-  /** Counterpart to {@link _buildCreateSchema} — see its JSDoc. */
+  /**
+   * No-op `SELECT 1`, with or without `cascade`. Nothing is dropped by
+   * prefix: the prefix of schema `a` also starts the names of schema
+   * `a_b`. Drop the tables themselves.
+   */
   protected override _buildDropSchema(_q: Query<'DROP_SCHEMA'>): string {
-    throw new DialectUnsupportedError(this.Dialect, 'DROP_SCHEMA');
+    return 'SELECT 1';
   }
 
   /**

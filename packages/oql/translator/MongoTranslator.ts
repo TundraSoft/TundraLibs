@@ -17,7 +17,7 @@
  *
  * Compatibility notes (full breakdown in `packages/oql/docs/OQL-Compatibility.md`):
  * - Schemas: Mongo has no schema object, so `CREATE_SCHEMA` and
- *   `DROP_SCHEMA` throw. The `schema` any other query carries is folded
+ *   `DROP_SCHEMA` are a no-op. The `schema` any other query carries is folded
  *   into the collection name as a `<schema>_<name>` prefix, as the SQLite
  *   translator does.
  * - TRUNCATE: emulated as `delete` with an empty filter.
@@ -264,8 +264,8 @@ export type MongoCreateViewAction = {
 };
 
 /**
- * A `dropDatabase`. No translator method emits it: `dropSchema` throws,
- * because a `schema` is a collection-name prefix, not a database.
+ * A `dropDatabase`. No translator method emits it: `dropSchema` is a
+ * no-op, because a `schema` is a collection-name prefix, not a database.
  */
 export type MongoDropDatabaseAction = {
   sql: 'dropDatabase';
@@ -274,8 +274,8 @@ export type MongoDropDatabaseAction = {
 
 /**
  * Do nothing. Emitted where a SQL dialect would have work to do but Mongo
- * has none — `refreshMaterializedView`, say — so a caller's statement
- * sequence keeps its length and positions.
+ * has none — `refreshMaterializedView`, `createSchema`, `dropSchema` — so
+ * a caller's statement sequence keeps its length and positions.
  */
 export type MongoNoopAction = {
   sql: 'noop';
@@ -878,35 +878,27 @@ export class MongoTranslator {
   }
 
   /**
-   * Always throws — Mongo has no schema object to create: a `schema` is
-   * a collection-name prefix. Validates `q` first, so a malformed query
-   * still fails as a malformed query.
+   * A no-op: Mongo has no schema object to create. A `schema` is only
+   * the `<schema>_<name>` prefix on a collection name.
    *
    * @throws {TypeError} When `q` is not a valid `CREATE_SCHEMA` query.
-   * @throws {@link DialectUnsupportedError} Unconditionally.
    */
-  public createSchema(q: Query<'CREATE_SCHEMA'>): never {
+  public createSchema(q: Query<'CREATE_SCHEMA'>): MongoNoopAction {
     assertCreateSchema(q);
-    throw new DialectUnsupportedError(
-      this.Dialect,
-      'CREATE_SCHEMA (a schema is a collection-name prefix on MongoDB)',
-    );
+    return { sql: 'noop', params: {} };
   }
 
   /**
-   * Always throws, as {@link MongoTranslator.createSchema} does: a
-   * `schema` is a collection-name prefix, so there is no schema object
-   * to drop, and a database of that name is not the schema.
+   * A no-op, with or without `cascade`: there is no schema object to
+   * drop, and a database of that name is not the schema. No collection
+   * is dropped by prefix either, because the prefix of schema `a` also
+   * starts the names of schema `a_b`. Drop the collections themselves.
    *
    * @throws {TypeError} When `q` is not a valid `DROP_SCHEMA` query.
-   * @throws {@link DialectUnsupportedError} Unconditionally.
    */
-  public dropSchema(q: Query<'DROP_SCHEMA'>): never {
+  public dropSchema(q: Query<'DROP_SCHEMA'>): MongoNoopAction {
     assertDropSchema(q);
-    throw new DialectUnsupportedError(
-      this.Dialect,
-      'DROP_SCHEMA (a schema is a collection-name prefix on MongoDB)',
-    );
+    return { sql: 'noop', params: {} };
   }
 
   /**

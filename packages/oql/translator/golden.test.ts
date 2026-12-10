@@ -7,8 +7,8 @@
  * fixture. Updating expected output is intentionally a manual edit — the
  * file is the contract.
  *
- * Dialect-specific oddities (e.g. MariaDB rejecting partial-index WHERE,
- * SQLite refusing CREATE_SCHEMA) are encoded as `throws: 'maria'` etc.
+ * Dialect-specific oddities (e.g. MariaDB rejecting partial-index WHERE)
+ * are encoded as `throws: 'maria'` etc.
  *
  * @module translator/golden.test
  */
@@ -3919,7 +3919,7 @@ const CASES: Case[] = [
     },
   },
   {
-    name: 'CREATE_SCHEMA — sqlite has no schema object (throws)',
+    name: 'CREATE_SCHEMA — a no-op on sqlite, which has no schema object',
     method: 'createSchema',
     query: {
       type: 'CREATE_SCHEMA',
@@ -3927,22 +3927,38 @@ const CASES: Case[] = [
     } satisfies Query<'CREATE_SCHEMA'>,
     // SQLite folds `schema` into every identifier as a prefix instead —
     // there's no separate container to create.
-    throws: ['sqlite'],
     expected: {
+      sqlite: { sql: 'SELECT 1' },
       postgres: { sql: 'CREATE SCHEMA IF NOT EXISTS "analytics"' },
       maria: { sql: 'CREATE DATABASE IF NOT EXISTS `analytics`' },
     },
   },
   {
-    name: 'DROP_SCHEMA — sqlite has no schema object (throws)',
+    name: 'DROP_SCHEMA — a no-op on sqlite, which has no schema object',
     method: 'dropSchema',
     query: {
       type: 'DROP_SCHEMA',
       schema: 'analytics',
     } satisfies Query<'DROP_SCHEMA'>,
-    throws: ['sqlite'],
     expected: {
+      sqlite: { sql: 'SELECT 1' },
       postgres: { sql: 'DROP SCHEMA IF EXISTS "analytics"' },
+      maria: { sql: 'DROP DATABASE IF EXISTS `analytics`' },
+    },
+  },
+  {
+    // Nothing is dropped by prefix: `analytics_` also starts the names
+    // of a schema `analytics_eu`.
+    name: 'DROP_SCHEMA cascade — still a no-op on sqlite',
+    method: 'dropSchema',
+    query: {
+      type: 'DROP_SCHEMA',
+      schema: 'analytics',
+      cascade: true,
+    } satisfies Query<'DROP_SCHEMA'>,
+    expected: {
+      sqlite: { sql: 'SELECT 1' },
+      postgres: { sql: 'DROP SCHEMA IF EXISTS "analytics" CASCADE' },
       maria: { sql: 'DROP DATABASE IF EXISTS `analytics`' },
     },
   },
