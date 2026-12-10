@@ -4636,8 +4636,8 @@ export class Repo<
    * (warned). Hashed columns filter by plaintext equality.
    *
    * @throws {@link NormQueryError} When `filter` misuses a hashed/encrypted
-   *   column, passes an empty list of values or has a key or a value that
-   *   reads through a relation (`INVALID_FILTER`), when `data` leaves no column
+   *   column, passes an empty list of values or has a key that reads
+   *   through a relation (`INVALID_FILTER`), when `data` leaves no column
    *   to set (`EMPTY_PAYLOAD`), or a scoped update would move a row to a
    *   different scope (`SCOPE_VIOLATION`).
    * @throws {@link NormValidationError} If a value fails its column rules.
@@ -4675,9 +4675,8 @@ export class Repo<
     } else if (Object.keys(filter as Row).length === 0) {
       // Explicit {} = deliberate all-rows update; no warning.
     } else {
-      assertOwnColumns(this._compiled.key, 'update', 'key', filter);
+      assertOwnColumns(this._compiled.key, 'update', filter);
       where = await this._prepareWhere(filter as Row);
-      assertOwnColumns(this._compiled.key, 'update', 'value', where);
     }
     // beforeUpdate row hook.
     let row = (data as Row) ?? {};
@@ -4848,8 +4847,8 @@ export class Repo<
    * (warned).
    *
    * @throws {@link NormQueryError} When `filter` misuses a hashed/encrypted
-   *   column, passes an empty list of values or has a key or a value that
-   *   reads through a relation (`INVALID_FILTER`).
+   *   column, passes an empty list of values or has a key that reads
+   *   through a relation (`INVALID_FILTER`).
    * @throws {TypeError} From `@tundralibs/oql`'s query asserts when `filter`
    *   names a local column the entity does not have.
    */
@@ -4877,9 +4876,8 @@ export class Repo<
     } else if (Object.keys(filter as Row).length === 0) {
       // Explicit {} = deliberate all-rows delete; no warning.
     } else {
-      assertOwnColumns(this._compiled.key, 'delete', 'key', filter);
+      assertOwnColumns(this._compiled.key, 'delete', filter);
       where = await this._prepareWhere(filter as Row);
-      assertOwnColumns(this._compiled.key, 'delete', 'value', where);
     }
     // beforeDelete row hook: sees the caller's filter (deletes fetch
     // no rows); throwing vetoes the delete.
@@ -5906,27 +5904,23 @@ function assertPaging(entity: string, limit: unknown, offset: unknown): void {
   }
 }
 
-/** An UPDATE or DELETE joins nothing, so its filter can only name the
- * entity's own columns. Keys are checked on the filter as passed; values
- * on the prepared one, where a value that is data sits in a `LITERAL`.
+/** An UPDATE or DELETE joins nothing, so its filter keys can only be
+ * the entity's own columns. A value spelled `'@Alias.@col'` is not
+ * checked: with no such column in the statement it is compared as text.
  *
  * @throws {@link NormQueryError} `INVALID_FILTER` for an `@Alias.@col`
- *   at `position`. */
+ *   key. */
 function assertOwnColumns(
   entity: string,
   op: 'update' | 'delete',
-  position: 'key' | 'value',
   filter: unknown,
 ): void {
-  walkJoinRefs(filter, (alias, col, at) => {
-    if (at !== position) return;
+  walkJoinRefs(filter, (alias, col, position) => {
+    if (position !== 'key') return;
     throw new NormQueryError(
-      `${entity}.${op}(): filter ${at} '@${alias}.@${col}' reads through ` +
+      `${entity}.${op}(): filter key '@${alias}.@${col}' reads through ` +
         `'${alias}'. ${op}() filters on the entity's own columns only: ` +
-        `find the rows first, then ${op} them by key.` +
-        (at === 'value'
-          ? ` To compare with that text itself, pass it in a LITERAL.`
-          : ''),
+        `find the rows first, then ${op} them by key.`,
       { entity, subject: `${alias}.${col}`, code: 'INVALID_FILTER' },
     );
   });

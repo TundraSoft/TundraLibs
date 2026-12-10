@@ -371,8 +371,10 @@ await db.repo('Owners').find({ '@name': { $gt: '@Items.@label' } });
 ```
 
 `update()` and `delete()` join nothing: a relation column as a filter
-key or value throws `NormQueryError` `INVALID_FILTER` there. A column of
-the entity itself in value position (`{ '@a': '@b' }`) works in both.
+key throws `NormQueryError` `INVALID_FILTER` there. As a filter value it
+names no column of the statement, so it is compared as that text. A
+column of the entity itself in value position (`{ '@a': '@b' }`) works
+in both.
 
 When the to-one relation can match several rows, the read groups by the
 row's primary key, so each row comes back once, kept when at least one
