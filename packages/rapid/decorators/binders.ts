@@ -19,6 +19,7 @@ import type {
   RapidContextQuery,
   RapidContextSurface,
   RapidSchema,
+  RapidSurfacePayload,
 } from '../types/mod.ts';
 import type { SOCKETConnection } from '../context/mod.ts';
 import { RapidError } from '../errors/mod.ts';
@@ -123,6 +124,37 @@ export function payload<T>(
  */
 export function payload<T>(schema: RapidSchema<T>): RapidBinder<T>;
 /**
+ * With a schema OBJECT and `parse: { api, ui }`: the schema parses the body
+ * only on a surface marked `true`; a surface marked `false` gets the raw
+ * body, so a page form can bind it for `formState()` while the API keeps
+ * its 400. The method receives a {@link RapidSurfacePayload} — check
+ * `surface` to narrow `body`. A socket frame or a job counts as `api`;
+ * `invoke()` runs no binders, so its caller passes the tagged value. The
+ * request body still documents as the schema, and `unknown` (as below)
+ * applies first.
+ *
+ * @throws {RapidError} RAPID_CONFIG when `parse` is not `{ api, ui }` of
+ *   booleans, or for `unknown` as below.
+ */
+export function payload<
+  T,
+  const P extends { api: boolean; ui: boolean },
+>(
+  schema: RapidSchema<T>,
+  options: {
+    parse: P;
+    unknown?: 'drop' | 'reject' | {
+      api: 'drop' | 'reject';
+      ui: 'drop' | 'reject';
+    };
+  },
+): RapidBinder<
+  RapidSurfacePayload<
+    P['api'] extends true ? T : unknown,
+    P['ui'] extends true ? T : unknown
+  >
+>;
+/**
  * With a schema OBJECT and an `unknown` policy: what happens to a key of
  * an object body that the schema does not declare, before it parses —
  * `'reject'` answers RAPID_VALIDATION_FAILED (400) with one field error
@@ -150,7 +182,8 @@ export function payload<T>(
 export function payload(
   arg?: ((value: unknown) => unknown) | RapidSchema,
   options?: {
-    unknown: 'drop' | 'reject' | {
+    parse?: { api: boolean; ui: boolean };
+    unknown?: 'drop' | 'reject' | {
       api: 'drop' | 'reject';
       ui: 'drop' | 'reject';
     };
@@ -160,13 +193,22 @@ export function payload(
     return { source: 'payload', validate: arg };
   }
   // Called as a method so a schema whose `parse` reads `this` keeps working.
-  const binder: RapidBinder<unknown> = {
+  let binder: RapidBinder<unknown> = {
     source: 'payload',
     validate: (value) => arg.parse(value),
     schema: arg,
   };
   if (options === undefined) return binder;
-  const { unknown } = options;
+  const { parse, unknown } = options;
+  if (parse !== undefined) {
+    if (typeof parse?.api !== 'boolean' || typeof parse?.ui !== 'boolean') {
+      throw new RapidError('RAPID_CONFIG', {
+        message: 'payload(schema, { parse }) takes { api, ui } of booleans',
+      });
+    }
+    binder = { ...binder, parse: { api: parse.api, ui: parse.ui } };
+    if (unknown === undefined) return binder;
+  }
   const policy = typeof unknown === 'string'
     ? { api: unknown, ui: unknown }
     : { api: unknown?.api, ui: unknown?.ui };

@@ -62,4 +62,11 @@ export type RapidBinder<T = unknown> = {
     api: 'drop' | 'reject';
     ui: 'drop' | 'reject';
   };
+  /**
+   * The surfaces where `validate` runs — set by `payload(Schema, { parse })`.
+   * When present, the method receives a `RapidSurfacePayload`: the body
+   * parsed where its surface is `true`, raw (after `unknownKeys`) where it
+   * is `false`. Off-HTTP (no surface) counts as `api`.
+   */
+  parse?: { api: boolean; ui: boolean };
 };

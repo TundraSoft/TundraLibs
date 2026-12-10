@@ -7,6 +7,7 @@
  */
 import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
+import { Guardian } from '@tundralibs/guardian';
 import { Application } from '../Application.ts';
 import {
   GET,
@@ -19,9 +20,11 @@ import {
 } from '../decorators/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import type {
+  RapidBinder,
   RapidContextResponse,
   RapidHTTPMiddleware,
   RapidMiddleware,
+  RapidSurfacePayload,
 } from '../types/mod.ts';
 import {
   RapidModule,
@@ -444,6 +447,122 @@ describe('rapid.utils.mountModule — payload(Schema, { unknown })', () => {
         }),
       RapidError,
       "takes 'drop', 'reject'",
+    );
+  });
+});
+
+describe('rapid.utils.mountModule — payload(Schema, { parse })', () => {
+  const Group = Guardian.object({
+    name: Guardian.string(),
+    perms: Guardian.array(Guardian.string()).optional(),
+  });
+  type GroupBody = { name: string; perms?: string[] };
+
+  it('parses on the API and hands the page its raw body, after unknown keys are handled', async () => {
+    @Module('Groups', { prefix: '/groups' })
+    class Groups {
+      @POST('/', {
+        bind: [
+          payload(Group, {
+            parse: { api: true, ui: false },
+            unknown: { api: 'reject', ui: 'drop' },
+          }),
+        ],
+      })
+      create(
+        input: RapidSurfacePayload<GroupBody, unknown>,
+      ): RapidContextResponse {
+        return { content: input, status: 201 };
+      }
+    }
+    const app = await Application.initialize({
+      name: 'payload-parse',
+      server: { port: 0, api: { prefix: '/api' } },
+      logger: { handlers: [] },
+    });
+    app.module(new Groups());
+    const post = (path: string, type: string, body: string) =>
+      app.fetch(
+        new Request(`http://app${path}`, {
+          method: 'POST',
+          headers: { 'content-type': type },
+          body,
+        }),
+      );
+    // One ticked checkbox arrives as a string, not a list.
+    const page = await post(
+      '/groups/',
+      'application/x-www-form-urlencoded',
+      'name=Ops&perms=Links:VIEW&_csrf=t',
+    );
+    asserts.assertEquals(page.status, 201);
+    asserts.assertEquals(await page.json(), {
+      surface: 'ui',
+      body: { name: 'Ops', perms: 'Links:VIEW' },
+    });
+    const refused = await post(
+      '/api/groups/',
+      'application/json',
+      JSON.stringify({ name: 'Ops', perms: 'Links:VIEW' }),
+    );
+    asserts.assertEquals(refused.status, 400);
+    const error = await refused.json();
+    asserts.assertEquals(error.code, 'RAPID_VALIDATION_FAILED');
+    asserts.assertEquals(Object.keys(error.details.fields), ['perms']);
+    const api = await post(
+      '/api/groups/',
+      'application/json',
+      JSON.stringify({ name: 'Ops', perms: ['Links:VIEW'] }),
+    );
+    asserts.assertEquals(api.status, 201);
+    asserts.assertEquals(await api.json(), {
+      surface: 'api',
+      body: { name: 'Ops', perms: ['Links:VIEW'] },
+    });
+    await app.stop();
+  });
+
+  it('a socket frame counts as api; each surface parses only when marked', async () => {
+    const strict = {
+      parse: (): never => {
+        throw new Error('parsed');
+      },
+    };
+    const frame = { title: 'hi' };
+    const socket = { type: 'SOCKET', payload: frame };
+    asserts.assertEquals(
+      await extractBind(
+        payload(strict, { parse: { api: false, ui: true } }),
+        socket as never,
+      ),
+      { surface: 'api', body: frame },
+    );
+    const page = { type: 'HTTP', surface: 'ui', payload: frame };
+    await asserts.assertRejects(
+      () =>
+        extractBind(
+          payload(strict, { parse: { api: false, ui: true } }),
+          page as never,
+        ),
+      Error,
+      'parsed',
+    );
+  });
+
+  it('types the body per surface, and refuses a parse that is not { api, ui } of booleans', () => {
+    const Note = { parse: (v: unknown) => v as { title: string } };
+    const bound = payload(Note, { parse: { api: true, ui: false } });
+    type Bound = typeof bound extends RapidBinder<infer V> ? V : never;
+    const title = (v: Bound) => v.surface === 'api' ? v.body.title : '';
+    // @ts-expect-error the page's body is raw, not the schema's type
+    const typed: RapidSurfacePayload<{ title: string }, { title: string }> =
+      {} as Bound;
+    asserts.assertEquals(title({ surface: 'api', body: { title: 'x' } }), 'x');
+    asserts.assert(typed);
+    asserts.assertThrows(
+      () => payload(Note, { parse: { api: true } as never }),
+      RapidError,
+      'takes { api, ui } of booleans',
     );
   });
 });
