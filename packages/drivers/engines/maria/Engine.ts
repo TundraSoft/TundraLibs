@@ -31,6 +31,7 @@
  * ```
  */
 
+import { Buffer } from 'node:buffer';
 import {
   type Connection,
   createConnection,
@@ -301,10 +302,16 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
    * it into a comma-separated list and would write a `Date` left inside it in
    * the host's time zone.
    *
+   * A `Uint8Array` goes as a `Buffer` over the same bytes. The driver sends
+   * only a `Buffer` as bytes, and any other object as its JSON text.
+   *
    * @throws {EngineError} `OPERATION_FAILED` for an Invalid Date.
    */
   protected override _encodeValue(value: unknown): unknown {
     if (Array.isArray(value)) return value.map((v) => this._encodeValue(v));
+    if (value instanceof Uint8Array && !Buffer.isBuffer(value)) {
+      return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    }
     if (!(value instanceof Date)) return value;
     if (Number.isNaN(value.getTime())) {
       throw new EngineError('OPERATION_FAILED', {
