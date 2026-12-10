@@ -3305,6 +3305,11 @@ export class MongoTranslator {
         return orNull(r(args), { $strLenCP: r(args) });
       case 'TO_STRING':
         return { $toString: r(args) };
+      case 'TO_HEX':
+        throw new DialectUnsupportedError(
+          this.Dialect,
+          `expression 'TO_HEX' (MongoDB 7 cannot turn binary data into text in a pipeline)`,
+        );
       case 'LOWER':
         return orNull(r(args), { $toLower: r(args) });
       case 'UPPER':

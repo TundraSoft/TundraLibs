@@ -38,5 +38,6 @@ export class RESTlerRequestError
       meta,
       cause,
     );
+    if (new.target === RESTlerRequestError) this.name = 'RESTlerRequestError';
   }
 }

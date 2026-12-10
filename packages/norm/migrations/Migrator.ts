@@ -1067,9 +1067,10 @@ export class Migrator {
     }
   }
 
-  /** Execute a REBUILD_TABLE: on MariaDB, drop the table's own foreign
-   * keys → drop old indexes → rename aside →
-   * create new shape (+ indexes) → copy rows → verify counts → drop
+  /** Execute a REBUILD_TABLE as {@linkcode rebuildDdlPlan} spells it:
+   * drop the table's own foreign keys that block the next steps → drop
+   * old indexes → rename aside → create new shape (+ indexes) → copy
+   * rows → verify counts → add the table's foreign keys to itself → drop
    * the aside table. Crypto flips stream rows through JS
    * (decrypt / re-encrypt / digest-backfill); structural rebuilds
    * copy with one INSERT…SELECT. NOT crash-safe on MariaDB (DDL

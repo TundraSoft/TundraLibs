@@ -32,5 +32,6 @@ export class RESTlerTimeoutError extends RESTlerRequestError {
       meta,
       cause,
     );
+    if (new.target === RESTlerTimeoutError) this.name = 'RESTlerTimeoutError';
   }
 }

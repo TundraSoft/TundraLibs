@@ -50,5 +50,6 @@ export class NormHookError extends NormError<HookErrorMeta> {
       meta,
       cause,
     );
+    if (new.target === NormHookError) this.name = 'NormHookError';
   }
 }

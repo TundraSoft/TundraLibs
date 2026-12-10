@@ -58,5 +58,6 @@ export class InvalidOptionError extends IDError<InvalidOptionErrorMeta> {
     cause?: Error,
   ) {
     super(message, meta, cause);
+    if (new.target === InvalidOptionError) this.name = 'InvalidOptionError';
   }
 }

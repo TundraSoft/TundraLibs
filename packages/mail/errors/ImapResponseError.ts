@@ -32,5 +32,6 @@ export class ImapResponseError extends MailError<{
       text,
       code,
     });
+    if (new.target === ImapResponseError) this.name = 'ImapResponseError';
   }
 }

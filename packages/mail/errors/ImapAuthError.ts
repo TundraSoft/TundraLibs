@@ -23,5 +23,6 @@ export class ImapAuthError extends MailError<{
       user,
       text,
     });
+    if (new.target === ImapAuthError) this.name = 'ImapAuthError';
   }
 }

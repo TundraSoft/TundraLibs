@@ -61,7 +61,7 @@ export class TursoHttpError extends DriverError<TursoHttpErrorMeta> {
    */
   constructor(message: string, meta: TursoHttpErrorMeta = {}, cause?: Error) {
     super(message, meta, cause);
-    this.name = 'TursoHttpError';
+    if (new.target === TursoHttpError) this.name = 'TursoHttpError';
     this.code = meta.code;
     this.status = meta.status;
   }

@@ -55,7 +55,7 @@ export class RespError extends DriverError<{ prefix: string }> {
    */
   constructor(message: string, prefix: string) {
     super(message, { prefix });
-    this.name = 'RespError';
+    if (new.target === RespError) this.name = 'RespError';
     this.prefix = prefix;
   }
 }

@@ -36,6 +36,9 @@ export class DialectUnsupportedError extends OqlError {
       { code: 'DIALECT_UNSUPPORTED', dialect, feature },
       cause,
     );
+    if (new.target === DialectUnsupportedError) {
+      this.name = 'DialectUnsupportedError';
+    }
     this.dialect = dialect;
     this.feature = feature;
   }

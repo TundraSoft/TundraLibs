@@ -40,6 +40,7 @@ export class RapidError extends BaseError<RapidErrorMeta> {
       { code, details: options.details, debug: options.debug },
       options.cause,
     );
+    if (new.target === RapidError) this.name = 'RapidError';
   }
 
   /** The registered error code. */

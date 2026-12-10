@@ -68,5 +68,6 @@ export class NormValidationError extends NormError<ValidationErrorMeta> {
       meta,
       cause,
     );
+    if (new.target === NormValidationError) this.name = 'NormValidationError';
   }
 }
