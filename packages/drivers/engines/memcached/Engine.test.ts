@@ -1,6 +1,7 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import type { Connection } from '@tundralibs/compat';
+import { connect } from '@tundralibs/compat/net';
 import { envArgs } from '@tundralibs/utils';
 import { MemcachedEngine } from './Engine.ts';
 import { liveAvailable } from '../../tests/liveAvailable.ts';
@@ -1042,6 +1043,16 @@ describe('drivers.MemcachedEngine - exptime mapping (offline)', () => {
   });
 });
 
+/** `run` rejects with `CONNECTION_LOST`, its cause the transport error `cause`. */
+async function assertLost(
+  run: () => Promise<unknown>,
+  cause?: string,
+): Promise<void> {
+  const e = await asserts.assertRejects(run, EngineError);
+  asserts.assertEquals(e.code, 'CONNECTION_LOST');
+  asserts.assertEquals((e.cause as Error | undefined)?.message, cause);
+}
+
 /** Scripted reply, or a transport-level failure sentinel. */
 type ScriptReply = Uint8Array | 'EOF' | 'RST' | 'RST_WRITE';
 
@@ -1172,7 +1183,7 @@ describe('drivers.MemcachedEngine - connection poisoning (offline)', () => {
     );
     await engine.connect();
 
-    await asserts.assertRejects(() => engine.get('k'), EngineError);
+    await assertLost(() => engine.get('k'));
     asserts.assertStrictEquals(engine.poolStats.idle, 0);
     asserts.assertStrictEquals(engine.conns[0]!.closed, true);
 
@@ -1227,7 +1238,7 @@ describe('drivers.MemcachedEngine - transport-reject poisoning (offline)', () =>
     );
     await engine.connect();
 
-    await asserts.assertRejects(() => engine.get('k'));
+    await assertLost(() => engine.get('k'), 'read ECONNRESET');
 
     // The corpse must NOT be sitting in the idle list.
     asserts.assertStrictEquals(engine.poolStats.idle, 0);
@@ -1250,7 +1261,7 @@ describe('drivers.MemcachedEngine - transport-reject poisoning (offline)', () =>
     );
     await engine.connect();
 
-    await asserts.assertRejects(() => engine.get('k'));
+    await assertLost(() => engine.get('k'), 'write ECONNRESET');
     asserts.assertStrictEquals(engine.poolStats.idle, 0);
     asserts.assertStrictEquals(engine.conns[0]!.closed, true);
 
@@ -1270,11 +1281,26 @@ describe('drivers.MemcachedEngine - transport-reject poisoning (offline)', () =>
     );
     await engine.connect();
 
-    await asserts.assertRejects(() => engine.set('k', 'v', 30));
+    await assertLost(() => engine.set('k', 'v', 30), 'read ECONNRESET');
     asserts.assertStrictEquals(engine.poolStats.idle, 0);
     asserts.assertStrictEquals(engine.conns[0]!.closed, true);
 
     asserts.assertStrictEquals(await engine.set('k', 'v', 30), true);
+    await engine.disconnect();
+  });
+
+  it('cas on a connection whose write rejected is CONNECTION_LOST, and the next cas runs', async () => {
+    const rst = (_cmd: string): ScriptReply => 'RST_WRITE';
+    const stored = (_cmd: string): Uint8Array => enc.encode('STORED\r\n');
+    const engine = new StubMemcachedEngine(
+      'mc-rst-cas',
+      { host: 'x', pool: { max: 1 } },
+      [rst, stored],
+    );
+    await engine.connect();
+
+    await assertLost(() => engine.cas('k', 'v', '1'), 'write ECONNRESET');
+    asserts.assertStrictEquals(await engine.cas('k', 'v', '1'), true);
     await engine.disconnect();
   });
 
@@ -1542,4 +1568,48 @@ describe('drivers.MemcachedEngine - connect and command deadlines (offline)', ()
       server.close();
     }
   });
+});
+
+describe({
+  name: 'drivers.MemcachedEngine server-closed connection',
+  ignore: !memcachedAvailable,
+  fn: () => {
+    it('a connection whose server end closed fails the next command with CONNECTION_LOST, and the one after runs', async () => {
+      // Stands between the engine and the server, so the test can end the
+      // server side of a pooled connection the way a restart does.
+      const conns: Connection[] = [];
+      const proxy = await fakeServer(async (client) => {
+        const upstream = await connect({
+          hostname: TEST_CONFIG.host,
+          port: TEST_CONFIG.port,
+        });
+        conns.push(client, upstream);
+        const pipe = async (from: Connection, to: Connection) => {
+          for (let c; (c = await from.read()) !== null;) await to.write(c);
+        };
+        await Promise.race([pipe(client, upstream), pipe(upstream, client)]);
+      });
+      const engine = new MemcachedEngine('mc-server-closed', {
+        host: '127.0.0.1',
+        port: proxy.port,
+        pool: { min: 0, max: 1 },
+      });
+      try {
+        const key = k('server-closed');
+        await engine.set(key, 'v', 30);
+        for (const conn of conns.splice(0)) conn.close();
+        await new Promise((r) => setTimeout(r, 50));
+        const e = await asserts.assertRejects(
+          () => engine.get(key),
+          EngineError,
+        );
+        asserts.assertEquals(e.code, 'CONNECTION_LOST');
+        asserts.assertEquals(await engine.get(key), 'v');
+      } finally {
+        await engine.disconnect();
+        for (const conn of conns) conn.close();
+        proxy.close();
+      }
+    });
+  },
 });

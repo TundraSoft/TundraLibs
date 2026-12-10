@@ -31,6 +31,7 @@ export class RedisConnection {
   private __readOff = 0;
   private __writeOff = 0;
   private __closed = false;
+  private __ready = false;
 
   constructor(
     public readonly conn: Connection,
@@ -42,6 +43,15 @@ export class RedisConnection {
 
   get closed(): boolean {
     return this.__closed;
+  }
+
+  /**
+   * Mark the handshake done. From then on a socket read or write that
+   * rejects throws `CONNECTION_LOST`; before it, the transport's own error,
+   * so a failed connect stays `CONNECTION_FAILED`.
+   */
+  markReady(): void {
+    this.__ready = true;
   }
 
   /**
@@ -81,7 +91,7 @@ export class RedisConnection {
       // destroys — `BaseEngine.ping()` always does — would put the corpse
       // back in the idle list, where it validates true forever.
       this.__closed = true;
-      throw e;
+      throw this.__lost(e);
     }
     return await this.readReply();
   }
@@ -111,7 +121,7 @@ export class RedisConnection {
         // validation and is destroyed instead of being handed back out
         // mid-protocol.
         this.__closed = true;
-        throw e;
+        throw this.__lost(e);
       }
       if (chunk === null) {
         this.__closed = true;
@@ -139,6 +149,15 @@ export class RedisConnection {
         });
       }
     }
+  }
+
+  /** `CONNECTION_LOST` for a failed socket read or write, once ready. */
+  private __lost(cause: unknown): unknown {
+    if (!this.__ready) return cause;
+    return new EngineError('CONNECTION_LOST', {
+      instanceId: this.__instanceId,
+      reason: cause instanceof Error ? cause.message : String(cause),
+    }, cause instanceof Error ? cause : undefined);
   }
 
   close(): void {

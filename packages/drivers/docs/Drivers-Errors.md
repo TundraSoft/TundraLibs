@@ -465,6 +465,15 @@ retrying the failed statement is wrong. Rerun the whole transaction. `57P04` is
 a hot standby ending sessions on a database the primary dropped; a retry fails
 with `DATABASE_NOT_FOUND`.
 
+On Redis and Memcached, `cause` is the transport's error when a socket read
+or write failed. A command whose write failed never reached the server, since
+each command goes out in one write. A command whose connection reset or ended
+while the engine waited for the reply may have run: retry an idempotent
+command such as `GET`, not one such as `INCR`. The error does not say which
+of the two happened. Deno accepts a write to a connection the server already
+closed and then reads the end, so there a command that never ran fails the
+same way as one that may have.
+
 ### Pool Errors
 
 #### POOL_DRAINING

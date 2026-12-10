@@ -271,14 +271,15 @@ export class MemcachedEngine extends BaseEngine<
   /**
    * Send a `version\r\n` and read until we see a `VERSION ...` line —
    * forces Deno's lazy TLS handshake to actually run before the pool
-   * hands the connection to the first caller.
+   * hands the connection to the first caller. Straight on the socket, so a
+   * failure reaches the TLS fallback as the transport's own error.
    */
   private async __versionProbe(conn: Connection): Promise<void> {
-    await this.__write(conn, new TextEncoder().encode('version\r\n'));
+    await conn.write(new TextEncoder().encode('version\r\n'));
     // One read should be enough — `VERSION x.y.z\r\n` fits in a
     // single packet. We don't parse it; surfacing TLS errors is the
     // only reason we're here.
-    await this.__read(conn);
+    await conn.read();
   }
 
   /**
@@ -956,13 +957,16 @@ export class MemcachedEngine extends BaseEngine<
    * corpse straight back to the idle list, where {@link _validateResource}
    * (`!__broken.has`) waves it through forever. Poisoning covers the whole
    * failure surface, not just the clean-EOF (`read()` → `null`) half.
+   *
+   * @throws {EngineError} `CONNECTION_LOST`, with the transport's error as
+   *   its cause.
    */
   private async __write(conn: Connection, bytes: Uint8Array): Promise<void> {
     try {
       await conn.write(bytes);
     } catch (e) {
       this.__poison(conn);
-      throw e;
+      throw this.__lost(e);
     }
   }
 
@@ -971,14 +975,25 @@ export class MemcachedEngine extends BaseEngine<
    * {@link __write}. A *rejected* read (transport reset, aborted timeout) is
    * distinct from a read that resolves `null` (clean EOF, handled by the
    * callers); both leave the connection unusable and must poison it.
+   *
+   * @throws {EngineError} `CONNECTION_LOST`, with the transport's error as
+   *   its cause.
    */
   private async __read(conn: Connection): Promise<Uint8Array | null> {
     try {
       return await conn.read();
     } catch (e) {
       this.__poison(conn);
-      throw e;
+      throw this.__lost(e);
     }
+  }
+
+  /** `CONNECTION_LOST` for a failed socket read or write. */
+  private __lost(cause: unknown): EngineError {
+    return new EngineError('CONNECTION_LOST', {
+      instanceId: this.instanceId,
+      reason: cause instanceof Error ? cause.message : String(cause),
+    }, cause instanceof Error ? cause : undefined);
   }
 
   /**
@@ -1156,10 +1171,10 @@ export class MemcachedEngine extends BaseEngine<
       const chunk = await this.__read(conn);
       if (chunk === null) {
         this.__poison(conn);
-        throw new EngineError('OPERATION_FAILED', {
+        throw new EngineError('CONNECTION_LOST', {
           instanceId: this.instanceId,
           operation: op,
-          reason: 'Connection closed mid-reply',
+          reason: `connection closed mid-reply during "${op}"`,
         });
       }
       if (buf.length + chunk.length > maxBytes) {

@@ -180,6 +180,7 @@ export class RedisEngine
 
     try {
       await this.__handshake(conn);
+      conn.markReady();
       return conn;
     } catch (e) {
       try {
@@ -201,6 +202,7 @@ export class RedisEngine
         const plain = wrap(await dial({ hostname, port }, signal));
         try {
           await this.__handshake(plain);
+          plain.markReady();
           return plain;
         } catch (retryErr) {
           try {
@@ -331,7 +333,8 @@ export class RedisEngine
    * Get the value at `key`. Returns `null` if the key does not exist.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async get(key: string): Promise<string | null> {
@@ -351,7 +354,8 @@ export class RedisEngine
    * @returns `'OK'` on success; `null` if `nx`/`xx` was set and the precondition failed.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async set(
@@ -390,7 +394,8 @@ export class RedisEngine
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
    *   `PERMISSION_DENIED`) on a Redis error reply — including an older
-   *   server's unknown-command error — or connection failure.
+   *   server's unknown-command error — and `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async getex(
@@ -407,7 +412,8 @@ export class RedisEngine
    * Delete one or more keys. Returns the number of keys actually removed.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async del(...keys: string[]): Promise<number | bigint> {
@@ -420,7 +426,8 @@ export class RedisEngine
    * (`UNLINK`, Redis 4+). Returns the number of keys removed.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async unlink(...keys: string[]): Promise<number | bigint> {
@@ -432,7 +439,8 @@ export class RedisEngine
    * Count how many of the given keys exist.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async exists(...keys: string[]): Promise<number | bigint> {
@@ -444,7 +452,8 @@ export class RedisEngine
    * Set the TTL on `key` to `seconds`. Returns `true` if the TTL was set.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async expire(key: string, seconds: number): Promise<boolean> {
@@ -455,7 +464,8 @@ export class RedisEngine
    * Set the TTL on `key` in milliseconds.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async pexpire(key: string, ms: number): Promise<boolean> {
@@ -468,7 +478,8 @@ export class RedisEngine
    * Returns `-2` if the key does not exist, `-1` if the key has no TTL.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async ttl(key: string): Promise<number | bigint> {
@@ -479,7 +490,8 @@ export class RedisEngine
    * Remove the TTL from `key`. Returns `true` if a TTL was actually removed.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async persist(key: string): Promise<boolean> {
@@ -490,7 +502,8 @@ export class RedisEngine
    * Atomically increment the integer at `key` by 1.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async incr(key: string): Promise<number | bigint> {
@@ -501,7 +514,8 @@ export class RedisEngine
    * Atomically increment the integer at `key` by `delta`.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async incrBy(key: string, delta: number): Promise<number | bigint> {
@@ -512,7 +526,8 @@ export class RedisEngine
    * Atomically decrement the integer at `key` by 1.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async decr(key: string): Promise<number | bigint> {
@@ -523,7 +538,8 @@ export class RedisEngine
    * Atomically decrement the integer at `key` by `delta`.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async decrBy(key: string, delta: number): Promise<number | bigint> {
@@ -534,7 +550,8 @@ export class RedisEngine
    * Multi-get: returns an array of values, with `null` entries for missing keys.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async mget(...keys: string[]): Promise<(string | null)[]> {
@@ -550,7 +567,8 @@ export class RedisEngine
    * Multi-set: takes a `Record<key, value>` and stores all atomically.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async mset(pairs: Record<string, string>): Promise<string> {
@@ -563,7 +581,8 @@ export class RedisEngine
    * Append `value` to the existing string at `key`. Returns the new length.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async append(key: string, value: string): Promise<number | bigint> {
@@ -574,7 +593,8 @@ export class RedisEngine
    * Length of the string at `key` (0 if missing).
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async strlen(key: string): Promise<number | bigint> {
@@ -591,7 +611,8 @@ export class RedisEngine
    * Avoid in production — `KEYS` blocks the server. Use `SCAN` for large databases.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async keys(pattern: string): Promise<string[]> {
@@ -612,7 +633,8 @@ export class RedisEngine
    * iteration is complete when cursor === '0'.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async scan(
@@ -648,7 +670,8 @@ export class RedisEngine
    * Type of the value at `key` (`'none'`/`'string'`/`'list'`/.../`'stream'`).
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async type(key: string): Promise<string> {
@@ -659,7 +682,8 @@ export class RedisEngine
    * Rename `key` to `newKey`. Throws if the source key does not exist.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async rename(key: string, newKey: string): Promise<string> {
@@ -674,7 +698,8 @@ export class RedisEngine
    * Get the value of a hash field.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async hget(key: string, field: string): Promise<string | null> {
@@ -686,7 +711,8 @@ export class RedisEngine
    * (existing fields updated still return 0).
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async hset(
@@ -699,7 +725,8 @@ export class RedisEngine
    * created (existing fields updated still return 0).
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async hset(
@@ -724,7 +751,8 @@ export class RedisEngine
    * Get multiple hash fields at once. Missing fields return `null`.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async hmget(
@@ -743,7 +771,8 @@ export class RedisEngine
    * Get all fields and values of a hash.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async hgetAll(key: string): Promise<Record<string, string>> {
@@ -777,7 +806,8 @@ export class RedisEngine
    * Delete one or more hash fields. Returns the number deleted.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async hdel(
@@ -792,7 +822,8 @@ export class RedisEngine
    * True if the field exists in the hash.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async hexists(key: string, field: string): Promise<boolean> {
@@ -803,7 +834,8 @@ export class RedisEngine
    * Number of fields in the hash.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async hlen(key: string): Promise<number | bigint> {
@@ -814,7 +846,8 @@ export class RedisEngine
    * All field names in the hash.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async hkeys(key: string): Promise<string[]> {
@@ -825,7 +858,8 @@ export class RedisEngine
    * All values in the hash.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async hvals(key: string): Promise<string[]> {
@@ -836,7 +870,8 @@ export class RedisEngine
    * Atomically increment a hash field by `delta`.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async hincrBy(
@@ -857,7 +892,8 @@ export class RedisEngine
    * Push values to the head of a list. Returns the new list length.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async lpush(
@@ -871,7 +907,8 @@ export class RedisEngine
    * Push values to the tail of a list. Returns the new list length.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async rpush(
@@ -885,7 +922,8 @@ export class RedisEngine
    * Pop one element from the head of the list. Returns `null` if empty.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async lpop(key: string): Promise<string | null> {
@@ -896,7 +934,8 @@ export class RedisEngine
    * Pop one element from the tail of the list. Returns `null` if empty.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async rpop(key: string): Promise<string | null> {
@@ -907,7 +946,8 @@ export class RedisEngine
    * Range of elements from the list. Use `-1` to refer to the last element.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async lrange(
@@ -925,7 +965,8 @@ export class RedisEngine
    * List length.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async llen(key: string): Promise<number | bigint> {
@@ -940,7 +981,8 @@ export class RedisEngine
    * Add members to a set. Returns the number of new members.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async sadd(
@@ -955,7 +997,8 @@ export class RedisEngine
    * Remove members from a set. Returns the number actually removed.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async srem(
@@ -970,7 +1013,8 @@ export class RedisEngine
    * Get all members of a set.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async smembers(key: string): Promise<string[]> {
@@ -990,7 +1034,8 @@ export class RedisEngine
    * True if `member` is in the set.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async sismember(key: string, member: string): Promise<boolean> {
@@ -1003,7 +1048,8 @@ export class RedisEngine
    * Number of members in the set.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async scard(key: string): Promise<number | bigint> {
@@ -1019,7 +1065,8 @@ export class RedisEngine
    * elements added (existing members with updated scores still return 0).
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async zadd(
@@ -1034,7 +1081,8 @@ export class RedisEngine
    * Remove members from the sorted set. Returns the number actually removed.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async zrem(
@@ -1049,7 +1097,8 @@ export class RedisEngine
    * Range of members ordered by score (ascending).
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async zrange(
@@ -1067,7 +1116,8 @@ export class RedisEngine
    * Score of `member` in the sorted set, or `null` if absent.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async zscore(key: string, member: string): Promise<number | null> {
@@ -1085,7 +1135,8 @@ export class RedisEngine
    * Number of members in the sorted set.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async zcard(key: string): Promise<number | bigint> {
@@ -1104,7 +1155,8 @@ export class RedisEngine
    * support will land in v1.x; for now this driver only publishes.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async publish(
@@ -1127,7 +1179,7 @@ export class RedisEngine
    * @returns The script's reply, unconverted.
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
    *   `PERMISSION_DENIED`) when the script fails or Redis returns an error
-   *   reply, or on connection failure.
+   *   reply, and `CONNECTION_LOST` when the connection died.
    */
   public async eval(
     script: string,
@@ -1162,7 +1214,8 @@ export class RedisEngine
    * unwrapped to plain JS values.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async multi(
@@ -1239,7 +1292,8 @@ export class RedisEngine
    * Server `INFO` (full or section-scoped).
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async info(section?: string): Promise<string> {
@@ -1324,7 +1378,8 @@ export class RedisEngine
    * Flush the currently-selected database.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async flushDb(): Promise<string> {
@@ -1335,7 +1390,8 @@ export class RedisEngine
    * Flush ALL databases. Use with care.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async flushAll(): Promise<string> {
@@ -1346,7 +1402,8 @@ export class RedisEngine
    * Number of keys in the current database.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async dbsize(): Promise<number | bigint> {
@@ -1357,7 +1414,8 @@ export class RedisEngine
    * Echo a message back.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
-   *   `PERMISSION_DENIED`) on a Redis error reply or connection failure.
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
+   *   connection died.
    * @throws {Error} If Redis returns an unexpected reply shape.
    */
   public async echo(message: string): Promise<string> {
