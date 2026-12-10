@@ -921,3 +921,32 @@ describe('drivers.MongoEngine - update reports matched (found) rows (offline)', 
     await engine.disconnect();
   });
 });
+
+describe('drivers.MongoEngine - schema statements do nothing (offline)', () => {
+  /** Any use of the client fails the test: a no-op must not reach it. */
+  class NoClientEngine extends MongoEngine {
+    protected override _connectClient(): Promise<never> {
+      return Promise.reject(new Error('the client was used'));
+    }
+  }
+
+  it('createSchema and dropSchema succeed without touching the server', async () => {
+    const engine = new NoClientEngine('schema-noop', {
+      host: 'db.internal',
+      database: 'app',
+    });
+    for (
+      const result of [
+        await engine.createSchema({ type: 'CREATE_SCHEMA', schema: 's1' }),
+        await engine.dropSchema({ type: 'DROP_SCHEMA', schema: 's1' }),
+        await engine.dropSchema({
+          type: 'DROP_SCHEMA',
+          schema: 's1',
+          cascade: true,
+        }),
+      ]
+    ) {
+      asserts.assertEquals([result.data, result.count], [[], 0]);
+    }
+  });
+});

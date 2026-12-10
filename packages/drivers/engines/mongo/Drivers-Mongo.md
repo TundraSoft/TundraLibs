@@ -164,6 +164,11 @@ The translator automatically picks `find` vs `aggregate` for `select`,
 and emits `createCollection` + index creates for `createTable` (Mongo
 collections are schemaless).
 
+`createSchema` and `dropSchema` do nothing. A schema is the
+`<schema>_<name>` prefix on a collection name, so there is none to
+create, and a drop removes no collection or database, with or without
+`cascade`: drop the collections.
+
 ### `count()` result shape
 
 `count()` mirrors the SQL engines: the value lives in a single result

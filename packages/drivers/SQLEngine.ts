@@ -1131,9 +1131,8 @@ export abstract class SQLConnectionEngine<
   }
 
   /**
-   * Run a `CREATE_SCHEMA` Query. SQLite has no schema object — its
-   * translator throws `DialectUnsupportedError` before this ever reaches
-   * the engine.
+   * Run a `CREATE_SCHEMA` Query. SQLite has no schema object: its
+   * translator emits the no-op `SELECT 1`, so nothing is created.
    */
   public async createSchema(
     q: Query<'CREATE_SCHEMA'>,
@@ -1144,7 +1143,10 @@ export abstract class SQLConnectionEngine<
     return await this.execute({ ...translated, transactionId });
   }
 
-  /** Run a `DROP_SCHEMA` Query. */
+  /**
+   * Run a `DROP_SCHEMA` Query. On SQLite this is the no-op `SELECT 1`,
+   * with or without `cascade`: no table is dropped by its schema prefix.
+   */
   public async dropSchema(
     q: Query<'DROP_SCHEMA'>,
     transactionId?: string,
