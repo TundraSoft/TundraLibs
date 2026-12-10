@@ -827,9 +827,13 @@ export class MongoEngine
   }
 
   /**
-   * Run an `ALTER_TABLE` Query. Only `renameTo` produces a command
-   * (`renameCollection`) — collections are schemaless, so adding or dropping
-   * columns is a no-op that resolves to an empty result array.
+   * Run an `ALTER_TABLE` Query. `renameColumns` is one `updateMany` that
+   * `$rename`s the fields in every document, and `renameTo` /
+   * `moveToSchema` one `renameCollection` after it. Collections are
+   * schemaless, so adding or dropping columns is a no-op that resolves to
+   * an empty result array. The actions run with no transaction: a failure
+   * midway leaves some documents renamed, and running it again completes
+   * them.
    */
   public alterTable(
     q: Query<'ALTER_TABLE'>,
