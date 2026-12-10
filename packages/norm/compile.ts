@@ -393,6 +393,9 @@ export type CompiledTemporal = {
   /** Virtual point-in-time filter column: `@<asOf>: T` rewrites to
    * `from <= T AND to > T`. Not a stored column. */
   readonly asOf: string;
+  /** An insert at the start of a version that has not started replaces
+   * it. */
+  readonly replaceScheduled: boolean;
 };
 
 /** The once-compiled, shared-by-reference state behind an instance. */
@@ -869,6 +872,7 @@ function compileTemporal(def: AnyDefinition): CompiledTemporal | undefined {
     to: t.to,
     sentinel: new Date(t.sentinel),
     asOf: t.asOf,
+    replaceScheduled: t.replaceScheduled === true,
   };
 }
 

@@ -19,6 +19,7 @@ version" need.
 - [How the data looks](#how-the-data-looks)
 - [Writing: insert = supersede](#writing-insert--supersede)
 - [Scheduling with `EffectiveFrom`](#scheduling-with-effectivefrom)
+- [Replacing a scheduled version](#replacing-a-scheduled-version)
 - [Reading: the query hooks](#reading-the-query-hooks)
 - [Options](#options)
 - [Cross-engine notes](#cross-engine-notes)
@@ -118,9 +119,78 @@ A key's first version may itself be scheduled. Until it starts, a write
 for that key that starts earlier (with no `EffectiveFrom`, or with an
 earlier one) runs up to the scheduled start, and the scheduled version
 stays in place. A write at the scheduled version's own start throws
-`TEMPORAL_OVERLAP`.
+`TEMPORAL_OVERLAP`, unless the entity sets `replaceScheduled`.
 
 `EffectiveTo` is always norm-managed; you never set it.
+
+## Replacing a scheduled version
+
+A scheduled version that turns out wrong can be corrected before it
+starts. Set `replaceScheduled` on the entity (it is off by default):
+
+```typescript
+import { Column, Entity } from '@tundralibs/norm';
+
+const FeeTemplates = Entity('fee_templates', {
+  Id: Column.uuid().default({ $$_expression: 'UUID' }),
+  Name: Column.varchar(30),
+  Fees: Column.integer(),
+}, {
+  pk: ['Id'],
+  temporal: { key: ['Name'], replaceScheduled: true },
+});
+```
+
+An insert whose `EffectiveFrom` equals the start of a version of the
+same key that has not started then replaces that version:
+
+```ts ignore
+const july1 = new Date('2026-07-01T00:00:00Z');
+await repo.insert({ Name: 'Gold', Fees: 200, EffectiveFrom: july1 });
+await repo.insert({ Name: 'Gold', Fees: 210, EffectiveFrom: july1 }); // replaces 200
+```
+
+- The version can sit anywhere in the key's history: after the current
+  version, between two scheduled ones, or last. The new version takes
+  its start and its end, so the versions before and after it do not
+  change.
+- The version is matched by its key and start. `insert()` refuses an
+  `EffectiveTo`, so there is no end to match.
+- "Not started" is read from the clock of the host running norm, not
+  the database's. The start must be more than the 1 s skew tolerance
+  after that clock, or after norm's latest "now" stamp when a burst of
+  writes has run it ahead (see [Common issues](#common-issues)). A
+  version starting sooner counts as started.
+- norm deletes the scheduled row and inserts the new one, in one
+  transaction on a transaction-capable engine. The new row gets its own
+  primary key. A row of another table that references the replaced
+  version follows its foreign key's delete action: `RESTRICT` fails the
+  insert, `CASCADE` removes the row, and an audited table's replica
+  records the removal.
+
+This does not rewrite history. A temporal table keeps every version
+that was in force, and a version that has not started never was: no
+`@AsOf` read of a past or present instant returned it.
+
+Every other write at an existing version's start still throws
+`TEMPORAL_OVERLAP`: at a version that has started, with no
+`EffectiveFrom` (a "now" stamp has always started), and for the
+second of two rows of one `insert()` with the same key and start.
+
+With `replaceScheduled` off, the same write throws `TEMPORAL_OVERLAP`,
+and the message names the option. The way to correct a scheduled
+version then is a new version that starts just after it:
+
+```ts ignore
+const july1 = new Date('2026-07-01T00:00:00Z');
+const corrected = new Date(july1.getTime() + 1000); // one second later
+await repo.insert({ Name: 'Gold', Fees: 210, EffectiveFrom: corrected });
+// 200 is in force from July 1 for one second, then 210.
+```
+
+Any later instant works. The smallest step is 1 ms, the resolution of a
+JavaScript `Date` and of SQLite and MongoDB storage. The incorrect
+version stays in the history for that step.
 
 ## Reading: the query hooks
 
@@ -157,6 +227,7 @@ temporal: {
   EffectiveToColumn: 'EffectiveTo', // optional (this is the default)
   asOfColumn: 'AsOf', // optional — the virtual @AsOf filter name
   sentinel: '2099-12-31T23:59:59.999Z', // optional — the open-end marker
+  replaceScheduled: false, // optional — see "Replacing a scheduled version"
 }
 ```
 
@@ -176,14 +247,20 @@ filter value matches no row, because a filter reads it as UTC.
 
 - **PostgreSQL / MariaDB / SQLite**: the supersede runs in one
   transaction (atomic), and the `UNIQUE(key, EffectiveTo)` constraint
-  enforces one-current-per-key even under concurrency. norm injects the
-  period columns as `DATETIME` so the far-future sentinel fits
+  enforces one-current-per-key even under concurrency. Two writers that
+  replace the same scheduled version at once leave one version, since
+  the constraint refuses a second row with the same key and end. norm
+  injects the period columns as `DATETIME` so the far-future sentinel fits
   (MariaDB's `TIMESTAMP` ends in 2038 on servers before 11.5).
 - **MongoDB** and the fetch-only dialects (Neon, Turso, D1) have no
   transactions, so the supersede is best-effort: a crash between the
-  close and the insert can leave an inconsistent version state, and on
+  close (or a replaced version's delete) and the insert can leave an
+  inconsistent version state, and on
   MongoDB the unique index that guards concurrent writers exists only
-  once the Migrator has applied the schema. Use
+  once the Migrator has applied the schema. Without it, two writers
+  that replace the same scheduled version at once can leave both rows.
+  MongoDB has no foreign keys, so nothing acts on rows that reference a
+  replaced version. Use
   temporal on a transaction-capable engine when the one-current
   guarantee matters.
 

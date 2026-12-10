@@ -44,6 +44,17 @@ const FeeTokens = Entity('fee_tokens', {
   Fees: Column.integer(),
 }, { pk: ['Id'], temporal: { key: ['Token'] } });
 
+/** `replaceScheduled` on, keyed on a plain and a digest column. */
+const FeePlans = Entity('fee_plans', {
+  Id: Column.varchar(40).default(() => crypto.randomUUID()),
+  Name: Column.varchar(30),
+  Token: Column.hash('SHA-256'),
+  Fees: Column.integer(),
+}, {
+  pk: ['Id'],
+  temporal: { key: ['Name', 'Token'], replaceScheduled: true },
+});
+
 const dbName = () =>
   env.get('DB_SCHEMA') ? `${env.get('DB_SCHEMA')}_norm` : undefined;
 
@@ -55,6 +66,7 @@ const MONGO = {
   database: env.get('MONGO_DB') || 'mongo',
   username: env.get('MONGO_USERNAME') || env.get('MONGO_USER') || undefined,
   password: env.get('MONGO_PASSWORD') || undefined,
+  authSource: env.get('MONGO_AUTHSOURCE') || undefined,
 };
 
 type Fixture = {
@@ -67,6 +79,8 @@ type Fixture = {
   ddl?: string;
   /** The same for `fee_tokens`. */
   tokensDdl?: string;
+  /** The same for `fee_plans`. */
+  plansDdl?: string;
   /** Schemaless engines only: wipe leftover docs before a run. truncate()
    * is disabled on a temporal entity (it would erase the whole history),
    * and Norm exposes no filterless delete, so go straight at the driver
@@ -86,6 +100,11 @@ const FIXTURES: Fixture[] = [
       Id TEXT PRIMARY KEY, Token TEXT NOT NULL, Fees INTEGER NOT NULL,
       EffectiveFrom TEXT NOT NULL, EffectiveTo TEXT NOT NULL,
       UNIQUE (Token, EffectiveTo))`,
+    plansDdl: `CREATE TABLE fee_plans (
+      Id TEXT PRIMARY KEY, Name TEXT NOT NULL, Token TEXT NOT NULL,
+      Fees INTEGER NOT NULL,
+      EffectiveFrom TEXT NOT NULL, EffectiveTo TEXT NOT NULL,
+      UNIQUE (Name, Token, EffectiveTo))`,
   },
   {
     name: 'postgres',
@@ -108,6 +127,11 @@ const FIXTURES: Fixture[] = [
       "Fees" INTEGER NOT NULL,
       "EffectiveFrom" TIMESTAMP NOT NULL, "EffectiveTo" TIMESTAMP NOT NULL,
       UNIQUE ("Token", "EffectiveTo"))`,
+    plansDdl: `CREATE TABLE fee_plans (
+      "Id" VARCHAR(40) PRIMARY KEY, "Name" VARCHAR(30) NOT NULL,
+      "Token" VARCHAR(128) NOT NULL, "Fees" INTEGER NOT NULL,
+      "EffectiveFrom" TIMESTAMP NOT NULL, "EffectiveTo" TIMESTAMP NOT NULL,
+      UNIQUE ("Name", "Token", "EffectiveTo"))`,
   },
   {
     name: 'maria',
@@ -130,6 +154,11 @@ const FIXTURES: Fixture[] = [
       '`Fees` INT NOT NULL, ' +
       '`EffectiveFrom` DATETIME(6) NOT NULL, `EffectiveTo` DATETIME(6) NOT NULL, ' +
       'UNIQUE (`Token`, `EffectiveTo`))',
+    plansDdl: 'CREATE TABLE fee_plans (' +
+      '`Id` VARCHAR(40) PRIMARY KEY, `Name` VARCHAR(30) NOT NULL, ' +
+      '`Token` VARCHAR(128) NOT NULL, `Fees` INT NOT NULL, ' +
+      '`EffectiveFrom` DATETIME(6) NOT NULL, `EffectiveTo` DATETIME(6) NOT NULL, ' +
+      'UNIQUE (`Name`, `Token`, `EffectiveTo`))',
   },
   {
     name: 'mongo',
@@ -142,6 +171,7 @@ const FIXTURES: Fixture[] = [
         await clean.connect();
         await clean.deleteMany('fee_schedule', {});
         await clean.deleteMany('fee_tokens', {});
+        await clean.deleteMany('fee_plans', {});
       } finally {
         await clean.disconnect().catch(() => {});
       }
@@ -176,17 +206,26 @@ for (const [i, fx] of FIXTURES.entries()) {
   describe(`norm temporal — live ${fx.name}`, () => {
     const { norm, reason } = OPENED[i]!;
     let db:
-      | NormDb<{ FeeSchedule: typeof FeeSchedule; FeeTokens: typeof FeeTokens }>
+      | NormDb<{
+        FeeSchedule: typeof FeeSchedule;
+        FeeTokens: typeof FeeTokens;
+        FeePlans: typeof FeePlans;
+      }>
       | undefined;
 
     beforeAll(async () => {
       if (norm === undefined) return;
-      db = norm.use(Schema('T', { FeeSchedule, FeeTokens }));
-      if (fx.ddl !== undefined && fx.tokensDdl !== undefined) {
+      db = norm.use(Schema('T', { FeeSchedule, FeeTokens, FeePlans }));
+      if (
+        fx.ddl !== undefined && fx.tokensDdl !== undefined &&
+        fx.plansDdl !== undefined
+      ) {
         await db.raw('DROP TABLE IF EXISTS fee_schedule').catch(() => {});
         await db.raw(fx.ddl);
         await db.raw('DROP TABLE IF EXISTS fee_tokens').catch(() => {});
         await db.raw(fx.tokensDdl);
+        await db.raw('DROP TABLE IF EXISTS fee_plans').catch(() => {});
+        await db.raw(fx.plansDdl);
       } else {
         // Mongo: clear any leftover documents from a previous run.
         await fx.clear?.();
@@ -197,6 +236,7 @@ for (const [i, fx] of FIXTURES.entries()) {
       if (db !== undefined && fx.ddl !== undefined) {
         await db.raw('DROP TABLE IF EXISTS fee_schedule').catch(() => {});
         await db.raw('DROP TABLE IF EXISTS fee_tokens').catch(() => {});
+        await db.raw('DROP TABLE IF EXISTS fee_plans').catch(() => {});
       }
       await norm?.disconnect().catch(() => {});
     });
@@ -230,6 +270,71 @@ for (const [i, fx] of FIXTURES.entries()) {
         NormQueryError,
       );
       asserts.assertEquals(err.code, 'TEMPORAL_OVERLAP');
+      asserts.assertStringIncludes(err.message, 'temporal.replaceScheduled');
+    });
+
+    it('replaceScheduled: a write at the start of a scheduled version replaces it', async () => {
+      if (db === undefined) {
+        requireLive(reason);
+        console.warn(`  (skipped) ${reason}`);
+        return;
+      }
+      const repo = db.repo('FeePlans');
+      const key = { Name: 'Swap', Token: 'swap' };
+      const s1 = new Date(Date.now() + 3_600_000);
+      const s2 = new Date(s1.getTime() + 3_600_000);
+      const now = await repo.insert({ ...key, Fees: 1 });
+      await repo.insert({ ...key, Fees: 2, EffectiveFrom: s1 });
+      await repo.insert({ ...key, Fees: 3, EffectiveFrom: s2 });
+      await repo.insert({ ...key, Fees: 20, EffectiveFrom: s1 }); // middle
+      await repo.insert({ ...key, Fees: 30, EffectiveFrom: s2 }); // last
+
+      const all = await repo.find({ '@Name': 'Swap', '@Token': 'swap' }, {
+        orderBy: { '@EffectiveFrom': 'ASC' },
+      });
+      asserts.assertEquals(
+        all.data.map((r) => [r.Fees, ms(r.EffectiveFrom), ms(r.EffectiveTo)]),
+        [
+          [1, ms(now.data[0]!.EffectiveFrom), s1.getTime()],
+          [20, s1.getTime(), s2.getTime()],
+          [30, s2.getTime(), ms(SENTINEL)],
+        ],
+        fx.name,
+      );
+
+      // A version in force is not replaced.
+      const err = await asserts.assertRejects(
+        () =>
+          repo.insert({
+            ...key,
+            Fees: 4,
+            EffectiveFrom: now.data[0]!.EffectiveFrom,
+          }),
+        NormQueryError,
+      );
+      asserts.assertEquals(err.code, 'TEMPORAL_OVERLAP');
+    });
+
+    it('replaceScheduled: two writers replacing one version leave one version', async () => {
+      if (db === undefined) {
+        requireLive(reason);
+        console.warn(`  (skipped) ${reason}`);
+        return;
+      }
+      // MongoDB has no transaction, and here no unique index: both rows
+      // can stay.
+      if (fx.ddl === undefined) return;
+      const repo = db.repo('FeePlans');
+      const key = { Name: 'Race', Token: 'race' };
+      const s1 = new Date(Date.now() + 3_600_000);
+      await repo.insert({ ...key, Fees: 1, EffectiveFrom: s1 });
+      const results = await Promise.allSettled([
+        repo.insert({ ...key, Fees: 2, EffectiveFrom: s1 }),
+        repo.insert({ ...key, Fees: 3, EffectiveFrom: s1 }),
+      ]);
+      const all = await repo.find({ '@Name': 'Race', '@Token': 'race' });
+      asserts.assertEquals(all.count, 1, fx.name);
+      asserts.assert(results.some((r) => r.status === 'fulfilled'));
     });
 
     it('a batch applies its rows in order', async () => {

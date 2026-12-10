@@ -236,7 +236,10 @@ describe('norm peppered digests — hashPepper, legacyHashes, rehash', () => {
           token: keyed
             ? Column.hash('SHA-256', { keyed: true })
             : Column.hash('SHA-256'),
-        }, { pk: ['id'], temporal: { key: ['token'] } }),
+        }, {
+          pk: ['id'],
+          temporal: { key: ['token'], replaceScheduled: true },
+        }),
       }));
     // The unkeyed schema cannot hold the keyed `Tokens`, so v2 drops it.
     await new Migrator(rates(false), { dir: migDir }).snapshot();
@@ -260,6 +263,22 @@ describe('norm peppered digests — hashPepper, legacyHashes, rehash', () => {
       '@AsOf': new Date(Date.now() + 1000),
     });
     asserts.assertEquals(current.data.map((r) => r.id), [2]);
+
+    // A scheduled version stored under the plain digest is replaced by a
+    // write at its start.
+    const start = new Date(Date.now() + 3_600_000);
+    await rates(false).repo('Rates').insert({
+      id: 3,
+      token: 'later',
+      EffectiveFrom: start,
+    });
+    await bridged.repo('Rates').insert({
+      id: 4,
+      token: 'later',
+      EffectiveFrom: start,
+    });
+    const later = await bridged.repo('Rates').find({ '@token': 'later' });
+    asserts.assertEquals(later.data.map((r) => r.id), [4]);
   });
 
   it('a keyed digest column stores HMAC-algo; it needs the pepper, and keyed PBKDF2 is refused', async () => {

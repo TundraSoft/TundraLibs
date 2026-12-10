@@ -342,6 +342,11 @@ export type TemporalTableOptions<
    * (not NULL) lets a plain `UNIQUE(key…, EffectiveTo)` enforce
    * one-current-per-key on every dialect. Provide an ISO-8601 string. */
   readonly sentinel?: string;
+  /** Let an `insert()` whose `EffectiveFrom` equals the start of a
+   * version that has not started yet replace that version, instead of
+   * throwing `TEMPORAL_OVERLAP` (default `false`).
+   * @since 1.16.0 */
+  readonly replaceScheduled?: boolean;
 };
 
 /** VIEW options — DB-side, joinable, composable. */
@@ -609,6 +614,9 @@ export type EmittedTemporal = {
   /** Virtual point-in-time filter column name (rewrites to a from/to
    * range). Filter-only — not a stored column. */
   readonly asOf: string;
+  /** {@link TemporalTableOptions.replaceScheduled}; absent when off.
+   * @since 1.16.0 */
+  readonly replaceScheduled?: true;
 };
 
 /** Normalized {@link AuditTableOptions} on the SOURCE entity's emitted
@@ -888,7 +896,14 @@ function buildTemporal(
   // `asOf` is NOT added to specs — it is a virtual filter-only column,
   // rewritten to a from/to range at query time.
   return {
-    emitted: { key, from, to, sentinel, asOf },
+    emitted: {
+      key,
+      from,
+      to,
+      sentinel,
+      asOf,
+      ...(t.replaceScheduled === true ? { replaceScheduled: true } : {}),
+    },
     unique: { name: `${name}_temporal_current`, cols: [...key, to] },
   };
 }
