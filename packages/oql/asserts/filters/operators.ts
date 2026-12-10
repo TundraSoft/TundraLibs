@@ -67,7 +67,7 @@ type ColumnTypeHint = 'string' | 'number' | 'bigint' | 'date' | 'boolean';
  * Asserts that a value is a valid Operators value.
  *
  * The Operators type supports:
- * - Direct values: null, primitive value, or array of values
+ * - Direct values: null, a primitive, `Date` or `Uint8Array`, or an array of them
  * - Operator objects: { $eq, $ne, $gt, $gte, $lt, $lte, $in, $nin, $null }
  * - String operators: { $like, $ilike, $startsWith, etc. } (for string columns)
  * - Comparison operators: { $gt, $gte, $lt, $lte } (for string/numeric/date columns)
@@ -126,7 +126,7 @@ export const assertOperators: <T extends _ColumnTypes = _ColumnTypes>(
   // Direct primitive value
   if (
     typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean' ||
-    typeof x === 'bigint' || x instanceof Date
+    typeof x === 'bigint' || x instanceof Date || x instanceof Uint8Array
   ) {
     return;
   }
@@ -149,7 +149,7 @@ export const assertOperators: <T extends _ColumnTypes = _ColumnTypes>(
       if (
         typeof elem !== 'string' && typeof elem !== 'number' &&
         typeof elem !== 'boolean' && typeof elem !== 'bigint' &&
-        !(elem instanceof Date)
+        !(elem instanceof Date) && !(elem instanceof Uint8Array)
       ) {
         throw new TypeError(
           `Invalid Operators: Array element at index ${i} must be a primitive value, got ${typeof elem}`,
@@ -257,7 +257,7 @@ const validateArrayElement = (
   if (
     typeof elem !== 'string' && typeof elem !== 'number' &&
     typeof elem !== 'boolean' && typeof elem !== 'bigint' &&
-    !(elem instanceof Date)
+    !(elem instanceof Date) && !(elem instanceof Uint8Array)
   ) {
     throw new TypeError(
       `Invalid Operators: '${key}' array element at index ${index} must be a primitive value, got ${typeof elem}`,
@@ -309,13 +309,13 @@ const validateComparisonOperator = (
   if (
     typeof value === 'string' || typeof value === 'number' ||
     typeof value === 'boolean' || typeof value === 'bigint' ||
-    value instanceof Date
+    value instanceof Date || value instanceof Uint8Array
   ) return;
   if (isExpressionObject(value)) {
     return validateExpressionValue(key, value, columnList);
   }
   throw new TypeError(
-    `Invalid Operators: '${key}' operator must have a primitive value, Date, or Expression, got ${typeof value}`,
+    `Invalid Operators: '${key}' operator must have a primitive value, Date, Uint8Array, or Expression, got ${typeof value}`,
   );
 };
 

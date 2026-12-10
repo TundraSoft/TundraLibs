@@ -33,6 +33,29 @@ describe('oql.asserts.Filters.Operators', () => {
       assertOperators<{ created: Date }>(new Date());
     });
 
+    it('valid: a Uint8Array directly, in a list, and in every value and ordering operator', () => {
+      const bytes = new Uint8Array([1, 2]);
+      assertOperators(bytes);
+      assertOperators([bytes]);
+      assertOperators({
+        $eq: bytes,
+        $ne: bytes,
+        $in: [bytes],
+        $nin: [bytes],
+        $gt: bytes,
+        $lte: bytes,
+        $between: [bytes, bytes],
+      });
+    });
+
+    it('invalid: a Uint8Array as a pattern', () => {
+      asserts.assertThrows(
+        () => assertOperators({ $like: new Uint8Array([1]) }),
+        TypeError,
+        "'$like' operator must have a string value",
+      );
+    });
+
     it('valid: array of primitives', () => {
       assertOperators<{ tags: string[] }>(['a', 'b', 'c']);
     });

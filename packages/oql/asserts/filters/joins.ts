@@ -118,7 +118,7 @@ export const assertJoinFilter: <
     if (
       typeof value === 'string' || typeof value === 'number' ||
       typeof value === 'boolean' || typeof value === 'bigint' ||
-      value instanceof Date
+      value instanceof Date || value instanceof Uint8Array
     ) {
       continue;
     }
@@ -326,7 +326,7 @@ export const assertJoinDetails: <
       const isColumn = typeof value === 'string' &&
         isColumnIdentifier(value, columnList);
       const isExpression = typeof value === 'object' && value !== null &&
-        !(value instanceof Date);
+        !(value instanceof Date) && !(value instanceof Uint8Array);
       if (!isColumn && !isExpression) {
         throw new TypeError(
           `Invalid JoinDetails: 'nullSafe' entry '${key}' must compare against a column or an expression`,
