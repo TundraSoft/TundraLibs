@@ -10,6 +10,8 @@ changelog has those.
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
   - [A NOT NULL column with no value fails before the insert](#a-not-null-column-with-no-value-fails-before-the-insert)
+  - [Bytes written to MariaDB as JSON text](#bytes-written-to-mariadb-as-json-text)
+  - [A MongoDB binary column reads as a `Uint8Array`](#a-mongodb-binary-column-reads-as-a-uint8array)
 - [1.13.0](#1130)
   - [A Postgres session runs in UTC](#a-postgres-session-runs-in-utc)
   - [MariaDB dates are written and read in UTC](#mariadb-dates-are-written-and-read-in-utc)
@@ -283,6 +285,8 @@ differently. Run `renderPlans()`, review the new statements, then apply.
   stored hash is repaired:
   [One-time repair](NORM-Migrations.md#one-time-repair).
 - A number enum with a fraction: the next section.
+- MariaDB binary values written as JSON text:
+  [Bytes written to MariaDB as JSON text](#bytes-written-to-mariadb-as-json-text).
 
 `Entity()` now throws `NormDefinitionError` for a definition that could
 never work, where 1.15 accepted it and failed later or did nothing: an
@@ -340,6 +344,55 @@ database's own defaults or triggers. A column the database fills itself
 before when it was outside the pick-list, and now fails. Declare the
 default on the column, or make it `.nullable()`. A table the Migrator
 created is not affected: its database default comes from the definition.
+
+### Bytes written to MariaDB as JSON text
+
+Up to 1.15, a `blob()`, `binary()` or `varbinary()` value reached MariaDB
+as the JSON text of the `Uint8Array`, `{"0":1,"1":2,…}`, because the
+MariaDB driver sent only a Node `Buffer` as bytes. A column too narrow for
+the text refused the write with `QUERY_EXECUTION_FAILED`; a `blob()` or a
+wide enough column stored the text. 1.16 writes the bytes, and leaves the
+stored text as it is: `find()` returns the text's bytes, and a filter by
+the original value does not match the row. `verify()` does not report
+these rows: it checks the database's structure, not its values.
+
+This finds them, here in the column `tag` of the table `files`:
+
+```sql
+SELECT id FROM files
+WHERE CONVERT(tag USING utf8mb4)
+  REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
+```
+
+and this writes each one back as its bytes. `JSON_TABLE` needs MariaDB
+10.6 or later. `GROUP_CONCAT` cuts its result at `group_concat_max_len`,
+1 MiB by default, so raise it for the session first if a value can exceed
+512 KiB:
+
+```sql
+UPDATE files SET tag = (
+  SELECT UNHEX(GROUP_CONCAT(LPAD(HEX(j.b), 2, '0') ORDER BY j.i SEPARATOR ''))
+  FROM JSON_TABLE(
+    CONVERT(tag USING utf8mb4), '$.*'
+    COLUMNS (i FOR ORDINALITY, b INT PATH '$')
+  ) AS j
+)
+WHERE CONVERT(tag USING utf8mb4)
+  REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
+```
+
+An empty `Uint8Array` was stored as `{}`, the same two bytes as `0x7B7D`,
+so neither query touches it: check such values by hand.
+
+### A MongoDB binary column reads as a `Uint8Array`
+
+A `blob()`, `binary()` or `varbinary()` column on MongoDB read as the
+driver's BSON `Binary` object. It now reads as a `Uint8Array`, the type
+the column declares and every other engine returns, in a row, in a
+relation row and in a write's returned rows. Code that called `Binary`
+methods such as `.value()` or `.toString('hex')` on it needs the
+`Uint8Array` equivalent. A value stored as another BSON binary subtype,
+a UUID among them, reads as its bytes too.
 
 ## 1.13.0
 
