@@ -988,7 +988,13 @@ export class MemcachedEngine extends BaseEngine<
     }
   }
 
-  /** `CONNECTION_LOST` for a failed socket read or write. */
+  /**
+   * `CONNECTION_LOST` for a failed socket read or write. A command whose
+   * write failed never reached the server, since each goes out in one
+   * write; one whose read failed may have run. On Deno a write to a closed
+   * socket succeeds, so every case shows as a failed read. The error does
+   * not say which; Drivers-Errors.md does.
+   */
   private __lost(cause: unknown): EngineError {
     return new EngineError('CONNECTION_LOST', {
       instanceId: this.instanceId,

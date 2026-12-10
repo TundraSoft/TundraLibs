@@ -677,10 +677,13 @@ export class PgConnection {
         // and is destroyed rather than handed back out mid-protocol.
         this.__closed = true;
         if (!this.__ready) throw e;
+        // The request went out, so unlike a failed write the statement may
+        // have run. The error does not say which; Drivers-Errors.md does.
         throw this.__lost(e);
       }
       if (chunk === null) {
         this.__closed = true;
+        // Same as a rejected read: the statement may have run.
         throw new EngineError('CONNECTION_LOST', {
           instanceId: this.__instanceId,
           reason: 'Postgres connection closed',
