@@ -805,7 +805,7 @@ export const TopLinks = Entity('top_links', {
 | `comment`         | all         | Documentation only: kept on the definition, never sent to the database.                                                                                               |
 | `defaultPageSize` | all         | Rows a limit-less `find()` fetches (default `10`). `0` means unbounded, and every such read emits a `warning` event.                                                  |
 | `cache`           | all         | Read-cache TTL in minutes (`0`/omitted = off; needs a `cache` config on `Norm`). See [Read caching](NORM-Caching.md).                                                 |
-| `temporal`        | TABLE       | Make it an effective-dated [temporal table](NORM-Temporal.md): norm keeps every version; `insert` supersedes, and `update`/`upsert`/`truncate`/`delete` are disabled. |
+| `temporal`        | TABLE       | Effective-dated [temporal table](NORM-Temporal.md): `insert` supersedes, all other writes throw. `replaceScheduled: true` lets an insert replace a scheduled version. |
 | `audit`           | TABLE       | Generate a versioned [audit replica](NORM-Audit.md): the table itself is unchanged; norm mirrors every write into it.                                                 |
 | `query`           | VIEW, QUERY | Required on read-only kinds. The stored OQL `SELECT`.                                                                                                                 |
 | `materialized`    | VIEW        | `CREATE MATERIALIZED VIEW` (Postgres; degrades elsewhere).                                                                                                            |

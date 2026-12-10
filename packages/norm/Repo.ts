@@ -3893,7 +3893,10 @@ export class Repo<
    * one path handles both the common supersede and back/future-dated
    * versions (future-scheduling included). A key with no version in force
    * at the cutover, only scheduled ones, gets a version that ends where the
-   * first scheduled one starts. A batch applies its rows in order: a row
+   * first scheduled one starts. With `replaceScheduled`, a supplied
+   * `EffectiveFrom` equal to the start of a version that has not started
+   * replaces it: the scheduled row is deleted and the new one takes its
+   * period. A batch applies its rows in order: a row
    * after the first is planned again inside the run, so it sees the rows
    * before it. Runs in ONE transaction on a
    * transaction-capable engine; best-effort on a no-transaction engine
@@ -3919,9 +3922,13 @@ export class Repo<
 
     // Per row: resolve the cutover (validated) and the version it splits,
     // so the new version can INHERIT that version's end boundary.
-    const plans: Array<
-      { row: Row; cutover: Date; newTo: Date; close: boolean }
-    > = [];
+    const plans: Array<{
+      row: Row;
+      cutover: Date;
+      newTo: Date;
+      close: boolean;
+      scheduled?: Row;
+    }> = [];
     for (let i = 0; i < rows.length; i++) {
       const cutover = this.__temporalCutover(suppliedFroms[i]);
       plans.push({
@@ -3930,6 +3937,12 @@ export class Repo<
         ...await this.__temporalPlan(rows[i]!, cutover),
       });
     }
+    // Key and start of every version this call has written: a later row
+    // of the batch never replaces one of them.
+    const written = new Set<string>();
+    const versionId = (row: Row, cutover: Date) =>
+      JSON.stringify([...t.key.map((col) => row[col]), cutover.getTime()]);
+    let replaced = false;
 
     const run = async (txId: string | undefined): Promise<void> => {
       // Reads inside the run must see its own writes.
@@ -3942,9 +3955,47 @@ export class Repo<
       );
       for (const [i, plan] of plans.entries()) {
         const { row, cutover } = plan;
-        const { newTo, close } = i === 0
+        const { newTo, close, scheduled } = i === 0
           ? plan
           : await reader.__temporalPlan(row, cutover);
+        if (scheduled !== undefined) {
+          if (written.has(versionId(row, cutover))) {
+            throw this.__temporalOverlap(
+              'Two rows of one insert() cannot start at the same instant.',
+            );
+          }
+          if (!t.replaceScheduled) {
+            throw this.__temporalOverlap(
+              `That version has not started: set temporal.replaceScheduled ` +
+                `on '${c.key}' to replace it.`,
+            );
+          }
+          // The scheduled version never came into force: remove it, and
+          // the insert below takes its period.
+          const where = await this._mergeScopeWhere(
+            await this._prepareWhere({
+              ...this.__temporalKeyFilter(row),
+              [`@${t.from}`]: cutover,
+            }),
+            scopeApplied,
+          );
+          const dependents = this.__auditEdges(c, 'delete').length > 0
+            ? await this.__auditDependents([scheduled], 'delete', txId)
+            : [];
+          const dres = await this._executor.execute<Row>(
+            {
+              type: 'DELETE',
+              ...this._irBase(),
+              columns: c.columnNames,
+              ...(where !== undefined ? { where } : {}),
+            } as Query<'DELETE'>,
+            txId,
+          );
+          time += dres.time;
+          isSlow ||= dres.isSlow;
+          await this.__auditReconcile(dependents, txId);
+          replaced = true;
+        }
         // 1. Close the version in force at the cutover (the `@AsOf`
         //    predicate selects exactly it — the current version in the
         //    common case). Skipped when the key has no version yet.
@@ -3978,6 +4029,7 @@ export class Repo<
         time += ires.time;
         isSlow ||= ires.isSlow;
         returned.push(...ires.data);
+        written.add(versionId(row, cutover));
       }
     };
 
@@ -3990,7 +4042,8 @@ export class Repo<
     }
 
     this._emitCall('INSERT', time, isSlow, id);
-    await this._invalidateCache();
+    // A replaced version's delete can remove rows of other tables too.
+    await this._invalidateCache(replaced);
     const out = await this.__finishReturning(returned, decrypt);
     return makeResult<ReadRowOf<D>[]>({
       id,
@@ -4093,15 +4146,31 @@ export class Repo<
     return res.data[0];
   }
 
+  private __temporalOverlap(hint?: string): NormQueryError {
+    const c = this._compiled;
+    const t = c.temporal!;
+    return new NormQueryError(
+      `${c.key}.insert(): ${t.from} must be strictly after the current ` +
+        `version's ${t.from} — cannot start a version before the one ` +
+        `it supersedes.${hint === undefined ? '' : ` ${hint}`}`,
+      { entity: c.key, subject: t.from, code: 'TEMPORAL_OVERLAP' },
+    );
+  }
+
   /** Where a new version of `row`'s key starting at `cutover` ends, and
    * whether a version in force at `cutover` must be closed first.
+   * `scheduled` is the version that starts at `cutover`, more than the
+   * skew tolerance after the host's clock: the one a `replaceScheduled`
+   * entity replaces. Only a supplied `EffectiveFrom` is that far ahead: a
+   * "now" stamp is never after the clock it is compared with.
    *
    * @throws {@link NormQueryError} `TEMPORAL_OVERLAP` when `cutover` is not
-   *   after the start of the version it would split. */
+   *   after the start of the version it would split, and that version is
+   *   not `scheduled`. */
   private async __temporalPlan(
     row: Row,
     cutover: Date,
-  ): Promise<{ newTo: Date; close: boolean }> {
+  ): Promise<{ newTo: Date; close: boolean; scheduled?: Row }> {
     const c = this._compiled;
     const t = c.temporal!;
     const active = await this.__versionAt(row, cutover);
@@ -4115,15 +4184,15 @@ export class Repo<
       };
     }
     const activeFrom = new Date(active[t.from] as string).getTime();
-    if (cutover.getTime() <= activeFrom) {
-      throw new NormQueryError(
-        `${c.key}.insert(): ${t.from} must be strictly after the current ` +
-          `version's ${t.from} — cannot start a version before the one ` +
-          `it supersedes.`,
-        { entity: c.key, subject: t.from, code: 'TEMPORAL_OVERLAP' },
-      );
+    const newTo = new Date(active[t.to] as string);
+    if (
+      cutover.getTime() === activeFrom &&
+      activeFrom > Math.max(Date.now(), __temporalClockMs) + TEMPORAL_SKEW_MS
+    ) {
+      return { newTo, close: false, scheduled: active };
     }
-    return { newTo: new Date(active[t.to] as string), close: true };
+    if (cutover.getTime() <= activeFrom) throw this.__temporalOverlap();
+    return { newTo, close: true };
   }
 
   /**
