@@ -10,6 +10,7 @@ changelog has those.
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
   - [A NOT NULL column with no value fails before the insert](#a-not-null-column-with-no-value-fails-before-the-insert)
+  - [A default takes `beforeWrite` before its guard](#a-default-takes-beforewrite-before-its-guard)
 - [1.13.0](#1130)
   - [A Postgres session runs in UTC](#a-postgres-session-runs-in-utc)
   - [MariaDB dates are written and read in UTC](#mariadb-dates-are-written-and-read-in-utc)
@@ -340,6 +341,31 @@ database's own defaults or triggers. A column the database fills itself
 before when it was outside the pick-list, and now fails. Declare the
 default on the column, or make it `.nullable()`. A table the Migrator
 created is not affected: its database default comes from the definition.
+
+### A default takes `beforeWrite` before its guard
+
+A literal or generated default, on insert or as a `defaultOnUpdate`, now
+takes the steps a written value takes: `beforeWrite`, then the column's
+`.guard()` and declared width. Earlier versions ran the guard on the
+default first and `beforeWrite` on what it returned, so the guard never
+saw the value that was stored.
+
+A column with both a `beforeWrite` and a default is affected when the
+two steps give a different result in the other order:
+
+| Column                                                                           | Before        | Now                   |
+| -------------------------------------------------------------------------------- | ------------- | --------------------- |
+| `.guard()` trims, `beforeWrite` turns spaces into `-`, default `' hello world '` | `hello-world` | `-hello-world-`       |
+| `.guard()` allows 6 characters, `beforeWrite` adds `SKU-`, default `'ABCDE'`     | `SKU-ABCDE`   | `NormValidationError` |
+| `.guard()` allows at most 5, `beforeWrite` doubles, `defaultOnUpdate(4)`         | `8`           | `NormValidationError` |
+
+The first shape stores a different value for new rows, the one a caller
+writing the default would get. The other two now fail `insert()`,
+`upsert()` or `update()` with a `NormValidationError` naming the column,
+where the stored value breaks the column's own rules: the same error a
+caller writing that value gets. Rows written earlier keep the value they
+hold. A column whose guard and `beforeWrite` give the same result in
+either order, such as a trim with a lower-case, is not affected.
 
 ## 1.13.0
 
