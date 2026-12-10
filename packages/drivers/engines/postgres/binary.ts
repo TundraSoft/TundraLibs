@@ -75,7 +75,11 @@ const FLOAT8_NUMERIC_DIGITS = 15;
 /** Significant digits in a finite number's shortest round-trip text. */
 function significantDigits(text: string): number {
   const mantissa = text.replace('-', '').split('e')[0]!.replace('.', '');
-  return mantissa.replace(/^0+/, '').replace(/0+$/, '').length;
+  let start = 0;
+  let end = mantissa.length;
+  while (start < end && mantissa[start] === '0') start++;
+  while (end > start && mantissa[end - 1] === '0') end--;
+  return end - start;
 }
 
 /**
