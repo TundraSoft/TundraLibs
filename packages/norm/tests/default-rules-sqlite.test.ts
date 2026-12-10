@@ -91,7 +91,9 @@ describe('norm: a default outside the pick-list obeys its column (live sqlite)',
     );
     asserts.assertEquals(
       err.context.issues.map((i) => [i.path, i.op]),
-      [['[0].code', 'insert'], ['[0].made', 'insert']],
+      [0, 1].flatMap((
+        i,
+      ) => [[`[${i}].code`, 'insert'], [`[${i}].made`, 'insert']]),
     );
     asserts.assertEquals((await db.repo('Bad').count()).count, 0);
   });

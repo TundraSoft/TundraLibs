@@ -939,6 +939,22 @@ The lists govern the payload surface, not norm itself: norm-maintained
 behavior such as hash siblings and the `defaultOnUpdate` auto-touch
 always runs regardless.
 
+A NOT NULL column outside the `insert` list still needs a value on
+every `insert()` and `upsert()`. Its insert default fills it (a literal,
+a function, or an expression), or the active `db.scope(...)` does; a
+`defaultOnUpdate` value does not. A hash sibling and the temporal
+period columns are filled by norm. A primary key column is left to the
+database, which may generate it (the SQLite rowid, an identity or
+auto-increment column). Any other such column with no value fails the
+write with a `NormValidationError` before a query is sent, one issue per
+row and column. `Entity()` accepts the column, because a scope can fill
+it. A database `DEFAULT` or trigger the column does not declare is not
+seen: declare the default on the column, or make it `.nullable()`.
+norm supports database structures its Migrator created; it does not yet
+import one made by other means. See
+[Upgrade notes](NORM-Upgrading.md#a-not-null-column-with-no-value-fails-before-the-insert).
+MongoDB has no NOT NULL and writes the document without the field.
+
 ## Foreign keys and relations
 
 A foreign key is a named alias mapping local columns to a target's

@@ -1459,6 +1459,92 @@ describe('norm.Repo — an expression on a date() column', () => {
   });
 });
 
+describe('norm.Repo — a NOT NULL column outside the insert pick-list', () => {
+  const Notes = Entity('notes', {
+    id: Column.integer(),
+    body: Column.varchar(9),
+    rev: Column.integer().defaultOnUpdate(2),
+    made: Column.varchar(9).default((() => undefined) as never),
+    pin: Column.varchar(40).encrypt().hash(),
+    tenant: Column.integer(),
+    lit: Column.varchar(9).default('x'),
+    at: Column.timestamp().default({ $$_expression: 'NOW' }),
+    opt: Column.varchar(9).nullable(),
+    tail: Column.mask('body', (v: string) => v.slice(-2)),
+  }, { pk: ['id'], insert: ['opt'] });
+  const Odd = Entity('odd', {
+    id: Column.integer(),
+    n: Column.integer().default(() => 'x' as never),
+    body: Column.varchar(9),
+  }, { pk: ['id'], insert: ['id'] });
+  const schema = () => use(Schema('RQ', { Notes, Odd }));
+  const mock = (dialect: Executor['capabilities']['dialect']) => {
+    const exec = new MockExec();
+    Object.assign(exec.capabilities, { dialect });
+    const runtime = compileRuntime(
+      schema(),
+      { secret: SECRET },
+      exec,
+      () => {},
+    );
+    return {
+      db: new NormDb<ReturnType<typeof schema>>(runtime, exec, undefined),
+      exec,
+    };
+  };
+  // Not the key, which the database may generate, `pin_hash`, the mask,
+  // or a column a default fills.
+  const MISSING = ['body', 'rev', 'made', 'pin', 'tenant'];
+  const paths = async (run: () => Promise<unknown>) =>
+    (await asserts.assertRejects(run, NormValidationError)).context.issues
+      .map((i) => i.path);
+
+  it('is reported for every row before a query is sent, on the SQL engines', async () => {
+    for (const dialect of ['sqlite', 'postgres', 'maria'] as const) {
+      const { db, exec } = mock(dialect);
+      const notes = db.repo('Notes');
+      asserts.assertEquals(await paths(() => notes.insert({})), MISSING);
+      asserts.assertEquals(
+        await paths(() => notes.insert([{}, { opt: 'a' }])),
+        [0, 1].flatMap((i) => MISSING.map((col) => `[${i}].${col}`)),
+      );
+      asserts.assertEquals(
+        await paths(() => notes.upsert({}, { conflictKeys: ['opt'] })),
+        MISSING,
+      );
+      // The active scope fills its column.
+      asserts.assertEquals(
+        await paths(() => db.scope({ '@tenant': 7 }).repo('Notes').insert({})),
+        MISSING.filter((col) => col !== 'tenant'),
+      );
+      // A null scope value is no value.
+      asserts.assertEquals(
+        await paths(() =>
+          db.scope({ '@tenant': null }).repo('Notes').insert({})
+        ),
+        MISSING,
+      );
+      asserts.assertEquals(exec.calls.length, 0, dialect);
+    }
+  });
+
+  it('is reported with a failing default, for every row, in one error', async () => {
+    const { db, exec } = mock('sqlite');
+    asserts.assertEquals(
+      await paths(() => db.repo('Odd').insert([{ id: 1 }, { id: 2 }])),
+      ['[0].n', '[0].body', '[1].n', '[1].body'],
+    );
+    asserts.assertEquals(exec.calls.length, 0);
+  });
+
+  it('is left to MongoDB, which has no NOT NULL', async () => {
+    const { db, exec } = mock('mongo');
+    await db.repo('Notes').insert({});
+    const { data } = exec.lastOf('INSERT') as unknown as { data: Row[] };
+    asserts.assertEquals([data[0]!.lit, data[0]!.body], ['x', undefined]);
+  });
+});
+
 describe('norm.Repo — nullSafe relation keys', () => {
   // `tenant` is NOT NULL on both ends, `code`/`orgCode` nullable on both:
   // only the second pair can ever be NULL-safe. The pair is a declared

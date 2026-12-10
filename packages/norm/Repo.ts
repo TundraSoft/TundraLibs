@@ -3508,7 +3508,8 @@ export class Repo<
    * @throws {@link NormQueryError} If `data` is an empty array
    *   (`EMPTY_PAYLOAD`), or a payload value contradicts the active
    *   `db.scope(...)` (`SCOPE_VIOLATION`).
-   * @throws {@link NormValidationError} If a value fails its column rules.
+   * @throws {@link NormValidationError} If a value fails its column rules,
+   *   or a NOT NULL column outside the insert pick-list has no value.
    *
    * @example
    * ```typescript ignore
@@ -4231,7 +4232,8 @@ export class Repo<
    *   row does not pass an `updateOnConflict` column, a payload value
    *   contradicts the active `db.scope(...)`, or the write would collide
    *   with a row outside that scope.
-   * @throws {@link NormValidationError} If a value fails its column rules.
+   * @throws {@link NormValidationError} If a value fails its column rules,
+   *   or a NOT NULL column outside the insert pick-list has no value.
    * @throws {TypeError} From `@tundralibs/oql`'s query asserts when a
    *   `conflictKeys` entry names a column the entity does not have.
    */
@@ -5416,7 +5418,9 @@ export class Repo<
    * caller-supplied expression markers from the validation view →
    * GENERATED-GUARDIAN validation (returns parsed rows with declared
    * defaults filled) → merge markers back + post-validation defaults
-   * (expressions + scope-excluded system columns) → encrypt + hash.
+   * (expressions + scope-excluded system columns) → on insert/upsert,
+   * every NOT NULL column outside the pick-list has a value → encrypt +
+   * hash.
    */
   private async __prepareValidated(
     payload: Row[],
@@ -5540,11 +5544,14 @@ export class Repo<
         !c.localEncrypted.has(col)
       )
       : [];
+    const required = op === 'update' ? [] : this.__requiredOutsidePickList();
+    // Every row is checked before one error is thrown, as the entity
+    // guardian checks every row of a batch.
+    const issues: ValidationIssue[] = [];
     const out: Row[] = [];
     for (let i = 0; i < parsed.length; i++) {
       let row = parsed[i]!;
       if (markers[i] !== undefined) row = { ...row, ...markers[i] };
-      const issues: ValidationIssue[] = [];
       for (const [col, d] of postDefaults) {
         if (row[col] !== undefined) continue;
         const v = typeof d === 'function' ? (d as () => unknown)() : d;
@@ -5563,7 +5570,17 @@ export class Repo<
             )
             : v;
       }
-      if (issues.length > 0) throw new NormValidationError({ issues });
+      for (const col of required) {
+        if (row[col] !== undefined) continue;
+        issues.push({
+          model: c.key,
+          op,
+          path: (isBatch ? `[${i}].` : '') + col,
+          message: `is NOT NULL and has no value: it is outside the insert ` +
+            `pick-list, and no default or scope value fills it`,
+        });
+      }
+      if (issues.length > 0) continue;
       // Guardian-filled and post-injected defaults never saw the
       // caller-payload beforeWrite pass — normalize them now, or the
       // stored plaintext/hash sibling of a defaulted value would
@@ -5592,7 +5609,34 @@ export class Repo<
       }
       out.push(await this.__encryptRow(row));
     }
+    if (issues.length > 0) throw new NormValidationError({ issues });
     return out;
+  }
+
+  /**
+   * The NOT NULL columns outside the insert pick-list that only a norm
+   * default can fill. Left out: a hash sibling, which follows its source;
+   * the temporal period columns; a column the active scope sets to a
+   * value; and a primary key column, which the database may generate
+   * without norm knowing (the SQLite rowid, identity, auto-increment).
+   * None on MongoDB, which has no NOT NULL.
+   */
+  private __requiredOutsidePickList(): string[] {
+    const c = this._compiled;
+    if (this._executor.capabilities.dialect === 'mongo') return [];
+    const specs = c.def.columns as Record<string, ColumnSpec>;
+    const filled = new Set<string>([
+      ...((c.def as { primaryKeys?: readonly string[] }).primaryKeys ?? []),
+      ...c.hashSiblings.values(),
+      ...(c.temporal !== undefined ? [c.temporal.from, c.temporal.to] : []),
+    ]);
+    for (const [col, v] of this._scopeForOp() ?? []) {
+      if (v !== null) filled.add(col);
+    }
+    return c.columnNames.filter((col) =>
+      specs[col]!.disableInsert === true && specs[col]!.nullable !== true &&
+      !filled.has(col)
+    );
   }
 
   /** Encrypt encrypted columns (canonicalized plaintext of ANY
