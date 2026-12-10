@@ -59,5 +59,6 @@ export class RouteConflictError extends RadRouterError<RouteConflictErrorMeta> {
    */
   constructor(message: string, meta: RouteConflictErrorMeta, cause?: Error) {
     super(message, meta, cause);
+    if (new.target === RouteConflictError) this.name = 'RouteConflictError';
   }
 }

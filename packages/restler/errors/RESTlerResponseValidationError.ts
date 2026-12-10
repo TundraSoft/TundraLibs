@@ -33,5 +33,8 @@ export class RESTlerResponseValidationError extends RESTlerRequestError {
     cause: Error,
   ) {
     super('Response failed schema validation', meta, cause);
+    if (new.target === RESTlerResponseValidationError) {
+      this.name = 'RESTlerResponseValidationError';
+    }
   }
 }

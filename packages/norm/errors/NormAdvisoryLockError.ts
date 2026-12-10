@@ -50,5 +50,8 @@ export class NormAdvisoryLockError extends NormError<AdvisoryLockErrorMeta> {
       { ...meta, code: 'LOCK_TIMEOUT' },
       cause,
     );
+    if (new.target === NormAdvisoryLockError) {
+      this.name = 'NormAdvisoryLockError';
+    }
   }
 }

@@ -117,7 +117,7 @@ export class FileOperationError extends CompatError {
     super(message, cause);
     this.path = path;
     this.operation = operation;
-    this.name = this.constructor.name;
+    if (new.target === FileOperationError) this.name = 'FileOperationError';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -158,6 +158,7 @@ export class FileNotFound extends FileOperationError {
    */
   constructor(path: string, operation: string, cause?: Error) {
     super(`File or directory not found: ${path}`, path, operation, cause);
+    if (new.target === FileNotFound) this.name = 'FileNotFound';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -188,6 +189,7 @@ export class FileAlreadyExists extends FileOperationError {
    */
   constructor(path: string, operation: string, cause?: Error) {
     super(`File or directory already exists: ${path}`, path, operation, cause);
+    if (new.target === FileAlreadyExists) this.name = 'FileAlreadyExists';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -218,6 +220,7 @@ export class FileAccessDenied extends FileOperationError {
    */
   constructor(path: string, operation: string, cause?: Error) {
     super(`Access denied: ${path}`, path, operation, cause);
+    if (new.target === FileAccessDenied) this.name = 'FileAccessDenied';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -254,6 +257,7 @@ export class FileInvalidPath extends FileOperationError {
       operation,
       cause,
     );
+    if (new.target === FileInvalidPath) this.name = 'FileInvalidPath';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -298,6 +302,7 @@ export class FileTypeMismatch extends FileOperationError {
       operation,
       cause,
     );
+    if (new.target === FileTypeMismatch) this.name = 'FileTypeMismatch';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);

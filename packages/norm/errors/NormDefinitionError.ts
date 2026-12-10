@@ -76,5 +76,6 @@ export class NormDefinitionError extends NormError<DefinitionErrorMeta> {
       code !== undefined ? { ...meta, code } : meta,
       cause,
     );
+    if (new.target === NormDefinitionError) this.name = 'NormDefinitionError';
   }
 }

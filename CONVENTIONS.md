@@ -226,9 +226,20 @@ import { BaseError } from '@tundralibs/utils';
 export class RadRouterError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
-  // `name` is set automatically by BaseError via this.constructor.name.
+  /** `'RadRouterError'` for a RadRouterError itself, as a literal a bundler cannot rename. */
+  override name: string = this.constructor === RadRouterError
+    ? 'RadRouterError'
+    : this.constructor.name;
 }
 ```
+
+Every error class gives its own instances its name as a string literal:
+`if (new.target === X) this.name = 'X';` right after `super(…)`, or the
+field above when the class has no constructor. `BaseError` falls back to
+`this.constructor.name`, and a bundler may rename the class (esbuild emits
+`class _RadRouterError`), so `err.name` would stop matching. The test on the
+class itself leaves a subclass, an app's own included, with its own name.
+`deno task check:error-names` enforces it.
 
 ### Derived classes per scenario
 
