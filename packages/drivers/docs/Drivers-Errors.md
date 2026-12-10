@@ -204,7 +204,7 @@ All **31** codes in `EngineErrorCode`, grouped the way `EngineErrorCodes.ts` gro
 | [`CONNECTION_FAILED`](#connection_failed)                     | Connection    | `connect()` could not establish a connection — bad host/port, network failure, or the server is down. Also a Postgres server error during startup or login that has no code of its own, such as a pooler refusing a startup parameter.                  | `reason`                     |
 | [`DISCONNECTION_FAILED`](#disconnection_failed)               | Connection    | `disconnect()` could not close cleanly.                                                                                                                                                                                                                 | —                            |
 | [`NO_CONNECTION`](#no_connection)                             | Connection    | Internal safety net — a pooled connection was written to after it was already marked closed, or (Mongo only) the shared client was still `null` immediately after `connect()` resolved. **Not** the "you forgot to call `connect()`" error — see below. | —                            |
-| [`CONNECTION_LOST`](#connection_lost)                         | Connection    | An established connection dropped mid-flight — also mapped from Postgres `08xxx` / `57Pxx` SQLSTATEs.                                                                                                                                                   | `reason`                     |
+| [`CONNECTION_LOST`](#connection_lost)                         | Connection    | An established connection dropped — also mapped from Postgres `08xxx` and `57P01`–`57P03` SQLSTATEs.                                                                                                                                                    | `reason`                     |
 | [`POOL_DRAINING`](#pool_draining)                             | Pool          | A connection was requested while the pool is shutting down (during `disconnect()`).                                                                                                                                                                     | —                            |
 | [`POOL_ACQUIRE_TIMEOUT`](#pool_acquire_timeout)               | Pool          | The wait for a free pooled connection exceeded `acquireTimeoutSeconds`.                                                                                                                                                                                 | `timeoutMs`                  |
 | [`POOL_RESOURCE_FAILED`](#pool_resource_failed)               | Pool          | Reserved for a failure to create a new pool resource. **No throw site raises it today** — the pool reports that as `CONNECTION_FAILED`.                                                                                                                 | —                            |
@@ -423,6 +423,38 @@ Active connection was unexpectedly lost.
 
 - `instanceId` - Engine instance identifier
 - `reason` - Reason for connection loss
+
+The socket-pooled engines (Postgres, MariaDB, Redis, Memcached) destroy the
+connection that raised it, so the next call runs on a new one. A statement
+that is idempotent and runs outside a transaction is safe to retry once.
+Inside a transaction, rerun the whole transaction. A statement that is not
+idempotent may have been applied before the connection dropped.
+
+```typescript
+import { EngineError } from '@tundralibs/drivers/errors';
+import { PostgresEngine } from '@tundralibs/drivers/postgres';
+
+const engine = new PostgresEngine('db', { host: 'localhost', database: 'app' });
+
+async function retryOnce<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (err instanceof EngineError && err.code === 'CONNECTION_LOST') {
+      return await run();
+    }
+    throw err;
+  }
+}
+
+const users = await retryOnce(() =>
+  engine.execute({ sql: 'SELECT id, name FROM users' })
+);
+```
+
+One cause is a server that closed an idle pooled connection. Which
+engines report that as `CONNECTION_LOST`, and which do not, is in
+[BaseEngine → When the server closes an idle connection](Drivers-BaseEngine.md#when-the-server-closes-an-idle-connection).
 
 ### Pool Errors
 
