@@ -23,6 +23,7 @@ import { Migrator } from '../migrations/mod.ts';
 const Orders = Entity('cm_orders', {
   id: Column.integer(),
   name: Column.varchar(20),
+  settings: Column.json<{ plan: string }>().nullable(),
 }, { pk: ['id'] });
 const Items = Entity('cm_items', {
   id: Column.integer(),
@@ -124,6 +125,27 @@ describe('norm caller mistakes (live sqlite)', () => {
         () => orders().delete({ $or: [{ '@id': 9 }, through] }),
       ],
       [
+        'an unknown relation key on update()',
+        'UNKNOWN_RELATION',
+        () => orders().update({ name: 'b' }, { '@Nope.@label': 'x' } as never),
+      ],
+      [
+        'an unknown relation key on delete()',
+        'UNKNOWN_RELATION',
+        () => orders().delete({ '@Nope.@label': 'x' } as never),
+      ],
+      [
+        'a JSON path key on update()',
+        'UNKNOWN_RELATION',
+        () => orders().update({ name: 'b' }, { '@settings.@plan': 'x' }),
+      ],
+      [
+        'a JSON path key on delete()',
+        'UNKNOWN_RELATION',
+        () =>
+          orders().delete({ $or: [{ '@id': 9 }, { '@settings.@plan': 'x' }] }),
+      ],
+      [
         'a negative limit',
         'INVALID_PAGING',
         () => orders().find(undefined, { limit: -1 }),
@@ -152,6 +174,25 @@ describe('norm caller mistakes (live sqlite)', () => {
       asserts.assertEquals(queries, before);
     });
   }
+
+  it('words an unknown relation key the same on find(), update() and delete()', async () => {
+    for (const key of ['@Nope.@label', '@settings.@plan']) {
+      const filter = { [key]: 'x' } as never;
+      const messages = [];
+      for (
+        const run of [
+          () => orders().find(filter),
+          () => orders().update({ name: 'b' }, filter),
+          () => orders().delete(filter),
+        ]
+      ) {
+        const err = await asserts.assertRejects(run, NormQueryError);
+        messages.push(err.message);
+      }
+      asserts.assertEquals(messages[1], messages[0]);
+      asserts.assertEquals(messages[2], messages[0]);
+    }
+  });
 
   it('still runs an update() whose only column is a defaultOnUpdate', async () => {
     const res = await db.repo('Items').update({}, { '@id': 1 });
