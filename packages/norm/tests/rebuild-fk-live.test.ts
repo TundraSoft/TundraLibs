@@ -208,7 +208,7 @@ const ENGINES: {
     fks: `SELECT 'fk_rf_nodes_Parent' AS fk FROM sqlite_master
           WHERE name = 'rf_nodes'
             AND sql LIKE '%CONSTRAINT "fk_rf_nodes_Parent" FOREIGN KEY%'`,
-    targets: ['Id'],
+    targets: ['Code', 'Id'],
   },
   {
     name: 'postgres',
