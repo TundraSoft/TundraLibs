@@ -311,6 +311,16 @@ function toBigint(v: unknown): unknown {
   return v;
 }
 
+/** A DECIMAL / NUMERIC value Postgres returned as its exact decimal
+ * text, as a `number`. Digits past what a double holds are rounded:
+ * 15 significant digits always read back as stored. */
+function toNumber(v: unknown): unknown {
+  return typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
+}
+
+/** The column types whose values are fixed-point numbers. */
+const DECIMAL_TYPES = new Set(['DECIMAL', 'NUMERIC']);
+
 /** A binary column's value as a plain `Uint8Array` where MongoDB
  * returned a BSON `Binary`. Every other driver already returns one. */
 function toBytes(v: unknown): unknown {
@@ -3027,8 +3037,9 @@ export class ReadRepo<
   }
 
   /** Restore the declared JS type of every top-level `BIGINT`,
-   * `BOOLEAN` and binary column the driver returned as something else.
-   * A binary column: MongoDB returns a BSON `Binary`. BIGINT
+   * `BOOLEAN`, `DECIMAL` / `NUMERIC` and binary column the driver
+   * returned as something else. A binary column: MongoDB returns a BSON
+   * `Binary`. DECIMAL / NUMERIC: Postgres returns the decimal text. BIGINT
    * (incl. `simpleId` / bigint enums): SQLite reads integers within
    * ±(2^53 − 1) as `number`, Mongo promotes int64 to `number` when safe
    * and hands back a BSON `Long` beyond, and a string of digits is a
@@ -3050,6 +3061,8 @@ export class ReadRepo<
         ? toBoolean
         : BINARY_TYPES.has(spec.type)
         ? toBytes
+        : DECIMAL_TYPES.has(spec.type)
+        ? toNumber
         : undefined;
       if (decode === undefined) continue;
       // Only keys the row carries — a projection that left the column out
