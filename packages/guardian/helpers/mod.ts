@@ -19,3 +19,8 @@ export {
   isAdoptableThenable,
   thenableResultError,
 } from './thenable.ts';
+export {
+  refuseTypeMessages,
+  typeMessage,
+  withTypeMessage,
+} from './typeMessage.ts';

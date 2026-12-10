@@ -288,6 +288,36 @@ Guardian.object({...}).refine(check, 'Custom rule failed', 'fieldPath');
 
 The custom message replaces the default template; the structured `context.*` fields stay populated either way (so tooling that reads them continues to work).
 
+### Missing and wrong-type messages
+
+The type check a guardian runs before any constraint (coercion for the primitives, "is it an array / an object / one of these values" for the rest) takes its messages from the factory's metadata:
+
+```ts
+import { Guardian } from '@tundralibs/guardian';
+
+const Signup = Guardian.object({
+  name: Guardian.string({
+    requiredMessage: 'A name is needed.',
+    typeMessage: 'A name is text.',
+  }).minLength(2, 'A name has at least 2 letters.'),
+  age: Guardian.number({ typeMessage: 'Age is a number.' }),
+});
+
+const [err] = Signup.safeParse({ age: 'old' });
+for (const { path, error } of err?.leafErrors() ?? []) {
+  console.log(path.join('.'), error.message);
+}
+// name A name is needed.
+// age Age is a number.
+```
+
+- `requiredMessage` is used when the value is `undefined`, which includes an absent object key. `null` counts as a wrong type.
+- `typeMessage` is used for every other type or coercion failure, and for a missing value when `requiredMessage` is not set.
+- A message passed straight to a method beats `typeMessage`: `.strict(message)` on `number` / `boolean`, and the `errorMessage` argument of `discriminatedUnion()`. `requiredMessage` still wins for a missing value.
+- Every guardian that checks a type reads both: `string`, `number`, `boolean`, `date`, `bigint`, `array`, `tuple`, `object`, `record`, `set`, `map`, `enum`, `literal`, `discriminatedUnion`, `unknown`, `instanceof` and `never`. A field that an object's `.required()` makes required again uses its own `requiredMessage`.
+- `context.*` holds what it would with the default message.
+- Set them when creating the guardian. `describe()` refuses to add or change them, because the type check is already built. `lazy()`, `oneOf()`, `intersection()` and `preprocess()` have no type check of their own and refuse them; set them on the guardians inside.
+
 ### Limits of error messages in emitted docs
 
 When you emit OpenAPI / JSON Schema documentation, **custom error messages do not carry over**. JSON Schema has no standard error-message vocabulary; OpenAPI has none either. Messages stay runtime-only.

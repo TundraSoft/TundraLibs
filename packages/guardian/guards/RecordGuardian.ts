@@ -10,7 +10,7 @@
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
-import { gateAsyncStepResult } from '../helpers/mod.ts';
+import { gateAsyncStepResult, typeMessage } from '../helpers/mod.ts';
 import type {
   GuardianMetaData,
   GuardianTransform,
@@ -418,7 +418,9 @@ export class RecordGuardian<
       } else {
         got = typeof input;
       }
-      throw new GuardianError(`Expected record but got ${got}`, {
+      const message = typeMessage(input, this._metaData) ||
+        `Expected record but got ${got}`;
+      throw new GuardianError(message, {
         expected: 'record',
         got,
         gotIsLabel: true,

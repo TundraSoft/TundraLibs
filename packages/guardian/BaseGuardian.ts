@@ -15,6 +15,7 @@ import {
   isIn,
   isNotIn,
   notEquals,
+  refuseTypeMessages,
   test,
   thenableResultError,
 } from './helpers/mod.ts';
@@ -84,6 +85,9 @@ const INTERNAL_METADATA_KEYS = new Set([
   // never / preprocess) — consumed by UnknownGuardian's emit methods,
   // never forwarded as a schema constraint.
   'schemaEmit',
+  // Runtime-only type-check messages, like every other error message.
+  'requiredMessage',
+  'typeMessage',
 ]);
 
 /**
@@ -1626,6 +1630,10 @@ export abstract class BaseGuardian<T> {
    * Protected flags (`isNullable`, `isOptional`, `isAsync`) cannot be
    * set via this method.
    *
+   * @throws {GuardianError} When `metadata` changes `requiredMessage` or
+   *   `typeMessage` — the type check was built with the guardian, so
+   *   pass them to the factory instead.
+   *
    * @example
    * ```ts
    * import { Guardian } from '@tundralibs/guardian';
@@ -1647,6 +1655,13 @@ export abstract class BaseGuardian<T> {
       'isNullable' | 'isOptional' | 'isAsync'
     >,
   ): this {
+    refuseTypeMessages(
+      metadata,
+      this._metaData,
+      'cannot be changed by describe(): the type check is built when the ' +
+        'guardian is created, so pass it to the factory, e.g. ' +
+        'Guardian.string({ requiredMessage, typeMessage })',
+    );
     return this._cloneWith(this._composedTransform, {
       ...this._metaData,
       ...metadata,

@@ -17,7 +17,7 @@
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
-import { gateAsyncStepResult } from '../helpers/mod.ts';
+import { gateAsyncStepResult, typeMessage } from '../helpers/mod.ts';
 import type {
   FinishedGuardian,
   GuardianMetaData,
@@ -144,9 +144,10 @@ export class MapGuardian<K, V> extends BaseGuardian<Map<K, V>> {
       return Object.entries(input);
     }
     throw new GuardianError(
-      `Expected Map, array of pairs, or plain object but got ${
-        input === null ? 'null' : typeof input
-      }`,
+      typeMessage(input, this._metaData) ||
+        `Expected Map, array of pairs, or plain object but got ${
+          input === null ? 'null' : typeof input
+        }`,
       {
         expected: 'Map | Array<[K, V]> | object',
         got: input === null ? 'null' : typeof input,

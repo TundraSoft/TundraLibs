@@ -11,6 +11,7 @@
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
+import { typeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { EnumGuardian } from './EnumGuardian.ts';
 import { ObjectGuardian } from './ObjectGuardian.ts';
@@ -165,7 +166,7 @@ export class DiscriminatedUnionGuardian<
       // makes sense for objects.
       if (input === null || typeof input !== 'object' || Array.isArray(input)) {
         throw new GuardianError(
-          errorMessage ??
+          typeMessage(input, metaData, errorMessage) ||
             `Expected object but got ${input === null ? 'null' : typeof input}`,
           {
             expected: 'object',

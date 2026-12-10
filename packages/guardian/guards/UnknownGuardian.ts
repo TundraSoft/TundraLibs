@@ -9,6 +9,7 @@
 
 import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
+import { withTypeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { StringGuardian } from './StringGuardian.ts';
 
@@ -90,7 +91,10 @@ export class UnknownGuardian<T = unknown> extends BaseGuardian<T> {
       return input as T;
     };
 
-    super(initialTransform || defaultTransform, metaData);
+    super(
+      initialTransform || withTypeMessage(defaultTransform, metaData),
+      metaData,
+    );
   }
 
   /**

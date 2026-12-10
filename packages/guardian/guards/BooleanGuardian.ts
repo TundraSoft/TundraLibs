@@ -11,6 +11,7 @@
 import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
 import { coerceBoolean } from '../helpers/coerce.ts';
+import { typeMessage, withTypeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { NumberGuardian } from './NumberGuardian.ts';
 import { StringGuardian } from './StringGuardian.ts';
@@ -46,7 +47,7 @@ export class BooleanGuardian extends BaseGuardian<boolean> {
     // Coerce-by-default. Strict string list — `'false'` → false,
     // `'true'` → true; arbitrary truthy strings throw rather than
     // silently producing true (the well-known JS footgun).
-    const defaultTransform = coerceBoolean;
+    const defaultTransform = withTypeMessage(coerceBoolean, metaData);
 
     super(initialTransform || defaultTransform, metaData);
   }
@@ -81,10 +82,11 @@ export class BooleanGuardian extends BaseGuardian<boolean> {
    */
   strict(errorMessage?: string): this {
     const previousTransform = this._composedTransform;
+    const metaData = this._metaData;
     return this._cloneWith((input: unknown) => {
       if (typeof input !== 'boolean') {
         throw new GuardianError(
-          errorMessage ||
+          typeMessage(input, metaData, errorMessage) ||
             `Boolean must not be coerced (strict mode) — expected typeof "boolean", got ${typeof input}`,
           {
             expected: 'boolean (no coercion)',

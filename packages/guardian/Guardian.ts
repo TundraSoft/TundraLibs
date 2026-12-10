@@ -57,6 +57,7 @@ type InferObjectType<T extends Record<string, FinishedGuardian<unknown>>> =
       Exclude<InferGuardianType<T[K]>, undefined>;
   };
 import { GuardianError } from './errors/Base.ts';
+import { refuseTypeMessages, typeMessage } from './helpers/mod.ts';
 
 /**
  * Static factories for building validators. The five primitives
@@ -184,6 +185,12 @@ export class Guardian {
     if (!errorMessage || errorMessage.trim().length === 0) {
       throw new Error('oneOf requires a non-empty error message');
     }
+    refuseTypeMessages(
+      metaData,
+      undefined,
+      'has no effect on Guardian.oneOf(), whose failure message is its ' +
+        'errorMessage argument',
+    );
 
     // Detect async members up front. A member whose chain contains an
     // async step throws "Cannot use parse()..." from sync `parse()`,
@@ -799,6 +806,12 @@ export class Guardian {
     b: FinishedGuardian<B>,
     metaData?: GuardianMetaData,
   ): BaseGuardian<A & B> {
+    refuseTypeMessages(
+      metaData,
+      undefined,
+      'has no effect on Guardian.intersection(), which has no type check ' +
+        'of its own: set it on the two guardians it joins',
+    );
     const aTransform = (a as unknown as {
       _composedTransform(v: unknown): A | Promise<A>;
     })._composedTransform;
@@ -915,6 +928,12 @@ export class Guardian {
     schema: FinishedGuardian<T>,
     metaData?: GuardianMetaData,
   ): BaseGuardian<T> {
+    refuseTypeMessages(
+      metaData,
+      undefined,
+      'has no effect on Guardian.preprocess(), which has no type check of ' +
+        'its own: set it on the schema it feeds',
+    );
     const schemaTransform = (schema as unknown as {
       _composedTransform(v: unknown): T | Promise<T>;
     })._composedTransform;
@@ -1075,9 +1094,10 @@ export class Guardian {
     const transform = (input: unknown): InstanceType<C> => {
       if (!(input instanceof ctor)) {
         throw new GuardianError(
-          `Expected instance of ${className} but got ${
-            input === null ? 'null' : typeof input
-          }`,
+          typeMessage(input, metaData) ||
+            `Expected instance of ${className} but got ${
+              input === null ? 'null' : typeof input
+            }`,
           {
             expected: className,
             got: input === null ? 'null' : typeof input,
@@ -1131,7 +1151,7 @@ export class Guardian {
   static never(metaData?: GuardianMetaData): BaseGuardian<never> {
     const transform = (input: unknown): never => {
       throw new GuardianError(
-        `Guardian.never() always rejects`,
+        typeMessage(input, metaData) || `Guardian.never() always rejects`,
         {
           expected: 'no value',
           got: input,

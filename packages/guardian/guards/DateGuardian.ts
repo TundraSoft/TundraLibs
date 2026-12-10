@@ -11,6 +11,7 @@ import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
 import { coerceDate } from '../helpers/coerce.ts';
 import { gateAsyncStepResult } from '../helpers/thenable.ts';
+import { withTypeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { format } from '@std/datetime';
 import { NumberGuardian } from './NumberGuardian.ts';
@@ -80,7 +81,7 @@ export class DateGuardian extends BaseGuardian<Date> {
     // Coerce-by-default. Date instances pass through (still rejected
     // if invalid); ISO strings, ms timestamps, and bigints are
     // coerced via `coerceDate`.
-    const defaultDateValidation = coerceDate;
+    const defaultDateValidation = withTypeMessage(coerceDate, metaData);
 
     let finalTransform: GuardianTransform<unknown, Date>;
     if (initialTransform) {

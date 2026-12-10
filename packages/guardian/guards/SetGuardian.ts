@@ -9,7 +9,7 @@
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
-import { gateAsyncStepResult } from '../helpers/mod.ts';
+import { gateAsyncStepResult, typeMessage } from '../helpers/mod.ts';
 import type {
   FinishedGuardian,
   GuardianMetaData,
@@ -130,7 +130,10 @@ export class SetGuardian<T> extends BaseGuardian<Set<T>> {
     if (input instanceof Set) return input;
     if (Array.isArray(input)) return input;
     throw new GuardianError(
-      `Expected Set or array but got ${input === null ? 'null' : typeof input}`,
+      typeMessage(input, this._metaData) ||
+        `Expected Set or array but got ${
+          input === null ? 'null' : typeof input
+        }`,
       {
         expected: 'Set or array',
         got: input === null ? 'null' : typeof input,

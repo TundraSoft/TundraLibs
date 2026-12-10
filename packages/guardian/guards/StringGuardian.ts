@@ -10,6 +10,7 @@ import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
 import { coerceString } from '../helpers/coerce.ts';
 import { gateAsyncStepResult } from '../helpers/thenable.ts';
+import { withTypeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { NumberGuardian } from './NumberGuardian.ts';
 import { DateGuardian } from './DateGuardian.ts';
@@ -126,7 +127,7 @@ export class StringGuardian extends BaseGuardian<string> {
     // Coerce-by-default — see `helpers/coerce.ts` for accepted forms.
     // Strings pass through unchanged; number / bigint / boolean /
     // valid Date are coerced; everything else throws.
-    const defaultStringValidation = coerceString;
+    const defaultStringValidation = withTypeMessage(coerceString, metaData);
 
     let finalTransform: GuardianTransform<unknown, string>;
     if (initialTransform) {
