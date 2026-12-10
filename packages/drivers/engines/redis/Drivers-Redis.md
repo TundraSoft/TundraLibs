@@ -174,6 +174,12 @@ const replies = await redis.multi([
 Standard `EngineError` codes. The handshake throws `INVALID_AUTH` /
 `OPERATION_FAILED` as appropriate.
 
+A connection that died after the handshake, such as one ended by
+`CLIENT KILL`, a restart, or a failed socket read or write, fails its command
+with `CONNECTION_LOST` on every runtime, and the next command runs on a new
+connection. Whether the command ran is under
+[`CONNECTION_LOST`](../../docs/Drivers-Errors.md#connection_lost).
+
 ## Soak testing
 
 ```bash

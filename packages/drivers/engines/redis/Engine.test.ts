@@ -1438,3 +1438,32 @@ describe('drivers.RedisEngine - connect and command deadlines (offline)', () => 
     }
   });
 });
+
+describe({
+  name: 'drivers.RedisEngine server-closed connection',
+  ignore: !redisAvailable,
+  fn: () => {
+    it('CLIENT KILL fails the next command with CONNECTION_LOST, and the one after runs', async () => {
+      const engine = new RedisEngine('redis-killed', {
+        ...TEST_CONFIG,
+        pool: { min: 0, max: 1 },
+      });
+      const killer = new RedisEngine('redis-killer', TEST_CONFIG);
+      try {
+        const [id] = await engine.multi([['CLIENT', 'ID']]);
+        await killer.multi([['CLIENT', 'KILL', 'ID', String(id!.value)]]);
+        // Let the close arrive, so on Bun and Node the next write fails.
+        await new Promise((r) => setTimeout(r, 100));
+        const e = await asserts.assertRejects(
+          () => engine.get('tundra-test:killed'),
+          EngineError,
+        );
+        asserts.assertEquals(e.code, 'CONNECTION_LOST');
+        asserts.assertEquals(await engine.get('tundra-test:killed'), null);
+      } finally {
+        await engine.disconnect();
+        await killer.disconnect();
+      }
+    });
+  },
+});

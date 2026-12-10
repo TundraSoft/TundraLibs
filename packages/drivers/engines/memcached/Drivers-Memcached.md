@@ -119,6 +119,11 @@ bytes as its own response (silently wrong, cross-key data) or fail. A
 complete server-error reply (`ERROR` / `CLIENT_ERROR` / `SERVER_ERROR`)
 leaves the socket in a known state, so the connection is kept.
 
+A transport failure or a socket closed mid-reply fails the command with
+`CONNECTION_LOST` on every runtime, as when the server restarts under a
+pooled connection. Whether the command ran is under
+[`CONNECTION_LOST`](../../docs/Drivers-Errors.md#connection_lost).
+
 Plus all common options inherited from `EngineOptions` (pool sizing, SSL,
 custom `idGenerator`, lifecycle event handlers). See
 [BaseEngine docs](../../docs/Drivers-BaseEngine.md#configuration) for the full
