@@ -757,6 +757,18 @@ MongoDB, whose `$group` emits nothing; a `count()` query is `0` on every
 dialect. ARRAY_AGG and JSON_ROW over no rows are `NULL` on Postgres and
 MariaDB and `'[]'` on SQLite.
 
+### JSON_ROW values
+
+JSON has no bytes, and SQLite's `json_object` prints a REAL with 15
+significant digits and refuses a BLOB. On SQLite, JSON_ROW writes a REAL
+as a JSON number with 17 significant digits and a BLOB as a string of
+`\x` and its hex digits, the form Postgres gives a `bytea` in JSON.
+The number is as exact as SQLite's own conversion of a double to text:
+SQLite 3.54 returned every double tested unchanged, while SQLite 3.46 is
+exact between about 1e-80 and 1e100 and was up to two units in the last
+place off outside that range. On Postgres, a `bytea` value is `\x` and
+its hex digits while the server's `bytea_output` is `hex`, the default.
+
 A projected expression whose result is `NULL` is a key with `null` on
 every dialect. Earlier releases left the key out of the MongoDB row when
 the result was a missing field, for example `NULLIF`, `COALESCE` or a
