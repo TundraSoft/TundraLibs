@@ -1,12 +1,11 @@
 name: PR Labeler
 
-# pull_request_target so the token has write access for FORK PRs too
-# (plain pull_request grants forks a read-only token and the labeler
-# fails). Safe in isolation: this workflow never checks out or executes
-# PR code — actions/labeler reads .github/labeler.yml from the BASE
-# branch via the API. Do not add code-executing steps here.
+# pull_request, not pull_request_target: GitHub blocks pull_request_target
+# on public repositories by default, and every run failed at startup.
+# A fork PR gets a read-only token here, so the job skips forks; label
+# those by hand. This workflow never checks out or executes PR code.
 on:
-  pull_request_target:
+  pull_request:
 
 permissions:
   contents: read
@@ -18,6 +17,7 @@ concurrency:
 jobs:
   label:
     name: Apply package labels
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
