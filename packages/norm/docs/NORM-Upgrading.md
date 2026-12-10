@@ -6,6 +6,8 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.16.0](#1160)
+  - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
 - [1.13.0](#1130)
   - [A Postgres session runs in UTC](#a-postgres-session-runs-in-utc)
   - [MariaDB dates are written and read in UTC](#mariadb-dates-are-written-and-read-in-utc)
@@ -23,6 +25,42 @@ changelog has those.
   - [A relation projection without the primary key keeps rows apart](#a-relation-projection-without-the-primary-key-keeps-rows-apart)
   - [A to-one relation that can match several rows returns each row once](#a-to-one-relation-that-can-match-several-rows-returns-each-row-once)
   - [A matched relation row whose projected columns are all NULL is kept](#a-matched-relation-row-whose-projected-columns-are-all-null-is-kept)
+
+## 1.16.0
+
+### A number enum with a fraction is stored as DOUBLE
+
+`Column.enum([1.5, 2.5])` created an INTEGER column. It now creates
+DOUBLE, so the next snapshot shows a type change and its migration
+changes the column's type.
+
+Rows written before the migration were rounded by two engines:
+
+| Engine     | `1.5` was stored as | `2.5` was stored as |
+| ---------- | ------------------- | ------------------- |
+| PostgreSQL | `2`                 | `2`                 |
+| MariaDB    | `2`                 | `3`                 |
+
+SQLite and MongoDB stored the values as written and need nothing.
+
+The migration changes the type and leaves those rows as they are. norm
+cannot restore them, because the fraction was never stored. `find()`
+returns such a row with the rounded number, which is outside the enum,
+and a filter on an enum value does not match it. Rows written after the
+migration are exact.
+
+After the migration, list the rows whose value is outside the enum, here
+for a table `rates` and its column `Rate` (MariaDB quotes the column
+with backticks):
+
+```sql
+SELECT * FROM rates WHERE "Rate" NOT IN (1.5, 2.5);
+```
+
+Then correct each with an `UPDATE`. On MariaDB the stored number tells
+the two apart in this example (`2` was `1.5`, `3` was `2.5`). On
+PostgreSQL both are `2`, so the value has to come from another record of
+what was written.
 
 ## 1.13.0
 
