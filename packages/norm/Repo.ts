@@ -4663,11 +4663,25 @@ export class Repo<
       // than it was sent in (a padded CHAR, a UUID in another case, a
       // collation that ignores case): no stored value equals the one
       // sent, so the database is asked which row it is.
+      // A NULL conflict value never conflicts, so each such row was
+      // written as a row of its own: it takes the next one the engine
+      // returned with a NULL conflict value.
+      const nullKey = (row: Row) =>
+        conflictCols.some((col) => row[col] == null);
       const byKey = new Map<string, Row>();
+      const nullKeyed: Row[] = [];
       for (const row of existing.data) byKey.set(keyOf(row), row);
-      for (const row of written) byKey.set(keyOf(row), row);
+      for (const row of written) {
+        if (nullKey(row)) nullKeyed.push(row);
+        else byKey.set(keyOf(row), row);
+      }
       res.returned = [];
       for (const row of rows) {
+        if (nullKey(row)) {
+          const stored = nullKeyed.shift();
+          if (stored !== undefined) res.returned.push(stored);
+          continue;
+        }
         let stored = byKey.get(keyOf(row));
         if (stored === undefined) {
           const asked = await this.__selectByConflict(
