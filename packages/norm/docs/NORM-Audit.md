@@ -94,7 +94,10 @@ the source's primary key:
   deleted, so norm adds no separate INSERT/UPDATE/DELETE column to say
   so.
 - **`truncate`** closes every currently open version, with no
-  successors.
+  successors. On MariaDB, where `TRUNCATE` commits on its own, norm
+  empties an audited table with `DELETE` instead, in the same
+  transaction as the closing write; that is slower on a large table
+  and logs every row. See [truncate](NORM-Querying.md#truncate).
 
 On a transaction-capable engine the source write and its mirror run in
 one transaction (atomic); see

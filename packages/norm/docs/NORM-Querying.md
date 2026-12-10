@@ -982,6 +982,18 @@ reference this one: it is left as it is.
   with `NormUnsupportedError`; PostgreSQL empties it.
 
 The audit versions of every table emptied are closed, on every engine.
+On MariaDB, where `TRUNCATE` commits on its own, norm empties an
+audited table with `DELETE` in one transaction with that audit write,
+so the table and its replica change together or not at all. That is
+slower on a large table and logs every row. Without `cascade`, an
+audited table that a table of this schema references still gets
+`TRUNCATE`, which MariaDB refuses; a reference from outside the schema
+is not seen, so its foreign key's `ON DELETE` action applies to the
+`DELETE`. A table that is not
+audited still gets `TRUNCATE`, so on MariaDB its `truncate()` inside
+`db.transaction()` commits the writes made before it in that
+transaction, and the writes after it are not rolled back when the
+callback throws.
 
 `truncate` refuses on a `db.scope(...)` handle: `TRUNCATE` carries no
 `WHERE`, so it would empty every scope's rows. Use `delete({})` to
