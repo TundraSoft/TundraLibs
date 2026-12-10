@@ -309,6 +309,8 @@ export type Query<
             /**
              * When true, drop every object inside the schema.
              * When false, the schema must already be empty.
+             * Ignored on SQLite and MongoDB, where a schema is a
+             * name prefix and a drop removes nothing.
              */
             cascade?: boolean;
           }

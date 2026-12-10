@@ -4583,21 +4583,30 @@ const CASES: Case[] = [
   // Missing-table rejection is enforced by the validator
   // (see asserts/Query/DDL/Index.test.ts), not the translator.
 
+  // A schema is a collection-name prefix: nothing to create, and nothing
+  // dropped by prefix (`analytics_` also starts schema `analytics_eu`).
+  {
+    name: 'CREATE_SCHEMA → noop',
+    method: 'createSchema',
+    query: { type: 'CREATE_SCHEMA', schema: 'analytics' },
+    expected: { sql: 'noop', params: {} },
+  },
+  {
+    name: 'DROP_SCHEMA → noop (never a dropDatabase)',
+    method: 'dropSchema',
+    query: { type: 'DROP_SCHEMA', schema: 'analytics' },
+    expected: { sql: 'noop', params: {} },
+  },
+  {
+    name: 'DROP_SCHEMA cascade → noop (no collection dropped by prefix)',
+    method: 'dropSchema',
+    query: { type: 'DROP_SCHEMA', schema: 'analytics', cascade: true },
+    expected: { sql: 'noop', params: {} },
+  },
+
   // ---------------------------------------------------------------------------
   // Refusal cases
   // ---------------------------------------------------------------------------
-  {
-    name: 'CREATE_SCHEMA throws (a schema is a collection-name prefix)',
-    method: 'createSchema',
-    query: { type: 'CREATE_SCHEMA', schema: 'analytics' },
-    throws: true,
-  },
-  {
-    name: 'DROP_SCHEMA throws (never a dropDatabase)',
-    method: 'dropSchema',
-    query: { type: 'DROP_SCHEMA', schema: 'analytics' },
-    throws: true,
-  },
   {
     name: 'SELECT with distinct throws (no find-level DISTINCT)',
     method: 'select',
@@ -6278,14 +6287,6 @@ describe('oql.translator.MongoTranslator — schema is a collection-name prefix'
           : a.params.collection
       ),
       ['s2_v', ['s2_w', 's1_users']],
-    );
-  });
-
-  it('refuses DROP_SCHEMA instead of dropping a database', () => {
-    asserts.assertThrows(
-      () => t.dropSchema({ type: 'DROP_SCHEMA', schema: 's1' }),
-      DialectUnsupportedError,
-      'DROP_SCHEMA',
     );
   });
 });

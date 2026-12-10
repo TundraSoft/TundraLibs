@@ -13,7 +13,6 @@ import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 
 import type { Query } from '../types/mod.ts';
-import { DialectUnsupportedError } from '../errors/mod.ts';
 import { MariaTranslator } from './MariaTranslator.ts';
 import { MongoTranslator } from './MongoTranslator.ts';
 import { PostgresTranslator } from './PostgresTranslator.ts';
@@ -228,19 +227,5 @@ describe('oql.translator.dropView — materialized targets', () => {
       collection: 'daily_stats',
       options: { ifExists: true },
     });
-  });
-});
-
-describe('oql.translator.createSchema — SQLite has no schema object', () => {
-  it('createSchema and dropSchema both throw DialectUnsupportedError', () => {
-    const t = new SQLiteTranslator();
-    asserts.assertThrows(
-      () => t.createSchema({ type: 'CREATE_SCHEMA', schema: 'analytics' }),
-      DialectUnsupportedError,
-    );
-    asserts.assertThrows(
-      () => t.dropSchema({ type: 'DROP_SCHEMA', schema: 'analytics' }),
-      DialectUnsupportedError,
-    );
   });
 });

@@ -140,8 +140,8 @@ the only one carried by a distinct class. The query is well-formed; this
 dialect just cannot express it.
 
 **Triggered by** two layers. The shared dispatch in `AbstractTranslator`
-raises it when a capability flag is off — `CREATE_SCHEMA`, `DROP_SCHEMA`,
-`TRUNCATE`, `RIGHT JOIN`, `FULL JOIN` — when the dialect's expression /
+raises it when a capability flag is off — `FULL JOIN` on MariaDB is the
+one a built-in dialect turns off — when the dialect's expression /
 aggregate map has no emitter for the node, or when a `CREATE_INDEX` `where`
 holds `NOW`, a `CURRENT_*` clock, `UNIX_TIMESTAMP` or `UUID`, which no engine
 can hold in an index predicate. Each concrete translator raises it for its
@@ -151,8 +151,7 @@ own grammar gaps, for example:
   `orReplace`, and a rename-only `ALTER_VIEW` (supply a `query` to redefine).
 - **Postgres** — a `DATE_ADD` in a `CREATE_INDEX` `where`, which an index
   predicate cannot hold.
-- **MongoDB** — `CREATE_SCHEMA` (databases are implicit), `distinct` on
-  `SELECT`, an `$exists` / `$nexists` filter on
+- **MongoDB** — `distinct` on `SELECT`, an `$exists` / `$nexists` filter on
   `UPDATE` or `DELETE`, a nested one correlated to its parent subquery,
   any expression in a `CREATE_INDEX` `where`, and
   column references or expressions in positions a Mongo find-filter cannot
@@ -448,16 +447,19 @@ import { DialectUnsupportedError } from '@tundralibs/oql/errors';
 import { MongoTranslator } from '@tundralibs/oql/translator';
 import type { Query } from '@tundralibs/oql';
 
-const create: Query<'CREATE_SCHEMA'> = {
-  type: 'CREATE_SCHEMA',
-  schema: 'analytics',
+const distinct: Query<'SELECT'> = {
+  type: 'SELECT',
+  table: 'users',
+  columns: ['country'],
+  distinct: true,
+  projection: { '@country': true },
 };
 
 try {
-  new MongoTranslator().createSchema(create);
+  new MongoTranslator().select(distinct);
 } catch (err) {
   if (err instanceof DialectUnsupportedError) {
-    // 'MONGO' cannot CREATE SCHEMA — a schema there is a name prefix.
+    // MongoDB has no find-level DISTINCT.
     console.warn(`skipping ${err.feature} on ${err.dialect}`);
   } else {
     throw err;
