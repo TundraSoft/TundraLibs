@@ -25,15 +25,24 @@ import type { Query } from '@tundralibs/oql/types';
 import { runtimeOf } from '../Norm.ts';
 import { readTimeOfDay, utcDay } from '../calendar.ts';
 import { digestOf, type Runtime } from '../compile.ts';
-import { NormAdvisoryLockError, NormMigrationError } from '../errors/mod.ts';
+import {
+  EngineError,
+  NormAdvisoryLockError,
+  NormMigrationError,
+  NormUnsupportedError,
+} from '../errors/mod.ts';
 import { hashSourceOf } from '../definition/mod.ts';
 import { coerceCount } from '../result.ts';
 import {
   buildSnapshot,
   fnv1a64,
   type MigrationSnapshot,
+  type SnapEntity,
   snapshotHash,
 } from './snapshot.ts';
+import { readCatalog } from './catalog.ts';
+import { compare, locationOf, notCheckedOn } from './verify.ts';
+import type { VerifyResult } from './types/mod.ts';
 import { diffSnapshots } from './diff.ts';
 import {
   isRebuild,
@@ -415,6 +424,72 @@ export class Migrator {
     const pending = versions.filter((v) => v > dbVersion);
     const hashOk = (await this.__headDrift(dbVersion)) === undefined;
     return { dbVersion, fsVersion, pending, hashOk };
+  }
+
+  /**
+   * Where the live database differs from the applied head snapshot:
+   * tables and views it lacks or holds as another kind, and of each
+   * table the columns missing or extra, nullability, foreign keys and
+   * indexes. Each finding says whether it is a leftover of a migration by
+   * norm 1.15 or earlier. `notChecked` lists what this engine's check
+   * leaves out.
+   *
+   * Reads the catalog and the migration history only: it runs no DDL,
+   * writes nothing, takes no lock, and creates no history table where
+   * none exists. A database with nothing applied reports version 0 and
+   * no findings.
+   *
+   * @throws {NormMigrationError} `MISSING_SNAPSHOT` when the applied
+   *   head's snapshot cannot be read.
+   * @throws {NormUnsupportedError} On an executor that can read no
+   *   catalog: a MongoDB executor without `collections`.
+   * @since 1.16.0
+   */
+  async verify(): Promise<VerifyResult> {
+    const ex = this.__runtime.executor;
+    const dialect = ex.capabilities.dialect;
+    const notChecked = notCheckedOn(dialect);
+    if (dialect === 'mongo' && ex.collections === undefined) {
+      throw new NormUnsupportedError({ feature: 'verify', dialect });
+    }
+    const version = await this.__appliedVersion();
+    if (version === 0) return { version, findings: [], notChecked };
+    const head = (await this.__readSnapshot(version)).entities;
+    const earlier: Record<string, SnapEntity>[] = [];
+    for (const v of await this.__fsVersions()) {
+      if (v < version) earlier.push((await this.__readSnapshot(v)).entities);
+    }
+    const locations = [
+      ...Object.values(head),
+      ...earlier.flatMap((s) =>
+        Object.values(s).filter((e) => e.kind === 'VIEW')
+      ),
+    ].map(locationOf);
+    if (locations.length === 0) return { version, findings: [], notChecked };
+    const catalog = await readCatalog(ex, locations);
+    return { version, findings: compare(catalog, head, earlier), notChecked };
+  }
+
+  /** The highest applied version, read without creating the history
+   * table: a database without one has applied nothing. */
+  private async __appliedVersion(): Promise<number> {
+    try {
+      const res = await this.__runtime.executor.execute<Row>({
+        type: 'SELECT',
+        table: HISTORY_TABLE_NAME,
+        columns: ['version'],
+        projection: { '@version': true },
+        orderBy: { '@version': 'DESC' },
+        limit: 1,
+      });
+      const row = (res.data as Row[])[0];
+      return row === undefined ? 0 : coerceCount(row.version);
+    } catch (error) {
+      if (error instanceof EngineError && error.code === 'TABLE_NOT_FOUND') {
+        return 0;
+      }
+      throw error;
+    }
   }
 
   /** Why the applied head fails its hash check, as the tail of the

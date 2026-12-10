@@ -95,7 +95,7 @@ function fkSkipWarning(
 }
 
 /** Physical identity of an entity ("schema.name" | "name"). */
-function physId(e: SnapEntity): string {
+export function physId(e: SnapEntity): string {
   return e.dbSchema === undefined ? e.name : `${e.dbSchema}.${e.name}`;
 }
 
@@ -103,7 +103,7 @@ function physId(e: SnapEntity): string {
  * can. A VIEW is no constraint target, and a table is one only through
  * columns that are exactly its primary key or one declared `unique`
  * group, in any order. `byPhys` maps a physical id to its entity. */
-function fkRelationOnlyReason(
+export function fkRelationOnlyReason(
   fk: SnapForeignKey,
   byPhys: ReadonlyMap<string, SnapEntity>,
 ): string | undefined {

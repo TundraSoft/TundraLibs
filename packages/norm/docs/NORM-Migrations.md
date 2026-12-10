@@ -16,6 +16,7 @@ drift detection, a table-rebuild engine, and drop guards.
 - [The workflow](#the-workflow)
   - [`snapshot()`](#snapshot)
   - [`status()`](#status)
+  - [`verify()`](#verify)
   - [`plan()`](#plan)
   - [`apply()`](#apply)
   - [`rollback()`](#rollback)
@@ -212,6 +213,57 @@ const st = await mig.status();
   hashed again on every call, no longer matches the file's own `hash`
   field or the hash recorded when it was applied (edited, replaced or
   deleted).
+
+### `verify()`
+
+Compares the live database with the applied head snapshot and reports
+every difference. It changes nothing: it reads the catalog and the
+history only, takes no lock, and creates no history table where none
+exists. Run it after an upgrade, or when a database may have been
+changed by hand.
+
+```typescript ignore
+const { version, findings, notChecked } = await mig.verify();
+// findings: [{ kind: 'missing', object: 'foreignKey', entity: 'Folks',
+//   name: 'fk_people_Parent', actual: 'fk_folks_Parent',
+//   leftover: 'RENAMED_TABLE_FK' }, …]
+```
+
+- `version`: the applied version compared with; `0` when nothing is
+  applied, and then `findings` is empty.
+- `findings`: each has a `kind` (`missing`, `extra` or `differs`), the
+  `object` (`table`, `view`, `column`, `foreignKey` or `index`), the
+  `entity` key, the physical `name`, and for `differs` the `expected`
+  and `actual` values. On MariaDB and SQLite, which compare names
+  without case, names the database supplies are shown in lower case.
+- `leftover`: set when the finding is what a migration by norm 1.15 or
+  earlier left, which a later version does not repair:
+  `MATERIALIZED_FLIP`, `VIEW_RENAME`, `RENAMED_TABLE_FK`, `FK_TO_VIEW`,
+  `FK_NOT_UNIQUE`, `PRE_MIGRATE_FK`, `FK_WRONG_DATABASE` or
+  `UNPREFIXED_COLLECTION`. Each is described on the `VerifyFinding`
+  type.
+- `notChecked`: what the engine's check leaves out.
+
+What it checks:
+
+| Check                                         | PostgreSQL | MariaDB | SQLite        | MongoDB |
+| --------------------------------------------- | ---------- | ------- | ------------- | ------- |
+| Each table and view exists, and is that kind  | ✅         | ✅      | ✅            | ✅      |
+| A view is materialized or plain               | ✅         | —¹      | —¹            | —¹      |
+| Columns missing or extra, and nullability     | ✅         | ✅      | ✅            | —       |
+| Foreign keys by name, and what they reference | ✅         | ✅      | by reference² | —       |
+| Indexes by name, and uniqueness               | ✅         | ✅      | ✅            | ✅      |
+
+¹ Only Postgres creates a materialized view; elsewhere either flag is a
+plain view. ² SQLite keeps no constraint names, so its foreign keys are
+matched by the table and columns they reference.
+
+Never checked: column types and defaults, primary keys, the columns of a
+view or an index, foreign-key `ON DELETE` and `ON UPDATE` actions, and
+view queries. Tables and views the snapshot does not name are never
+reported, nor is an index the engine adds itself, such as for a primary
+key. A column an audit replica retired is not reported as extra. Neon
+runs the Postgres queries, and Turso and D1 the SQLite ones.
 
 ### `plan()`
 
@@ -1049,6 +1101,8 @@ status(): Promise<{
   pending: ReadonlyArray<number>;
   hashOk: boolean;
 }>;
+
+verify(): Promise<VerifyResult>; // { version, findings, notChecked }
 
 plan(opts?: { allowDrop?: boolean }): Promise<Array<{
   version: number;
