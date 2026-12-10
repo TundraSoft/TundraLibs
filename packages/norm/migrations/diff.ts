@@ -1115,7 +1115,7 @@ export function diffSnapshots(
   }
   // SQLite has no schema object to provision — `dbSchema` is folded into
   // each table's physical name as a prefix instead, so a CREATE_SCHEMA
-  // action would have nothing to create and the translator refuses it.
+  // action would have nothing to create and the translator emits a no-op.
   // MongoDB is the same: the prefix goes on the collection name.
   if (dialect !== 'sqlite' && dialect !== 'mongo') {
     for (const schema of [...newSchemas].sort()) {
