@@ -219,6 +219,32 @@ on another backend, where the setting would not hold.
 | `numeric`                            | `string` (preserves precision) |
 | `uuid`                               | `string`                       |
 
+### Numbers as parameters
+
+An integer `number` is sent as `int4`, or `int8` past the `int4` range. Any
+other number, an integer past the `int8` range included, is sent as `float8`,
+unless its shortest text, `String(n)`, has more than 15 significant digits:
+that number is sent as `numeric` text. Postgres converts `float8` to `numeric`
+with 15 digits, so this keeps every digit of `1234567890.123456` in a
+`numeric` or `decimal` column. A `float8` or `real` column stores the same
+value either way, except for a number exactly halfway between two `real`
+values, which is therefore always sent as `float8`.
+
+Such a number then acts as a `numeric`, not a `float8`:
+
+- In an expression such as `SELECT :v:`, `2 + :v:`, `SQRT(:v:)` or
+  `COALESCE(int_col, :v:)`, the result is `numeric`, which the driver returns
+  as a `string`.
+- `ROUND(:v:, 2)` works. Postgres has no `round` for `float8` with digits.
+- Written to an integer column, a value exactly halfway between two integers
+  rounds half away from zero, where a `float8` rounds half to even.
+- Written to a `text` column, it is stored as plain digits:
+  `1234567890123456800000`, not `1.2345678901234568e+21`.
+
+The Neon engine does not use this encoding. Neon binds each parameter as text
+that Postgres types from where it is used, so a `numeric` column there already
+received every digit.
+
 ### Time zone
 
 Postgres converts a `Date` written to a `date` or `timestamp` column, and

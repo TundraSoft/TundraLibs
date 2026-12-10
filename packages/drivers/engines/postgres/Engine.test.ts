@@ -534,6 +534,97 @@ describe({
       });
     });
 
+    describe('fractional numbers', () => {
+      const VALUES = [
+        1234567890.123456,
+        0.1,
+        0.30000000000000004,
+        -99999999999999.98,
+      ];
+
+      it('stores every digit in a numeric column and the same double or real elsewhere', async () => {
+        const engine = new PostgresEngine('pg-fractions', TEST_CONFIG);
+        const t = tableName('fractions');
+        try {
+          await engine.execute({
+            sql:
+              `CREATE TABLE ${t} (id INT, d NUMERIC(20,6), n NUMERIC, f FLOAT8, r REAL)`,
+          });
+          for (const [id, v] of VALUES.entries()) {
+            await engine.execute({
+              sql:
+                `INSERT INTO ${t} (id, d, n, f, r) VALUES (:id:, :d:, :n:, :f:, :r:)`,
+              params: { id, d: v, n: v, f: v, r: v },
+            });
+          }
+          const r = await engine.execute<Record<string, unknown>>({
+            sql:
+              `SELECT d::text AS d, n::text AS n, f, r::float8 AS r FROM ${t} ORDER BY id`,
+          });
+          asserts.assertEquals(r.data, [
+            {
+              d: '1234567890.123456',
+              n: '1234567890.123456',
+              f: VALUES[0],
+              r: Math.fround(VALUES[0]!),
+            },
+            { d: '0.100000', n: '0.1', f: 0.1, r: Math.fround(0.1) },
+            {
+              d: '0.300000',
+              n: '0.30000000000000004',
+              f: VALUES[2],
+              r: Math.fround(VALUES[2]!),
+            },
+            {
+              d: '-99999999999999.980000',
+              n: '-99999999999999.98',
+              f: VALUES[3],
+              r: Math.fround(VALUES[3]!),
+            },
+          ]);
+
+          const ids = async (where: string, params: Record<string, unknown>) =>
+            (await engine.execute<{ id: number }>({
+              sql: `SELECT id FROM ${t} WHERE ${where} ORDER BY id`,
+              params,
+            })).data.map((row) => row.id);
+          for (const [id, v] of VALUES.entries()) {
+            asserts.assertEquals(await ids('n = :v:', { v }), [id], `n ${v}`);
+            asserts.assertEquals(await ids('f = :v:', { v }), [id], `f ${v}`);
+          }
+          asserts.assertEquals(await ids('d = :v:', { v: VALUES[0] }), [0]);
+          asserts.assertEquals(
+            await ids('n IN (:a:, :b:)', { a: VALUES[0], b: VALUES[2] }),
+            [0, 2],
+          );
+          asserts.assertEquals(
+            await ids('n >= :v:', { v: VALUES[0] }),
+            [0],
+          );
+          const updated = await engine.execute({
+            sql: `UPDATE ${t} SET f = 0 WHERE d = :v:`,
+            params: { v: VALUES[3] },
+          });
+          asserts.assertEquals(updated.count, 1);
+        } finally {
+          await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
+          await engine.disconnect();
+        }
+      });
+
+      // 1 + 2^-24 lies halfway between two reals; a real column rounds it
+      // to even.
+      it('stores a number halfway between two reals as the even real', async () => {
+        const engine = new PostgresEngine('pg-real-tie', TEST_CONFIG);
+        const r = await engine.execute<{ r: number }>({
+          sql: 'SELECT CAST(:v: AS REAL)::float8 AS r',
+          params: { v: 1 + 2 ** -24 },
+        });
+        asserts.assertEquals(r.data, [{ r: 1 }]);
+        await engine.disconnect();
+      });
+    });
+
     describe('Postgres-specific events', () => {
       it('should emit notice for server NOTICE', async () => {
         const notices: string[] = [];
