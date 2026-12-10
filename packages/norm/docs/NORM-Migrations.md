@@ -645,6 +645,50 @@ norm reserves one connection for the lock (an open transaction that
 runs only the lock and unlock statements) until apply or rollback
 returns, and the migration runs on the remaining `max - 1`.
 
+#### Losing the advisory lock
+
+An advisory lock ends when its connection does, and the server can
+close the reserved connection while the migration is still running on
+the others. Another migrator can then take the lock. The reserved
+connection is idle for as long as one statement of the migration runs,
+so the usual causes are idle timeouts:
+
+- `idle_in_transaction_session_timeout` on PostgreSQL.
+- `wait_timeout` on MariaDB.
+- An administrator ending the session, or a dropped network connection.
+
+With a `pool.max` of 1 the lock is on the migration's own connection,
+which is idle only while the process itself pauses. If the server closes
+it then (`idle_session_timeout` on PostgreSQL, `wait_timeout` on
+MariaDB), the next statement fails.
+
+`apply()` and `rollback()` ask the lock's connection whether it still
+holds the lock before each version starts, after each statement and
+rebuild chunk, and before the version is recorded (or, on rollback,
+un-recorded). If it does not, they throw a `NormMigrationError` with
+code `LOCK_LOST`; its `cause` is the server's error when the connection
+is gone. Each check also uses the connection, which restarts the
+server's idle timer, so the lock is lost only when one statement runs
+longer than the timeout.
+
+What the check cannot undo:
+
+- A statement that outlasts the timeout runs to its end without the
+  lock. The check comes after it, so a second migrator can overlap that
+  one statement but not the rest of the run.
+- On PostgreSQL the version in flight rolls back with its transaction.
+  Versions recorded before the loss stay applied.
+- On MariaDB the statements already run stay, as does their checkpoint,
+  and the next apply resumes after them.
+
+After `LOCK_LOST`, confirm no other migration is running and that
+`status()` shows what you expect, then apply again. To prevent it, raise
+the timeout for the migrating role above the longest statement, for
+example `ALTER ROLE deploy SET idle_in_transaction_session_timeout = 0`.
+
+The file lock and `TableLock` are not connection-bound. They rely on
+the stamp described next.
+
 #### Stale lock reclaim
 
 `migrator.lock` carries its owner and the time it was last stamped, and

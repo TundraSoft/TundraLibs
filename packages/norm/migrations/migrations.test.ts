@@ -2568,6 +2568,125 @@ describe('norm.migrations mid-plan failure (transactional DDL)', () => {
   });
 });
 
+// ── The advisory lock dies with its connection ───────────────────────
+//
+// Postgres and MariaDB drop an advisory lock when the server closes the
+// connection that took it (an idle timeout, a kill), and another
+// migrator can then take it. The stand-in is real SQLite behind an
+// executor that reports an advisory lock whose connection the server
+// closes while a statement on `table` runs.
+function loseLockOn(
+  db: object,
+  table: string,
+  transactionalDdl = true,
+): void {
+  const rt = runtimeOf(db) as { executor: Executor };
+  const real = rt.executor;
+  let closed = false;
+  rt.executor = {
+    ...real,
+    capabilities: {
+      ...real.capabilities,
+      advisoryLock: true,
+      transactionalDdl,
+    },
+    ddl: (q, txId) => {
+      if ((q as { table?: string }).table === table) closed = true;
+      return real.ddl(q, txId);
+    },
+    withAdvisoryLock: (_key, _timeoutMs, fn) => fn(),
+    advisoryLockHeld: () =>
+      closed
+        ? Promise.reject(new Error('connection closed'))
+        : Promise.resolve(true),
+  };
+}
+
+describe('norm.migrations advisory lock lost mid-run', () => {
+  const setup = async (name: string) => {
+    const dir = await makeTempDir({ prefix: `norm-mig-${name}-` });
+    const dbDir = await makeTempDir({ prefix: `norm-mig-${name}-db-` });
+    const engine = new SQLiteEngine(`mig-${name}`, { path: dbDir });
+    await engine.connect();
+    const use = (schema: Parameters<typeof Schema>[1]) =>
+      normOn(engine, SECRET).use(Schema('App', schema));
+    const cleanup = async () => {
+      await engine.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir, { recursive: true });
+    };
+    return { dir, use, cleanup };
+  };
+  const lost = async (run: () => Promise<unknown>) => {
+    const err = await asserts.assertRejects(run, NormMigrationError);
+    asserts.assertEquals(err.code, 'LOCK_LOST');
+    asserts.assertStringIncludes(err.message, 'idle_in_transaction');
+    asserts.assertEquals((err.cause as Error).message, 'connection closed');
+  };
+
+  it('apply() rolls back the version it was running and records none after it', async () => {
+    const { dir, use, cleanup } = await setup('lock-lost');
+    try {
+      await new Migrator(use({ Accounts: AccountsV1 }), { dir }).snapshot();
+      const db = use({ Accounts: AccountsV1, Ledger: LedgerV1 });
+      loseLockOn(db, 'ledger');
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+
+      await lost(() => mig.apply());
+      asserts.assertEquals((await mig.status()).dbVersion, 1);
+      asserts.assertEquals(await tableExists(db, 'ledger'), false);
+      asserts.assertEquals(await pathExists(`${dir}/migrator.lock`), false);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('apply() stops after the statement in flight where DDL does not roll back', async () => {
+    const { dir, use, cleanup } = await setup('lock-lost-ckpt');
+    try {
+      const db = use({ Accounts: AccountsV1, Ledger: LedgerV1 });
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      const [step] = await mig.plan();
+      const [first, second] = step!.queries.map((q) =>
+        (q as { table: string }).table
+      );
+      loseLockOn(db, first!, false);
+
+      await lost(() => mig.apply());
+      asserts.assertEquals((await mig.status()).dbVersion, 0);
+      asserts.assertEquals(await tableExists(db, first!), true);
+      asserts.assertEquals(await tableExists(db, second!), false);
+      const checkpoint = await db.raw(
+        `SELECT "completed" FROM "_norm_migration_progress" ` +
+          `WHERE "version" = 1`,
+      );
+      asserts.assertEquals(Number(checkpoint.data[0]!.completed), 1);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('rollback() keeps the version it was reverting', async () => {
+    const { dir, use, cleanup } = await setup('lock-lost-rollback');
+    try {
+      const applied = new Migrator(use({ Ledger: LedgerV1 }), { dir });
+      await applied.snapshot();
+      await applied.apply();
+      const db = use({ Ledger: LedgerV1 });
+      loseLockOn(db, 'ledger');
+      const mig = new Migrator(db, { dir });
+
+      await lost(() => mig.rollback());
+      asserts.assertEquals((await mig.status()).dbVersion, 1);
+      asserts.assertEquals(await tableExists(db, 'ledger'), true);
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
 describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
   it('checkpoints per action so the retry resumes instead of re-emitting', async () => {
     const dir = await makeTempDir({ prefix: 'norm-mig-resume-' });
