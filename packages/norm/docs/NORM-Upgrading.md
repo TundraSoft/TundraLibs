@@ -6,6 +6,8 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.16.1](#1161)
+  - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
@@ -34,6 +36,19 @@ changelog has those.
   - [A relation projection without the primary key keeps rows apart](#a-relation-projection-without-the-primary-key-keeps-rows-apart)
   - [A to-one relation that can match several rows returns each row once](#a-to-one-relation-that-can-match-several-rows-returns-each-row-once)
   - [A matched relation row whose projected columns are all NULL is kept](#a-matched-relation-row-whose-projected-columns-are-all-null-is-kept)
+
+## 1.16.1
+
+### A MariaDB binary column reads as a plain `Uint8Array`
+
+A `blob()`, `binary()` or `varbinary()` column on MariaDB read as the
+connector's Node `Buffer` in a row and in a write's returned rows, but as
+a plain `Uint8Array` through a relation. It now reads as a plain
+`Uint8Array` everywhere, as on every other engine. The bytes are the
+same. A `Buffer` method such as `.toString('hex')` is gone, `toString()`
+returns the bytes as numbers, such as `'1,2,3'`, and `JSON.stringify` writes
+`{"0":1,"1":2,"2":3}` instead of `{"type":"Buffer","data":[1,2,3]}`.
+Decode text with a `TextDecoder`.
 
 ## 1.16.0
 
