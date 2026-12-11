@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.16.1](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.16.0...norm-v1.16.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **norm:** a MariaDB binary column reads as a plain Uint8Array ([#1228](https://github.com/TundraSoft/TundraLibs/issues/1228)) ([8f00644](https://github.com/TundraSoft/TundraLibs/commit/8f00644d4397f0c5fd0c021c72b7087b95e3f1eb))
+
 ## [1.16.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.15.1...norm-v1.16.0) (2026-12-10)
 
 
