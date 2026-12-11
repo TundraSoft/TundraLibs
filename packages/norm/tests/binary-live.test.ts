@@ -1,6 +1,6 @@
 /**
  * Binary columns against REAL databases — SQLite, Postgres, MariaDB and
- * MongoDB: a `Uint8Array` is written as its bytes, read back as a
+ * MongoDB: a `Uint8Array` is written as its bytes, read back as a plain
  * `Uint8Array`, and finds, updates and deletes its row as a filter value,
  * directly, under `$eq` and in `$in`; an upsert on a binary conflict key
  * matches the stored row by its bytes. Engines that are unreachable are
@@ -152,9 +152,11 @@ const reachable = async (admin?: Admin) => {
   }
 };
 
-/** A value's bytes, whatever `Uint8Array` subclass holds them. */
+/** A value's bytes; it must be a plain `Uint8Array`, not a subclass
+ * such as Node's `Buffer`. */
 const bytesOf = (v: unknown): number[] => {
   asserts.assertInstanceOf(v, Uint8Array);
+  asserts.assertStrictEquals(Object.getPrototypeOf(v), Uint8Array.prototype);
   return [...v];
 };
 

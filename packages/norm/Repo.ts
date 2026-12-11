@@ -321,11 +321,16 @@ function toNumber(v: unknown): unknown {
 /** The column types whose values are fixed-point numbers. */
 const DECIMAL_TYPES = new Set(['DECIMAL', 'NUMERIC']);
 
-/** A binary column's value as a plain `Uint8Array` where MongoDB
- * returned a BSON `Binary`. Every other driver already returns one. */
+/** A binary column's value as a plain `Uint8Array`: MongoDB returns a
+ * BSON `Binary` and the MariaDB connector a Node `Buffer`, whose
+ * `toString()` and JSON differ from a `Uint8Array`'s. */
 function toBytes(v: unknown): unknown {
-  return (v as { _bsontype?: unknown } | null)?._bsontype === 'Binary'
-    ? new Uint8Array((v as { value(): Uint8Array }).value())
+  if ((v as { _bsontype?: unknown } | null)?._bsontype === 'Binary') {
+    return new Uint8Array((v as { value(): Uint8Array }).value());
+  }
+  return v instanceof Uint8Array &&
+      Object.getPrototypeOf(v) !== Uint8Array.prototype
+    ? new Uint8Array(v)
     : v;
 }
 
