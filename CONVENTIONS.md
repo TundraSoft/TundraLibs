@@ -362,7 +362,9 @@ travel in the tarball). Four rules keep them honest:
   dependency appears in **both** manifests at the **same** version
   range. `deno.json` uses the `jsr:`/`npm:` scheme; `package.json`
   mirrors a JSR package as `npm:@jsr/std__<x>@<ver>` and a plain npm
-  package as `npm:<pkg>@<ver>`. Bump one side, bump the other — a
+  package as `npm:<pkg>@<ver>`. Bump `deno.json`, then run
+  `deno task workspace:sync`, which writes the matching `package.json`
+  range; CI's `workspace:sync:check` fails while the two differ — a
   floor that drifts between the two means Deno and Node silently
   resolve different versions. (Dev/bench-only deps are the exception —
   see below.)
