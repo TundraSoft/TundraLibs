@@ -2486,6 +2486,140 @@ const CASES: Case[] = [
     },
   },
   {
+    // `$elemMatch` holds no `$expr`, so beside a comparison with a base
+    // column every condition on the join runs in one expression per joined
+    // row: two joined rows can no longer meet one condition each.
+    name: 'SELECT a join → a base-column comparison beside another condition',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id', 'name'],
+      joins: {
+        o: {
+          table: 'orders',
+          columns: ['userId', 'sku', 'amount'],
+          type: 'LEFT',
+          on: { '@o.@userId': '@id' },
+        },
+      },
+      projection: { '@id': true },
+      where: { '@o.@sku': '@name', '@o.@amount': { $gt: 5 } },
+    },
+    expected: {
+      sql: 'aggregate',
+      params: {
+        collection: 'users',
+        pipeline: [
+          {
+            $lookup: {
+              from: 'orders',
+              localField: 'id',
+              foreignField: 'userId',
+              pipeline: [{ $match: { userId: { $ne: null } } }],
+              as: 'o',
+            },
+          },
+          {
+            $match: {
+              $expr: {
+                $anyElementTrue: [{
+                  $map: {
+                    input: '$o',
+                    as: 'joined',
+                    in: {
+                      $and: [
+                        {
+                          $and: [
+                            { $eq: ['$$joined.sku', '$name'] },
+                            { $gt: ['$$joined.sku', null] },
+                            { $gt: ['$name', null] },
+                          ],
+                        },
+                        {
+                          $and: [
+                            { $gt: ['$$joined.amount', 5] },
+                            { $gt: ['$$joined.amount', null] },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                }],
+              },
+            },
+          },
+          { $project: { id: 1 } },
+        ],
+      },
+    },
+  },
+  {
+    name: 'SELECT a join → $null: true beside another operator on one row',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id'],
+      joins: {
+        o: {
+          table: 'orders',
+          columns: ['userId', 'amount'],
+          type: 'LEFT',
+          on: { '@o.@userId': '@id' },
+        },
+      },
+      projection: { '@id': true },
+      where: { '@o.@amount': { $null: true, $eq: 20 } },
+    },
+    expected: {
+      sql: 'aggregate',
+      params: {
+        collection: 'users',
+        pipeline: [
+          {
+            $lookup: {
+              from: 'orders',
+              localField: 'id',
+              foreignField: 'userId',
+              pipeline: [{ $match: { userId: { $ne: null } } }],
+              as: 'o',
+            },
+          },
+          {
+            $match: {
+              $expr: {
+                $anyElementTrue: [{
+                  $map: {
+                    input: '$o',
+                    as: 'joined',
+                    in: {
+                      $and: [
+                        {
+                          $in: [
+                            { $type: '$$joined.amount' },
+                            ['null', 'missing'],
+                          ],
+                        },
+                        {
+                          $and: [
+                            { $eq: ['$$joined.amount', 20] },
+                            { $gt: ['$$joined.amount', null] },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                }],
+              },
+            },
+          },
+          { $project: { id: 1 } },
+        ],
+      },
+    },
+  },
+  {
     // JSON_ROW over a join alias maps the joined array; the other
     // aggregates group the base documents.
     name: 'SELECT JSON_ROW, ARRAY_AGG and a join alias → $map and $group',
@@ -4865,6 +4999,39 @@ const CASES: Case[] = [
     },
   },
   {
+    // Wrapped whole in another `$and`, the `$or` would sit one level
+    // deeper than MongoDB lets a partial filter nest.
+    name: 'CREATE_INDEX unique with nullable and an $or where → no deeper',
+    method: 'createIndex',
+    query: {
+      type: 'CREATE_INDEX',
+      index: 'idx_email',
+      table: 'users',
+      columns: ['@email'],
+      unique: true,
+      nullable: ['@email'],
+      where: { '@tenant': 1, $or: [{ '@status': 'a' }, { '@status': 'b' }] },
+    },
+    expected: {
+      sql: 'createIndex',
+      params: {
+        collection: 'users',
+        keys: { email: 1 },
+        options: {
+          unique: true,
+          name: 'idx_email',
+          partialFilterExpression: {
+            $and: [
+              { tenant: 1 },
+              { $or: [{ status: 'a' }, { status: 'b' }] },
+              { email: { $type: VALUE_TYPES } },
+            ],
+          },
+        },
+      },
+    },
+  },
+  {
     name: 'CREATE_INDEX not unique ignores nullable',
     method: 'createIndex',
     query: {
@@ -5703,6 +5870,95 @@ const CASES: Case[] = [
         { id: 1, name: 'A' },
         { id: undefined, name: 'B' },
       ],
+      conflictKeys: ['@id'],
+    },
+    throws: true,
+  },
+  {
+    // A match filter reads a value, so a LITERAL conflict key is its value
+    // there; bare, `{ $$_expression }` fails on the server.
+    name: 'UPSERT with a LITERAL conflict key → its value in the filter',
+    method: 'upsert',
+    query: {
+      type: 'UPSERT',
+      table: 'users',
+      columns: ['email', 'name'],
+      data: { email: { $$_expression: 'LITERAL', args: '@a' }, name: 'A' },
+      conflictKeys: ['@email'],
+    },
+    expected: {
+      sql: 'update',
+      params: {
+        collection: 'users',
+        filter: { email: '@a' },
+        data: [{
+          $set: {
+            email: {
+              $cond: [
+                { $eq: [{ $type: '$_id' }, 'missing'] },
+                { $literal: '@a' },
+                '$email',
+              ],
+            },
+            name: { $literal: 'A' },
+          },
+        }],
+        options: { upsert: true },
+      },
+    },
+  },
+  {
+    // An object value matches as a whole document, never as operators.
+    name: 'UPSERT bulk with an object LITERAL conflict key → $eq in the filter',
+    method: 'upsert',
+    query: {
+      type: 'UPSERT',
+      table: 'users',
+      columns: ['tag'],
+      data: [{ tag: { $$_expression: 'LITERAL', args: { $gt: 1 } } }],
+      conflictKeys: ['@tag'],
+    },
+    expected: {
+      sql: 'bulkWrite',
+      params: {
+        collection: 'users',
+        ops: [{
+          filter: { tag: { $eq: { $gt: 1 } } },
+          update: [{
+            $set: {
+              tag: {
+                $cond: [
+                  { $eq: [{ $type: '$_id' }, 'missing'] },
+                  { $literal: { $gt: 1 } },
+                  '$tag',
+                ],
+              },
+            },
+          }],
+        }],
+      },
+    },
+  },
+  {
+    name: 'UPSERT with a LITERAL null conflict key throws',
+    method: 'upsert',
+    query: {
+      type: 'UPSERT',
+      table: 'users',
+      columns: ['id', 'name'],
+      data: { id: { $$_expression: 'LITERAL', args: null }, name: 'Bob' },
+      conflictKeys: ['@id'],
+    },
+    throws: true,
+  },
+  {
+    name: 'UPSERT with another expression as a conflict key throws',
+    method: 'upsert',
+    query: {
+      type: 'UPSERT',
+      table: 'users',
+      columns: ['id', 'name'],
+      data: { id: { $$_expression: 'UUID' }, name: 'Bob' },
       conflictKeys: ['@id'],
     },
     throws: true,
@@ -6599,6 +6855,85 @@ describe('oql.translator.MongoTranslator — schema is a collection-name prefix'
           : a.params.collection
       ),
       ['s2_v', ['s2_w', 's1_users']],
+    );
+  });
+});
+
+describe('oql.translator.MongoTranslator — a column named __proto__', () => {
+  // On Node and Bun, assigning the key `__proto__` sets an object's
+  // prototype, so a condition or value on such a column vanished: a DELETE
+  // filtered on it deleted every document. JSON.parse and computed keys
+  // make it an own key, as a caller's data can.
+  const entries = (o: unknown) => Object.entries(o as Record<string, unknown>);
+
+  it('keeps a filter on it, on the base table and on a join', () => {
+    const del = t.delete({
+      type: 'DELETE',
+      table: 'p',
+      columns: ['id', '__proto__'],
+      where: { '@__proto__': { $gt: 5 } },
+    } as Query<'DELETE'>);
+    asserts.assertEquals(entries(del.params.filter), [
+      ['__proto__', { $gt: 5 }],
+    ]);
+    const select = t.select({
+      type: 'SELECT',
+      table: 'p',
+      columns: ['id'],
+      joins: {
+        A: {
+          table: 'a',
+          columns: ['pid', '__proto__'],
+          on: { '@A.@pid': '@id' },
+        },
+      },
+      projection: { '@id': true },
+      where: { '@A.@__proto__': 5 },
+    } as Query<'SELECT'>) as MongoAggregateAction;
+    const match = select.params.pipeline[2] as {
+      $match: { A: { $elemMatch: unknown } };
+    };
+    asserts.assertEquals(entries(match.$match.A.$elemMatch), [[
+      '__proto__',
+      5,
+    ]]);
+  });
+
+  it('keeps it in an upsert filter and in the documents a write stores', () => {
+    const row = JSON.parse('{"__proto__": 7, "name": "A"}');
+    const upsert = t.upsert({
+      type: 'UPSERT',
+      table: 'p',
+      columns: ['__proto__', 'name'],
+      data: row,
+      conflictKeys: ['@__proto__'],
+    } as Query<'UPSERT'>);
+    asserts.assert(upsert.sql === 'update');
+    const { filter, data } = upsert.params;
+    asserts.assertEquals(entries(filter), [['__proto__', 7]]);
+    asserts.assertEquals(
+      entries((data as Record<string, unknown>).$setOnInsert),
+      [['__proto__', 7]],
+    );
+    const insert = t.insert({
+      type: 'INSERT',
+      table: 'p',
+      columns: ['__proto__', 'name'],
+      data: row,
+    } as Query<'INSERT'>);
+    asserts.assertEquals(entries(insert.params.data), [
+      ['__proto__', 7],
+      ['name', 'A'],
+    ]);
+    const update = t.update({
+      type: 'UPDATE',
+      table: 'p',
+      columns: ['__proto__'],
+      data: JSON.parse('{"__proto__": 8}'),
+    } as Query<'UPDATE'>);
+    asserts.assertEquals(
+      entries((update.params.data as { $set: unknown }).$set),
+      [['__proto__', 8]],
     );
   });
 });
