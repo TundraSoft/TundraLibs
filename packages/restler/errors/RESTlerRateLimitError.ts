@@ -26,6 +26,9 @@ import { RESTlerErrorMeta } from './Base.ts';
  * after an unexplained pause deserves to know.
  */
 export class RESTlerRateLimitError extends RESTlerRequestError {
+  /** @ignore */
+  static override readonly errorName: string = 'RESTlerRateLimitError';
+
   /**
    * Build the error with the rate-limited request and what was learned.
    *
@@ -47,8 +50,5 @@ export class RESTlerRateLimitError extends RESTlerRequestError {
       meta,
       cause,
     );
-    if (new.target === RESTlerRateLimitError) {
-      this.name = 'RESTlerRateLimitError';
-    }
   }
 }

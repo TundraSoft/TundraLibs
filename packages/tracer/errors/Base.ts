@@ -16,8 +16,6 @@ import { BaseError } from '@tundralibs/utils';
 export class TracerError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
-  /** `'TracerError'` for a TracerError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === TracerError
-    ? 'TracerError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'TracerError';
 }

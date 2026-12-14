@@ -14,8 +14,6 @@ import { RpcError } from './Base.ts';
  * without conflating with operational issues.
  */
 export class RpcConfigError extends RpcError {
-  /** `'RpcConfigError'` for a RpcConfigError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === RpcConfigError
-    ? 'RpcConfigError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'RpcConfigError';
 }

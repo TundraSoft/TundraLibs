@@ -40,6 +40,9 @@ export type AdvisoryLockErrorMeta = {
  * ```
  */
 export class NormAdvisoryLockError extends NormError<AdvisoryLockErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'NormAdvisoryLockError';
+
   /**
    * Always carries `code: 'LOCK_TIMEOUT'` — the code on `meta` is
    * overwritten, since a timeout is the only way to get here.
@@ -50,8 +53,5 @@ export class NormAdvisoryLockError extends NormError<AdvisoryLockErrorMeta> {
       { ...meta, code: 'LOCK_TIMEOUT' },
       cause,
     );
-    if (new.target === NormAdvisoryLockError) {
-      this.name = 'NormAdvisoryLockError';
-    }
   }
 }

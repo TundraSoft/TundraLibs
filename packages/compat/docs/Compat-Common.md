@@ -197,6 +197,7 @@ Base class for nearly every error the package throws (import validation, network
 
 ```typescript ignore
 class CompatError extends Error {
+  static readonly errorName: string; // 'CompatError'
   readonly runtime: Runtime; // 'DENO' | 'BUN' | 'NODE' | 'WORKERS' | 'BROWSER' | 'UNKNOWN'
   readonly os: OperatingSystem; // 'WINDOWS' | 'LINUX' | 'DARWIN' | 'UNKNOWN'
   toJSON(): Record<string, unknown>;
@@ -232,6 +233,7 @@ Same fields and `toJSON()` as `CompatError`, extending `TypeError` instead of `E
 
 ```typescript ignore
 class CompatTypeError extends TypeError {
+  static readonly errorName: string; // 'CompatTypeError'
   readonly runtime: Runtime;
   readonly os: OperatingSystem;
   toJSON(): Record<string, unknown>;

@@ -22,8 +22,6 @@ export type InvalidTimezoneContext = {
  * runtime's own `RangeError` is preserved as `cause`.
  */
 export class InvalidTimezoneError extends CronusError<InvalidTimezoneContext> {
-  /** `'InvalidTimezoneError'` for a InvalidTimezoneError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === InvalidTimezoneError
-    ? 'InvalidTimezoneError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'InvalidTimezoneError';
 }

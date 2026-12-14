@@ -8,6 +8,7 @@
  * @since 1.12.0
  */
 
+import { NormMigrationError } from '../errors/mod.ts';
 import type { MigrationSnapshot } from './snapshot.ts';
 import type { SqlDialect } from './plans.ts';
 
@@ -48,7 +49,8 @@ export type MemorySourceInput = {
  * A read-only source over snapshots held in memory — for a bundled app
  * that inlines its `NNNN.json` files, in a runtime with no filesystem.
  *
- * @throws {TypeError} When a snapshot key is not a positive integer.
+ * @throws {NormMigrationError} `INVALID_SOURCE` when a snapshot key is
+ *   not a positive integer.
  *
  * @example
  * ```ts ignore
@@ -62,8 +64,9 @@ export function memorySource(input: MemorySourceInput): MigrationSource {
   const versions = Object.keys(input.snapshots).map(Number);
   for (const v of versions) {
     if (!Number.isInteger(v) || v < 1) {
-      throw new TypeError(
+      throw new NormMigrationError(
         `memorySource: snapshot keys must be positive integers, got '${v}'.`,
+        { dir: 'memory', code: 'INVALID_SOURCE' },
       );
     }
   }
@@ -74,7 +77,13 @@ export function memorySource(input: MemorySourceInput): MigrationSource {
     snapshot: (version) => {
       const snap = input.snapshots[version];
       return snap === undefined
-        ? Promise.reject(new Error(`No snapshot for version ${version}.`))
+        ? Promise.reject(
+          new NormMigrationError(`No snapshot for version ${version}.`, {
+            dir: 'memory',
+            version,
+            code: 'MISSING_SNAPSHOT',
+          }),
+        )
         : Promise.resolve(snap);
     },
     plan: (version, dialect) =>

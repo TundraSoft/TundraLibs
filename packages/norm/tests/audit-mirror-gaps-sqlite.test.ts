@@ -16,7 +16,14 @@ import {
 import * as asserts from '@std/asserts';
 import { makeTempDir, removeDir } from '@tundralibs/compat/file';
 import '@tundralibs/norm/engines/sqlite';
-import { Column, Entity, Norm, type NormDb, Schema } from '../mod.ts';
+import {
+  Column,
+  Entity,
+  Norm,
+  type NormDb,
+  NormQueryError,
+  Schema,
+} from '../mod.ts';
 import { Migrator } from '../migrations/mod.ts';
 
 const Orgs = Entity('am_orgs', {
@@ -146,6 +153,34 @@ describe('norm audit mirrors every row a write changes (live sqlite)', () => {
     );
   });
 
+  it('a primary key set to a LITERAL closes the old key and opens the new one', async () => {
+    await db.repo('Tasks').updateByPK(
+      { id: { $$_expression: 'LITERAL', args: 200 } } as never,
+      { id: 100 },
+    );
+    asserts.assertEquals(
+      (await versions('am_task_audit', 'id')).filter((v) => v.id !== 101),
+      [{ id: 100, open: false }, { id: 200, open: true }],
+    );
+  });
+
+  it('refuses a primary key set from an expression, before any write', async () => {
+    const err = await asserts.assertRejects(
+      () =>
+        db.repo('Tasks').update(
+          { id: { $$_expression: 'ADD', args: ['@id', 100] } } as never,
+          { '@status': 'open' },
+        ),
+      NormQueryError,
+    );
+    asserts.assertEquals(err.context.code, 'AUDIT_KEY_EXPRESSION');
+    asserts.assertEquals(
+      (await db.repo('Tasks').find({}, { orderBy: { '@id': 'ASC' } })).data
+        .map((t) => t.id),
+      [100, 101],
+    );
+  });
+
   it('a cascading delete closes the removed rows, through a table that is not audited', async () => {
     await db.repo('Orgs').delete({ '@id': 1 });
     asserts.assertEquals(
@@ -163,6 +198,24 @@ describe('norm audit mirrors every row a write changes (live sqlite)', () => {
         { id: 1, orgId: 1, open: false },
         { id: 2, orgId: 2, open: true },
         { id: 1, orgId: null, open: true },
+      ],
+    );
+  });
+
+  it('a truncate without cascade mirrors the rows its ON DELETE actions remove or change', async () => {
+    // SQLite empties the table with DELETE, so the foreign keys act.
+    await db.repo('Orgs').truncate();
+    asserts.assertEquals(
+      await versions('am_task_audit', 'id'),
+      [{ id: 100, open: false }, { id: 101, open: false }],
+    );
+    asserts.assertEquals(
+      await versions('am_badge_audit', 'id, orgId'),
+      [
+        { id: 1, orgId: 1, open: false },
+        { id: 2, orgId: 2, open: false },
+        { id: 1, orgId: null, open: true },
+        { id: 2, orgId: null, open: true },
       ],
     );
   });

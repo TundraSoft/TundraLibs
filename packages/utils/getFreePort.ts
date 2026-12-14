@@ -38,14 +38,22 @@ export type GetFreePortOptions = {
 /** Thrown by {@link getFreePort} for invalid ranges or exhausted attempts. */
 export class PortError extends Error {
   /**
-   * Sets `name` to `'PortError'` so the error is identifiable after
-   * serialization, where the prototype is lost.
+   * The `name` every instance of this class gets. A string literal
+   * survives a bundler that renames the class. A subclass that declares
+   * none gets its class name.
+   */
+  static readonly errorName: string = 'PortError';
+
+  /**
+   * Names the instance from its class's own {@link PortError.errorName}.
    *
    * @param message - Reason the port lookup failed.
    */
   constructor(message: string) {
     super(message);
-    this.name = 'PortError';
+    this.name = Object.hasOwn(new.target, 'errorName')
+      ? new.target.errorName
+      : new.target.name;
   }
 }
 

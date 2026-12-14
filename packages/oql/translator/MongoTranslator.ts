@@ -268,6 +268,9 @@ export type MongoCreateViewAction = {
 /**
  * A `dropDatabase`. No translator method emits it: `dropSchema` is a
  * no-op, because a `schema` is a collection-name prefix, not a database.
+ *
+ * @deprecated Nothing emits this action. It stays in {@link MongoAction}
+ *   so a `switch` with a `'dropDatabase'` case still compiles.
  */
 export type MongoDropDatabaseAction = {
   sql: 'dropDatabase';
@@ -381,6 +384,24 @@ const LIKE_OPERATORS: ReadonlySet<string> = new Set([
  * an `@x` string in one is text. The SQL translators pass `[]` there.
  */
 const NO_COLUMNS: ReadonlySet<string> = new Set();
+
+/**
+ * Put `value` on `target` under `key` as an own property. A column may be
+ * named `__proto__`, and on Node and Bun assigning that key sets the
+ * object's prototype instead, so the condition or value would vanish.
+ */
+function setOwn(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown,
+): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
 
 /**
  * A column scope carrying the statement's declared expressions. A `where`
@@ -690,6 +711,9 @@ export class MongoTranslator {
    * @throws {@link DialectUnsupportedError} When a row leaves a conflict
    *   key null or absent. Mongo would match an arbitrary document rather
    *   than fail, so a partial key is refused up front.
+   * @throws {@link DialectUnsupportedError} When a row holds an expression
+   *   other than `LITERAL` in a conflict key: the match filter cannot
+   *   evaluate it.
    */
   public upsert(
     q: Query<'UPSERT'>,
@@ -774,20 +798,37 @@ export class MongoTranslator {
     // alone let `{ ck: undefined }` slip through; test the value instead.
     // Refuse loudly. (SQL dialects handle the same input benignly: the column
     // takes DEFAULT/NULL and ON CONFLICT simply never fires.)
+    // A LITERAL is its value; a match filter evaluates no other expression.
+    const keys: Record<string, unknown> = {};
+    const filter: Record<string, unknown> = {};
     for (const ck of conflictKeys) {
-      const value = row[ck];
-      if (!(ck in row) || value === undefined || value === null) {
+      let value = Object.hasOwn(row, ck) ? row[ck] : undefined;
+      if (this.__isExpression(value)) {
+        const expr = value as Expressions;
+        if (expr.$$_expression !== 'LITERAL') {
+          throw new DialectUnsupportedError(
+            this.Dialect,
+            `UPSERT conflict key '${ck}' holding the expression '${expr.$$_expression}': a match filter takes a value, so pass the value itself or a LITERAL`,
+          );
+        }
+        value = expr.args;
+      }
+      if (value === undefined || value === null) {
         throw new DialectUnsupportedError(
           this.Dialect,
           `UPSERT row is missing a concrete value for conflict key '${ck}' — an empty/partial or null match filter would overwrite an arbitrary document. Provide a non-null value for every conflict key in each data row.`,
         );
       }
+      setOwn(keys, ck, value);
+      // An object compares as a whole document: bare, a key such as `$gt`
+      // in it would read as an operator.
+      const isDocument = typeof value === 'object' &&
+        !(value instanceof Date) && !(value instanceof Uint8Array);
+      setOwn(filter, ck, isDocument ? { $eq: value } : value);
     }
-    const filter: Record<string, unknown> = {};
-    for (const ck of conflictKeys) filter[ck] = row[ck];
     const copies = (key: string) =>
       updateOnConflict === undefined
-        ? !(key in updateSet)
+        ? !Object.hasOwn(updateSet, key)
         : updateOnConflict.includes(key);
     const values = [...Object.values(row), ...Object.values(updateSet)];
     if (
@@ -798,25 +839,25 @@ export class MongoTranslator {
       const set: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(row)) {
         const inserted = this.__pipelineValue(value, NO_COLUMNS);
-        if (key in updateSet) {
-          set[key] = {
+        if (Object.hasOwn(updateSet, key)) {
+          setOwn(set, key, {
             $cond: [
               isNew,
               inserted,
               this.__pipelineValue(updateSet[key], columns),
             ],
-          };
+          });
         } else if (!conflictKeys.includes(key) && copies(key)) {
-          set[key] = inserted;
+          setOwn(set, key, inserted);
         } else {
-          set[key] = { $cond: [isNew, inserted, `$${key}`] };
+          setOwn(set, key, { $cond: [isNew, inserted, `$${key}`] });
         }
       }
       for (const [key, value] of Object.entries(updateSet)) {
-        if (key in row) continue;
-        set[key] = {
+        if (Object.hasOwn(row, key)) continue;
+        setOwn(set, key, {
           $cond: [isNew, '$$REMOVE', this.__pipelineValue(value, columns)],
-        };
+        });
       }
       return { filter, update: [{ $set: set }] };
     }
@@ -825,14 +866,14 @@ export class MongoTranslator {
     for (const [key, value] of Object.entries(row)) {
       if (conflictKeys.includes(key)) continue;
       if (copies(key)) {
-        setBody[key] = value;
+        setOwn(setBody, key, value);
       } else {
-        insertOnly[key] = value;
+        setOwn(insertOnly, key, value);
       }
     }
     const update: Record<string, unknown> = {};
     if (Object.keys(setBody).length > 0) update.$set = setBody;
-    const setOnInsert = { ...filter, ...insertOnly };
+    const setOnInsert = { ...keys, ...insertOnly };
     if (Object.keys(setOnInsert).length > 0) update.$setOnInsert = setOnInsert;
     return { filter, update };
   }
@@ -1081,8 +1122,8 @@ export class MongoTranslator {
    * Translate a `CREATE_INDEX`. `q.where` becomes a
    * `partialFilterExpression`. A `unique` index with `q.nullable` columns
    * gets one too, holding each of those fields to a `$type` other than
-   * `null`, joined to `q.where` by `$and`. `q.method` has no Mongo
-   * equivalent and is ignored.
+   * `null`, joined by `$and` to each top-level condition of `q.where`.
+   * `q.method` has no Mongo equivalent and is ignored.
    *
    * @throws {TypeError} When `q` is not a valid `CREATE_INDEX` query.
    * @throws {@link DialectUnsupportedError} When `q.where` holds an
@@ -1097,16 +1138,28 @@ export class MongoTranslator {
         `the computed expression ${computed} in an index predicate`,
       );
     }
-    const filters = [
-      ...(q.where
-        ? [this.__translateFilter(q.where, this.__columnsOf(q))]
-        : []),
-      ...(q.unique && q.nullable?.length
-        ? [Object.fromEntries(
-          q.nullable.map((c) => [c.slice(1), { $type: VALUE_TYPES }]),
-        )]
-        : []),
-    ];
+    const where = q.where
+      ? this.__translateFilter(q.where, this.__columnsOf(q))
+      : undefined;
+    const nullable = q.unique && q.nullable?.length
+      ? Object.fromEntries(
+        q.nullable.map((c) => [c.slice(1), { $type: VALUE_TYPES }]),
+      )
+      : undefined;
+    // Each top-level condition of `where` joins the nullable test in one
+    // `$and`, its own `$and` spliced in: MongoDB caps how deep a partial
+    // filter nests, and `where` wrapped whole would sit one level deeper
+    // than on its own.
+    const partial = where && nullable
+      ? {
+        $and: [
+          ...Object.entries(where).flatMap(([key, value]) =>
+            key === '$and' ? value as unknown[] : [{ [key]: value }]
+          ),
+          nullable,
+        ],
+      }
+      : where ?? nullable;
     return {
       sql: 'createIndex',
       params: {
@@ -1117,13 +1170,7 @@ export class MongoTranslator {
         options: {
           unique: !!q.unique,
           name: q.index,
-          ...(filters.length > 0
-            ? {
-              partialFilterExpression: filters.length === 1
-                ? filters[0]
-                : { $and: filters },
-            }
-            : {}),
+          ...(partial ? { partialFilterExpression: partial } : {}),
         },
       },
     };
@@ -1464,9 +1511,11 @@ export class MongoTranslator {
         const value = this.__translateExpression(expr, scope);
         // A missing result would leave the key out of the row, where SQL
         // has NULL.
-        addFields[name] = this.__mayBeMissing(value)
-          ? { $ifNull: [value, null] }
-          : value;
+        setOwn(
+          addFields,
+          name,
+          this.__mayBeMissing(value) ? { $ifNull: [value, null] } : value,
+        );
       }
       pipeline.push(...scope.lookups, { $addFields: addFields });
       if (scope.lookups.length > 0) {
@@ -1498,14 +1547,14 @@ export class MongoTranslator {
           const cols = (agg as { columns: Record<string, string> }).columns;
           const inObj: Record<string, unknown> = {};
           for (const [k, source] of Object.entries(cols)) {
-            inObj[k] = `$$r.${source.replace(`@${alias}.@`, '')}`;
+            setOwn(inObj, k, `$$r.${source.replace(`@${alias}.@`, '')}`);
           }
-          mapFields[name] = {
+          setOwn(mapFields, name, {
             $map: { input: `$${alias}`, as: 'r', in: inObj },
-          };
+          });
           continue;
         }
-        groupAggs[name] = agg;
+        setOwn(groupAggs, name, agg);
       }
       if (Object.keys(mapFields).length > 0) {
         pipeline.push({ $addFields: mapFields });
@@ -1518,16 +1567,22 @@ export class MongoTranslator {
         // grouped.
         for (const key of Object.keys(q.projection)) {
           const stripped = key.slice(1);
-          if (stripped in q.aggregates) continue;
-          if (q.joins && stripped in q.joins) continue;
+          if (Object.hasOwn(q.aggregates, stripped)) continue;
+          if (q.joins && Object.hasOwn(q.joins, stripped)) continue;
           // A group key name takes no `.`, so a joined column nests under
           // its alias, `_id.o.sku`, and is put back at `o.sku` below.
           const path = stripped.replace('.@', '.');
           const [head, sub] = path.split('.');
-          groupId[head!] = sub === undefined ? `$${path}` : {
-            ...groupId[head!] as object,
-            [sub]: `$${path}`,
-          };
+          setOwn(
+            groupId,
+            head!,
+            sub === undefined ? `$${path}` : {
+              ...(Object.hasOwn(groupId, head!)
+                ? groupId[head!]
+                : {}) as object,
+              [sub]: `$${path}`,
+            },
+          );
           groupedKeys.push(path);
         }
         const flatten: Record<string, unknown> = {};
@@ -1541,19 +1596,23 @@ export class MongoTranslator {
           if (reduce !== undefined) {
             // `$group` has no DISTINCT accumulator: collect the group's
             // distinct values, then reduce that set once the group is built.
-            groupBody[name] = {
+            setOwn(groupBody, name, {
               $addToSet: this.__columnRef(column, columns),
-            };
-            flatten[name] = reduce(`$${name}`);
+            });
+            setOwn(flatten, name, reduce(`$${name}`));
             continue;
           }
-          // deno-lint-ignore no-explicit-any
-          groupBody[name] = this.__translateAggregate(agg as any, columns);
+          setOwn(
+            groupBody,
+            name,
+            // deno-lint-ignore no-explicit-any
+            this.__translateAggregate(agg as any, columns),
+          );
           if (fn === 'STRING_AGG') {
             // SQL skips NULL and gives NULL when nothing is left.
             const separator = (agg as { separator?: string }).separator ??
               ',';
-            flatten[name] = {
+            setOwn(flatten, name, {
               $reduce: {
                 input: {
                   $filter: {
@@ -1576,14 +1635,14 @@ export class MongoTranslator {
                   ],
                 },
               },
-            };
+            });
           }
         }
         // Mapped JSON_ROW fields survive the group via $first — each
         // group key tuple identifies the base doc(s); SQL semantics
         // for this mix are group-dependent anyway.
         for (const name of Object.keys(mapFields)) {
-          groupBody[name] = { $first: `$${name}` };
+          setOwn(groupBody, name, { $first: `$${name}` });
         }
         // The joined arrays do not survive $group, so the sort values are
         // accumulated in it: the inner operator reduces one document's
@@ -1596,7 +1655,7 @@ export class MongoTranslator {
         // After $group, grouped fields live under `_id.<key>`. Flatten
         // them back to their own paths so the subsequent $match / $sort /
         // $project read them as before the group.
-        for (const key of groupedKeys) flatten[key] = `$_id.${key}`;
+        for (const key of groupedKeys) setOwn(flatten, key, `$_id.${key}`);
         if (Object.keys(flatten).length > 0) {
           pipeline.push({ $addFields: flatten });
         }
@@ -1964,10 +2023,10 @@ export class MongoTranslator {
       const source = stripped.replace('.@', '.');
       if (typeof value === 'string') {
         // Alias: { aliasName: '$source.path' }
-        out[value] = `$${source}`;
+        setOwn(out, value, `$${source}`);
         hasAliasing = true;
       } else {
-        out[source] = 1;
+        setOwn(out, source, 1);
       }
     }
     if (hasAliasing) {
@@ -1992,7 +2051,7 @@ export class MongoTranslator {
     const render = (row: Record<string, unknown>) => {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(row)) {
-        out[k] = this.__insertValue(k, v, now);
+        setOwn(out, k, this.__insertValue(k, v, now));
       }
       return out;
     };
@@ -2048,7 +2107,7 @@ export class MongoTranslator {
     }
     const set: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(data)) {
-      set[k] = this.__pipelineValue(v, columns);
+      setOwn(set, k, this.__pipelineValue(v, columns));
     }
     return [{ $set: set }];
   }
@@ -2082,7 +2141,7 @@ export class MongoTranslator {
   ): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(data)) {
-      out[k] = this.__renderValue(v, columns);
+      setOwn(out, k, this.__renderValue(v, columns));
     }
     return out;
   }
@@ -2373,11 +2432,10 @@ export class MongoTranslator {
     // `$expr` clauses (column-to-column comparisons) are top-level siblings,
     // not per-field specs, so collect and combine them under one `$expr`.
     const exprs: unknown[] = [];
-    // Conditions on joined columns, by join alias.
+    // Conditions on joined columns, by join alias: each column with its
+    // filter value.
     const joined = new Map<string, {
-      match: Record<string, unknown>;
-      and: Record<string, unknown>[];
-      exprs: unknown[];
+      conditions: [string, unknown][];
       absent: boolean;
     }>();
     for (const [key, value] of Object.entries(filter)) {
@@ -2432,19 +2490,9 @@ export class MongoTranslator {
       const dot = fieldPath.indexOf('.');
       const alias = dot === -1 ? '' : fieldPath.slice(0, dot);
       if (alias !== '' && this.__isJoinAlias(alias, columns)) {
-        const column = fieldPath.slice(dot + 1);
-        const rows = joined.get(alias) ??
-          { match: {}, and: [], exprs: [], absent: true };
+        const rows = joined.get(alias) ?? { conditions: [], absent: true };
         joined.set(alias, rows);
-        const condition = this.__translateColumnCondition(
-          column,
-          value as Operators,
-          columns,
-          `$$${JOINED_ROW}.${column}`,
-        );
-        Object.assign(rows.match, condition.spec);
-        rows.and.push(...condition.clashes);
-        rows.exprs.push(...condition.exprs);
+        rows.conditions.push([fieldPath.slice(dot + 1), value]);
         const ops = this.__conditionOps(value);
         rows.absent &&= Object.keys(ops).length === 1 && ops.$null === true;
         continue;
@@ -2457,30 +2505,46 @@ export class MongoTranslator {
     }
     // `$lookup` leaves the joined rows in an array under the alias. The
     // conditions of one alias hold for a base document when one joined row
-    // meets them all. A document with no joined row stands for the row a
-    // LEFT join fills with NULLs, which only `$null: true` conditions meet.
+    // meets them all, so they go into one `$elemMatch`, or, when one of
+    // them compares inside `$expr`, which `$elemMatch` cannot hold, all of
+    // them into one expression per joined row. A document with no joined
+    // row stands for the row a LEFT join fills with NULLs, which only
+    // `$null: true` conditions meet.
     for (const [alias, rows] of joined) {
-      const row = rows.and.length > 0
-        ? { ...rows.match, $and: rows.and }
-        : rows.match;
-      const some = { [alias]: { $elemMatch: row } };
-      if (rows.absent) {
-        conditions.push({ $or: [{ [alias]: { $size: 0 } }, some] });
-      } else if (Object.keys(row).length > 0) {
-        conditions.push(some);
-      }
-      if (rows.exprs.length > 0) {
+      const translated = rows.conditions.map(([column, value]) =>
+        this.__translateColumnCondition(
+          column,
+          value as Operators,
+          columns,
+          `$$${JOINED_ROW}.${column}`,
+        )
+      );
+      if (translated.some((c) => c.exprs.length > 0)) {
+        const row = rows.conditions.flatMap(([column, value]) =>
+          this.__aliasConditions(`$$${JOINED_ROW}.${column}`, value, columns)
+        );
         exprs.push({
           $anyElementTrue: [{
             $map: {
               input: `$${alias}`,
               as: JOINED_ROW,
-              in: rows.exprs.length === 1
-                ? rows.exprs[0]
-                : { $and: rows.exprs },
+              in: row.length === 1 ? row[0] : { $and: row },
             },
           }],
         });
+        continue;
+      }
+      const match = translated.reduce<Record<string, unknown>>(
+        (spec, c) => ({ ...spec, ...c.spec }),
+        {},
+      );
+      const clashes = translated.flatMap((c) => c.clashes);
+      const row = clashes.length > 0 ? { ...match, $and: clashes } : match;
+      const some = { [alias]: { $elemMatch: row } };
+      if (rows.absent) {
+        conditions.push({ $or: [{ [alias]: { $size: 0 } }, some] });
+      } else {
+        conditions.push(some);
       }
     }
     if (exprs.length > 0) {
@@ -2614,21 +2678,20 @@ export class MongoTranslator {
     const excluded: unknown[] = [];
     const mergeLiteral = (fragment: Record<string, unknown>) => {
       for (const [k, v] of Object.entries(fragment)) {
+        const prev = Object.hasOwn(out, k) ? out[k] : undefined;
         if (
-          out[k] !== undefined &&
-          typeof out[k] === 'object' && out[k] !== null &&
-          !Array.isArray(out[k]) &&
+          typeof prev === 'object' && prev !== null && !Array.isArray(prev) &&
           typeof v === 'object' && v !== null && !Array.isArray(v)
         ) {
           // `$between` and `$gte` both emit `$gte`, two patterns both
           // emit `$regex`: merged, the later would replace the earlier.
-          if (Object.keys(v).some((key) => key in (out[k] as object))) {
+          if (Object.keys(v).some((key) => key in prev)) {
             clashes.push({ [k]: v });
             continue;
           }
-          out[k] = { ...(out[k] as object), ...(v as object) };
+          setOwn(out, k, { ...prev, ...v });
         } else {
-          out[k] = v;
+          setOwn(out, k, v);
         }
       }
     };
@@ -3168,15 +3231,16 @@ export class MongoTranslator {
     columns: ReadonlySet<string>,
   ): unknown {
     // Guarded against null: the field, and each operand that is a column
-    // or an expression. A literal operand is never null, and only a
-    // column resolves to a string starting with `$`.
+    // or an expression. A literal operand is never null. An `@` operand is
+    // a column only when it names one, as in a filter, so `'@email.com'`
+    // stays text beside a column `email`.
     const guards = [field];
     const r = (v: unknown): unknown => {
-      const resolved = this.__resolveExpressionRef(v, columns);
-      if (
-        (typeof resolved === 'string' && resolved.startsWith('$')) ||
-        this.__isExpressionNode(v)
-      ) guards.push(resolved);
+      const resolved = this.__isExpressionNode(v)
+        ? this.__translateExpression(v as Expressions, columns)
+        : this.__valueFieldRef(v, columns);
+      if (resolved === null) return this.__expressionLiteral(v);
+      guards.push(resolved);
       return resolved;
     };
     if (LIKE_OPERATORS.has(op)) {
@@ -3561,7 +3625,7 @@ export class MongoTranslator {
         const cols = agg.columns as Record<string, unknown>;
         const rowObj: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(cols)) {
-          rowObj[k] = ref(v);
+          setOwn(rowObj, k, ref(v));
         }
         return { $push: rowObj };
       }
