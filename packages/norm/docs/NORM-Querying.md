@@ -315,11 +315,7 @@ await db.repo('Links').find({ '@Visits.@country': 'IN' }, {
 });
 ```
 
-A foreign key joined on columns that are not exactly the related
-entity's primary key or one of its `unique` groups is a relation only.
-No database can hold a constraint on it, so migrations create none:
-nothing checks that the related row exists, and the key's `onDelete`
-and `onUpdate` never run. See
+A foreign key joined on such columns gets no database constraint; see
 [Referential actions](NORM-Schema.md#referential-actions).
 
 To ask for the rows with no related row, test a primary-key column of

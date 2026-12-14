@@ -124,13 +124,25 @@ const TEMPORAL_SKEW_MS = 1000;
 const SQLITE_ZONELESS_DATETIME =
   /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/;
 
-/** A key or scope value as a filter condition. Such a value is data: a
- * string that spells `@column` must not read that column, so it goes in
- * oql's `LITERAL`. */
-function asData(value: unknown): unknown {
-  return typeof value === 'string' && value.startsWith('@')
-    ? { $eq: { $$_expression: 'LITERAL', args: value } }
+/** Whether a value is a string that oql would read as a column: one
+ * that spells `@column`. */
+function spellsColumn(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('@');
+}
+
+/** A key or scope value as an operator's operand. Such a value is data:
+ * a string that spells `@column` must not read that column, so it goes
+ * in oql's `LITERAL`. oql takes no `LITERAL` in a `$in` list. */
+function dataOperand(value: unknown): unknown {
+  return spellsColumn(value)
+    ? { $$_expression: 'LITERAL', args: value }
     : value;
+}
+
+/** A key or scope value as a filter condition, read as data as
+ * {@link dataOperand} reads it. */
+function asData(value: unknown): unknown {
+  return spellsColumn(value) ? { $eq: dataOperand(value) } : value;
 }
 
 /** A filter value already in its stored form, such as the digest a row
@@ -5552,18 +5564,25 @@ export class Repo<
       const hits = usable(cols);
       if (hits.length === 0) continue;
       if (cols.length === 1) {
-        // Single-column key: one `$in` covers the whole batch.
+        // Single-column key: one `$in` covers the whole batch, but for
+        // each value that spells a column, compared on its own as data.
         const col = cols[0]!;
         const values = [...new Set(hits.map((r) => r[col]))];
-        matches.push({
-          [`@${col}`]: values.length === 1
-            ? { $eq: values[0] }
-            : { $in: values },
-        });
+        const plain = values.filter((v) => !spellsColumn(v));
+        for (const v of values.filter(spellsColumn)) {
+          matches.push({ [`@${col}`]: asData(v) });
+        }
+        if (plain.length > 0) {
+          matches.push({
+            [`@${col}`]: plain.length === 1
+              ? { $eq: plain[0] }
+              : { $in: plain },
+          });
+        }
       } else {
         for (const r of hits) {
           const bag: Row = {};
-          for (const col of cols) bag[`@${col}`] = { $eq: r[col] };
+          for (const col of cols) bag[`@${col}`] = { $eq: dataOperand(r[col]) };
           matches.push(bag);
         }
       }
@@ -5580,7 +5599,7 @@ export class Repo<
       if (value === null) {
         outOfScope.push({ [`@${col}`]: { $null: false } });
       } else {
-        outOfScope.push({ [`@${col}`]: { $ne: value } });
+        outOfScope.push({ [`@${col}`]: { $ne: dataOperand(value) } });
         outOfScope.push({ [`@${col}`]: { $null: true } });
       }
     }

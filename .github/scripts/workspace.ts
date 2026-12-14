@@ -13,6 +13,8 @@
  * - `.github/codecov.yml`                one Codecov component per package
  * - `.github/ISSUE_TEMPLATE/*.yml`       issue forms (package dropdowns)
  * - `.github/ISSUE_TEMPLATE/ci_health.md` weekly-health failure template
+ * - `packages/<dir>/package.json`        the range of each dependency that
+ *                                        `deno.json` also imports
  *
  * Root `deno.json` / `package.json` are NEVER touched — their workspace
  * globs pick up new packages automatically.
@@ -417,6 +419,54 @@ const renderReadme = (pkgs: Pkg[]): string => {
     current.slice(end);
 };
 
+/** package.json fields that hold install specifiers. */
+const DEPENDENCY_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+] as const;
+
+/**
+ * The package.json twin of a deno.json import specifier, as CONVENTIONS.md
+ * "One version, declared twice" spells it: `jsr:@scope/name@range` becomes
+ * `npm:@jsr/scope__name@range`, and `npm:name@range` stays as it is.
+ * `undefined` for any other form, such as a subpath.
+ */
+const npmSpecifier = (spec: string): string | undefined => {
+  const jsr = /^jsr:@([^/@]+)\/([^/@]+)@([^/]+)$/.exec(spec);
+  if (jsr) return `npm:@jsr/${jsr[1]}__${jsr[2]}@${jsr[3]}`;
+  return /^npm:(?:@[^/@]+\/)?[^/@]+@[^/]+$/.test(spec) ? spec : undefined;
+};
+
+/**
+ * A package's package.json with every dependency that its deno.json also
+ * imports set to the deno.json range, so Bun and Node resolve the version
+ * Deno does. Dependabot bumps deno.json only; this carries a bump across.
+ */
+const renderPackageJson = (dir: string): string => {
+  const base = `${PACKAGES_DIR}/${dir}`;
+  const pkg = readJson<Record<string, unknown>>(`${base}/package.json`);
+  const imports =
+    readJson<{ imports?: Record<string, string> }>(`${base}/deno.json`)
+      .imports ?? {};
+  for (const field of DEPENDENCY_FIELDS) {
+    const deps = pkg[field] as Record<string, string> | undefined;
+    for (const name of Object.keys(deps ?? {})) {
+      const spec = imports[name];
+      if (spec === undefined) continue;
+      const twin = npmSpecifier(spec);
+      if (twin === undefined) {
+        console.error(
+          `${base}: deno.json imports '${name}' as '${spec}', which has no package.json form to write into ${field}.`,
+        );
+        Deno.exit(1);
+      }
+      deps![name] = twin;
+    }
+  }
+  return JSON.stringify(pkg, null, 2) + '\n';
+};
+
 // ---------------------------------------------------------------------
 // sync — write or check every generated file
 // ---------------------------------------------------------------------
@@ -437,6 +487,9 @@ const sync = (check: boolean): void => {
     '.github/ISSUE_TEMPLATE/config.yml': renderIssueConfig(),
     'README.md': renderReadme(pkgs),
   };
+  for (const p of pkgs) {
+    outputs[`${PACKAGES_DIR}/${p.dir}/package.json`] = renderPackageJson(p.dir);
+  }
 
   let drift = false;
   if (!check) Deno.mkdirSync('.github/ISSUE_TEMPLATE', { recursive: true });
