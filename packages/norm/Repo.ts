@@ -1466,7 +1466,11 @@ export class ReadRepo<
       }
       const ref = this.__resolveWhereRef(key.slice(1));
       if (ref.siblingKey !== undefined) {
-        if (ref.keyed && this._runtime.crypto.legacyHashes) {
+        // `$null` alone compares no digest, so it has no unkeyed form, and
+        // on a related key it still asks whether a related row exists.
+        const nullOnly = value !== null && typeof value === 'object' &&
+          Object.keys(value).length === 1 && '$null' in value;
+        if (ref.keyed && this._runtime.crypto.legacyHashes && !nullOnly) {
           legacy.push(...await this.__legacyHashClauses(value, ref));
           continue;
         }

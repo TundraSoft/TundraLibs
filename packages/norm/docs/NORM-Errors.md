@@ -80,9 +80,9 @@ failures.
 | Class                   | Thrown by                                                                                                                                                                                                                                                                                            | Carries a code                                        |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | `NormError`             | The instance and configuration surface: `new Norm({...})`, dialect resolution, `runtimeOf()`; and the zoned date helpers. Also the base class.                                                                                                                                                       | Yes: four instance codes, two date helper codes.      |
-| `NormQueryError`        | The read/write surface, before any engine call: filters, projections, aggregates, upserts, scopes. An unknown local column is OQL's `TypeError`, not this; see [caveats](#guarantees-and-caveats).                                                                                                   | Yes: the ten query-surface codes, and `INVALID_DATE`. |
+| `NormQueryError`        | The read/write surface, before any engine call: filters, projections, aggregates, upserts, scopes. An unknown local column is OQL's `TypeError`, not this; see [caveats](#guarantees-and-caveats).                                                                                                   | Yes: the query-surface codes, and `INVALID_DATE`.     |
 | `NormCryptoError`       | The crypto path: a cell that would not decrypt or decode, or a request needing a `secret` that was never configured.                                                                                                                                                                                 | Only for `MISSING_SECRET`; read-path failures do not. |
-| `NormDefinitionError`   | `Entity()` / `Schema()` / `use()` and the compile pass. Aggregates every finding on `context.issues`.                                                                                                                                                                                                | Yes, the five definition codes.                       |
+| `NormDefinitionError`   | `Entity()` / `Schema()` / `use()` and the compile pass. Aggregates every finding on `context.issues`.                                                                                                                                                                                                | Yes, the definition codes.                            |
 | `NormMigrationError`    | The `Migrator`: drift, blocked drops, plan mismatches, lock contention, refused rewrites.                                                                                                                                                                                                            | Yes, the migration codes, plus `MISSING_SECRET`.      |
 | `NormAdvisoryLockError` | The executor seam when `pg_advisory_lock` / `GET_LOCK` times out. The migrator remaps it to a `NormMigrationError`.                                                                                                                                                                                  | Always `LOCK_TIMEOUT` (set by the constructor).       |
 | `NormValidationError`   | The write path when an insert, update, or upsert payload fails the column-derived Guardian, or an insert or upsert leaves a NOT NULL column with no value. Detail on `context.issues`.                                                                                                               | No; branch on the class.                              |
@@ -112,14 +112,14 @@ in one process are told apart without parsing anything. Definition
 errors from `Entity()` / `Schema()` are raised before any instance
 exists and carry no `norm`.
 
-There are 42 codes in the `NormErrorCode` union, grouped below by the
-surface that raises them.
+The codes of the `NormErrorCode` union are grouped below by the surface
+that raises them.
 
 ## Query surface codes
 
-Fourteen codes, all carried by `NormQueryError` and all raised before the
-engine is touched. They describe a shape the repository cannot execute,
-never a database failure. Two of them (`TEMPORAL_PAST`,
+Each is carried by `NormQueryError` and raised before the engine is
+touched. They describe a shape the repository cannot execute, never a
+database failure. Two of them (`TEMPORAL_PAST`,
 `TEMPORAL_OVERLAP`) apply only to a `temporal` entity's `insert()`.
 
 | Code                    | Raised when                                                                                                                                                                                                                                                                                                                                     | What to do                                                                                                                                                               |

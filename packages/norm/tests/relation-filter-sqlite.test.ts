@@ -185,3 +185,66 @@ describe('norm filters through an EXISTS relation (live sqlite)', () => {
     }
   });
 });
+
+// A keyed digest as the related primary key, in the `legacyHashes`
+// window, where a condition on it also matches the unkeyed form.
+const Keys = Entity('rf_keys', {
+  token: Column.hash('SHA-256', { keyed: true }),
+  orderId: Column.integer().nullable(),
+}, {
+  pk: ['token'],
+  fk: { Order: { model: 'Orders', on: { orderId: 'id' }, reverseAs: 'Keys' } },
+});
+
+function keysRegistry() {
+  return use(Schema('RelationKeys', { Orders, Keys }));
+}
+
+describe('norm filters through an EXISTS relation keyed by a digest (live sqlite)', () => {
+  let db: NormDb<ReturnType<typeof keysRegistry>>;
+  let norm: Norm;
+  let dbDir = '';
+  const ids = (rows: ReadonlyArray<{ id: number }>) =>
+    rows.map((row) => row.id).sort();
+
+  beforeAll(async () => {
+    dbDir = await makeTempDir({ prefix: 'norm-relation-keys-db-' });
+    norm = new Norm({
+      database: { dialect: 'sqlite', path: dbDir },
+      secret: 'relation-keys-secret-0123456789abcdef',
+      hashPepper: 'relation-keys-pepper-0123456789abcdef',
+      legacyHashes: true,
+    });
+    db = norm.use(Schema('RelationKeys', { Orders, Keys }));
+    await norm.connect();
+    await db.raw(
+      'CREATE TABLE rf_orders (id INTEGER PRIMARY KEY, name VARCHAR(20))',
+    );
+    await db.raw(
+      'CREATE TABLE rf_keys (token TEXT PRIMARY KEY, "orderId" INTEGER)',
+    );
+    await db.repo('Orders').insert([
+      { id: 1, name: 'a' },
+      { id: 2, name: 'b' },
+    ]);
+    await db.repo('Keys').insert({ token: 'secret-1', orderId: 1 });
+  });
+
+  afterAll(async () => {
+    await norm.disconnect();
+    await removeDir(dbDir, { recursive: true });
+  });
+
+  it('$null on the related key asks whether a related row exists', async () => {
+    const orders = db.repo('Orders');
+    for (
+      const [filter, want] of [
+        [{ '@Keys.@token': { $null: true } }, [2]],
+        [{ '@Keys.@token': { $null: false } }, [1]],
+        [{ '@Keys.@token': 'secret-1' }, [1]],
+      ] as const
+    ) {
+      asserts.assertEquals(ids((await orders.find(filter)).data), [...want]);
+    }
+  });
+});
