@@ -298,11 +298,11 @@ below the cap is judged on the trimmed result), and `integer`/`int`/
 `tinyint`/`smallint`/`bit` always reject non-whole numbers.
 
 norm does not check the range of an integer type or the length of
-`binary(n)` / `varbinary(n)`; the engine does, where it can. SQLite
-cannot: it stores any integer in any integer column and any number of
-bytes in a binary column, so a `tinyint` holds `99999` and a
-`binary(2)` holds 5 bytes there. Where the limit matters on SQLite, add
-it to the column's `.guard()`.
+`binary(n)` / `varbinary(n)`; the engine does, where it can. SQLite and
+MongoDB do not: they store any integer in any integer column and any
+number of bytes in a binary column, so a `tinyint` holds `99999` and a
+`binary(2)` holds 5 bytes there. Where the limit matters on SQLite or
+MongoDB, add it to the column's `.guard()`.
 
 For a literal-value restriction that also narrows the TS type — the
 `.lov()` replacement — use `Column.enum(...)` instead of `.guard()`:
@@ -318,9 +318,7 @@ const bits = Column.enum([1n, 2n]); // BIGINT, TS: 1n | 2n
 
 Width/kind is derived from the values (VARCHAR sized to the longest
 string, INTEGER, DOUBLE when a number has a fraction, or BIGINT);
-mixed-type value lists are rejected. Before 1.16.0 a list with a
-fraction was INTEGER, and PostgreSQL and MariaDB rounded what it stored:
-see the [upgrade note](NORM-Upgrading.md#a-number-enum-with-a-fraction-is-stored-as-double).
+mixed-type value lists are rejected.
 `.guard()` is unavailable on a `Column.enum(...)` column — the values
 already generated its `EnumGuardian`, which `.guard()`'s type pinning
 can't accept (an `EnumGuardian` isn't a `StringGuardian`/`NumberGuardian`
@@ -964,9 +962,8 @@ auto-increment column). Any other such column with no value fails the
 write with a `NormValidationError` before a query is sent, one issue per
 row and column. `Entity()` accepts the column, because a scope can fill
 it. A database `DEFAULT` or trigger the column does not declare is not
-seen: declare the default on the column, or make it `.nullable()`.
-norm supports database structures its Migrator created; it does not yet
-import one made by other means. See
+seen ([supported structures](../README.md#migrations)): declare the
+default on the column, or make it `.nullable()`. See
 [Upgrade notes](NORM-Upgrading.md#a-not-null-column-with-no-value-fails-before-the-insert).
 The check runs on MongoDB too, which has no NOT NULL of its own.
 
