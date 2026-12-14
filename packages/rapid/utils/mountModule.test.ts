@@ -555,10 +555,9 @@ describe('rapid.utils.mountModule — payload(Schema, { parse })', () => {
     type Bound = typeof bound extends RapidBinder<infer V> ? V : never;
     const title = (v: Bound) => v.surface === 'api' ? v.body.title : '';
     // @ts-expect-error the page's body is raw, not the schema's type
-    const typed: RapidSurfacePayload<{ title: string }, { title: string }> =
+    const _typed: RapidSurfacePayload<{ title: string }, { title: string }> =
       {} as Bound;
     asserts.assertEquals(title({ surface: 'api', body: { title: 'x' } }), 'x');
-    asserts.assert(typed);
     asserts.assertThrows(
       () => payload(Note, { parse: { api: true } as never }),
       RapidError,
