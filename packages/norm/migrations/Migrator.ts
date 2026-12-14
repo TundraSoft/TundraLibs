@@ -1798,7 +1798,7 @@ function ownHashDrift(snap: MigrationSnapshot): string | undefined {
   return `no longer matches its own hash (file says ${snap.hash}, ` +
     `content hashes to ${computed}) — was the file edited? A snapshot ` +
     `from norm 1.15 or earlier whose view query holds a Date needs ` +
-    `the one-time repair in NORM-Migrations.md.`;
+    `the one-time repair in NORM-Upgrading.md.`;
 }
 
 /** Stable fingerprint of a version's action list. Two runs that produce
