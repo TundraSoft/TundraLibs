@@ -33,8 +33,11 @@ Copilot (via `.github/copilot-instructions.md`, which points here).
   and the issue templates are **generated** by `deno task workspace:sync` — edit
   the generator (`.github/scripts/workspace.ts`), never the output.
 - **Docs are shipped code and must be true.** README/`docs/*.md` travel in the
-  JSR tarball to consumers. Every `` ```ts `` block must compile
-  (`deno check --doc-only`); non-code blocks are tagged `` ```ts ignore ``.
+  JSR tarball to consumers. Every feature, behavior change, or breaking change
+  must update `README.md`, relevant `docs/*.md` (check cross-doc anchors), and
+  JSDoc — and flag breaking/migration impact in the PR description and squash
+  commit message. Every `` ```ts `` block must compile (`deno check --doc-only`
+  and `deno check --doc`); non-code blocks are tagged `` ```ts ignore ``.
   Examples use public specifiers (`@tundralibs/<pkg>`), never relative imports.
   Never document a capability the code does not have.
 - **Verify, don't assert.** Before claiming a symbol/default/behavior, check it
@@ -56,7 +59,15 @@ deno task workspace:add <Name>      # scaffold a package + regenerate config
 deno task workspace:sync            # regenerate all generated files
 ```
 
-Before opening a PR: `deno task fmt && deno task lint && deno task check && deno task test`.
+Before opening or updating a PR, run tests across **all three local runtimes**
+(Deno, Bun, and Node) plus the doc, bundle, and publish gates:
+
+```bash
+deno task fmt && deno task lint && deno task check && deno task test
+bun test packages/<pkg> && node --import tsx --test 'packages/<pkg>/**/*.test.ts'
+deno check --doc packages/<pkg>/mod.ts && deno check --doc-only packages/<pkg>/README.md packages/<pkg>/docs/*.md
+deno task docs:links && deno task docs:wiki:check && deno task check:bundle && deno publish --dry-run --allow-dirty --config packages/<pkg>/deno.json
+```
 
 ## Conventions
 

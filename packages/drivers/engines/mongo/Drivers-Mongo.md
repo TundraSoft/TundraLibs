@@ -96,13 +96,15 @@ const m = new MongoEngine('app', {
 - `ssl` set next to a `uri` carrying `tls=false` or `ssl=false` throws
   `INVALID_CONFIG_VALUE` at construction. Otherwise an `ssl` field overrides
   the same setting in the URI, and `driverOptions` overrides both.
-- A TLS failure fails the connect. With `ssl.enforce: false` the engine
-  instead closes that client, connects once more without the TLS settings
-  `ssl` added — in plaintext — and emits a `notice` naming the TLS error. It
-  does so when every server the driver knows failed at the TLS layer (no TLS
-  on the server, handshake aborted, certificate refused); a wrong password,
-  an unknown host or a refused port never triggers it. TLS the `uri` or
-  `driverOptions` ask for stays on in the second attempt.
+- With `ssl` set, the connect fails as soon as every server the driver
+  knows has failed at the TLS layer (no TLS on the server, handshake
+  aborted, certificate refused). It does not wait for server selection to
+  give up, 30 s by default.
+- With `ssl.enforce: false` the engine instead closes that client, connects
+  once more without the TLS settings `ssl` added, in plaintext, and emits a
+  `notice` naming the TLS error. A wrong password, an unknown host or a
+  refused port never triggers it. TLS the `uri` or `driverOptions` ask for
+  stays on in the second attempt.
 - A malformed PEM or a missing file fails `connect()`.
 
 `connect()` is idempotent and concurrency-safe: a fan-out of first

@@ -8,6 +8,7 @@ import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
 import { UI_HISTORY, UI_HISTORY_ETAG } from './history.ts';
+import { UI_RUNTIME } from './ui.ts';
 
 describe('rapid.ui.history', () => {
   it('ui.history: true serves the module with the runtime caching contract; absent, the route does not exist', async () => {
@@ -144,5 +145,110 @@ describe('rapid.ui.history — GET form push', () => {
     fire('rapid:request', { detail });
     fire('rapid:swapped', { detail, target: new FakeElement({}, 'results') });
     asserts.assertEquals(pushed, ['/search?q=hi']);
+  });
+});
+
+describe('rapid.ui.history — restoring a swap a listed status allowed', () => {
+  it('Back re-fetches with the swapStatus the pushed swap had, so the listed status swaps again instead of reloading', async () => {
+    // The real runtime and history module together, against the browser
+    // globals a push and a restore touch. Events reach the document
+    // listeners with the element as target, as a bubbling event would.
+    const listeners: Record<string, ((e: unknown) => void)[]> = {};
+    let popstate: (e: unknown) => void = () => {};
+    const pushed: unknown[] = [];
+    const navigated: string[] = [];
+    class FakeElement {
+      dataset: Record<string, string> = {};
+      innerHTML = '';
+      events: string[] = [];
+      constructor(public id = '') {}
+      setAttribute(): void {}
+      removeAttribute(): void {}
+      contains(): boolean {
+        return false;
+      }
+      matches(): boolean {
+        return false;
+      }
+      querySelectorAll(): unknown[] {
+        return [];
+      }
+      dispatchEvent(event: CustomEvent): boolean {
+        this.events.push(event.type);
+        for (const fn of listeners[event.type] ?? []) {
+          fn({ detail: event.detail, target: this });
+        }
+        return true;
+      }
+    }
+    const region = new FakeElement('results');
+    const window: {
+      rapid?: {
+        history: {
+          push(url: string, target: unknown, opts: unknown): Promise<boolean>;
+        };
+      };
+    } = {};
+    const globals = {
+      window,
+      document: {
+        body: { dataset: {} },
+        cookie: '',
+        readyState: 'complete',
+        activeElement: null,
+        title: '',
+        addEventListener: (type: string, fn: (e: unknown) => void) =>
+          (listeners[type] ??= []).push(fn),
+        querySelector: (selector: string) =>
+          selector === '#results' ? region : null,
+        querySelectorAll: () => [],
+      },
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        if (type === 'popstate') popstate = fn;
+      },
+      location: {
+        href: 'https://app.test/search',
+        origin: 'https://app.test',
+        pathname: '/search',
+        search: '',
+        hash: '',
+        assign: (url: string) => navigated.push(url),
+        replace: (url: string) => navigated.push(url),
+      },
+      history: {
+        state: null,
+        replaceState: () => {},
+        pushState: (state: unknown) => pushed.push(state),
+      },
+      CSS: { escape: (id: string) => id },
+      Element: FakeElement,
+      HTMLFormElement: class {},
+      // A settled stand-in for a Response: the swap lands within one tick.
+      fetch: () =>
+        Promise.resolve({
+          ok: false,
+          status: 422,
+          url: '',
+          headers: new Headers({ 'content-type': 'text/html' }),
+          text: () => Promise.resolve('<p>No match.</p>'),
+        }),
+    };
+    for (const script of [UI_RUNTIME, UI_HISTORY]) {
+      new Function(...Object.keys(globals), script)(...Object.values(globals));
+    }
+
+    const swapped = await window.rapid!.history.push('/search?q=zz', region, {
+      swapStatus: [422],
+    });
+    asserts.assertEquals(swapped, true);
+    asserts.assertEquals(pushed.length, 1);
+
+    region.innerHTML = '';
+    region.events = [];
+    popstate({ state: pushed[0] });
+    await new Promise((r) => setTimeout(r, 0));
+    asserts.assertEquals(navigated, []);
+    asserts.assertEquals(region.events, ['rapid:request', 'rapid:swapped']);
+    asserts.assertEquals(region.innerHTML, '<p>No match.</p>');
   });
 });
