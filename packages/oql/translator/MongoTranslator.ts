@@ -1511,9 +1511,11 @@ export class MongoTranslator {
         const value = this.__translateExpression(expr, scope);
         // A missing result would leave the key out of the row, where SQL
         // has NULL.
-        addFields[name] = this.__mayBeMissing(value)
-          ? { $ifNull: [value, null] }
-          : value;
+        setOwn(
+          addFields,
+          name,
+          this.__mayBeMissing(value) ? { $ifNull: [value, null] } : value,
+        );
       }
       pipeline.push(...scope.lookups, { $addFields: addFields });
       if (scope.lookups.length > 0) {
@@ -1545,14 +1547,14 @@ export class MongoTranslator {
           const cols = (agg as { columns: Record<string, string> }).columns;
           const inObj: Record<string, unknown> = {};
           for (const [k, source] of Object.entries(cols)) {
-            inObj[k] = `$$r.${source.replace(`@${alias}.@`, '')}`;
+            setOwn(inObj, k, `$$r.${source.replace(`@${alias}.@`, '')}`);
           }
-          mapFields[name] = {
+          setOwn(mapFields, name, {
             $map: { input: `$${alias}`, as: 'r', in: inObj },
-          };
+          });
           continue;
         }
-        groupAggs[name] = agg;
+        setOwn(groupAggs, name, agg);
       }
       if (Object.keys(mapFields).length > 0) {
         pipeline.push({ $addFields: mapFields });
@@ -1565,16 +1567,22 @@ export class MongoTranslator {
         // grouped.
         for (const key of Object.keys(q.projection)) {
           const stripped = key.slice(1);
-          if (stripped in q.aggregates) continue;
-          if (q.joins && stripped in q.joins) continue;
+          if (Object.hasOwn(q.aggregates, stripped)) continue;
+          if (q.joins && Object.hasOwn(q.joins, stripped)) continue;
           // A group key name takes no `.`, so a joined column nests under
           // its alias, `_id.o.sku`, and is put back at `o.sku` below.
           const path = stripped.replace('.@', '.');
           const [head, sub] = path.split('.');
-          groupId[head!] = sub === undefined ? `$${path}` : {
-            ...groupId[head!] as object,
-            [sub]: `$${path}`,
-          };
+          setOwn(
+            groupId,
+            head!,
+            sub === undefined ? `$${path}` : {
+              ...(Object.hasOwn(groupId, head!)
+                ? groupId[head!]
+                : {}) as object,
+              [sub]: `$${path}`,
+            },
+          );
           groupedKeys.push(path);
         }
         const flatten: Record<string, unknown> = {};
@@ -1588,19 +1596,23 @@ export class MongoTranslator {
           if (reduce !== undefined) {
             // `$group` has no DISTINCT accumulator: collect the group's
             // distinct values, then reduce that set once the group is built.
-            groupBody[name] = {
+            setOwn(groupBody, name, {
               $addToSet: this.__columnRef(column, columns),
-            };
-            flatten[name] = reduce(`$${name}`);
+            });
+            setOwn(flatten, name, reduce(`$${name}`));
             continue;
           }
           // deno-lint-ignore no-explicit-any
-          groupBody[name] = this.__translateAggregate(agg as any, columns);
+          setOwn(
+            groupBody,
+            name,
+            this.__translateAggregate(agg as any, columns),
+          );
           if (fn === 'STRING_AGG') {
             // SQL skips NULL and gives NULL when nothing is left.
             const separator = (agg as { separator?: string }).separator ??
               ',';
-            flatten[name] = {
+            setOwn(flatten, name, {
               $reduce: {
                 input: {
                   $filter: {
@@ -1623,14 +1635,14 @@ export class MongoTranslator {
                   ],
                 },
               },
-            };
+            });
           }
         }
         // Mapped JSON_ROW fields survive the group via $first — each
         // group key tuple identifies the base doc(s); SQL semantics
         // for this mix are group-dependent anyway.
         for (const name of Object.keys(mapFields)) {
-          groupBody[name] = { $first: `$${name}` };
+          setOwn(groupBody, name, { $first: `$${name}` });
         }
         // The joined arrays do not survive $group, so the sort values are
         // accumulated in it: the inner operator reduces one document's
@@ -1643,7 +1655,7 @@ export class MongoTranslator {
         // After $group, grouped fields live under `_id.<key>`. Flatten
         // them back to their own paths so the subsequent $match / $sort /
         // $project read them as before the group.
-        for (const key of groupedKeys) flatten[key] = `$_id.${key}`;
+        for (const key of groupedKeys) setOwn(flatten, key, `$_id.${key}`);
         if (Object.keys(flatten).length > 0) {
           pipeline.push({ $addFields: flatten });
         }
@@ -2011,10 +2023,10 @@ export class MongoTranslator {
       const source = stripped.replace('.@', '.');
       if (typeof value === 'string') {
         // Alias: { aliasName: '$source.path' }
-        out[value] = `$${source}`;
+        setOwn(out, value, `$${source}`);
         hasAliasing = true;
       } else {
-        out[source] = 1;
+        setOwn(out, source, 1);
       }
     }
     if (hasAliasing) {
@@ -2531,7 +2543,7 @@ export class MongoTranslator {
       const some = { [alias]: { $elemMatch: row } };
       if (rows.absent) {
         conditions.push({ $or: [{ [alias]: { $size: 0 } }, some] });
-      } else if (Object.keys(row).length > 0) {
+      } else {
         conditions.push(some);
       }
     }
@@ -3219,15 +3231,16 @@ export class MongoTranslator {
     columns: ReadonlySet<string>,
   ): unknown {
     // Guarded against null: the field, and each operand that is a column
-    // or an expression. A literal operand is never null, and only a
-    // column resolves to a string starting with `$`.
+    // or an expression. A literal operand is never null. An `@` operand is
+    // a column only when it names one, as in a filter, so `'@email.com'`
+    // stays text beside a column `email`.
     const guards = [field];
     const r = (v: unknown): unknown => {
-      const resolved = this.__resolveExpressionRef(v, columns);
-      if (
-        (typeof resolved === 'string' && resolved.startsWith('$')) ||
-        this.__isExpressionNode(v)
-      ) guards.push(resolved);
+      const resolved = this.__isExpressionNode(v)
+        ? this.__translateExpression(v as Expressions, columns)
+        : this.__valueFieldRef(v, columns);
+      if (resolved === null) return this.__expressionLiteral(v);
+      guards.push(resolved);
       return resolved;
     };
     if (LIKE_OPERATORS.has(op)) {
@@ -3612,7 +3625,7 @@ export class MongoTranslator {
         const cols = agg.columns as Record<string, unknown>;
         const rowObj: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(cols)) {
-          rowObj[k] = ref(v);
+          setOwn(rowObj, k, ref(v));
         }
         return { $push: rowObj };
       }

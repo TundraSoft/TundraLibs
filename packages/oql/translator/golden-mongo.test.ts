@@ -2620,6 +2620,187 @@ const CASES: Case[] = [
     },
   },
   {
+    // An `@` value is a column only when it names one: `'@email.com'` is
+    // text beside a column `email`, in an expression as in a filter.
+    name: 'SELECT a join → an @ value naming no column stays text',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id', 'email'],
+      joins: {
+        o: {
+          table: 'orders',
+          columns: ['userId', 'note', 'amount'],
+          type: 'INNER',
+          on: { '@o.@userId': '@id' },
+        },
+      },
+      projection: { '@id': true },
+      where: { '@o.@note': '@email.com', '@o.@amount': { $gt: '@id' } },
+    },
+    expected: {
+      sql: 'aggregate',
+      params: {
+        collection: 'users',
+        pipeline: [
+          {
+            $lookup: {
+              from: 'orders',
+              localField: 'id',
+              foreignField: 'userId',
+              pipeline: [{ $match: { userId: { $ne: null } } }],
+              as: 'o',
+            },
+          },
+          { $match: { o: { $ne: [] } } },
+          {
+            $match: {
+              $expr: {
+                $anyElementTrue: [{
+                  $map: {
+                    input: '$o',
+                    as: 'joined',
+                    in: {
+                      $and: [
+                        {
+                          $and: [
+                            { $eq: ['$$joined.note', '@email.com'] },
+                            { $gt: ['$$joined.note', null] },
+                          ],
+                        },
+                        {
+                          $and: [
+                            { $gt: ['$$joined.amount', '$id'] },
+                            { $gt: ['$$joined.amount', null] },
+                            { $gt: ['$id', null] },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                }],
+              },
+            },
+          },
+          { $project: { id: 1 } },
+        ],
+      },
+    },
+  },
+  {
+    name:
+      'SELECT a condition beside one naming an expression → an @ value naming no column stays text',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id', 'email', 'note'],
+      expressions: { up: { $$_expression: 'UPPER', args: '@note' } },
+      projection: { '@id': true },
+      where: { '@note': { $ne: '@up', $eq: '@email.com' } },
+    },
+    expected: {
+      sql: 'aggregate',
+      params: {
+        collection: 'users',
+        pipeline: [
+          {
+            $addFields: {
+              up: {
+                $cond: [{ $gt: ['$note', null] }, { $toUpper: '$note' }, null],
+              },
+            },
+          },
+          {
+            $match: {
+              $expr: {
+                $and: [
+                  {
+                    $and: [
+                      {
+                        $ne: ['$note', {
+                          $cond: [
+                            { $gt: ['$note', null] },
+                            { $toUpper: '$note' },
+                            null,
+                          ],
+                        }],
+                      },
+                      { $gt: ['$note', null] },
+                      {
+                        $gt: [{
+                          $cond: [
+                            { $gt: ['$note', null] },
+                            { $toUpper: '$note' },
+                            null,
+                          ],
+                        }, null],
+                      },
+                    ],
+                  },
+                  {
+                    $and: [
+                      { $eq: ['$note', '@email.com'] },
+                      { $gt: ['$note', null] },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+          { $project: { id: 1 } },
+        ],
+      },
+    },
+  },
+  {
+    name: 'SELECT a CASE condition → an @ value naming no column stays text',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'users',
+      columns: ['id', 'email', 'note'],
+      expressions: {
+        k: {
+          $$_expression: 'CASE',
+          args: {
+            cases: [{ when: { '@note': '@email.com' }, then: 1 }],
+            else: 0,
+          },
+        },
+      },
+      projection: { '@id': true, '@k': true },
+    },
+    expected: {
+      sql: 'aggregate',
+      params: {
+        collection: 'users',
+        pipeline: [
+          {
+            $addFields: {
+              k: {
+                $switch: {
+                  branches: [{
+                    case: {
+                      $and: [
+                        { $eq: ['$note', '@email.com'] },
+                        { $gt: ['$note', null] },
+                      ],
+                    },
+                    then: 1,
+                  }],
+                  default: 0,
+                },
+              },
+            },
+          },
+          { $project: { id: 1, k: 1 } },
+        ],
+      },
+    },
+  },
+  {
     // JSON_ROW over a join alias maps the joined array; the other
     // aggregates group the base documents.
     name: 'SELECT JSON_ROW, ARRAY_AGG and a join alias → $map and $group',
@@ -6935,5 +7116,67 @@ describe('oql.translator.MongoTranslator — a column named __proto__', () => {
       entries((update.params.data as { $set: unknown }).$set),
       [['__proto__', 8]],
     );
+  });
+
+  it('keeps it as a group key, a projected field and an output name', () => {
+    const stage = (q: unknown, name: string) =>
+      (t.select(q as Query<'SELECT'>) as MongoAggregateAction).params.pipeline
+        .find((s) => name in s)![name];
+    const grouped = {
+      type: 'SELECT',
+      table: 'p',
+      columns: ['__proto__', 'n'],
+      projection: { '@__proto__': true, '@total': true },
+      aggregates: { total: { $$_aggregate: 'SUM', column: '@n' } },
+    };
+    asserts.assertEquals(
+      entries((stage(grouped, '$group') as { _id: unknown })._id),
+      [['__proto__', '$__proto__']],
+    );
+    asserts.assertEquals(entries(stage(grouped, '$addFields')), [
+      ['__proto__', '$_id.__proto__'],
+    ]);
+    const find = t.select({
+      type: 'SELECT',
+      table: 'p',
+      columns: ['id', '__proto__'],
+      projection: { '@__proto__': true },
+    } as Query<'SELECT'>);
+    asserts.assert(find.sql === 'find');
+    asserts.assertEquals(entries(find.params.options.projection), [
+      ['__proto__', 1],
+    ]);
+    asserts.assertEquals(
+      entries(stage({
+        type: 'SELECT',
+        table: 'p',
+        columns: ['id', 'n'],
+        expressions: JSON.parse(
+          '{"__proto__": {"$$_expression": "ADD", "args": ["@n", 1]}}',
+        ),
+        projection: { '@id': true, '@__proto__': true },
+      }, '$addFields')),
+      [['__proto__', { $add: ['$n', 1] }]],
+    );
+    const named = stage({
+      type: 'SELECT',
+      table: 'p',
+      columns: ['g', 'n'],
+      projection: { '@g': true, '@__proto__': true, '@row': true },
+      aggregates: {
+        ...JSON.parse(
+          '{"__proto__": {"$$_aggregate": "SUM", "column": "@n"}}',
+        ),
+        row: {
+          $$_aggregate: 'JSON_ROW',
+          columns: JSON.parse('{"__proto__": "@n"}'),
+        },
+      },
+    }, '$group') as Record<string, unknown>;
+    asserts.assertEquals(entries(named), [
+      ['_id', { g: '$g' }],
+      ['__proto__', { $sum: '$n' }],
+      ['row', { $push: JSON.parse('{"__proto__": "$n"}') }],
+    ]);
   });
 });

@@ -31,25 +31,29 @@ changelog has those.
 
 ### MongoDB: the conditions on one join hold for one joined document
 
-A filter with two or more conditions on the columns of one join, where
-one of them compares with a column or an expression, or holds
-`$null: true` beside another operator, let a different joined document
-meet each condition. With rows `p(10)` and `a(pid 10, x 5, y 1)`,
+A filter on one join that mixed a condition comparing with a value and
+one comparing with a column or an expression, or held `$null: true`
+beside another operator on one column, let a different joined document
+meet each part. With rows `p(10)` and `a(pid 10, x 5, y 1)`,
 `a(pid 10, x 20, y 2)`, `{ '@A.@y': 1, '@A.@x': { $gt: '@id' } }`
-returned `10`, which no single joined row matches. Every condition on
-the join now runs in one expression per joined document, so such a
-filter returns the rows SQL returns, which can be fewer. A filter whose
-conditions on the join are all plain values is unchanged.
+returned `10`, which no single joined row matches. Such a filter now
+runs every condition on the join in one expression per joined document,
+so it returns the rows SQL returns, which can be fewer. Conditions that
+all compare with values, or all with columns or expressions, were
+already met by one joined document and are unchanged.
 
 ### MongoDB writes and filters that ran differently
 
-| Query on MongoDB                                                                         | oql 1.7.0                                                              | Now                            |
-| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------ |
-| UPSERT whose conflict key holds a `LITERAL`                                              | failed on the server: `unknown operator: $$_expression`                | matches on the literal's value |
-| UPSERT whose conflict key holds another expression, such as `UUID` or `NOW`              | failed on the server                                                   | `DialectUnsupportedError`      |
-| a `unique` index with `nullable` and a `where` holding an `$or` beside another condition | failed on the server: `partialFilterExpression depth may not exceed 4` | created                        |
-| a filter on a column named `__proto__`, on Node and Bun                                  | the condition was dropped, so a DELETE removed every document          | applied, as on Deno            |
-| an INSERT, UPDATE or UPSERT value for a column named `__proto__`, on Node and Bun        | the value was dropped                                                  | written                        |
+| Query on MongoDB                                                                                                                                      | oql 1.7.0                                                              | Now                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------ |
+| UPSERT whose conflict key holds a `LITERAL`                                                                                                           | failed on the server: `unknown operator: $$_expression`                | matches on the literal's value |
+| UPSERT whose conflict key holds another expression, such as `UUID` or `NOW`                                                                           | failed on the server                                                   | `DialectUnsupportedError`      |
+| a `unique` index with `nullable` and a `where` holding an `$or` beside another condition                                                              | failed on the server: `partialFilterExpression depth may not exceed 4` | created                        |
+| a filter on a column named `__proto__`, on Node and Bun                                                                                               | the condition was dropped, so a DELETE removed every document          | applied, as on Deno            |
+| an INSERT, UPDATE or UPSERT value for a column named `__proto__`, on Node and Bun                                                                     | the value was dropped                                                  | written                        |
+| an `@` value naming no column, such as `'@email.com'` beside a column `email`, in a CASE condition or in a condition that names a declared expression | compared with the field `email.com`                                    | compared as text               |
+| a grouped SELECT projecting a column named `__proto__`                                                                                                | every document fell into one group                                     | grouped by the column          |
+| a projected column, expression, aggregate or `JSON_ROW` key named `__proto__`, on Node and Bun                                                        | dropped: projecting only that column returned every field              | kept                           |
 
 ## 1.7.0
 
