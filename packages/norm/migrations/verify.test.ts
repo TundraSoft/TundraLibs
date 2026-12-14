@@ -23,10 +23,18 @@ import { compare } from './verify.ts';
 import { dirSource, Migrator } from './mod.ts';
 import type { SnapEntity } from './snapshot.ts';
 
+/** A catalog key; its actions default to what the engine gives a key
+ * that names none. */
+type StandInFk =
+  & Omit<CatalogForeignKey, 'onDelete' | 'onUpdate'>
+  & Partial<CatalogForeignKey>;
+
 type Rel = {
   kind?: CatalogRelation['kind'];
   columns?: Record<string, boolean>;
-  foreignKeys?: CatalogForeignKey[];
+  /** Default: `['id']`, the key of every table here. */
+  primaryKey?: string[];
+  foreignKeys?: StandInFk[];
   indexes?: Record<string, boolean>;
   filters?: Record<string, string>;
 };
@@ -45,13 +53,19 @@ function catalog(
         : `${loc.schema ?? 'app'}.${loc.name}`,
     );
   const relations = new Map<string, CatalogRelation>();
+  const action = dialect === 'maria' ? 'RESTRICT' : 'NO_ACTION';
   for (const [k, r] of Object.entries(rels)) {
     relations.set(fold(k), {
       kind: r.kind ?? 'table',
       columns: new Map(
         Object.entries(r.columns ?? {}).map(([n, v]) => [fold(n), v]),
       ),
-      foreignKeys: r.foreignKeys ?? [],
+      primaryKey: (r.primaryKey ?? ['id']).map(fold),
+      foreignKeys: (r.foreignKeys ?? []).map((fk) => ({
+        onDelete: action,
+        onUpdate: action,
+        ...fk,
+      })),
       indexes: new Map(
         Object.entries(r.indexes ?? {}).map(([n, v]) => [fold(n), v]),
       ),
@@ -102,7 +116,7 @@ const people: SnapEntity = {
     },
   },
 };
-const parentFk: CatalogForeignKey = {
+const parentFk: StandInFk = {
   name: 'fk_people_Parent',
   target: 'app.base',
   targetName: 'app.base',
@@ -121,6 +135,103 @@ describe('norm.migrations verify: the comparison', () => {
     asserts.assertEquals(
       compare(catalog('postgres', cleanPg), { Base: base, People: people }, []),
       [],
+    );
+  });
+
+  it('reports a primary key that is missing, extra, or on other columns', () => {
+    const keyless: SnapEntity = { ...base, primaryKeys: undefined };
+    const pair: SnapEntity = { ...base, primaryKeys: ['id', 'n'] };
+    const found = (entity: SnapEntity, primaryKey: string[]) =>
+      compare(
+        catalog('postgres', {
+          'app.base': { columns: { id: false, n: true }, primaryKey },
+        }),
+        { Base: entity },
+        [],
+      );
+    asserts.assertEquals(found(base, []), [
+      { kind: 'missing', object: 'primaryKey', entity: 'Base', name: 'base' },
+    ]);
+    asserts.assertEquals(found(keyless, ['id']), [
+      {
+        kind: 'extra',
+        object: 'primaryKey',
+        entity: 'Base',
+        name: 'base',
+        actual: '(id)',
+      },
+    ]);
+    asserts.assertEquals(found(pair, ['n', 'id']), [
+      {
+        kind: 'differs',
+        object: 'primaryKey',
+        entity: 'Base',
+        name: 'base',
+        expected: '(id, n)',
+        actual: '(n, id)',
+      },
+    ]);
+    asserts.assertEquals(found(pair, ['id', 'n']), []);
+  });
+
+  it('reports a foreign key whose actions differ, reading one the snapshot leaves out as the engine default', () => {
+    const cascading: SnapEntity = {
+      ...people,
+      foreignKeys: {
+        Parent: { ...people.foreignKeys!.Parent!, onDelete: 'CASCADE' },
+      },
+    };
+    const found = (
+      dialect: Catalog['dialect'],
+      entity: SnapEntity,
+      fk: Partial<CatalogForeignKey>,
+    ) =>
+      compare(
+        catalog(dialect, {
+          ...cleanPg,
+          'app.people': {
+            columns: { id: false, baseId: false },
+            foreignKeys: [{ ...parentFk, ...fk }],
+          },
+        }),
+        { Base: base, People: entity },
+        [],
+      );
+    asserts.assertEquals(found('postgres', cascading, {}), [
+      {
+        kind: 'differs',
+        object: 'foreignKey',
+        entity: 'People',
+        name: 'fk_people_Parent',
+        expected: 'ON DELETE CASCADE, ON UPDATE NO ACTION',
+        actual: 'ON DELETE NO ACTION, ON UPDATE NO ACTION',
+      },
+    ]);
+    asserts.assertEquals(
+      found('postgres', cascading, { onDelete: 'CASCADE' }),
+      [],
+    );
+    // MariaDB gives a key that names no action RESTRICT, MySQL NO ACTION.
+    const folded = { name: 'fk_people_parent', pairs: ['baseid>id'] };
+    asserts.assertEquals(found('maria', people, folded), []);
+    asserts.assertEquals(
+      found('maria', people, {
+        ...folded,
+        onDelete: 'NO_ACTION',
+        onUpdate: 'NO_ACTION',
+      }),
+      [],
+    );
+    asserts.assertEquals(
+      found('maria', people, { ...folded, onUpdate: 'SET_NULL' }),
+      [{
+        kind: 'differs',
+        object: 'foreignKey',
+        entity: 'People',
+        name: 'fk_people_parent',
+        expected: 'ON DELETE RESTRICT, ON UPDATE RESTRICT',
+        actual: 'ON DELETE RESTRICT, ON UPDATE SET NULL',
+      }],
     );
   });
 
@@ -688,6 +799,34 @@ describe('norm.migrations verify on SQLite', () => {
         `SELECT name FROM sqlite_master WHERE name = '_norm_migrations'`,
       );
       asserts.assertEquals(tables.data, []);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('finds a primary key on other columns and a foreign key with another ON DELETE action', async () => {
+    const { real, verify, cleanup } = await setup(true);
+    try {
+      await real.raw('DROP TABLE "child"');
+      await real.raw(
+        'CREATE TABLE "child" ("baseId" INTEGER NOT NULL, ' +
+          '"code" TEXT(10) NOT NULL, "id" INTEGER NOT NULL, ' +
+          'PRIMARY KEY ("id", "baseId"), ' +
+          'CONSTRAINT "fk_child_Parent" FOREIGN KEY ("baseId") ' +
+          'REFERENCES "base" ("id") ON DELETE CASCADE)',
+      );
+      const { findings } = await verify();
+      asserts.assertEquals(
+        findings.map((f) => [f.object, f.expected, f.actual]),
+        [
+          ['primaryKey', '(id)', '(id, baseid)'],
+          [
+            'foreignKey',
+            'ON DELETE NO ACTION, ON UPDATE NO ACTION',
+            'ON DELETE CASCADE, ON UPDATE NO ACTION',
+          ],
+        ],
+      );
     } finally {
       await cleanup();
     }

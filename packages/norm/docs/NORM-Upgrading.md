@@ -8,6 +8,7 @@ changelog has those.
 
 - [1.17.0](#1170)
   - [A `rotateKey` dry run with `skipUndecryptable` decrypts](#a-rotatekey-dry-run-with-skipundecryptable-decrypts)
+  - [`verify()` checks primary keys and foreign-key actions](#verify-checks-primary-keys-and-foreign-key-actions)
   - [An upsert's foreign-key action reaches the audit replica](#an-upserts-foreign-key-action-reaches-the-audit-replica)
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
@@ -24,6 +25,8 @@ changelog has those.
   - [A JSON list through a to-many relation is met by one related row](#a-json-list-through-a-to-many-relation-is-met-by-one-related-row)
   - [Audit tells timestamp keys apart to the millisecond](#audit-tells-timestamp-keys-apart-to-the-millisecond)
   - [An audited update that sets the key from an expression is refused](#an-audited-update-that-sets-the-key-from-an-expression-is-refused)
+  - [A SQLite rebuild runs after the version's other table changes](#a-sqlite-rebuild-runs-after-the-versions-other-table-changes)
+  - [`status()` and `plan()` create no history table](#status-and-plan-create-no-history-table)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
@@ -63,6 +66,18 @@ every cell as one to rotate. It now decrypts each cell the real run
 would, still writing nothing, and reports the same `undecryptable`
 entries and counts as the real run. Such a preview takes as long as the
 real run's decrypts. A dry run without `skipUndecryptable` is unchanged.
+
+### `verify()` checks primary keys and foreign-key actions
+
+`verify()` now compares each table's primary key, in key order, and the
+`ON DELETE` and `ON UPDATE` actions of each foreign key, on PostgreSQL,
+MariaDB and SQLite. On MongoDB it compares the keys of the `_pk` index.
+A database that reported nothing can now report a `primaryKey` finding,
+or a `foreignKey` finding whose `expected` and `actual` name the
+actions. An action the snapshot leaves out is compared as the engine's
+own default: `RESTRICT` or `NO ACTION` on MariaDB and MySQL, `NO ACTION`
+elsewhere. `notChecked` no longer lists either. Code that switches over a finding's `object`
+meets a new value, `primaryKey`.
 
 ### An upsert's foreign-key action reaches the audit replica
 
@@ -237,6 +252,39 @@ version stayed open. It now throws a `NormQueryError` with code
 `AUDIT_KEY_EXPRESSION` before any write. A key set to bytes or to a
 `LITERAL` had the same gap; it is now mirrored like any other value, so
 the old key's version closes and the new key's opens.
+
+### A SQLite rebuild runs after the version's other table changes
+
+On SQLite, Turso and D1, a version that rebuilds one table and changes
+another now runs the rebuild after the other table's statements, such
+as an added column or an index change. Before, a rebuild could run
+first. On Turso and D1 that failed with `foreign key mismatch` when the
+rebuilt table gained a foreign key to a column made `unique` in the
+same version. It failed after the table was renamed aside, so
+`<name>__pre_migrate` holds every row. Before applying again, put the
+table back and drop the version's checkpoint, if it has one. `orders`
+and version `2` are placeholders:
+
+```sql
+DROP TABLE "orders";
+ALTER TABLE "orders__pre_migrate" RENAME TO "orders";
+DELETE FROM _norm_migration_progress WHERE version = 2;
+```
+
+Versions already applied are not affected. A pending version with such
+a plan has a new plan hash:
+
+- A `.sqlite.sql` plan artifact stored for it fails with
+  `PLAN_HASH_MISMATCH`. Run `renderPlans()` and review the new file.
+- On Turso and D1, a version that failed partway under the old plan
+  refuses with `PLAN_CHANGED`. Reconcile the schema by hand, then
+  delete its row from `_norm_migration_progress`.
+
+### `status()` and `plan()` create no history table
+
+`status()`, `plan()` and `apply({ dryRun: true })` created
+`_norm_migrations` when it was missing. They now read a missing table
+as version 0, as `verify()` does. `apply()` still creates it.
 
 ## 1.16.0
 
