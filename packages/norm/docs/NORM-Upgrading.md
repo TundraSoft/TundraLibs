@@ -6,6 +6,8 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.17.0](#1170)
+  - [A `rotateKey` dry run with `skipUndecryptable` decrypts](#a-rotatekey-dry-run-with-skipundecryptable-decrypts)
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
   - [PostgreSQL refuses a cascading truncate that reaches a temporal table](#postgresql-refuses-a-cascading-truncate-that-reaches-a-temporal-table)
@@ -42,6 +44,17 @@ changelog has those.
   - [A relation projection without the primary key keeps rows apart](#a-relation-projection-without-the-primary-key-keeps-rows-apart)
   - [A to-one relation that can match several rows returns each row once](#a-to-one-relation-that-can-match-several-rows-returns-each-row-once)
   - [A matched relation row whose projected columns are all NULL is kept](#a-matched-relation-row-whose-projected-columns-are-all-null-is-kept)
+
+## 1.17.0
+
+### A `rotateKey` dry run with `skipUndecryptable` decrypts
+
+In 1.16 a `rotateKey()` dry run decrypted nothing, so with
+`skipUndecryptable: true` it reported no undecryptable cells and counted
+every cell as one to rotate. It now decrypts each cell the real run
+would, still writing nothing, and reports the same `undecryptable`
+entries and counts as the real run. Such a preview takes as long as the
+real run's decrypts. A dry run without `skipUndecryptable` is unchanged.
 
 ## 1.16.1
 
