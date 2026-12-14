@@ -112,12 +112,13 @@ rows before the write and finds them again by key. A changed primary
 key closes the old key's history and opens one under the new key.
 
 Rows the database changes through a foreign key are mirrored too.
-Before a `delete()`, or an `update()` that sets a column a foreign key
-references, norm reads the audited rows that an `onDelete` or `onUpdate`
-action of `CASCADE` or `SET_NULL` will reach, passing through tables
-that are not audited. After the write it mirrors each row the database
-removed or changed, and leaves the others alone. This costs one read of
-those rows before the write and one after. The limits:
+Before a `delete()`, a `truncate()` without `cascade` on SQLite, or an
+`update()` that sets a column a foreign key references, norm reads the
+audited rows that an `onDelete` or `onUpdate` action of `CASCADE` or
+`SET_NULL` will reach, passing through tables that are not audited.
+After the write it mirrors each row the database removed or changed,
+and leaves the others alone. This costs one read of those rows before
+the write and one after. The limits:
 
 - Only foreign keys declared in the schema are followed.
 - `upsert()` and `raw()` are not covered.
