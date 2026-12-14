@@ -385,17 +385,20 @@ export function definitionIssues(def: AnyDefinition): DefinitionIssue[] {
   const uniques: Record<string, readonly string[]> | undefined = d.uniques;
   idxRules('unique', uniques);
 
-  // ── TABLE: temporal — only norm's own one-current-per-key unique ─
+  // ── TABLE: temporal — a unique must change with each version ─────
+  // A record's closed versions each end at a different instant and its
+  // current one at the sentinel, so a unique with the end column holds
+  // one current version per value.
   if (temporal !== undefined) {
     for (const [idx, cols] of Object.entries(uniques ?? {})) {
-      if (ownUnique(cols)) continue;
+      if (temporal.to !== undefined && cols.includes(temporal.to)) continue;
       at(
         `unique.${idx}`,
         `Entity('${name}').unique.${idx}: a unique on (${cols.join(', ')}) ` +
           `is not allowed on a temporal table — every version of a record ` +
           `is a row, and a unique that does not change with each version ` +
-          `rejects the second one. Remove it: norm already keeps one ` +
-          `current version per temporal key. Use 'index' for lookups.`,
+          `rejects the second one. Add '${temporal.to}' to hold one ` +
+          `current version per value, or use 'index' for lookups.`,
         'INVALID_INDEX',
       );
     }

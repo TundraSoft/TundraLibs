@@ -45,6 +45,9 @@ export type MalformedPathErrorMeta = {
  * ```
  */
 export class MalformedPathError extends RadRouterError<MalformedPathErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'MalformedPathError';
+
   /**
    * Raised by the router while parsing a registration path; construct
    * one directly only to re-raise that failure from wrapping code.
@@ -55,6 +58,5 @@ export class MalformedPathError extends RadRouterError<MalformedPathErrorMeta> {
    */
   constructor(message: string, meta: MalformedPathErrorMeta, cause?: Error) {
     super(message, meta, cause);
-    if (new.target === MalformedPathError) this.name = 'MalformedPathError';
   }
 }

@@ -26,6 +26,9 @@ export type DigestErrorMeta = {
  */
 export class DigestError<M extends DigestErrorMeta = DigestErrorMeta>
   extends BaseError<M> {
+  /** @ignore */
+  static override readonly errorName: string = 'DigestError';
+
   /**
    * Build a PBKDF2 derivation error.
    *
@@ -35,6 +38,5 @@ export class DigestError<M extends DigestErrorMeta = DigestErrorMeta>
    */
   constructor(message: string, meta: M, cause?: Error) {
     super(message, meta, cause);
-    if (new.target === DigestError) this.name = 'DigestError';
   }
 }

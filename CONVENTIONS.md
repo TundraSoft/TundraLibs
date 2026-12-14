@@ -226,20 +226,22 @@ import { BaseError } from '@tundralibs/utils';
 export class RadRouterError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
-  /** `'RadRouterError'` for a RadRouterError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === RadRouterError
-    ? 'RadRouterError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'RadRouterError';
 }
 ```
 
-Every error class gives its own instances its name as a string literal:
-`if (new.target === X) this.name = 'X';` right after `super(…)`, or the
-field above when the class has no constructor. `BaseError` falls back to
-`this.constructor.name`, and a bundler may rename the class (esbuild emits
-`class _RadRouterError`), so `err.name` would stop matching. The test on the
-class itself leaves a subclass, an app's own included, with its own name.
-`deno task check:error-names` enforces it.
+Every error class declares its name as a string literal in `errorName`, as
+above. `BaseError` (and compat's `CompatError` / `CompatTypeError`) names an
+instance from its class's own `errorName`, so a subclass that declares none,
+an app's own included, gets its class name. A bundler may rename a class
+(esbuild without `keepNames`), and a literal survives that. Nothing else in
+the class sets `name`, and nothing in its body names the class: a class that
+refers to itself makes esbuild emit `var X = class _X`, and `X.name` and
+`console.log(err)` then show `_X`. `@ignore` keeps the field out of each
+class's docs; `BaseError.errorName` documents it once.
+`deno task check:error-names` enforces it, and lists the classes whose
+methods still refer to their own class.
 
 ### Derived classes per scenario
 
@@ -362,7 +364,9 @@ travel in the tarball). Four rules keep them honest:
   dependency appears in **both** manifests at the **same** version
   range. `deno.json` uses the `jsr:`/`npm:` scheme; `package.json`
   mirrors a JSR package as `npm:@jsr/std__<x>@<ver>` and a plain npm
-  package as `npm:<pkg>@<ver>`. Bump one side, bump the other — a
+  package as `npm:<pkg>@<ver>`. Bump `deno.json`, then run
+  `deno task workspace:sync`, which writes the matching `package.json`
+  range; CI's `workspace:sync:check` fails while the two differ — a
   floor that drifts between the two means Deno and Node silently
   resolve different versions. (Dev/bench-only deps are the exception —
   see below.)

@@ -20,10 +20,9 @@ import type { NormErrorCode } from './NormErrorCodes.ts';
 export class NormError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
-  /** `'NormError'` for a NormError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === NormError
-    ? 'NormError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'NormError';
+
   /**
    * Stable, machine-readable {@link NormErrorCode} when the throw-site
    * set one on `context.code` — branch on this instead of parsing the

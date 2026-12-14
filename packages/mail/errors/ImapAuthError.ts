@@ -17,12 +17,14 @@ export class ImapAuthError extends MailError<{
   user: string;
   text: string;
 }> {
+  /** @ignore */
+  static override readonly errorName: string = 'ImapAuthError';
+
   constructor(hostname: string, user: string, text: string) {
     super('IMAP authentication failed for ${user}@${hostname}: ${text}', {
       hostname,
       user,
       text,
     });
-    if (new.target === ImapAuthError) this.name = 'ImapAuthError';
   }
 }

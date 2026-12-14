@@ -23,8 +23,6 @@ export type ScopeRequiredContext = {
  * registry refuses to invent one on the caller's behalf.
  */
 export class ScopeRequiredError extends DoctorError<ScopeRequiredContext> {
-  /** `'ScopeRequiredError'` for a ScopeRequiredError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === ScopeRequiredError
-    ? 'ScopeRequiredError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'ScopeRequiredError';
 }

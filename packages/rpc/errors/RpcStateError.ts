@@ -15,8 +15,6 @@ import { RpcError } from './Base.ts';
  * middleware calling `next()` more than once, …
  */
 export class RpcStateError extends RpcError {
-  /** `'RpcStateError'` for a RpcStateError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === RpcStateError
-    ? 'RpcStateError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'RpcStateError';
 }

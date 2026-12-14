@@ -40,6 +40,9 @@ const debigint = (value: unknown): unknown => {
 export class PactError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
+  /** @ignore */
+  static override readonly errorName: string = 'PactError';
+
   /** Branch on this rather than the message text. */
   public readonly code: PactErrorCode;
 
@@ -53,7 +56,6 @@ export class PactError<
    */
   constructor(code: PactErrorCode, context: M = {} as M, cause?: Error) {
     super(PactErrorCodes[code], context, cause);
-    if (new.target === PactError) this.name = 'PactError';
     this.code = code;
   }
 

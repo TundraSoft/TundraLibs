@@ -35,6 +35,9 @@ export type UnsupportedErrorMeta = {
  * ```
  */
 export class NormUnsupportedError extends NormError<UnsupportedErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'NormUnsupportedError';
+
   /**
    * Names the feature the configured engine cannot serve.
    *
@@ -49,6 +52,5 @@ export class NormUnsupportedError extends NormError<UnsupportedErrorMeta> {
       meta,
       cause,
     );
-    if (new.target === NormUnsupportedError) this.name = 'NormUnsupportedError';
   }
 }

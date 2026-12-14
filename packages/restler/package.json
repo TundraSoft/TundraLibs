@@ -30,7 +30,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "$xml": "npm:@jsr/libs__xml@^8.0.0",
+    "$xml": "npm:@jsr/libs__xml@^8.0.1",
     "@std/path": "npm:@jsr/std__path@^1.1.6",
     "@tundralibs/compat": "workspace:*",
     "@tundralibs/utils": "workspace:*"

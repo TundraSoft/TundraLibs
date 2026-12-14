@@ -31,6 +31,9 @@ export type SloggerHandlerErrorContext = {
  */
 export class SloggerHandlerError
   extends SloggerError<SloggerHandlerErrorContext> {
+  /** @ignore */
+  static override readonly errorName: string = 'SloggerHandlerError';
+
   /**
    * Builds the error verbatim from `message` — throw sites are expected
    * to name the handler and the failing operation.
@@ -46,6 +49,5 @@ export class SloggerHandlerError
     cause?: Error,
   ) {
     super(message, context, cause);
-    if (new.target === SloggerHandlerError) this.name = 'SloggerHandlerError';
   }
 }
