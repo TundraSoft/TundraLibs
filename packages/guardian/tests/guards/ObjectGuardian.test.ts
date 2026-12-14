@@ -113,7 +113,7 @@ describe('guardian.ObjectGuardian', () => {
       asserts.assertEquals(causes.extra, 'Unknown property');
       asserts.assertObjectMatch(error!.context.cause!.extra!.context, {
         expected: 'no extra properties',
-        got: 'extra',
+        got: undefined,
         comparison: 'strict_validation',
         type: 'unknown_property',
         path: ['extra'],
@@ -140,6 +140,21 @@ describe('guardian.ObjectGuardian', () => {
         [...(error?.leafErrors() ?? [])].map((leaf) => leaf.path),
         [['__proto__']],
       );
+    });
+
+    it('Strict mode - toJSON() leaves the message and stack of an unknown key intact', () => {
+      const guard = new ObjectGuardian({ id: new NumberGuardian() }).strict();
+
+      // A key is not a secret value: redacting it would turn 'property'
+      // into a marker in the message and 'at' in every stack frame.
+      for (const key of ['property', 'at']) {
+        const [error] = guard.safeParse({ id: 1, [key]: 1 });
+        const leaf = error!.context.cause![key]!;
+        const json = leaf.toJSON();
+        asserts.assertEquals(json.message, 'Unknown property');
+        asserts.assertEquals(json.stack, leaf.stack);
+        asserts.assertEquals(leaf.path, [key]);
+      }
     });
 
     it(

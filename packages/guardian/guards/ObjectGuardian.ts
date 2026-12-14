@@ -9,7 +9,7 @@
  */
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
-import { GuardianError } from '../errors/Base.ts';
+import { GuardianError, setOwn } from '../errors/Base.ts';
 import { gateAsyncStepResult, typeMessage } from '../helpers/mod.ts';
 import type {
   FinishedGuardian,
@@ -1112,20 +1112,21 @@ export class ObjectGuardian<
 
     for (const key of Object.keys(inputObj)) {
       if (schemaKeys.has(key)) continue;
-      // Defined, not assigned: `errors['__proto__'] = …` would set the
-      // map's prototype instead, drop the error and let the input pass.
-      Object.defineProperty(errors, key, {
-        value: new GuardianError('Unknown property', {
+      // Not `errors[key] = …`: for `__proto__` that sets the map's
+      // prototype, dropping the error and letting the input pass. `got`
+      // stays empty: the key is in `path`, and `toJSON()` would redact
+      // it as a value from the message and every stack line.
+      setOwn(
+        errors,
+        key,
+        new GuardianError('Unknown property', {
           expected: 'no extra properties',
-          got: key,
+          got: undefined,
           comparison: 'strict_validation',
           type: 'unknown_property',
           path: [key],
         }),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      );
     }
   }
 
