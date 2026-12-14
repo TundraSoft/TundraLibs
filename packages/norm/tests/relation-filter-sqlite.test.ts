@@ -94,6 +94,13 @@ describe('norm filters through an EXISTS relation (live sqlite)', () => {
     asserts.assertEquals((await orders().count(none)).count, 1);
   });
 
+  it('a bare null on the related primary key returns the rows with no related row', async () => {
+    // Typed filters take no bare null; an untyped caller can pass one.
+    const none = { '@Items.@id': null } as never;
+    asserts.assertEquals(ids((await orders().find(none)).data), [4]);
+    asserts.assertEquals((await orders().count(none)).count, 1);
+  });
+
   it('$null: false on the related primary key returns the rows with one or more', async () => {
     const found = await orders().find({ '@Items.@id': { $null: false } });
     asserts.assertEquals(ids(found.data), [1, 2, 3]);
@@ -164,6 +171,23 @@ describe('norm filters through an EXISTS relation (live sqlite)', () => {
     ) {
       const found = await orders().find(filter as never);
       asserts.assertEquals(ids(found.data), expected, JSON.stringify(filter));
+    }
+  });
+
+  it('a pattern operand that names no relation column is text, as when the relation joins', async () => {
+    const joined = {
+      project: { '@id': true, '@Items': { '@id': true } },
+    } as const;
+    const cases: Array<[Record<string, unknown>, number[]]> = [
+      [{ '@Items.@label': { $nlike: '@Items.@nope' } }, [1, 2, 3]],
+      [{ '@Items.@label': { $contains: '@Foo.@bar', $ne: 'x' } }, []],
+    ];
+    for (const [filter, expected] of cases) {
+      asserts.assertEquals(ids((await orders().find(filter)).data), expected);
+      asserts.assertEquals(
+        ids((await orders().find(filter, joined)).data),
+        expected,
+      );
     }
   });
 

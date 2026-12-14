@@ -202,6 +202,24 @@ describe('norm audit mirrors every row a write changes (live sqlite)', () => {
     );
   });
 
+  it('a truncate without cascade mirrors the rows its ON DELETE actions remove or change', async () => {
+    // SQLite empties the table with DELETE, so the foreign keys act.
+    await db.repo('Orgs').truncate();
+    asserts.assertEquals(
+      await versions('am_task_audit', 'id'),
+      [{ id: 100, open: false }, { id: 101, open: false }],
+    );
+    asserts.assertEquals(
+      await versions('am_badge_audit', 'id, orgId'),
+      [
+        { id: 1, orgId: 1, open: false },
+        { id: 2, orgId: 2, open: false },
+        { id: 1, orgId: null, open: true },
+        { id: 2, orgId: null, open: true },
+      ],
+    );
+  });
+
   it('ON UPDATE CASCADE is mirrored as a new version', async () => {
     await db.repo('Orgs').update({ code: 'z' }, { '@id': 2 });
     asserts.assertEquals(

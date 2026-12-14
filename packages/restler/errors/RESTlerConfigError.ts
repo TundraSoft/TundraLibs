@@ -18,6 +18,9 @@ import { RESTlerError, RESTlerErrorMeta } from './Base.ts';
  */
 export class RESTlerConfigError
   extends RESTlerError<RESTlerErrorMeta & { key: string; value?: unknown }> {
+  /** @ignore */
+  static override readonly errorName: string = 'RESTlerConfigError';
+
   /**
    * Build the error, recording the offending config `key` and rejected `value`
    *
@@ -31,6 +34,5 @@ export class RESTlerConfigError
     cause?: Error,
   ) {
     super(message, meta, cause);
-    if (new.target === RESTlerConfigError) this.name = 'RESTlerConfigError';
   }
 }

@@ -124,13 +124,25 @@ const TEMPORAL_SKEW_MS = 1000;
 const SQLITE_ZONELESS_DATETIME =
   /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/;
 
-/** A key or scope value as a filter condition. Such a value is data: a
- * string that spells `@column` must not read that column, so it goes in
- * oql's `LITERAL`. */
-function asData(value: unknown): unknown {
-  return typeof value === 'string' && value.startsWith('@')
-    ? { $eq: { $$_expression: 'LITERAL', args: value } }
+/** Whether a value is a string that oql would read as a column: one
+ * that spells `@column`. */
+function spellsColumn(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('@');
+}
+
+/** A key or scope value as an operator's operand. Such a value is data:
+ * a string that spells `@column` must not read that column, so it goes
+ * in oql's `LITERAL`. oql takes no `LITERAL` in a `$in` list. */
+function dataOperand(value: unknown): unknown {
+  return spellsColumn(value)
+    ? { $$_expression: 'LITERAL', args: value }
     : value;
+}
+
+/** A key or scope value as a filter condition, read as data as
+ * {@link dataOperand} reads it. */
+function asData(value: unknown): unknown {
+  return spellsColumn(value) ? { $eq: dataOperand(value) } : value;
 }
 
 /** A filter value already in its stored form, such as the digest a row
@@ -2529,21 +2541,13 @@ export class ReadRepo<
       return rel.cardinality === 'hasMany' ||
         !coversKey(runtime.compiled.get(rel.sourceKey)!, Object.values(rel.on));
     };
-    // A pattern operand spelled `'@Alias.@col'` that names no column of
-    // a relation is text, as oql reads a string that names no column.
-    const namesRelationColumn = (alias: string, col: string): boolean => {
-      const target = fks[alias]?.model ??
-        reverseEntries?.get(alias)?.sourceKey;
-      return target !== undefined &&
-        col in runtime.compiled.get(target)!.def.columns;
-    };
     const walkWhereRefs = (
       visit: (alias: string, col: string, pos: 'key' | 'value') => void,
     ): void =>
       walkJoinRefs(where, (a, c, pos, op) => {
         if (
           pos === 'value' && PATTERN_OPERATORS.has(op ?? '') &&
-          !namesRelationColumn(a, c)
+          !this.__namesRelationColumn(a, c)
         ) return;
         visit(a, c, pos);
       });
@@ -2777,8 +2781,11 @@ export class ReadRepo<
             const lift = perAlias.get(alias) ??
               { where: {}, outer: {}, absent: false };
             perAlias.set(alias, lift);
-            const ops = value !== null && typeof value === 'object' &&
-                !Array.isArray(value) && !(value instanceof Date)
+            // A bare null is `$null: true`, as on a joined relation.
+            const ops = value === null
+              ? [['$null', true] as const]
+              : typeof value === 'object' && !Array.isArray(value) &&
+                  !(value instanceof Date)
               ? Object.entries(value as Row)
               : [];
             const [op, operand] = ops.length === 1 ? ops[0]! : [];
@@ -2893,12 +2900,15 @@ export class ReadRepo<
   /** Whether a filter value reads a column of the base row: an `@name`
    * string naming one of its columns or a column through a relation,
    * alone or inside an operator bag, a list or an expression. A
-   * `LITERAL` is data whatever it spells. */
+   * `LITERAL` is data whatever it spells, and so is a string that names
+   * no such column. */
   private __readsBaseRow(value: unknown): boolean {
     if (typeof value === 'string') {
-      return value.startsWith('@') &&
-        (value.includes('.@') ||
-          this._compiled.columnNames.includes(value.slice(1)));
+      if (!value.startsWith('@')) return false;
+      const dot = value.indexOf('.@');
+      return dot === -1
+        ? this._compiled.columnNames.includes(value.slice(1))
+        : this.__namesRelationColumn(value.slice(1, dot), value.slice(dot + 2));
     }
     if (value === null || typeof value !== 'object' || value instanceof Date) {
       return false;
@@ -2907,6 +2917,19 @@ export class ReadRepo<
       return false;
     }
     return Object.values(value).some((v) => this.__readsBaseRow(v));
+  }
+
+  /** Whether `alias` is a relation of this entity and `col` a column of
+   * it. A pattern operand `'@alias.@col'` that names none is text, as
+   * oql reads a string that names no column. */
+  private __namesRelationColumn(alias: string, col: string): boolean {
+    const fks = (this._compiled.def as {
+      foreignKeys?: Record<string, EmittedForeignKey>;
+    }).foreignKeys;
+    const target = fks?.[alias]?.model ??
+      this._runtime.reverseMap.get(this._compiled.key)?.get(alias)?.sourceKey;
+    return target !== undefined &&
+      col in this._runtime.compiled.get(target)!.def.columns;
   }
 
   /** On MongoDB, give each row the keys the read asked for: `null` for a
@@ -5280,7 +5303,10 @@ export class Repo<
    * tables of this schema, in one transaction where the engine has one.
    * On MariaDB an audited table no table of this schema references is
    * emptied with DELETE in one transaction with its audit replica,
-   * since TRUNCATE commits there.
+   * since TRUNCATE commits there. Without `cascade`, SQLite empties the
+   * table with DELETE, which runs the referencing tables' ON DELETE
+   * actions; the audited rows they remove or change are mirrored as
+   * {@link delete} mirrors them.
    *
    * On a scoped handle this REFUSES: TRUNCATE cannot carry a scope
    * filter, so honouring it would empty every scope's rows — use
@@ -5288,8 +5314,8 @@ export class Repo<
    * unscoped handle for a true table truncate.
    *
    * @throws {@link NormQueryError} If called on a scoped handle.
-   * @throws {@link NormUnsupportedError} On a temporal table, or when
-   * norm runs the cascade and a temporal table references this one.
+   * @throws {@link NormUnsupportedError} On a temporal table, or with
+   * `cascade` when a temporal table references this one.
    */
   public async truncate(opts: { cascade?: boolean } = {}): Promise<NormResult> {
     const id = ulid();
@@ -5321,13 +5347,12 @@ export class Repo<
       );
     }
     const c = this._compiled;
+    const dialect = this._executor.capabilities.dialect;
     // Only Postgres has a native TRUNCATE … CASCADE. Elsewhere norm
     // empties the referencing tables itself, children first.
-    const native = this._executor.capabilities.dialect === 'postgres';
+    const native = dialect === 'postgres';
     const referencing = opts.cascade ? this.__referencingTables() : [];
-    const temporal = native
-      ? undefined
-      : referencing.find((e) => e.temporal !== undefined);
+    const temporal = referencing.find((e) => e.temporal !== undefined);
     if (temporal !== undefined) {
       throw new NormUnsupportedError({
         feature: `truncate({ cascade: true }) on '${c.key}' — the temporal ` +
@@ -5341,8 +5366,12 @@ export class Repo<
     // A referenced one keeps TRUNCATE, which MariaDB refuses: DELETE
     // would run the foreign key's ON DELETE action instead.
     const viaDelete = (!native && referencing.length > 0) ||
-      (this._executor.capabilities.dialect === 'maria' &&
-        c.audit !== undefined && this.__referencingTables().length === 0);
+      (dialect === 'maria' && c.audit !== undefined &&
+        this.__referencingTables().length === 0);
+    // Without `cascade`, SQLite's TRUNCATE is a DELETE, so the
+    // referencing tables' ON DELETE actions run on their rows.
+    const actions = !opts.cascade && dialect === 'sqlite' &&
+      this.__auditEdges(c, 'delete').length > 0;
     const steps: ExecutorQuery[] = [];
     for (const e of [...referencing, c]) {
       if (!viaDelete) {
@@ -5386,14 +5415,36 @@ export class Repo<
     const run = async (txId?: string) => {
       let time = 0;
       let isSlow = false;
+      // The audited rows those actions remove or change, read before
+      // the rows go, as delete() reads them.
+      let dependents: AuditSnapshot[] = [];
+      if (actions) {
+        const all = await this._executor.execute<Row>(
+          {
+            type: 'SELECT',
+            ...irBaseOf(c),
+            columns: c.columnNames,
+            projection: Object.fromEntries(
+              c.columnNames.map((col) => [`@${col}`, true]),
+            ),
+          } as Query<'SELECT'>,
+          txId,
+        );
+        time += all.time;
+        isSlow ||= all.isSlow;
+        dependents = await this.__auditDependents(all.data, 'delete', txId);
+      }
       for (const q of steps) {
         const r = await this._executor.execute<Row>(q, txId);
         time += r.time;
         isSlow ||= r.isSlow;
       }
+      await this.__auditReconcile(dependents, txId);
       return { time, isSlow };
     };
-    const res = steps.length > 1 ? await this._withTx(run) : await run();
+    const res = steps.length > 1 || actions
+      ? await this._withTx(run)
+      : await run();
     this._emitCall('TRUNCATE', res.time, res.isSlow, id);
     // Cascading — same reason as delete(); doubly so when `cascade:
     // true` itself asked the database to cascade, which empties every
@@ -5571,18 +5622,25 @@ export class Repo<
       const hits = usable(cols);
       if (hits.length === 0) continue;
       if (cols.length === 1) {
-        // Single-column key: one `$in` covers the whole batch.
+        // Single-column key: one `$in` covers the whole batch, but for
+        // each value that spells a column, compared on its own as data.
         const col = cols[0]!;
         const values = [...new Set(hits.map((r) => r[col]))];
-        matches.push({
-          [`@${col}`]: values.length === 1
-            ? { $eq: values[0] }
-            : { $in: values },
-        });
+        const plain = values.filter((v) => !spellsColumn(v));
+        for (const v of values.filter(spellsColumn)) {
+          matches.push({ [`@${col}`]: asData(v) });
+        }
+        if (plain.length > 0) {
+          matches.push({
+            [`@${col}`]: plain.length === 1
+              ? { $eq: plain[0] }
+              : { $in: plain },
+          });
+        }
       } else {
         for (const r of hits) {
           const bag: Row = {};
-          for (const col of cols) bag[`@${col}`] = { $eq: r[col] };
+          for (const col of cols) bag[`@${col}`] = { $eq: dataOperand(r[col]) };
           matches.push(bag);
         }
       }
@@ -5599,7 +5657,7 @@ export class Repo<
       if (value === null) {
         outOfScope.push({ [`@${col}`]: { $null: false } });
       } else {
-        outOfScope.push({ [`@${col}`]: { $ne: value } });
+        outOfScope.push({ [`@${col}`]: { $ne: dataOperand(value) } });
         outOfScope.push({ [`@${col}`]: { $null: true } });
       }
     }

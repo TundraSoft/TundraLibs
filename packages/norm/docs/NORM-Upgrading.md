@@ -6,8 +6,20 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.17.0](#1170)
+  - [A `rotateKey` dry run with `skipUndecryptable` decrypts](#a-rotatekey-dry-run-with-skipundecryptable-decrypts)
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
+  - [PostgreSQL refuses a cascading truncate that reaches a temporal table](#postgresql-refuses-a-cascading-truncate-that-reaches-a-temporal-table)
+  - [A SQLite truncate mirrors the audited rows its foreign keys change](#a-sqlite-truncate-mirrors-the-audited-rows-its-foreign-keys-change)
+  - [A bare `null` on a related primary key matches the rows with no related row](#a-bare-null-on-a-related-primary-key-matches-the-rows-with-no-related-row)
+  - [A migrator without an advisory lock also locks a row in the database](#a-migrator-without-an-advisory-lock-also-locks-a-row-in-the-database)
+  - [`rollback()` reads the applied head inside its locks and refuses drift](#rollback-reads-the-applied-head-inside-its-locks-and-refuses-drift)
+  - [`advisoryLockHeld()` answers for each holder of a key](#advisorylockheld-answers-for-each-holder-of-a-key)
+  - [A `cuid2()` or `objectId()` column loads on Workers](#a-cuid2-or-objectid-column-loads-on-workers)
+  - [A temporal `unique` with `EffectiveTo` is accepted again](#a-temporal-unique-with-effectiveto-is-accepted-again)
+  - [An `insertOnly()` column is not stamped by `defaultOnUpdate()`](#an-insertonly-column-is-not-stamped-by-defaultonupdate)
+  - [A definition mistake throws `NormDefinitionError`](#a-definition-mistake-throws-normdefinitionerror)
   - [A JSON list through a to-many relation is met by one related row](#a-json-list-through-a-to-many-relation-is-met-by-one-related-row)
   - [Audit tells timestamp keys apart to the millisecond](#audit-tells-timestamp-keys-apart-to-the-millisecond)
   - [An audited update that sets the key from an expression is refused](#an-audited-update-that-sets-the-key-from-an-expression-is-refused)
@@ -40,6 +52,17 @@ changelog has those.
   - [A to-one relation that can match several rows returns each row once](#a-to-one-relation-that-can-match-several-rows-returns-each-row-once)
   - [A matched relation row whose projected columns are all NULL is kept](#a-matched-relation-row-whose-projected-columns-are-all-null-is-kept)
 
+## 1.17.0
+
+### A `rotateKey` dry run with `skipUndecryptable` decrypts
+
+In 1.16 a `rotateKey()` dry run decrypted nothing, so with
+`skipUndecryptable: true` it reported no undecryptable cells and counted
+every cell as one to rotate. It now decrypts each cell the real run
+would, still writing nothing, and reports the same `undecryptable`
+entries and counts as the real run. Such a preview takes as long as the
+real run's decrypts. A dry run without `skipUndecryptable` is unchanged.
+
 ## 1.16.1
 
 ### A MariaDB binary column reads as a plain `Uint8Array`
@@ -52,6 +75,127 @@ same. A `Buffer` method such as `.toString('hex')` is gone, `toString()`
 returns the bytes as numbers, such as `'1,2,3'`, and `JSON.stringify` writes
 `{"0":1,"1":2,"2":3}` instead of `{"type":"Buffer","data":[1,2,3]}`.
 Decode text with a `TextDecoder`.
+
+### PostgreSQL refuses a cascading truncate that reaches a temporal table
+
+On PostgreSQL, `truncate({ cascade: true })` ran `TRUNCATE … CASCADE`
+when a `temporal` table of the schema referenced the table, and so
+erased that table's history. It now fails with `NormUnsupportedError`
+before anything is removed, as on every other engine, since a temporal
+table's history is never bulk-erased. To empty the tables anyway, run
+`TRUNCATE … CASCADE` through `db.raw()`.
+
+### A SQLite truncate mirrors the audited rows its foreign keys change
+
+Without `cascade`, SQLite empties the table with `DELETE`, which runs
+the referencing tables' `ON DELETE` actions. An audited row that such an
+action removed kept its version open in the replica, and a row whose
+key was set to NULL kept its old version. Each is now mirrored as
+`delete()` mirrors it: the removed row's version is closed, and the
+changed row gets a new version. Versions an earlier truncate left open
+stay open.
+
+### A bare `null` on a related primary key matches the rows with no related row
+
+Through a relation that runs as an `EXISTS` subquery, a filter such as
+`{ '@Items.@id': null }` asked for a related row whose primary key is
+NULL and returned no rows. It now reads as `{ $null: true }` and returns
+the rows with no related row, as a joined relation does. Typed filters
+take no bare `null`, so only untyped callers see the change.
+
+### A migrator without an advisory lock also locks a row in the database
+
+On SQLite, Turso, D1, Neon and MongoDB, `apply()` and `rollback()` of a
+Migrator built with `dir` now take the row in `_norm_migration_lock`
+beside `migrator.lock`, and a Migrator built with `source` on MongoDB
+takes it by default. Migrators on different hosts, or with their own
+migrations folders, wait for each other instead of running at once. The
+table, a collection on MongoDB, is created by the first run. A row left
+by a process that was killed is reclaimed once it is older than
+`lockStaleMs` (15 minutes by default); until then another run fails
+with `LOCK_TIMEOUT`, where before a host with no `migrator.lock` of its
+own went ahead. `new TableLock(db)` no longer throws on MongoDB.
+
+### `rollback()` reads the applied head inside its locks and refuses drift
+
+`rollback()` read the applied head before it took its locks, and never
+checked the snapshots it diffs against. It now reads the head once the
+locks are held, so it reverts a version another migrator applied while
+it waited. Before running anything it refuses with `DRIFT` when one of
+those snapshots no longer hashes to its own `hash` field or to its
+recorded hash, and with `MISSING_SNAPSHOT` when one is gone, where
+before it reverted the versions above the missing one first. A missing
+target snapshot is refused too: before, the last version was reverted
+against an earlier snapshot, or none, which dropped tables the target
+has while the history said the target was applied.
+
+### `advisoryLockHeld()` answers for each holder of a key
+
+For a direct caller of `executor.withAdvisoryLock`: when a second
+caller holds the same key, the first one's exit no longer makes
+`advisoryLockHeld()` report the second one's lock gone. `fn` now
+receives the lock's connection id; pass it to `advisoryLockHeld()` to
+ask about that call's own lock, which the Migrator does.
+
+### A `cuid2()` or `objectId()` column loads on Workers
+
+1.16.0 drew a cuid2 id when a `Column.cuid2()` column was defined, to
+check its length, and `Column.objectId()` drew its machine id there.
+Cloudflare Workers refuse random values at global scope, so a schema
+module with either column failed to load on Workers. `cuid2()` now
+checks the length without drawing, and `objectId()` makes its generator
+on the first insert.
+
+### A temporal `unique` with `EffectiveTo` is accepted again
+
+1.16.0 refused every `unique` on a temporal table. A unique that
+includes the table's `EffectiveTo` column holds one current version per
+value, as it did in 1.15, and `Entity()` accepts it again. A unique
+without it is still refused with `INVALID_INDEX`; see
+[Temporal](NORM-Temporal.md#defining-one).
+
+### An `insertOnly()` column is not stamped by `defaultOnUpdate()`
+
+1.15 stamped an `.insertOnly()` column that also declared
+`.defaultOnUpdate()` on every update, and 1.16.0 refused the pair with
+`INVALID_COLUMN`. `Entity()` now accepts it and drops the update
+default, so an update leaves the column as it is. `norm.use()` emits a
+`warning` event with the code `update-default-ignored` for each such
+column.
+
+To keep a column out of update payloads and still stamp it on every
+update, drop `.insertOnly()` and leave the column out of the entity's
+`update` pick-list:
+
+```typescript
+import { Column, Entity } from '@tundralibs/norm';
+
+const Posts = Entity('posts', {
+  id: Column.integer(),
+  title: Column.varchar(80),
+  touchedAt: Column.timestamp().defaultOnUpdate(() => new Date()),
+}, { pk: ['id'], update: ['title'] });
+```
+
+### A definition mistake throws `NormDefinitionError`
+
+A builder call the column kind refuses, such as `.guard()` twice,
+`.encrypt().encrypt()` or `.default()` on a `mask`, threw a plain
+`Error`, and so did an `Entity()` or `Schema()` option that cannot work,
+such as an empty name, an encrypted `temporal.key` or `temporal`
+together with `audit`. Each now throws `NormDefinitionError` with the
+code `INVALID_COLUMN`, `INVALID_INDEX`, `INVALID_ENTITY` or
+`DUPLICATE_ENTITY`; see
+[Definition and registry codes](NORM-Errors.md#definition-and-registry-codes).
+The old text is the issue's message, so `error.message` reads
+`Invalid model definition (1 issue):` and then
+`<model>.<path>: <old text>`. A check that the message contains the old
+text still matches.
+
+`memorySource()` threw a `TypeError` for a snapshot key that is not a
+positive integer. It now throws `NormMigrationError` with the code
+`INVALID_SOURCE` and the same message, so a `catch` that tests for
+`TypeError` no longer matches it.
 
 ### A JSON list through a to-many relation is met by one related row
 
@@ -397,9 +541,13 @@ any other drift, restore the file from version control.
 `Entity()` now throws `NormDefinitionError` for a definition that could
 never work, where 1.15 accepted it and failed later or did nothing: an
 index on an encrypted column, `SET_NULL` on a NOT NULL key column, and
-the other cases under `INVALID_COLUMN`, `INVALID_FK` and `INVALID_INDEX`
-in [Definition and registry codes](NORM-Errors.md#definition-and-registry-codes).
-Fix such a definition before you deploy 1.16.
+the other cases 1.15 accepted under `INVALID_COLUMN`, `INVALID_FK` and
+`INVALID_INDEX` in
+[Definition and registry codes](NORM-Errors.md#definition-and-registry-codes).
+Fix such a definition before you deploy 1.16. 1.16.0 also refused two
+definitions that worked in 1.15: a temporal `unique` that includes
+`EffectiveTo`, and `.insertOnly()` with `.defaultOnUpdate()`. 1.16.1
+accepts both; see [1.16.1](#1161).
 
 ### A number enum with a fraction is stored as DOUBLE
 

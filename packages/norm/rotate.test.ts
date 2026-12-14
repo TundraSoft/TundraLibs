@@ -18,6 +18,7 @@ import {
   NormCryptoError,
   rotateKey,
   Schema,
+  type SchemaValue,
 } from './mod.ts';
 import '@tundralibs/norm/engines/sqlite';
 import { registerEngine, resolveEngineFactory } from './engines/mod.ts';
@@ -32,6 +33,13 @@ const Vaults = Entity('vaults', {
   secret: Column.varchar(255).encrypt().hash(),
   label: Column.varchar(64),
 }, { pk: ['id'] });
+
+/** A composite primary key, for how the report names its rows. */
+const Accounts = Entity('accounts', {
+  tenant: Column.varchar(10),
+  id: Column.integer(),
+  secret: Column.varchar(255).encrypt(),
+}, { pk: ['tenant', 'id'] });
 
 let dir = '';
 let migDir = '';
@@ -49,11 +57,16 @@ let sharedEngine: SQLiteEngine;
  * another test — then restore the stock factory.
  */
 function norm(secret: string) {
+  return bind(secret, Schema('App', { Vaults }));
+}
+
+/** {@link norm} over the given schema. */
+function bind<const S extends SchemaValue>(secret: string, schema: S) {
   const stock = resolveEngineFactory('sqlite');
   registerEngine('sqlite', () => sharedEngine as never);
   try {
     return new Norm({ database: { dialect: 'sqlite', path: dir }, secret })
-      .use(Schema('App', { Vaults }));
+      .use(schema);
   } finally {
     registerEngine('sqlite', stock as never);
   }
@@ -204,6 +217,13 @@ describe('norm.rotateKey — in-place key rotation', () => {
     }
   });
 
+  /** SQL that damages the body of each `table` cell `where` matches,
+   * leaving its key stamp intact. */
+  const damage = (table: string, where: string) =>
+    `UPDATE "${table}" SET "secret" = substr("secret", 1, length("secret") - 6)
+      || CASE WHEN substr("secret", -6) = 'AAAAAA' THEN 'BBBBBB'
+      ELSE 'AAAAAA' END WHERE ${where}`;
+
   /** Row 2's ciphertext with its body damaged, the key stamp intact. */
   async function corruptRow2(): Promise<Record<string, unknown>> {
     const db = norm(KEY_A);
@@ -238,7 +258,7 @@ describe('norm.rotateKey — in-place key rotation', () => {
       skipUndecryptable: true,
     });
     asserts.assertEquals(report.undecryptable, [
-      { entity: 'Vaults', column: 'secret', key: 'oldKey', cells: 1 },
+      { entity: 'Vaults', column: 'secret', key: 'oldKey', cells: 1, pks: [2] },
     ]);
     asserts.assertEquals(report.undecryptableCells, 1);
     asserts.assertEquals(report.entities[0]!.undecryptableCells, 1);
@@ -270,6 +290,83 @@ describe('norm.rotateKey — in-place key rotation', () => {
     });
     asserts.assertEquals(again.rotatedCells, 0);
     asserts.assertEquals(again.undecryptableCells, 1);
+
+    // A composite key names each row by an object of its columns.
+    const both = bind(KEY_A, Schema('App', { Vaults, Accounts }));
+    await new Migrator(both, { dir: migDir }).snapshot();
+    await new Migrator(both, { dir: migDir }).apply();
+    await both.repo('Accounts').insert([
+      { tenant: 't1', id: 1, secret: 'x' },
+      { tenant: 't1', id: 2, secret: 'y' },
+    ]);
+    await both.raw(damage('accounts', '"id" = 2'));
+    const composite = await rotateKey(both, {
+      oldKey: KEY_A,
+      newKey: KEY_B,
+      skipUndecryptable: true,
+    });
+    asserts.assertEquals(composite.undecryptable, [
+      { entity: 'Vaults', column: 'secret', key: 'oldKey', cells: 1, pks: [2] },
+      {
+        entity: 'Accounts',
+        column: 'secret',
+        key: 'oldKey',
+        cells: 1,
+        pks: [{ tenant: 't1', id: 2 }],
+      },
+    ]);
+  });
+
+  it('skipUndecryptable lists the primary keys of the first 100 cells it leaves', async () => {
+    const db = norm(KEY_A);
+    await db.repo('Vaults').insert(
+      Array.from({ length: 100 }, (_, i) => ({
+        id: i + 4,
+        secret: `s${i}`,
+        label: 'x',
+      })),
+    );
+    // Damage the body of every cell but row 1's, the key stamp intact.
+    await db.raw(damage('vaults', '"id" >= 2'));
+    const report = await rotateKey(db, {
+      oldKey: KEY_A,
+      newKey: KEY_B,
+      skipUndecryptable: true,
+    });
+    asserts.assertEquals(report.rotatedCells, 1);
+    asserts.assertEquals(report.undecryptable.length, 1);
+    const [left] = report.undecryptable;
+    asserts.assertEquals(left!.cells, 102);
+    asserts.assertEquals(
+      left!.pks,
+      Array.from({ length: 100 }, (_, i) => i + 2),
+    );
+  });
+
+  it('a dry run with skipUndecryptable reports what the real run leaves, writing nothing', async () => {
+    await corruptRow2();
+    const before = await norm(KEY_A).raw('SELECT * FROM "vaults"');
+    const preview = await rotateKey(norm(KEY_A), {
+      oldKey: KEY_A,
+      newKey: KEY_B,
+      rehash: true,
+      dryRun: true,
+      skipUndecryptable: true,
+    });
+    asserts.assertEquals(preview.undecryptable, [
+      { entity: 'Vaults', column: 'secret', key: 'oldKey', cells: 1, pks: [2] },
+    ]);
+    asserts.assertEquals(
+      (await norm(KEY_A).raw('SELECT * FROM "vaults"')).data,
+      before.data,
+    );
+    const real = await rotateKey(norm(KEY_A), {
+      oldKey: KEY_A,
+      newKey: KEY_B,
+      rehash: true,
+      skipUndecryptable: true,
+    });
+    asserts.assertEquals({ ...preview, dryRun: false }, real);
   });
 
   it('upgrades a legacy (un-stamped) cell as it rotates', async () => {
