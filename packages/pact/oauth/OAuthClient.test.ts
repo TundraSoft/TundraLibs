@@ -609,13 +609,16 @@ describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
       return { client, c, seenUrls };
     };
 
-    // Concrete tenant pins exact iss.
+    // Concrete tenant pins exact iss + tid and exposes idTokenClaims.
     const single = makeClient('contoso-tid');
     const goodSingle = await issueJWT(
       'ES256',
       {
         sub: 'm-1',
         iss: 'https://login.microsoftonline.com/contoso-tid/v2.0',
+        tid: 'contoso-tid',
+        xms_edov: 1,
+        preferred_username: 'ada@contoso.example',
         aud: 'ms-client',
         exp: now + 300,
         nonce: 'n2',
@@ -626,7 +629,7 @@ describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
     single.c._makeRequest = (opts: { method: string }) =>
       opts.method === 'POST'
         ? { status: 200, body: { access_token: 'at', id_token: goodSingle } }
-        : { status: 200, body: { sub: 'm-1' } };
+        : { status: 200, body: { sub: 'm-1', email: 'ada@contoso.example' } };
     const singleProfile = await single.client.callback({
       code: 'c',
       state: 's',
@@ -635,6 +638,13 @@ describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
       expectedNonce: 'n2',
     });
     asserts.assertStrictEquals(singleProfile.id, 'm-1');
+    asserts.assertFalse(singleProfile.emailVerified);
+    asserts.assertStrictEquals(singleProfile.idTokenClaims?.tid, 'contoso-tid');
+    asserts.assertStrictEquals(singleProfile.idTokenClaims?.xms_edov, 1);
+    asserts.assertStrictEquals(
+      singleProfile.idTokenClaims?.preferred_username,
+      'ada@contoso.example',
+    );
     asserts.assertStrictEquals(
       single.seenUrls[0],
       'https://login.microsoftonline.com/contoso-tid/discovery/v2.0/keys',
@@ -645,6 +655,7 @@ describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
       {
         sub: 'm-1',
         iss: 'https://login.microsoftonline.com/other-tid/v2.0',
+        tid: 'other-tid',
         aud: 'ms-client',
         exp: now + 300,
         nonce: 'n2',
@@ -667,8 +678,8 @@ describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
       'OAUTH_IDTOKEN_INVALID',
     );
 
-    // Multi-tenant `common` verifies signature against /common/.../keys and
-    // accepts the user's real tenant GUID in `iss`.
+    // Multi-tenant `common` verifies signature against /common/.../keys,
+    // requires `tid`, and enforces `iss === https://login.microsoftonline.com/{tid}/v2.0`.
     const multi = makeClient();
     multi.c._makeRequest = (opts: { method: string }) =>
       opts.method === 'POST'
@@ -682,9 +693,99 @@ describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
       expectedNonce: 'n2',
     });
     asserts.assertStrictEquals(multiProfile.id, 'm-1');
+    asserts.assertStrictEquals(multiProfile.idTokenClaims?.tid, 'other-tid');
     asserts.assertStrictEquals(
       multi.seenUrls[0],
       'https://login.microsoftonline.com/common/discovery/v2.0/keys',
+    );
+
+    // Missing tid or iss/tid mismatch on `common` must be rejected.
+    for (
+      const badClaims of [
+        {
+          sub: 'm-1',
+          iss: 'https://login.microsoftonline.com/other-tid/v2.0',
+          aud: 'ms-client',
+          exp: now + 300,
+          nonce: 'n2',
+        },
+        {
+          sub: 'm-1',
+          iss: 'https://evil.example/v2.0',
+          tid: 'other-tid',
+          aud: 'ms-client',
+          exp: now + 300,
+          nonce: 'n2',
+        },
+      ]
+    ) {
+      const badTok = await issueJWT('ES256', badClaims, key.privateKey, {
+        kid: 'ms-1',
+      });
+      multi.c._makeRequest = (opts: { method: string }) =>
+        opts.method === 'POST'
+          ? { status: 200, body: { access_token: 'at', id_token: badTok } }
+          : { status: 200, body: { sub: 'm-1' } };
+      await expectCode(
+        multi.client.callback({
+          code: 'c',
+          state: 's',
+          expectedState: 's',
+          verifier: 'v',
+          expectedNonce: 'n2',
+        }),
+        'OAUTH_IDTOKEN_INVALID',
+      );
+    }
+
+    // `organizations` rejects personal MSA tid; `consumers` requires it.
+    const msaTid = '9188040d-6c67-4c5b-b112-36a304b66dad';
+    const msaTok = await issueJWT(
+      'ES256',
+      {
+        sub: 'm-msa',
+        iss: `https://login.microsoftonline.com/${msaTid}/v2.0`,
+        tid: msaTid,
+        aud: 'ms-client',
+        exp: now + 300,
+        nonce: 'n3',
+      },
+      key.privateKey,
+      { kid: 'ms-1' },
+    );
+    const orgs = makeClient('organizations');
+    orgs.c._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { access_token: 'at', id_token: msaTok } }
+        : { status: 200, body: { sub: 'm-msa' } };
+    await expectCode(
+      orgs.client.callback({ code: 'c', verifier: 'v', expectedNonce: 'n3' }),
+      'OAUTH_IDTOKEN_INVALID',
+    );
+    const consumers = makeClient('consumers');
+    consumers.c._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { access_token: 'at', id_token: msaTok } }
+        : { status: 200, body: { sub: 'm-msa' } };
+    asserts.assertStrictEquals(
+      (await consumers.client.callback({
+        code: 'c',
+        verifier: 'v',
+        expectedNonce: 'n3',
+      })).idTokenClaims?.tid,
+      msaTid,
+    );
+    consumers.c._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { access_token: 'at', id_token: wrongTenant } }
+        : { status: 200, body: { sub: 'm-1' } };
+    await expectCode(
+      consumers.client.callback({
+        code: 'c',
+        verifier: 'v',
+        expectedNonce: 'n2',
+      }),
+      'OAUTH_IDTOKEN_INVALID',
     );
   });
 });
@@ -839,5 +940,1518 @@ describe('verifyOAuth, email trust and verified-email linking', () => {
       hookless.pact.verifyOAuth('idp', PARAMS, EXPECTED),
       'MISSING_HOOK',
     );
+  });
+});
+
+describe('clientAuth BASIC and dynamic clientSecret callbacks', () => {
+  it('sends RFC 6749 §2.3.1 Authorization: Basic and omits body credentials', async () => {
+    const client = new OAuthClient('basic', {
+      kind: 'GITHUB',
+      clientId: 'id:with space!',
+      clientSecret: 'sec/ret+*(1)',
+      clientAuth: 'BASIC',
+      redirectUri: 'https://app.example.dev/cb',
+    });
+    let seenHeaders: Record<string, string> | undefined;
+    let seenPayload: Record<string, unknown> | undefined;
+    // deno-lint-ignore no-explicit-any
+    (client as any)._makeRequest = (opts: {
+      method: string;
+      headers?: Record<string, string>;
+      payload?: Record<string, unknown>;
+    }) => {
+      if (opts.method === 'POST') {
+        seenHeaders = opts.headers;
+        seenPayload = opts.payload;
+        return { status: 200, body: { access_token: 'at' } };
+      }
+      return { status: 200, body: { id: 1, login: 'octo' } };
+    };
+    const profile = await client.callback({ code: 'c', verifier: 'v' });
+    asserts.assertStrictEquals(profile.id, '1');
+    const expectedBasic = `Basic ${
+      btoa('id%3Awith+space%21:sec%2Fret%2B%2A%281%29')
+    }`;
+    asserts.assertStrictEquals(seenHeaders?.Authorization, expectedBasic);
+    asserts.assertStrictEquals(seenPayload?.client_id, undefined);
+    asserts.assertStrictEquals(seenPayload?.client_secret, undefined);
+  });
+
+  it('falls back to body client_id when clientAuth is BASIC on a public client', async () => {
+    const client = new OAuthClient('pub', {
+      kind: 'X',
+      clientId: 'pub-cid',
+      redirectUri: 'https://app.example.dev/cb',
+    });
+    let seenHeaders: Record<string, string> | undefined;
+    let seenPayload: Record<string, unknown> | undefined;
+    // deno-lint-ignore no-explicit-any
+    (client as any)._makeRequest = (opts: {
+      method: string;
+      headers?: Record<string, string>;
+      payload?: Record<string, unknown>;
+    }) => {
+      if (opts.method === 'POST') {
+        seenHeaders = opts.headers;
+        seenPayload = opts.payload;
+        return { status: 200, body: { access_token: 'at' } };
+      }
+      return { status: 200, body: { data: { id: '42', username: 'xuser' } } };
+    };
+    const profile = await client.callback({ code: 'c', verifier: 'v' });
+    asserts.assertStrictEquals(profile.id, '42');
+    asserts.assertStrictEquals(seenHeaders?.Authorization, undefined);
+    asserts.assertStrictEquals(seenPayload?.client_id, 'pub-cid');
+    asserts.assertStrictEquals(seenPayload?.client_secret, undefined);
+  });
+
+  it('invokes a dynamic clientSecret callback per exchange and fails closed on errors/empty output', async () => {
+    let calls = 0;
+    const seenSecrets: unknown[] = [];
+    const client = new OAuthClient('apple-dyn', {
+      kind: 'GITHUB',
+      clientId: 'cid',
+      clientSecret: async () => await Promise.resolve(`jwt-${++calls}`),
+      redirectUri: 'https://app.example.dev/cb',
+    });
+    // deno-lint-ignore no-explicit-any
+    (client as any)._makeRequest = (opts: {
+      method: string;
+      payload?: Record<string, unknown>;
+    }) => {
+      if (opts.method === 'POST') {
+        seenSecrets.push(opts.payload?.client_secret);
+        return { status: 200, body: { access_token: 'at' } };
+      }
+      return { status: 200, body: { id: 9, login: 'ada' } };
+    };
+    await client.callback({ code: 'c1', verifier: 'v1' });
+    await client.callback({ code: 'c2', verifier: 'v2' });
+    asserts.assertEquals(seenSecrets, ['jwt-1', 'jwt-2']);
+
+    for (
+      const badSecret of [
+        () => '',
+        () => {
+          throw new Error('vault down');
+        },
+      ]
+    ) {
+      const broken = new OAuthClient('broken', {
+        kind: 'GITHUB',
+        clientId: 'cid',
+        clientSecret: badSecret,
+        redirectUri: 'https://app.example.dev/cb',
+      });
+      await expectCode(
+        broken.callback({ code: 'c', verifier: 'v' }),
+        'OAUTH_EXCHANGE_FAILED',
+      );
+    }
+  });
+});
+
+describe('CUSTOM plain-OAuth2 and custom profile normalizer', () => {
+  it('routes CUSTOM endpoints, omits empty scope/nonce, and supports custom profile mapping', async () => {
+    const client = new OAuthClient('corp', {
+      kind: 'CUSTOM',
+      clientId: 'c-id',
+      clientSecret: 'c-sec',
+      redirectUri: 'https://app.example.dev/cb',
+      endpoints: {
+        authorization: 'https://auth.internal.example/authorize',
+        token: 'https://auth.internal.example/token',
+        userinfo: 'https://api.internal.example/me',
+      },
+      profile: (raw) => ({
+        id: typeof raw.emp_id === 'string' ? raw.emp_id : undefined,
+        email: typeof raw.work_mail === 'string' ? raw.work_mail : undefined,
+        emailVerified: true,
+        name: typeof raw.full_name === 'string' ? raw.full_name : undefined,
+      }),
+    });
+    const redirect = await client.authorizationUrl();
+    const url = new URL(redirect.url);
+    asserts.assertStrictEquals(
+      `${url.origin}${url.pathname}`,
+      'https://auth.internal.example/authorize',
+    );
+    asserts.assertStrictEquals(url.searchParams.get('scope'), null);
+    asserts.assertStrictEquals(redirect.nonce, undefined);
+
+    const seenTargets: string[] = [];
+    // deno-lint-ignore no-explicit-any
+    (client as any)._makeRequest = (opts: {
+      baseURL: string;
+      path: string;
+      method: string;
+    }) => {
+      seenTargets.push(`${opts.method} ${opts.baseURL}${opts.path}`);
+      if (opts.method === 'POST') {
+        return { status: 200, body: { access_token: 'at' } };
+      }
+      return {
+        status: 200,
+        body: {
+          emp_id: 'E-99',
+          work_mail: 'ada@corp.example',
+          full_name: 'Ada',
+        },
+      };
+    };
+    const profile = await client.callback({ code: 'c', verifier: 'v' });
+    asserts.assertEquals(seenTargets, [
+      'POST https://auth.internal.example/token',
+      'GET https://api.internal.example/me',
+    ]);
+    asserts.assertStrictEquals(profile.id, 'E-99');
+    asserts.assertStrictEquals(profile.email, 'ada@corp.example');
+    asserts.assertStrictEquals(profile.name, 'Ada');
+    asserts.assert(profile.emailVerified);
+    asserts.assertStrictEquals(await client.logoutUrl(), null);
+  });
+
+  it('uses fallback normalizer for CUSTOM without profile override', async () => {
+    const client = new OAuthClient('plain-custom', {
+      kind: 'CUSTOM',
+      clientId: 'cid',
+      redirectUri: 'https://app.example.dev/cb',
+      scopes: ['read'],
+      endpoints: {
+        authorization: 'https://idp.example/auth',
+        token: 'https://idp.example/token',
+        userinfo: 'https://idp.example/userinfo',
+      },
+    });
+    const redirect = await client.authorizationUrl();
+    asserts.assertStrictEquals(
+      new URL(redirect.url).searchParams.get('scope'),
+      'read',
+    );
+    // deno-lint-ignore no-explicit-any
+    (client as any)._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST' ? { status: 200, body: { access_token: 'at' } } : {
+        status: 200,
+        body: {
+          id: 55,
+          login: 'octocat',
+          avatar_url: 'https://idp.example/a.png',
+        },
+      };
+    const profile = await client.callback({ code: 'c', verifier: 'v' });
+    asserts.assertStrictEquals(profile.id, '55');
+    asserts.assertStrictEquals(profile.name, 'octocat');
+    asserts.assertStrictEquals(profile.avatar, 'https://idp.example/a.png');
+  });
+});
+
+describe('allowedDomains and Google Workspace hd enforcement', () => {
+  function clientWithUserinfo(
+    config: Record<string, unknown>,
+    userinfo: Record<string, unknown>,
+  ): OAuthClient {
+    const client = new OAuthClient('dom', {
+      clientId: 'cid',
+      redirectUri: 'https://app.example.dev/cb',
+      ...config,
+    } as never);
+    // deno-lint-ignore no-explicit-any
+    (client as any)._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { access_token: 'at' } }
+        : { status: 200, body: userinfo };
+    return client;
+  }
+
+  it('allows verified email in allowedDomains and rejects other or unverified emails', async () => {
+    const ok = clientWithUserinfo(
+      { kind: 'LINKEDIN', allowedDomains: ['Acme.Example'] },
+      { sub: 'u1', email: 'Ada@ACME.example', email_verified: true },
+    );
+    asserts.assertStrictEquals(
+      (await ok.callback({ code: 'c', verifier: 'v' })).id,
+      'u1',
+    );
+
+    const wrongDomain = clientWithUserinfo(
+      { kind: 'LINKEDIN', allowedDomains: ['acme.example'] },
+      { sub: 'u2', email: 'bob@other.example', email_verified: true },
+    );
+    await expectCode(
+      wrongDomain.callback({ code: 'c', verifier: 'v' }),
+      'OAUTH_DOMAIN_NOT_ALLOWED',
+    );
+
+    const unverified = clientWithUserinfo(
+      { kind: 'LINKEDIN', allowedDomains: ['acme.example'] },
+      { sub: 'u3', email: 'ada@acme.example', email_verified: false },
+    );
+    await expectCode(
+      unverified.callback({ code: 'c', verifier: 'v' }),
+      'OAUTH_DOMAIN_NOT_ALLOWED',
+    );
+  });
+
+  it('requires Google Workspace hd claim to match allowedDomains', async () => {
+    const workspace = clientWithUserinfo(
+      { kind: 'GOOGLE', allowedDomains: ['acme.example'] },
+      {
+        sub: 'g1',
+        email: 'ada@acme.example',
+        email_verified: true,
+        hd: 'acme.example',
+      },
+    );
+    asserts.assertStrictEquals(
+      (await workspace.callback({ code: 'c', verifier: 'v' })).id,
+      'g1',
+    );
+
+    // Personal Google account registered with an org email lacks `hd`.
+    const unmanaged = clientWithUserinfo(
+      { kind: 'GOOGLE', allowedDomains: ['acme.example'] },
+      { sub: 'g2', email: 'ada@acme.example', email_verified: true },
+    );
+    await expectCode(
+      unmanaged.callback({ code: 'c', verifier: 'v' }),
+      'OAUTH_DOMAIN_NOT_ALLOWED',
+    );
+
+    const wrongHd = clientWithUserinfo(
+      { kind: 'GOOGLE', allowedDomains: ['acme.example'] },
+      {
+        sub: 'g3',
+        email: 'ada@acme.example',
+        email_verified: true,
+        hd: 'evil.example',
+      },
+    );
+    await expectCode(
+      wrongHd.callback({ code: 'c', verifier: 'v' }),
+      'OAUTH_DOMAIN_NOT_ALLOWED',
+    );
+  });
+});
+
+describe('oauthLogoutUrl (OIDC RP-Initiated Logout)', () => {
+  it('builds logout URLs from OIDC discovery and MICROSOFT preset, and returns null when absent', async () => {
+    const p = Pact.create({
+      bits: { READ: 1n },
+      modulePermissions: { Post: ['READ'] },
+      options: {
+        oauth: {
+          oidc: {
+            kind: 'OIDC',
+            issuer: 'https://idp.example',
+            clientId: 'oidc-cid',
+            redirectUri: 'https://app.example.dev/cb',
+          },
+          ms: {
+            kind: 'MICROSOFT',
+            tenant: 'contoso',
+            clientId: 'ms-cid',
+            redirectUri: 'https://app.example.dev/ms',
+          },
+          gh: {
+            kind: 'GITHUB',
+            clientId: 'gh-cid',
+            redirectUri: 'https://app.example.dev/gh',
+          },
+        },
+      },
+    });
+    // deno-lint-ignore no-explicit-any
+    (p as any).__oauth.get('oidc')._makeRequest = () => ({
+      status: 200,
+      body: {
+        authorization_endpoint: 'https://idp.example/authorize',
+        token_endpoint: 'https://idp.example/token',
+        end_session_endpoint: 'https://idp.example/logout',
+      },
+    });
+
+    const oidcUrl = await p.oauthLogoutUrl('oidc', {
+      idTokenHint: 'idt-1',
+      postLogoutRedirectUri: 'https://app.example.dev/signed-out',
+      state: 'bye-1',
+    });
+    asserts.assertExists(oidcUrl);
+    const parsedOidc = new URL(oidcUrl);
+    asserts.assertStrictEquals(
+      `${parsedOidc.origin}${parsedOidc.pathname}`,
+      'https://idp.example/logout',
+    );
+    asserts.assertStrictEquals(
+      parsedOidc.searchParams.get('client_id'),
+      'oidc-cid',
+    );
+    asserts.assertStrictEquals(
+      parsedOidc.searchParams.get('id_token_hint'),
+      'idt-1',
+    );
+    asserts.assertStrictEquals(
+      parsedOidc.searchParams.get('post_logout_redirect_uri'),
+      'https://app.example.dev/signed-out',
+    );
+    asserts.assertStrictEquals(parsedOidc.searchParams.get('state'), 'bye-1');
+
+    const msUrl = await p.oauthLogoutUrl('ms', {
+      postLogoutRedirectUri: 'https://app.example.dev/',
+    });
+    asserts.assertExists(msUrl);
+    asserts.assert(
+      msUrl.startsWith(
+        'https://login.microsoftonline.com/contoso/oauth2/v2.0/logout?',
+      ),
+    );
+
+    asserts.assertStrictEquals(await p.oauthLogoutUrl('gh'), null);
+    await expectCode(p.oauthLogoutUrl('missing'), 'UNKNOWN_PROVIDER');
+  });
+
+  it('rejects an untrusted end_session_endpoint in OIDC discovery', async () => {
+    const client = new OAuthClient('evil-logout', {
+      kind: 'OIDC',
+      issuer: 'https://idp.example',
+      clientId: 'cid',
+      redirectUri: 'https://app.example.dev/cb',
+    });
+    // deno-lint-ignore no-explicit-any
+    (client as any)._makeRequest = () => ({
+      status: 200,
+      body: {
+        authorization_endpoint: 'https://idp.example/authorize',
+        token_endpoint: 'https://idp.example/token',
+        end_session_endpoint: 'https://attacker.example/logout',
+      },
+    });
+    await expectCode(client.logoutUrl(), 'OAUTH_EXCHANGE_FAILED');
+  });
+});
+
+describe('enterprise OIDC presets (OKTA, AUTH0, COGNITO, KEYCLOAK)', () => {
+  async function ecKeyset(kid: string) {
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    );
+    const pub = await crypto.subtle.exportKey('jwk', pair.publicKey);
+    return {
+      privateKey: pair.privateKey,
+      jwks: { keys: [{ ...pub, kid, alg: 'ES256', use: 'sig' }] },
+    };
+  }
+
+  it('discovers OKTA (org and custom authServer), AUTH0, COGNITO, and KEYCLOAK with JWKS verification', async () => {
+    const { privateKey, jwks } = await ecKeyset('ent-1');
+    const now = Math.floor(Date.now() / 1000);
+    const sign = (iss: string, aud: string, nonce: string, sub = 'u-ent') =>
+      issueJWT(
+        'ES256',
+        { sub, iss, aud, nonce, exp: now + 300 },
+        privateKey,
+        { kid: 'ent-1' },
+      );
+
+    // OKTA org server (no authServer)
+    const oktaOrg = new OAuthClient('okta-org', {
+      kind: 'OKTA',
+      domain: 'acme.okta.com',
+      clientId: 'ok-1',
+      redirectUri: 'https://app.example.dev/cb',
+      idToken: 'REQUIRED',
+    });
+    const oktaOrgPaths: string[] = [];
+    const oktaOrgToken = await sign('https://acme.okta.com', 'ok-1', 'n-ok');
+    // deno-lint-ignore no-explicit-any
+    (oktaOrg as any)._fetch = () =>
+      Promise.resolve(new Response(JSON.stringify(jwks), { status: 200 }));
+    // deno-lint-ignore no-explicit-any
+    (oktaOrg as any)._makeRequest = (
+      opts: { baseURL: string; path: string; method: string },
+    ) => {
+      oktaOrgPaths.push(`${opts.baseURL}${opts.path}`);
+      if (opts.path.endsWith('/openid-configuration')) {
+        return {
+          status: 200,
+          body: {
+            authorization_endpoint: 'https://acme.okta.com/oauth2/v1/authorize',
+            token_endpoint: 'https://acme.okta.com/oauth2/v1/token',
+            userinfo_endpoint: 'https://acme.okta.com/oauth2/v1/userinfo',
+            jwks_uri: 'https://acme.okta.com/oauth2/v1/keys',
+            end_session_endpoint: 'https://acme.okta.com/oauth2/v1/logout',
+          },
+        };
+      }
+      if (opts.method === 'POST') {
+        return {
+          status: 200,
+          body: { access_token: 'at', id_token: oktaOrgToken },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          sub: 'u-ent',
+          email: 'ada@acme.example',
+          email_verified: true,
+        },
+      };
+    };
+    const oktaProfile = await oktaOrg.callback({
+      code: 'c',
+      verifier: 'v',
+      expectedNonce: 'n-ok',
+    });
+    asserts.assertStrictEquals(oktaProfile.id, 'u-ent');
+    asserts.assertStrictEquals(
+      oktaOrgPaths[0],
+      'https://acme.okta.com/.well-known/openid-configuration',
+    );
+    asserts.assert(
+      (await oktaOrg.logoutUrl())?.startsWith(
+        'https://acme.okta.com/oauth2/v1/logout?',
+      ),
+    );
+
+    // OKTA custom authServer
+    const oktaCustom = new OAuthClient('okta-def', {
+      kind: 'OKTA',
+      domain: 'acme.okta.com',
+      authServer: 'default',
+      clientId: 'ok-2',
+      redirectUri: 'https://app.example.dev/cb',
+    });
+    let customDiscoveryUrl = '';
+    // deno-lint-ignore no-explicit-any
+    (oktaCustom as any)._makeRequest = (
+      opts: { baseURL: string; path: string },
+    ) => {
+      customDiscoveryUrl = `${opts.baseURL}${opts.path}`;
+      return {
+        status: 200,
+        body: {
+          authorization_endpoint:
+            'https://acme.okta.com/oauth2/default/v1/authorize',
+          token_endpoint: 'https://acme.okta.com/oauth2/default/v1/token',
+        },
+      };
+    };
+    await oktaCustom.authorizationUrl();
+    asserts.assertStrictEquals(
+      customDiscoveryUrl,
+      'https://acme.okta.com/oauth2/default/.well-known/openid-configuration',
+    );
+
+    // AUTH0 pins trailing-slash issuer `https://{domain}/`
+    const auth0 = new OAuthClient('auth0', {
+      kind: 'AUTH0',
+      domain: 'acme.us.auth0.com',
+      clientId: 'a0-cid',
+      redirectUri: 'https://app.example.dev/cb',
+      idToken: 'REQUIRED',
+    });
+    const auth0Token = await sign(
+      'https://acme.us.auth0.com/',
+      'a0-cid',
+      'n0',
+      'auth0|1',
+    );
+    // deno-lint-ignore no-explicit-any
+    (auth0 as any)._fetch = () =>
+      Promise.resolve(new Response(JSON.stringify(jwks), { status: 200 }));
+    // deno-lint-ignore no-explicit-any
+    (auth0 as any)._makeRequest = (
+      opts: { path: string; method: string },
+    ) => {
+      if (opts.path.endsWith('/openid-configuration')) {
+        return {
+          status: 200,
+          body: {
+            authorization_endpoint: 'https://acme.us.auth0.com/authorize',
+            token_endpoint: 'https://acme.us.auth0.com/oauth/token',
+            userinfo_endpoint: 'https://acme.us.auth0.com/userinfo',
+            jwks_uri: 'https://acme.us.auth0.com/.well-known/jwks.json',
+          },
+        };
+      }
+      if (opts.method === 'POST') {
+        return {
+          status: 200,
+          body: { access_token: 'at', id_token: auth0Token },
+        };
+      }
+      return { status: 200, body: { sub: 'auth0|1', email: 'a@b.c' } };
+    };
+    asserts.assertStrictEquals(
+      (await auth0.callback({ code: 'c', verifier: 'v', expectedNonce: 'n0' }))
+        .id,
+      'auth0|1',
+    );
+
+    // COGNITO auto-trusts Hosted UI domain and accepts string 'true' email_verified
+    const cognito = new OAuthClient('cog', {
+      kind: 'COGNITO',
+      region: 'eu-west-1',
+      userPoolId: 'eu-west-1_Ab12',
+      domain: 'acme.auth.eu-west-1.amazoncognito.com',
+      clientId: 'cog-cid',
+      redirectUri: 'https://app.example.dev/cb',
+      idToken: 'REQUIRED',
+    });
+    const cogToken = await sign(
+      'https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_Ab12',
+      'cog-cid',
+      'nc',
+      'cog-sub',
+    );
+    // deno-lint-ignore no-explicit-any
+    (cognito as any)._fetch = () =>
+      Promise.resolve(new Response(JSON.stringify(jwks), { status: 200 }));
+    // deno-lint-ignore no-explicit-any
+    (cognito as any)._makeRequest = (
+      opts: { path: string; method: string },
+    ) => {
+      if (opts.path.endsWith('/openid-configuration')) {
+        return {
+          status: 200,
+          body: {
+            authorization_endpoint:
+              'https://acme.auth.eu-west-1.amazoncognito.com/oauth2/authorize',
+            token_endpoint:
+              'https://acme.auth.eu-west-1.amazoncognito.com/oauth2/token',
+            userinfo_endpoint:
+              'https://acme.auth.eu-west-1.amazoncognito.com/oauth2/userInfo',
+            jwks_uri:
+              'https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_Ab12/.well-known/jwks.json',
+          },
+        };
+      }
+      if (opts.method === 'POST') {
+        return {
+          status: 200,
+          body: { access_token: 'at', id_token: cogToken },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          sub: 'cog-sub',
+          email: 'ada@acme.example',
+          email_verified: 'true',
+          'cognito:username': 'ada',
+        },
+      };
+    };
+    const cogProfile = await cognito.callback({
+      code: 'c',
+      verifier: 'v',
+      expectedNonce: 'nc',
+    });
+    asserts.assertStrictEquals(cogProfile.id, 'cog-sub');
+    asserts.assert(cogProfile.emailVerified);
+    asserts.assertStrictEquals(cogProfile.name, 'ada');
+
+    // COGNITO still refuses an unlisted third host
+    const cognitoBad = new OAuthClient('cog-bad', {
+      kind: 'COGNITO',
+      region: 'eu-west-1',
+      userPoolId: 'eu-west-1_Ab12',
+      domain: 'acme.auth.eu-west-1.amazoncognito.com',
+      clientId: 'cog-cid',
+      redirectUri: 'https://app.example.dev/cb',
+    });
+    // deno-lint-ignore no-explicit-any
+    (cognitoBad as any)._makeRequest = () => ({
+      status: 200,
+      body: {
+        authorization_endpoint: 'https://evil.example/authorize',
+        token_endpoint:
+          'https://acme.auth.eu-west-1.amazoncognito.com/oauth2/token',
+      },
+    });
+    await expectCode(cognitoBad.authorizationUrl(), 'OAUTH_EXCHANGE_FAILED');
+
+    // KEYCLOAK strips trailing slash on baseUrl and falls back to preferred_username
+    const kc = new OAuthClient('kc', {
+      kind: 'KEYCLOAK',
+      baseUrl: 'https://sso.acme.example/auth/',
+      realm: 'corp',
+      clientId: 'kc-cid',
+      redirectUri: 'https://app.example.dev/cb',
+      idToken: 'REQUIRED',
+    });
+    const kcToken = await sign(
+      'https://sso.acme.example/auth/realms/corp',
+      'kc-cid',
+      'nk',
+      'kc-1',
+    );
+    let kcDiscovery = '';
+    // deno-lint-ignore no-explicit-any
+    (kc as any)._fetch = () =>
+      Promise.resolve(new Response(JSON.stringify(jwks), { status: 200 }));
+    // deno-lint-ignore no-explicit-any
+    (kc as any)._makeRequest = (
+      opts: { baseURL: string; path: string; method: string },
+    ) => {
+      if (opts.path.endsWith('/openid-configuration')) {
+        kcDiscovery = `${opts.baseURL}${opts.path}`;
+        return {
+          status: 200,
+          body: {
+            authorization_endpoint:
+              'https://sso.acme.example/auth/realms/corp/protocol/openid-connect/auth',
+            token_endpoint:
+              'https://sso.acme.example/auth/realms/corp/protocol/openid-connect/token',
+            userinfo_endpoint:
+              'https://sso.acme.example/auth/realms/corp/protocol/openid-connect/userinfo',
+            jwks_uri:
+              'https://sso.acme.example/auth/realms/corp/protocol/openid-connect/certs',
+          },
+        };
+      }
+      if (opts.method === 'POST') {
+        return { status: 200, body: { access_token: 'at', id_token: kcToken } };
+      }
+      return {
+        status: 200,
+        body: { sub: 'kc-1', preferred_username: 'ada.l' },
+      };
+    };
+    const kcProfile = await kc.callback({
+      code: 'c',
+      verifier: 'v',
+      expectedNonce: 'nk',
+    });
+    asserts.assertStrictEquals(
+      kcDiscovery,
+      'https://sso.acme.example/auth/realms/corp/.well-known/openid-configuration',
+    );
+    asserts.assertStrictEquals(kcProfile.name, 'ada.l');
+  });
+});
+
+describe('social and developer presets (GITLAB, SLACK, LINKEDIN, X)', () => {
+  async function ecKeyset(kid: string) {
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    );
+    const pub = await crypto.subtle.exportKey('jwk', pair.publicKey);
+    return {
+      privateKey: pair.privateKey,
+      jwks: { keys: [{ ...pub, kid, alg: 'ES256', use: 'sig' }] },
+    };
+  }
+
+  it('supports default and self-hosted GITLAB with JWKS verification', async () => {
+    const { privateKey, jwks } = await ecKeyset('gl-1');
+    const now = Math.floor(Date.now() / 1000);
+    const gl = new OAuthClient('gl', {
+      kind: 'GITLAB',
+      baseUrl: 'https://git.acme.example/',
+      clientId: 'gl-cid',
+      redirectUri: 'https://app.example.dev/cb',
+      idToken: 'REQUIRED',
+    });
+    const redirect = await gl.authorizationUrl();
+    asserts.assert(
+      redirect.url.startsWith('https://git.acme.example/oauth/authorize?'),
+    );
+    const idToken = await issueJWT(
+      'ES256',
+      {
+        sub: 'gl-1',
+        iss: 'https://git.acme.example',
+        aud: 'gl-cid',
+        nonce: 'n',
+        exp: now + 300,
+      },
+      privateKey,
+      { kid: 'gl-1' },
+    );
+    let seenJwks = '';
+    // deno-lint-ignore no-explicit-any
+    (gl as any)._fetch = (input: RequestInfo | URL) => {
+      seenJwks = typeof input === 'string' ? input : input.toString();
+      return Promise.resolve(
+        new Response(JSON.stringify(jwks), { status: 200 }),
+      );
+    };
+    // deno-lint-ignore no-explicit-any
+    (gl as any)._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { access_token: 'at', id_token: idToken } }
+        : { status: 200, body: { sub: 'gl-1', nickname: 'ada' } };
+    const profile = await gl.callback({
+      code: 'c',
+      verifier: 'v',
+      expectedNonce: 'n',
+    });
+    asserts.assertStrictEquals(
+      seenJwks,
+      'https://git.acme.example/oauth/discovery/keys',
+    );
+    asserts.assertStrictEquals(profile.name, 'ada');
+
+    const defaultGl = new OAuthClient('gl-def', {
+      kind: 'GITLAB',
+      clientId: 'gl-cid',
+      redirectUri: 'https://app.example.dev/cb',
+    });
+    asserts.assert(
+      (await defaultGl.authorizationUrl()).url.startsWith(
+        'https://gitlab.com/oauth/authorize?',
+      ),
+    );
+  });
+
+  it('handles SLACK OIDC JWKS and HTTP 200 { ok: false } failures', async () => {
+    const { privateKey, jwks } = await ecKeyset('sl-1');
+    const now = Math.floor(Date.now() / 1000);
+    const slack = new OAuthClient('slack', {
+      kind: 'SLACK',
+      clientId: 'sl-cid',
+      clientSecret: 'sl-sec',
+      redirectUri: 'https://app.example.dev/cb',
+      idToken: 'REQUIRED',
+    });
+    const idToken = await issueJWT(
+      'ES256',
+      {
+        sub: 'U123',
+        iss: 'https://slack.com',
+        aud: 'sl-cid',
+        nonce: 'ns',
+        exp: now + 300,
+      },
+      privateKey,
+      { kid: 'sl-1' },
+    );
+    // deno-lint-ignore no-explicit-any
+    (slack as any)._fetch = () =>
+      Promise.resolve(new Response(JSON.stringify(jwks), { status: 200 }));
+    // deno-lint-ignore no-explicit-any
+    (slack as any)._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? {
+          status: 200,
+          body: { ok: true, access_token: 'at', id_token: idToken },
+        }
+        : {
+          status: 200,
+          body: {
+            ok: true,
+            sub: 'U123',
+            email: 'ada@acme.example',
+            email_verified: true,
+            'https://slack.com/user_image_192': 'https://slack.com/img.png',
+          },
+        };
+    const profile = await slack.callback({
+      code: 'c',
+      verifier: 'v',
+      expectedNonce: 'ns',
+    });
+    asserts.assertStrictEquals(profile.id, 'U123');
+    asserts.assertStrictEquals(profile.avatar, 'https://slack.com/img.png');
+
+    // HTTP 200 token failure `{ ok: false }`
+    // deno-lint-ignore no-explicit-any
+    (slack as any)._makeRequest = () => ({
+      status: 200,
+      body: { ok: false, error: 'invalid_code' },
+    });
+    const tokErr = await asserts.assertRejects(
+      () => slack.callback({ code: 'bad', verifier: 'v' }),
+      PactError,
+    );
+    asserts.assertStrictEquals(tokErr.code, 'OAUTH_EXCHANGE_FAILED');
+    asserts.assertStrictEquals(tokErr.context.error, 'invalid_code');
+
+    // HTTP 200 userinfo failure `{ ok: false }`
+    // deno-lint-ignore no-explicit-any
+    (slack as any)._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { ok: true, access_token: 'at' } }
+        : { status: 200, body: { ok: false, error: 'token_revoked' } };
+    const uiErr = await asserts.assertRejects(
+      () => slack.callback({ code: 'c', verifier: 'v' }),
+      PactError,
+    );
+    asserts.assertStrictEquals(uiErr.code, 'OAUTH_PROFILE_FAILED');
+    asserts.assertStrictEquals(uiErr.context.error, 'token_revoked');
+  });
+
+  it('verifies LINKEDIN OIDC id_token against https://www.linkedin.com', async () => {
+    const { privateKey, jwks } = await ecKeyset('li-1');
+    const now = Math.floor(Date.now() / 1000);
+    const li = new OAuthClient('li', {
+      kind: 'LINKEDIN',
+      clientId: 'li-cid',
+      clientSecret: 'li-sec',
+      redirectUri: 'https://app.example.dev/cb',
+      idToken: 'REQUIRED',
+    });
+    const idToken = await issueJWT(
+      'ES256',
+      {
+        sub: 'li-sub',
+        iss: 'https://www.linkedin.com',
+        aud: 'li-cid',
+        nonce: 'nl',
+        exp: now + 300,
+      },
+      privateKey,
+      { kid: 'li-1' },
+    );
+    let seenJwks = '';
+    // deno-lint-ignore no-explicit-any
+    (li as any)._fetch = (input: RequestInfo | URL) => {
+      seenJwks = typeof input === 'string' ? input : input.toString();
+      return Promise.resolve(
+        new Response(JSON.stringify(jwks), { status: 200 }),
+      );
+    };
+    // deno-lint-ignore no-explicit-any
+    (li as any)._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { access_token: 'at', id_token: idToken } }
+        : {
+          status: 200,
+          body: {
+            sub: 'li-sub',
+            name: 'Ada Lovelace',
+            email: 'ada@example.dev',
+            email_verified: true,
+          },
+        };
+    const profile = await li.callback({
+      code: 'c',
+      verifier: 'v',
+      expectedNonce: 'nl',
+    });
+    asserts.assertStrictEquals(
+      seenJwks,
+      'https://www.linkedin.com/oauth/openid/jwks',
+    );
+    asserts.assertStrictEquals(profile.id, 'li-sub');
+    asserts.assert(profile.emailVerified);
+  });
+
+  it('configures X with Basic client auth and unwraps /2/users/me data payload', async () => {
+    const x = new OAuthClient('x', {
+      kind: 'X',
+      clientId: 'x-cid',
+      clientSecret: 'x-sec',
+      redirectUri: 'https://app.example.dev/cb',
+    });
+    const redirect = await x.authorizationUrl();
+    asserts.assert(
+      redirect.url.startsWith('https://x.com/i/oauth2/authorize?'),
+    );
+    asserts.assertStrictEquals(redirect.nonce, undefined);
+
+    let seenAuthHeader: string | undefined;
+    let seenUserinfoUrl = '';
+    // deno-lint-ignore no-explicit-any
+    (x as any)._makeRequest = (opts: {
+      method: string;
+      baseURL: string;
+      path: string;
+      headers?: Record<string, string>;
+    }) => {
+      if (opts.method === 'POST') {
+        seenAuthHeader = opts.headers?.Authorization;
+        return { status: 200, body: { access_token: 'at' } };
+      }
+      seenUserinfoUrl = `${opts.baseURL}${opts.path}`;
+      return {
+        status: 200,
+        body: {
+          data: {
+            id: '987',
+            name: 'Ada',
+            username: 'ada_x',
+            profile_image_url: 'https://pbs.twimg.com/a.jpg',
+          },
+        },
+      };
+    };
+    const profile = await x.callback({ code: 'c', verifier: 'v' });
+    asserts.assertStrictEquals(seenAuthHeader, `Basic ${btoa('x-cid:x-sec')}`);
+    asserts.assertStrictEquals(seenUserinfoUrl, 'https://api.x.com/2/users/me');
+    asserts.assertStrictEquals(profile.id, '987');
+    asserts.assertStrictEquals(profile.name, 'Ada');
+    asserts.assertStrictEquals(profile.avatar, 'https://pbs.twimg.com/a.jpg');
+  });
+});
+
+describe('extended provider config validation', () => {
+  it('rejects malformed or cross-kind options eagerly at construction', () => {
+    const cases: Record<string, unknown>[] = [
+      // clientSecret / clientAuth / profile / allowedDomains
+      {
+        kind: 'GITHUB',
+        clientId: 'x',
+        clientSecret: '',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'GITHUB',
+        clientId: 'x',
+        clientSecret: 42,
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'GITHUB',
+        clientId: 'x',
+        clientAuth: 'JWT',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'GITHUB',
+        clientId: 'x',
+        profile: 'not-a-fn',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'GOOGLE',
+        clientId: 'x',
+        allowedDomains: [],
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'GOOGLE',
+        clientId: 'x',
+        allowedDomains: ['@acme.com'],
+        redirectUri: 'https://a/cb',
+      },
+      // Cross-kind option leaks
+      {
+        kind: 'GOOGLE',
+        clientId: 'x',
+        tenant: 'contoso',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'OKTA',
+        clientId: 'x',
+        domain: 'acme.okta.com',
+        issuer: 'https://acme.okta.com',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'AUTH0',
+        clientId: 'x',
+        domain: 'acme.us.auth0.com',
+        authServer: 'default',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'GOOGLE',
+        clientId: 'x',
+        domain: 'acme.com',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'GITHUB',
+        clientId: 'x',
+        endpoints: {
+          authorization: 'https://a/a',
+          token: 'https://a/t',
+          userinfo: 'https://a/u',
+        },
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'GITLAB',
+        clientId: 'x',
+        discoveryHosts: ['gitlab.com'],
+        redirectUri: 'https://a/cb',
+      },
+      // Missing / invalid preset-specific fields
+      { kind: 'OKTA', clientId: 'x', redirectUri: 'https://a/cb' },
+      {
+        kind: 'OKTA',
+        clientId: 'x',
+        domain: 'acme.okta.com',
+        authServer: '../evil',
+        redirectUri: 'https://a/cb',
+      },
+      { kind: 'AUTH0', clientId: 'x', redirectUri: 'https://a/cb' },
+      {
+        kind: 'COGNITO',
+        clientId: 'x',
+        region: 'eu-west-1',
+        userPoolId: 'eu-west-1_Ab12',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'COGNITO',
+        clientId: 'x',
+        region: 'EU_WEST',
+        userPoolId: 'eu-west-1_Ab12',
+        domain: 'acme.auth.eu-west-1.amazoncognito.com',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'KEYCLOAK',
+        clientId: 'x',
+        baseUrl: 'http://sso.acme.com',
+        realm: 'corp',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'KEYCLOAK',
+        clientId: 'x',
+        baseUrl: 'https://sso.acme.com?q=1',
+        realm: 'corp',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'KEYCLOAK',
+        clientId: 'x',
+        baseUrl: 'https://sso.acme.com',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'GITLAB',
+        clientId: 'x',
+        baseUrl: 'http://git.acme.com',
+        redirectUri: 'https://a/cb',
+      },
+      { kind: 'CUSTOM', clientId: 'x', redirectUri: 'https://a/cb' },
+      {
+        kind: 'CUSTOM',
+        clientId: 'x',
+        redirectUri: 'https://a/cb',
+        endpoints: {
+          authorization: 'http://a/auth',
+          token: 'https://a/token',
+          userinfo: 'https://a/me',
+        },
+      },
+      {
+        kind: 'GOOGLE',
+        clientId: 'x',
+        fetch: 'not-a-fn',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'GITHUB',
+        clientId: 'x',
+        trustDiscoveryEndpoint: () => true,
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'OIDC',
+        issuer: 'https://idp.example',
+        clientId: 'x',
+        trustDiscoveryEndpoint: 'not-a-fn',
+        redirectUri: 'https://a/cb',
+      },
+    ];
+    for (const bad of cases) {
+      const err = asserts.assertThrows(
+        () => new OAuthClient('bad', bad as never),
+        PactError,
+      );
+      asserts.assertStrictEquals(err.code, 'INVALID_OPTION');
+    }
+  });
+});
+
+describe('custom fetch transport, User-Agent, extraParams, AUTO clientAuth, OIDC §5.3.4, and trustDiscoveryEndpoint', () => {
+  async function ecKeyset(kid: string) {
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    );
+    const pub = await crypto.subtle.exportKey('jwk', pair.publicKey);
+    return {
+      privateKey: pair.privateKey,
+      jwks: { keys: [{ ...pub, kid, alg: 'ES256', use: 'sig' }] },
+    };
+  }
+
+  it('routes every OIDC and GitHub outbound call through config.fetch with User-Agent', async () => {
+    const { privateKey, jwks } = await ecKeyset('f-1');
+    const now = Math.floor(Date.now() / 1000);
+    const idToken = await issueJWT(
+      'ES256',
+      {
+        sub: 'u-fetch',
+        iss: 'https://sso.acme.example',
+        aud: 'cid',
+        nonce: 'nf',
+        email: 'ada@acme.example',
+        email_verified: true,
+        name: 'Ada Lovelace',
+        exp: now + 300,
+      },
+      privateKey,
+      { kid: 'f-1' },
+    );
+
+    const seen: { url: string; ua: string | null; auth: string | null }[] = [];
+    const customFetch = (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const url = typeof input === 'string'
+        ? input
+        : input instanceof URL
+        ? input.toString()
+        : input.url;
+      const headers = new Headers(init?.headers);
+      seen.push({
+        url,
+        ua: headers.get('user-agent'),
+        auth: headers.get('authorization'),
+      });
+      if (url === 'https://sso.acme.example/.well-known/openid-configuration') {
+        return Promise.resolve(
+          Response.json({
+            authorization_endpoint: 'https://sso.acme.example/authorize',
+            token_endpoint: 'https://sso.acme.example/token',
+            userinfo_endpoint: 'https://sso.acme.example/userinfo',
+            jwks_uri: 'https://sso.acme.example/jwks',
+          }),
+        );
+      }
+      if (url === 'https://sso.acme.example/token') {
+        return Promise.resolve(
+          Response.json({ access_token: 'at-1', id_token: idToken }),
+        );
+      }
+      if (url === 'https://sso.acme.example/jwks') {
+        return Promise.resolve(Response.json(jwks));
+      }
+      if (url === 'https://sso.acme.example/userinfo') {
+        // Deliberately omit email/name so OIDC fallback from verified idTokenClaims is exercised.
+        return Promise.resolve(Response.json({ sub: 'u-fetch' }));
+      }
+      return Promise.resolve(new Response('not found', { status: 404 }));
+    };
+
+    const oidc = new OAuthClient('tenant-oidc', {
+      kind: 'OIDC',
+      issuer: 'https://sso.acme.example',
+      clientId: 'cid',
+      clientSecret: 'sec',
+      redirectUri: 'https://app.example.dev/cb',
+      idToken: 'REQUIRED',
+      fetch: customFetch,
+    });
+    const profile = await oidc.callback({
+      code: 'c',
+      verifier: 'v',
+      expectedNonce: 'nf',
+    });
+    asserts.assertStrictEquals(profile.id, 'u-fetch');
+    asserts.assertStrictEquals(profile.email, 'ada@acme.example');
+    asserts.assert(profile.emailVerified);
+    asserts.assertStrictEquals(profile.name, 'Ada Lovelace');
+    asserts.assertStrictEquals(profile.idTokenClaims?.sub, 'u-fetch');
+    asserts.assertEquals(
+      seen.map((s) => s.url),
+      [
+        'https://sso.acme.example/.well-known/openid-configuration',
+        'https://sso.acme.example/token',
+        'https://sso.acme.example/jwks',
+        'https://sso.acme.example/userinfo',
+      ],
+    );
+    // RFC 8414 default on discovery: omitted token_endpoint_auth_methods_supported → BASIC.
+    asserts.assertStrictEquals(seen[1]!.auth, `Basic ${btoa('cid:sec')}`);
+    for (const req of seen) {
+      asserts.assertStrictEquals(req.ua, 'tundralibs-pact');
+    }
+
+    // GitHub /user + /user/emails also route through config.fetch with User-Agent.
+    const ghSeen: { url: string; ua: string | null }[] = [];
+    const gh = new OAuthClient('gh-fetch', {
+      kind: 'GITHUB',
+      clientId: 'gh-cid',
+      clientSecret: 'gh-sec',
+      redirectUri: 'https://app.example.dev/cb',
+      fetch: (input, init) => {
+        const url = typeof input === 'string'
+          ? input
+          : input instanceof URL
+          ? input.toString()
+          : input.url;
+        ghSeen.push({ url, ua: new Headers(init?.headers).get('user-agent') });
+        if (url === 'https://github.com/login/oauth/access_token') {
+          return Promise.resolve(Response.json({ access_token: 'gh-at' }));
+        }
+        if (url === 'https://api.github.com/user') {
+          return Promise.resolve(Response.json({ id: 7, login: 'octo' }));
+        }
+        if (url === 'https://api.github.com/user/emails') {
+          return Promise.resolve(
+            Response.json([
+              { email: 'ada@gh.example', primary: true, verified: true },
+            ]),
+          );
+        }
+        return Promise.resolve(new Response('not found', { status: 404 }));
+      },
+    });
+    const ghProfile = await gh.callback({ code: 'c', verifier: 'v' });
+    asserts.assertStrictEquals(ghProfile.email, 'ada@gh.example');
+    asserts.assert(ghProfile.emailVerified);
+    asserts.assertStrictEquals(ghSeen.length, 3);
+    for (const req of ghSeen) {
+      asserts.assertStrictEquals(req.ua, 'tundralibs-pact');
+    }
+  });
+
+  it('merges per-request extraParams on authorizationUrl and oauthRedirect without overriding security params', async () => {
+    const p = Pact.create({
+      bits: { READ: 1n },
+      modulePermissions: { Post: ['READ'] },
+      options: {
+        oauth: {
+          google: {
+            kind: 'GOOGLE',
+            clientId: 'cid',
+            redirectUri: 'https://app.example.dev/cb',
+            authParams: { prompt: 'consent', access_type: 'offline' },
+          },
+        },
+      },
+    });
+    const r = await p.oauthRedirect('google', {
+      login_hint: 'ada@acme.example',
+      hd: 'acme.example',
+      prompt: 'select_account',
+      state: 'evil',
+      nonce: 'evil',
+      redirect_uri: 'https://evil.example/cb',
+      code_challenge: 'evil',
+    });
+    const q = new URL(r.url).searchParams;
+    asserts.assertStrictEquals(q.get('login_hint'), 'ada@acme.example');
+    asserts.assertStrictEquals(q.get('hd'), 'acme.example');
+    asserts.assertStrictEquals(q.get('prompt'), 'select_account');
+    asserts.assertStrictEquals(q.get('access_type'), 'offline');
+    asserts.assertStrictEquals(q.get('state'), r.state);
+    asserts.assertNotStrictEquals(r.state, 'evil');
+    asserts.assertStrictEquals(q.get('nonce'), r.nonce ?? null);
+    asserts.assertStrictEquals(
+      q.get('redirect_uri'),
+      'https://app.example.dev/cb',
+    );
+    asserts.assertNotStrictEquals(q.get('code_challenge'), 'evil');
+  });
+
+  it('negotiates token_endpoint_auth_methods_supported under clientAuth AUTO and respects POST override', async () => {
+    const run = async (
+      methods: string[] | undefined,
+      clientAuth?: 'AUTO' | 'POST' | 'BASIC',
+    ) => {
+      let seenAuth: string | null = null;
+      let seenBody = '';
+      const client = new OAuthClient('neg', {
+        kind: 'OIDC',
+        issuer: 'https://idp.example',
+        clientId: 'cid',
+        clientSecret: 'sec',
+        redirectUri: 'https://app.example.dev/cb',
+        ...(clientAuth !== undefined ? { clientAuth } : {}),
+        fetch: async (input, init) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url.endsWith('/openid-configuration')) {
+            return Response.json({
+              authorization_endpoint: 'https://idp.example/auth',
+              token_endpoint: 'https://idp.example/token',
+              userinfo_endpoint: 'https://idp.example/userinfo',
+              ...(methods !== undefined
+                ? { token_endpoint_auth_methods_supported: methods }
+                : {}),
+            });
+          }
+          if (url.endsWith('/token')) {
+            seenAuth = new Headers(init?.headers).get('authorization');
+            seenBody = typeof init?.body === 'string'
+              ? init.body
+              : await new Response(init?.body).text();
+            return Response.json({ access_token: 'at' });
+          }
+          return Response.json({ sub: 'u1' });
+        },
+      });
+      await client.callback({ code: 'c', verifier: 'v' });
+      return { seenAuth, seenBody };
+    };
+
+    const postOnly = await run(['client_secret_post']);
+    asserts.assertStrictEquals(postOnly.seenAuth, null);
+    asserts.assertStringIncludes(postOnly.seenBody, 'client_secret=sec');
+
+    const both = await run(['client_secret_post', 'client_secret_basic']);
+    asserts.assertStrictEquals(both.seenAuth, `Basic ${btoa('cid:sec')}`);
+    asserts.assertFalse(both.seenBody.includes('client_secret='));
+
+    const forcedPost = await run(['client_secret_basic'], 'POST');
+    asserts.assertStrictEquals(forcedPost.seenAuth, null);
+    asserts.assertStringIncludes(forcedPost.seenBody, 'client_secret=sec');
+  });
+
+  it('enforces OIDC Core §5.3.4 sub match and never copies id_token emailVerified onto a different userinfo email', async () => {
+    const { privateKey, jwks } = await ecKeyset('sub-1');
+    const now = Math.floor(Date.now() / 1000);
+    const idToken = await issueJWT(
+      'ES256',
+      {
+        sub: 'u-real',
+        iss: 'https://accounts.google.com',
+        aud: 'g-cid',
+        email: 'verified@acme.example',
+        email_verified: true,
+        hd: 'acme.example',
+        exp: now + 300,
+      },
+      privateKey,
+      { kid: 'sub-1' },
+    );
+
+    const makeGoogle = (
+      userinfo: Record<string, unknown>,
+      allowedDomains?: string[],
+    ) =>
+      new OAuthClient('g', {
+        kind: 'GOOGLE',
+        clientId: 'g-cid',
+        redirectUri: 'https://app.example.dev/cb',
+        idToken: 'REQUIRED',
+        ...(allowedDomains !== undefined ? { allowedDomains } : {}),
+        fetch: (input) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url === 'https://oauth2.googleapis.com/token') {
+            return Promise.resolve(
+              Response.json({ access_token: 'at', id_token: idToken }),
+            );
+          }
+          if (url === 'https://www.googleapis.com/oauth2/v3/certs') {
+            return Promise.resolve(Response.json(jwks));
+          }
+          return Promise.resolve(Response.json(userinfo));
+        },
+      });
+
+    // Mismatched sub between id_token and userinfo fails closed.
+    await expectCode(
+      makeGoogle({ sub: 'u-other' }).callback({ code: 'c', verifier: 'v' }),
+      'OAUTH_PROFILE_FAILED',
+    );
+
+    // Different email in userinfo without email_verified does not inherit id_token's email_verified.
+    const diffEmail = await makeGoogle({
+      sub: 'u-real',
+      email: 'other@acme.example',
+    }).callback({ code: 'c', verifier: 'v' });
+    asserts.assertStrictEquals(diffEmail.email, 'other@acme.example');
+    asserts.assertFalse(diffEmail.emailVerified);
+    asserts.assertStrictEquals(diffEmail.idTokenClaims?.hd, 'acme.example');
+
+    // Google allowedDomains accepts hd from verified idTokenClaims when userinfo omits hd,
+    // and rejects a mismatch between userinfo hd and id_token hd.
+    const fromIdHd = await makeGoogle(
+      { sub: 'u-real', email: 'verified@acme.example', email_verified: true },
+      ['acme.example'],
+    ).callback({ code: 'c', verifier: 'v' });
+    asserts.assertStrictEquals(fromIdHd.id, 'u-real');
+
+    await expectCode(
+      makeGoogle(
+        {
+          sub: 'u-real',
+          email: 'verified@acme.example',
+          email_verified: true,
+          hd: 'other.example',
+        },
+        ['acme.example'],
+      ).callback({ code: 'c', verifier: 'v' }),
+      'OAUTH_DOMAIN_NOT_ALLOWED',
+    );
+  });
+
+  it('consults trustDiscoveryEndpoint for cross-host https endpoints but never allows plaintext http', async () => {
+    const seenKinds: string[] = [];
+    const ok = new OAuthClient('vanity', {
+      kind: 'OIDC',
+      issuer: 'https://sso.customer.example',
+      clientId: 'cid',
+      redirectUri: 'https://app.example.dev/cb',
+      trustDiscoveryEndpoint: (url, kind) => {
+        seenKinds.push(`${kind}:${url.hostname}`);
+        return url.hostname.endsWith('.okta.com');
+      },
+      fetch: () =>
+        Promise.resolve(
+          Response.json({
+            authorization_endpoint: 'https://customer.okta.com/oauth2/auth',
+            token_endpoint: 'https://customer.okta.com/oauth2/token',
+            jwks_uri: 'https://customer.okta.com/oauth2/keys',
+          }),
+        ),
+    });
+    const redirect = await ok.authorizationUrl();
+    asserts.assert(
+      redirect.url.startsWith('https://customer.okta.com/oauth2/auth?'),
+    );
+    asserts.assertEquals(seenKinds, [
+      'authorization:customer.okta.com',
+      'token:customer.okta.com',
+      'jwks:customer.okta.com',
+    ]);
+
+    // Plaintext http:// is rejected unconditionally without invoking the callback.
+    let calledForHttp = false;
+    const httpBad = new OAuthClient('http-bad', {
+      kind: 'OIDC',
+      issuer: 'https://sso.customer.example',
+      clientId: 'cid',
+      redirectUri: 'https://app.example.dev/cb',
+      trustDiscoveryEndpoint: () => {
+        calledForHttp = true;
+        return true;
+      },
+      fetch: () =>
+        Promise.resolve(
+          Response.json({
+            authorization_endpoint: 'http://customer.okta.com/oauth2/auth',
+            token_endpoint: 'https://customer.okta.com/oauth2/token',
+          }),
+        ),
+    });
+    await expectCode(httpBad.authorizationUrl(), 'OAUTH_EXCHANGE_FAILED');
+    asserts.assertFalse(calledForHttp);
+
+    // A throwing callback fails closed as OAUTH_EXCHANGE_FAILED.
+    const throwsCb = new OAuthClient('throws-cb', {
+      kind: 'OIDC',
+      issuer: 'https://sso.customer.example',
+      clientId: 'cid',
+      redirectUri: 'https://app.example.dev/cb',
+      trustDiscoveryEndpoint: () => {
+        throw new Error('policy error');
+      },
+      fetch: () =>
+        Promise.resolve(
+          Response.json({
+            authorization_endpoint: 'https://other.example/auth',
+            token_endpoint: 'https://other.example/token',
+          }),
+        ),
+    });
+    await expectCode(throwsCb.authorizationUrl(), 'OAUTH_EXCHANGE_FAILED');
   });
 });

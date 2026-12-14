@@ -183,6 +183,15 @@ export const PactErrorCodes = {
     "OAuth key set unavailable for '${provider}': ${reason}",
 
   /**
+   * The verified identity's email domain (or hosted domain on Google) is
+   * not in the provider instance's `allowedDomains` list, or the profile
+   * carried no verified email to check.
+   * Variables: provider, domain
+   */
+  OAUTH_DOMAIN_NOT_ALLOWED:
+    "OAuth identity from '${provider}' is not in an allowed domain (${domain})",
+
+  /**
    * The verified identity is linked to no local user and the instance
    * has autoProvision off.
    * Variables: provider, subject

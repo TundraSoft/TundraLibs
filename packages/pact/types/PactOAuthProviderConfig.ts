@@ -1,3 +1,8 @@
+import type { PactOAuthClientAuth } from './PactOAuthClientAuth.ts';
+import type { PactOAuthDiscoveryEndpointKind } from './PactOAuthDiscoveryEndpointKind.ts';
+import type { PactOAuthEndpoints } from './PactOAuthEndpoints.ts';
+import type { PactOAuthFetch } from './PactOAuthFetch.ts';
+import type { PactOAuthProfileNormalizer } from './PactOAuthProfileNormalizer.ts';
 import type { PactOAuthProviderKind } from './PactOAuthProviderKind.ts';
 
 /**
@@ -8,8 +13,27 @@ import type { PactOAuthProviderKind } from './PactOAuthProviderKind.ts';
 export type PactOAuthProviderConfig = {
   kind: PactOAuthProviderKind;
   clientId: string;
-  /** Absent = public client; the exchange then relies on PKCE alone. */
-  clientSecret?: string;
+  /**
+   * Absent = public client; the exchange then relies on PKCE alone. Pass
+   * a callback when the secret rotates per exchange (for example Apple's
+   * short-lived ES256 client-secret JWT).
+   */
+  clientSecret?: string | (() => string | Promise<string>);
+  /**
+   * Token-endpoint client authentication method (RFC 6749 §2.3.1 / RFC
+   * 8414 §2). Overrides the preset default (`'AUTO'` for discovery-driven
+   * kinds, `'BASIC'` for `X`, `'POST'` for all others). Ignored for
+   * public clients without `clientSecret`.
+   */
+  clientAuth?: PactOAuthClientAuth;
+  /**
+   * Custom `fetch` transport routed through `RESTler` for every outbound
+   * request this provider makes: OIDC discovery, token exchange,
+   * userinfo, GitHub `/user/emails`, and JWKS fetches. Use this to wire
+   * an SSRF-hardened `safeFetch` wrapper for customer-supplied issuers or
+   * an offline test stub.
+   */
+  fetch?: PactOAuthFetch;
   /** Must EXACTLY match the URI registered with the provider. */
   redirectUri: string;
   /** Overrides the preset's default scopes. */
@@ -20,19 +44,67 @@ export type PactOAuthProviderConfig = {
    */
   issuer?: string;
   /**
-   * `OIDC` kind only: hosts besides the issuer's own (and its
-   * subdomains) that the discovery document may point an endpoint at,
-   * as lowercase hostnames — e.g. `['oauth2.googleapis.com',
-   * 'www.googleapis.com']` for Google's split hosts. A discovered
-   * authorization, token, userinfo or JWKS endpoint anywhere else fails
-   * the flow with `OAUTH_EXCHANGE_FAILED`.
+   * Discovery-driven kinds (`OIDC`, `OKTA`, `AUTH0`, `COGNITO`,
+   * `KEYCLOAK`): hosts besides the issuer's own (and its subdomains)
+   * that the discovery document may point an endpoint at, as lowercase
+   * hostnames — e.g. `['oauth2.googleapis.com', 'www.googleapis.com']`.
+   * A discovered authorization, token, userinfo, JWKS, or end_session
+   * endpoint anywhere else fails the flow with `OAUTH_EXCHANGE_FAILED`.
    */
   discoveryHosts?: readonly string[];
+  /**
+   * Discovery-driven kinds (`OIDC`, `OKTA`, `AUTH0`, `COGNITO`,
+   * `KEYCLOAK`): optional policy hook consulted when a discovered
+   * `https://` endpoint sits outside the issuer's host and
+   * `discoveryHosts`. Return `true` to accept it; `https://` is always
+   * enforced before this hook runs.
+   */
+  trustDiscoveryEndpoint?: (
+    endpoint: URL,
+    kind: PactOAuthDiscoveryEndpointKind,
+  ) => boolean;
   /**
    * Tenant for tenant-scoped presets (`MICROSOFT`).
    * @default 'common'
    */
   tenant?: string;
+  /**
+   * Hostname for `OKTA` (`acme.okta.com`), `AUTH0` (`acme.us.auth0.com`),
+   * or `COGNITO` Hosted UI (`acme.auth.eu-west-1.amazoncognito.com`).
+   */
+  domain?: string;
+  /**
+   * `OKTA` only: custom authorization server id (e.g. `'default'` or
+   * `'aus...'`), resolving the issuer to `https://{domain}/oauth2/{authServer}`.
+   * Omit to use Okta's Org Authorization Server (`https://{domain}`).
+   */
+  authServer?: string;
+  /** `COGNITO` only: AWS region (e.g. `'eu-west-1'`). */
+  region?: string;
+  /** `COGNITO` only: User Pool id (e.g. `'eu-west-1_Ab12Cd34'`). */
+  userPoolId?: string;
+  /**
+   * `KEYCLOAK` (required) or `GITLAB` (optional, defaults to
+   * `'https://gitlab.com'`): `https://` server base URL.
+   */
+  baseUrl?: string;
+  /** `KEYCLOAK` only: realm name. */
+  realm?: string;
+  /** `CUSTOM` only: explicit `https://` OAuth2 endpoints. */
+  endpoints?: PactOAuthEndpoints;
+  /**
+   * Optional custom profile normalizer overriding the preset's default.
+   * Useful with `CUSTOM` providers or custom OIDC claim mappings.
+   */
+  profile?: PactOAuthProfileNormalizer;
+  /**
+   * Restrict logins to verified email addresses under these domains
+   * (lowercase hostnames). On `GOOGLE`, also requires the Workspace `hd`
+   * hosted-domain claim to match, rejecting consumer or unmanaged
+   * accounts. Rejects non-matching or unverified identities with
+   * `OAUTH_DOMAIN_NOT_ALLOWED`.
+   */
+  allowedDomains?: readonly string[];
   /**
    * id_token availability policy: `'PREFERRED'` degrades to
    * claim-validated decoding when the provider's key set is unreachable;

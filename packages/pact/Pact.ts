@@ -30,6 +30,7 @@ import type {
   PactJweEncryption,
   PactLoginResult,
   PactMfaAttempt,
+  PactOAuthLogoutOptions,
   PactOAuthProfile,
   PactOAuthProviderConfig,
   PactOAuthRedirect,
@@ -783,15 +784,36 @@ export class Pact<B extends PermissionBits, M extends string>
    * The application must stow the returned `state`/`codeVerifier`/
    * `nonce` (cookie or server-side session) and hand them back to
    * {@link oauthLogin} as `expected` — pact holds no state between the
-   * two calls.
+   * two calls. Optional `extraParams` (e.g. `login_hint`, `hd`, `prompt`)
+   * are added per request without overriding pact's generated security
+   * parameters.
    *
    * @throws {PactError} `UNKNOWN_PROVIDER` for an unconfigured instance;
    *   `OAUTH_EXCHANGE_FAILED` when OIDC discovery fails.
    */
-  public async oauthRedirect(provider: string): Promise<PactOAuthRedirect> {
+  public async oauthRedirect(
+    provider: string,
+    extraParams?: Readonly<Record<string, string>>,
+  ): Promise<PactOAuthRedirect> {
     const { url, state, verifier, nonce } = await this.__oauthClient(provider)
-      .authorizationUrl();
+      .authorizationUrl(extraParams);
     return { url, state, codeVerifier: verifier, nonce };
+  }
+
+  /**
+   * Build the OIDC RP-Initiated Logout redirect URL for a configured
+   * OAuth instance, or `null` when the provider publishes no
+   * `end_session_endpoint`. Call after {@link logout} when the app also
+   * wants to end the upstream IdP session.
+   *
+   * @throws {PactError} `UNKNOWN_PROVIDER` for an unconfigured instance;
+   *   `OAUTH_EXCHANGE_FAILED` when OIDC discovery fails.
+   */
+  public async oauthLogoutUrl(
+    provider: string,
+    options?: PactOAuthLogoutOptions,
+  ): Promise<string | null> {
+    return await this.__oauthClient(provider).logoutUrl(options);
   }
 
   /**
@@ -836,7 +858,8 @@ export class Pact<B extends PermissionBits, M extends string>
    *
    * @throws {PactError} `UNKNOWN_PROVIDER` / `OAUTH_STATE_MISMATCH` /
    *   `OAUTH_EXCHANGE_FAILED` / `OAUTH_PROFILE_FAILED` /
-   *   `OAUTH_IDTOKEN_INVALID` / `OAUTH_JWKS_UNAVAILABLE` from the flow;
+   *   `OAUTH_IDTOKEN_INVALID` / `OAUTH_JWKS_UNAVAILABLE` /
+   *   `OAUTH_DOMAIN_NOT_ALLOWED` from the flow;
    *   `NOT_ACTIVE` / `INVALID_GRANTS` as in {@link login};
    *   `MISSING_HOOK` without `getUser`, or without `linkOAuth` /
    *   `createUser` when linking / provisioning fires;
