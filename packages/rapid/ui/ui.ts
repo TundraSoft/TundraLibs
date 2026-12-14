@@ -48,10 +48,11 @@ import { djb2 } from '../utils/hash.ts';
  * while its request is in flight. Emits `rapid:request` (`{ url,
  * method }`) as a request leaves, `rapid:swapped` after a
  * successful swap (a listed status included; check `status`) — detail
- * `{ status, url, method, swap, title? }`, the
- * full swap identity (`title` decoded from the server's `rapid-title`
- * header when present) so listeners and the history module never
- * re-derive it — `rapid:error` (with `{ status, body }`) when the
+ * `{ status, url, method, swap, swapStatus?, title? }`, the
+ * full swap identity (`swapStatus` as the swap was given it, `title`
+ * decoded from the server's `rapid-title` header when present) so
+ * listeners and the history module never re-derive it — `rapid:error`
+ * (with `{ status, body }`) when the
  * response is not swappable HTML, and `rapid:progress` (`{ url, loaded,
  * total }`) while a file upload streams out; honours `rapid-redirect` to
  * relative / same-origin URLs only.
@@ -365,14 +366,15 @@ export const UI_RUNTIME: string = `(() => {
       }
       // The full swap identity rides the event so listeners (multi-region
       // chains, the history module) never re-derive it: url, method, the
-      // effective swap mode, and — when the server stamped rapid-title —
-      // the page title this fragment carries.
+      // effective swap mode, the swapStatus it was given, and — when the
+      // server stamped rapid-title — the page title this fragment carries.
       const detail = {
         status: res.status,
         url,
         method,
         swap: opts.swap || 'replace',
       };
+      if (opts.swapStatus !== undefined) detail.swapStatus = opts.swapStatus;
       const title = res.headers.get('rapid-title');
       if (title) {
         try { detail.title = decodeURIComponent(title); }
