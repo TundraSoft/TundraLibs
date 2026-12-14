@@ -106,6 +106,19 @@ describe({
         await engine.disconnect();
         await engine.disconnect();
       });
+
+      // The live server speaks no TLS. Server selection would give up
+      // after 30 s.
+      it('should fail ssl: true against a server without TLS at once', async () => {
+        const engine = new MongoEngine('life-tls', {
+          ...TEST_CONFIG,
+          ssl: true,
+        });
+        const started = Date.now();
+        await asserts.assertRejects(() => engine.connect(), EngineError);
+        asserts.assertLess(Date.now() - started, 3000);
+        asserts.assertEquals(engine.status, 'CLOSED');
+      });
     });
 
     describe('CRUD', () => {
@@ -524,6 +537,12 @@ describe('drivers.MongoEngine.__clientOptions', () => {
       maxPoolSize: 8,
     });
   });
+
+  it("accepts a pool min above the socket pool's default max, since an unset max is the driver's", () => {
+    asserts.assertEquals(extras({ host: 'db', pool: { min: 11 } }), {
+      minPoolSize: 11,
+    });
+  });
 });
 
 describe('drivers.MongoEngine - ssl it cannot honour is refused at construction', () => {
@@ -680,14 +699,17 @@ describe('drivers.MongoEngine - ssl.enforce: false fallback (offline)', () => {
     asserts.assertStringIncludes(error!.message, 'Authentication failed.');
   });
 
-  it('does not fall back when enforce is unset: the TLS failure fails the connect', async () => {
-    const { built, notices, error } = await run({}, [
-      { serverError: TLS_ERROR, connectError: SELECTION_TIMEOUT },
-      {},
-    ]);
-    asserts.assertStringIncludes(error!.message, SELECTION_TIMEOUT.message);
-    asserts.assertEquals(built.length, 1);
-    asserts.assertEquals(notices, []);
+  it('does not fall back when enforce is on: the TLS failure fails the connect without waiting for server selection', async () => {
+    for (const ssl of [true, {}, { enforce: true }]) {
+      const { built, closed, notices, error } = await run(ssl, [
+        { serverError: TLS_ERROR, connectError: SELECTION_TIMEOUT },
+        {},
+      ]);
+      asserts.assertStringIncludes(error!.message, TLS_ERROR.message);
+      asserts.assertEquals(built.length, 1);
+      asserts.assertEquals(closed, [0]);
+      asserts.assertEquals(notices, []);
+    }
   });
 });
 
