@@ -804,10 +804,12 @@ export class Pact<B extends PermissionBits, M extends string>
    * Build the OIDC RP-Initiated Logout redirect URL for a configured
    * OAuth instance, or `null` when the provider publishes no
    * `end_session_endpoint`. Call after {@link logout} when the app also
-   * wants to end the upstream IdP session.
+   * wants to end the upstream IdP session. For `COGNITO`,
+   * `options.postLogoutRedirectUri` is required (mapped to `logout_uri`).
    *
    * @throws {PactError} `UNKNOWN_PROVIDER` for an unconfigured instance;
-   *   `OAUTH_EXCHANGE_FAILED` when OIDC discovery fails.
+   *   `OAUTH_EXCHANGE_FAILED` when OIDC discovery fails; `INVALID_OPTION`
+   *   when `COGNITO` logout omits `postLogoutRedirectUri`.
    */
   public async oauthLogoutUrl(
     provider: string,

@@ -192,7 +192,9 @@ console.log(redirect.url);
 - **`CUSTOM` and `profile`:** configure any plain OAuth2 provider via
   `kind: 'CUSTOM'` with explicit `https://` `endpoints` (`authorization`,
   `token`, `userinfo`). Supply `profile` on `CUSTOM` or any preset to override
-  claim normalization.
+  claim normalization; when a custom `profile` is set, automatic `id_token`
+  claim fallback is skipped so stricter verdicts (`emailVerified: false`) are
+  preserved (`profile.idTokenClaims` remains available).
 
 ## Provisioning, linking, and domain restrictions
 
@@ -227,8 +229,9 @@ fail with `OAUTH_DOMAIN_NOT_ALLOWED`. On `GOOGLE`, `allowedDomains` also
 requires the Google Workspace `hd` hosted-domain claim to match, blocking
 consumer and unmanaged Google accounts even if they hold an org email. On
 `MICROSOFT`, neither `emailTrust: 'ALWAYS'` nor `allowedDomains` is permitted
-on multi-tenant aliases (`common`, `organizations`, `consumers`) — pin a
-concrete tenant instead.
+on multi-tenant aliases (`common`, `organizations`, `consumers`) or the
+personal MSA tenant GUID (`9188040d-6c67-4c5b-b112-36a304b66dad`) — pin a
+concrete organization tenant instead.
 
 `verifyOAuth` is the same resolution without the session: it returns the
 `profile`, the bound `principal` or `null` for an unlinked identity, and
@@ -269,7 +272,8 @@ fatal under both policies, and the OIDC nonce is enforced whenever
 URL from the provider's `end_session_endpoint` (discovered for OIDC kinds and
 built-in for `MICROSOFT`), or returns `null` when the provider publishes none.
 For `COGNITO`, it targets `https://{domain}/logout` with `client_id` and
-`logout_uri` (omitting `id_token_hint`) per AWS Cognito's logout contract.
+`logout_uri` (omitting `id_token_hint`) per AWS Cognito's logout contract, and
+throws `INVALID_OPTION` when `postLogoutRedirectUri` is omitted.
 
 ```typescript
 import { Pact } from '@tundralibs/pact';

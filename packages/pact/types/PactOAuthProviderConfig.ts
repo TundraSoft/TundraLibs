@@ -95,7 +95,10 @@ export type PactOAuthProviderConfig = {
   endpoints?: PactOAuthEndpoints;
   /**
    * Optional custom profile normalizer overriding the preset's default.
-   * Useful with `CUSTOM` providers or custom OIDC claim mappings.
+   * Useful with `CUSTOM` providers or custom OIDC claim mappings. When
+   * set, pact skips automatic `id_token` claim fallback so stricter
+   * verdicts (such as `emailVerified: false`) are never overruled;
+   * verified `id_token` claims remain on `profile.idTokenClaims`.
    */
   profile?: PactOAuthProfileNormalizer;
   /**

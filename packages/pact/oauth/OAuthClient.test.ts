@@ -1371,6 +1371,9 @@ describe('oauthLogoutUrl (OIDC RP-Initiated Logout)', () => {
     );
     asserts.assertStrictEquals(parsed.searchParams.get('id_token_hint'), null);
     asserts.assertStrictEquals(parsed.searchParams.get('state'), 's1');
+
+    // AWS Cognito /logout requires logout_uri — omitting postLogoutRedirectUri fails closed.
+    await expectCode(cognito.logoutUrl(), 'INVALID_OPTION');
   });
 
   it('rejects an untrusted end_session_endpoint in OIDC discovery', async () => {
@@ -2212,6 +2215,20 @@ describe('extended provider config validation', () => {
         allowedDomains: ['corp.example'],
         redirectUri: 'https://a/cb',
       },
+      {
+        kind: 'MICROSOFT',
+        tenant: '9188040d-6c67-4c5b-b112-36a304b66dad',
+        clientId: 'x',
+        emailTrust: 'ALWAYS',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'MICROSOFT',
+        tenant: '9188040D-6C67-4C5B-B112-36A304B66DAD',
+        clientId: 'x',
+        allowedDomains: ['corp.example'],
+        redirectUri: 'https://a/cb',
+      },
     ];
     for (const bad of cases) {
       const err = asserts.assertThrows(
@@ -2490,7 +2507,7 @@ describe('custom fetch transport, User-Agent, extraParams, AUTO clientAuth, OIDC
     asserts.assertStringIncludes(forcedPost.seenBody, 'client_secret=sec');
   });
 
-  it('does not invoke a custom profile normalizer on id_token claims during fallback', async () => {
+  it('skips id_token claim fallback when a custom profile normalizer is configured', async () => {
     const { privateKey, jwks } = await ecKeyset('cp-1');
     const now = Math.floor(Date.now() / 1000);
     const idToken = await issueJWT(
@@ -2511,10 +2528,12 @@ describe('custom fetch transport, User-Agent, extraParams, AUTO clientAuth, OIDC
       clientId: 'g-cid',
       redirectUri: 'https://app.example.dev/cb',
       idToken: 'REQUIRED',
-      // Expects a nested object present ONLY on userinfo — would throw
-      // TypeError if invoked on the raw id_token claims.
+      // Expects a nested object present ONLY on userinfo (would throw TypeError
+      // on raw id_token claims) AND deliberately returns emailVerified: false.
       profile: (raw) => ({
         id: typeof raw.sub === 'string' ? raw.sub : undefined,
+        email: 'ada@acme.example',
+        emailVerified: false,
         name: (raw.nested as { display: string }).display,
       }),
       fetch: (input) => {
@@ -2536,7 +2555,8 @@ describe('custom fetch transport, User-Agent, extraParams, AUTO clientAuth, OIDC
     asserts.assertStrictEquals(profile.id, 'u-custom');
     asserts.assertStrictEquals(profile.name, 'Ada L.');
     asserts.assertStrictEquals(profile.email, 'ada@acme.example');
-    asserts.assert(profile.emailVerified);
+    asserts.assertFalse(profile.emailVerified);
+    asserts.assertStrictEquals(profile.idTokenClaims?.email_verified, true);
   });
 
   it('enforces OIDC Core §5.3.4 sub match and never copies id_token emailVerified onto a different userinfo email', async () => {

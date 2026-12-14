@@ -331,19 +331,21 @@ function resolveProvider(
   }
   if (config.kind === 'MICROSOFT') {
     const tenant = (config.tenant ?? 'common').toLowerCase();
-    if (MULTI_TENANT_ALIASES.has(tenant)) {
+    if (
+      MULTI_TENANT_ALIASES.has(tenant) || tenant === MICROSOFT_MSA_TENANT_ID
+    ) {
       if (config.emailTrust === 'ALWAYS') {
         throw new PactError('INVALID_OPTION', {
           option: `oauth.${name}.emailTrust`,
           reason:
-            "emailTrust 'ALWAYS' cannot be used on multi-tenant MICROSOFT aliases ('common', 'organizations', 'consumers') — pin a concrete tenant",
+            "emailTrust 'ALWAYS' cannot be used on multi-tenant or personal-account MICROSOFT tenants ('common', 'organizations', 'consumers', or MSA GUID) — pin a concrete organization tenant",
         });
       }
       if (allowedDomains !== undefined) {
         throw new PactError('INVALID_OPTION', {
           option: `oauth.${name}.allowedDomains`,
           reason:
-            "allowedDomains cannot be used on multi-tenant MICROSOFT aliases ('common', 'organizations', 'consumers') — pin a concrete tenant",
+            "allowedDomains cannot be used on multi-tenant or personal-account MICROSOFT tenants ('common', 'organizations', 'consumers', or MSA GUID) — pin a concrete organization tenant",
         });
       }
     }
@@ -720,9 +722,11 @@ export class OAuthClient extends RESTler {
    * Build the OIDC RP-Initiated Logout redirect URL, or `null` when
    * this provider publishes no `end_session_endpoint`. For `COGNITO`,
    * uses `https://{domain}/logout` with `logout_uri` per AWS Cognito's
-   * managed-login logout contract.
+   * managed-login logout contract and requires `postLogoutRedirectUri`.
    *
-   * @throws {PactError} `OAUTH_EXCHANGE_FAILED` when OIDC discovery fails.
+   * @throws {PactError} `OAUTH_EXCHANGE_FAILED` when OIDC discovery fails;
+   *   `INVALID_OPTION` when `COGNITO` logout is called without
+   *   `postLogoutRedirectUri`.
    */
   async logoutUrl(
     options: PactOAuthLogoutOptions = {},
@@ -736,9 +740,14 @@ export class OAuthClient extends RESTler {
     const url = new URL(target);
     url.searchParams.set('client_id', this.__config.clientId);
     if (this.__config.kind === 'COGNITO') {
-      if (options.postLogoutRedirectUri !== undefined) {
-        url.searchParams.set('logout_uri', options.postLogoutRedirectUri);
+      if (options.postLogoutRedirectUri === undefined) {
+        throw new PactError('INVALID_OPTION', {
+          option: `oauth.${this.__name}.postLogoutRedirectUri`,
+          reason:
+            'COGNITO logout requires postLogoutRedirectUri (mapped to logout_uri)',
+        });
       }
+      url.searchParams.set('logout_uri', options.postLogoutRedirectUri);
       if (options.state !== undefined) {
         url.searchParams.set('state', options.state);
       }
@@ -825,10 +834,14 @@ export class OAuthClient extends RESTler {
     }
     const normalizer = this.__config.profile ?? this.__preset.profile;
     let profile = normalizer(raw);
-    if (idTokenClaims !== undefined && raw !== idTokenClaims) {
-      // Always use the defensive preset normalizer for id_token claim
-      // fallback: a custom `config.profile` is typically written for the
-      // userinfo response shape and may throw on raw JWT claims.
+    if (
+      this.__config.profile === undefined &&
+      idTokenClaims !== undefined && raw !== idTokenClaims
+    ) {
+      // Only fill omitted standard OIDC fields from id_token claims when
+      // using the built-in preset normalizer: a custom `config.profile`
+      // owns every field (including deliberately returning
+      // `emailVerified: false`) and can read `profile.idTokenClaims`.
       const fallback = this.__preset.profile(idTokenClaims);
       const email = profile.email ?? fallback.email;
       const emailVerified = profile.email !== undefined
