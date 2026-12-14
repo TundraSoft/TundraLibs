@@ -101,17 +101,24 @@ export function physId(e: SnapEntity): string {
   return e.dbSchema === undefined ? e.name : `${e.dbSchema}.${e.name}`;
 }
 
+/** The warning text for each {@linkcode fkRelationOnlyCode}. */
+const RELATION_ONLY_REASONS = {
+  FK_TO_VIEW: 'its target is a VIEW',
+  FK_NOT_UNIQUE: 'its target columns are not a primary key or unique group',
+} as const;
+
 /** Why no engine can hold `fk` as a constraint, or `undefined` when one
- * can. A VIEW is no constraint target, and a table is one only through
- * columns that are exactly its primary key or one declared `unique`
- * group, in any order. `byPhys` maps a physical id to its entity. */
-export function fkRelationOnlyReason(
+ * can. A VIEW is no constraint target (`FK_TO_VIEW`), and a table is one
+ * only through columns that are exactly its primary key or one declared
+ * `unique` group, in any order (`FK_NOT_UNIQUE`). `byPhys` maps a
+ * physical id to its entity. */
+export function fkRelationOnlyCode(
   fk: SnapForeignKey,
   byPhys: ReadonlyMap<string, SnapEntity>,
-): string | undefined {
+): keyof typeof RELATION_ONLY_REASONS | undefined {
   const target = byPhys.get(fkTarget(fk));
   if (target === undefined) return undefined;
-  if (target.kind === 'VIEW') return 'its target is a VIEW';
+  if (target.kind === 'VIEW') return 'FK_TO_VIEW';
   const set = (cols: readonly string[]) => JSON.stringify([...cols].sort());
   const referenced = set(fk.references.columns);
   const keys = [
@@ -120,11 +127,11 @@ export function fkRelationOnlyReason(
   ];
   return keys.some((key) => set(key) === referenced)
     ? undefined
-    : 'its target columns are not a primary key or unique group';
+    : 'FK_NOT_UNIQUE';
 }
 
 /** `entities` without the foreign keys no engine can hold as a
- * constraint (see {@linkcode fkRelationOnlyReason}): SQLite accepts the
+ * constraint (see {@linkcode fkRelationOnlyCode}): SQLite accepts the
  * DDL and then fails every insert into the child, Postgres refuses it.
  * Such a key is a relation only and no pass may create, drop or rebuild
  * for it. `skipped` is called with the entity key, alias and reason of
@@ -139,8 +146,8 @@ function withoutRelationOnlyFks(
   for (const [key, e] of Object.entries(entities)) {
     const kept: Record<string, SnapForeignKey> = {};
     for (const [alias, fk] of Object.entries(e.foreignKeys ?? {})) {
-      const reason = fkRelationOnlyReason(fk, byPhys);
-      if (reason !== undefined) skipped(key, alias, reason);
+      const code = fkRelationOnlyCode(fk, byPhys);
+      if (code !== undefined) skipped(key, alias, RELATION_ONLY_REASONS[code]);
       else kept[alias] = fk;
     }
     if (Object.keys(kept).length !== Object.keys(e.foreignKeys ?? {}).length) {
@@ -932,7 +939,7 @@ export function diffSnapshots(
     const before = prevByPhys.get(fkTarget(fk));
     return inPlaceAlter && fkPhysicalSkipReason(dialect) === undefined &&
       before !== undefined &&
-      fkRelationOnlyReason(fk, new Map([[fkTarget(fk), before]])) !== undefined;
+      fkRelationOnlyCode(fk, new Map([[fkTarget(fk), before]])) !== undefined;
   };
   const fksAfterRebuilds: MigrationAction[] = [];
   const addAfterRebuilds = (
@@ -1200,6 +1207,11 @@ export function diffSnapshots(
   actions.push(...deferredFkActions);
 
   // ── Pass 4: alters on matched TABLE pairs ─────────────────────────
+  // Without in-place ALTER (the sqlite dialect) every rebuild waits for
+  // the other tables' index changes: a rebuilt table's new foreign key
+  // can need a unique index another table gains in this pass, and
+  // Turso and D1 check it while the rows are copied.
+  const lateRebuilds: RebuildTable[] = [];
   for (const [currKey, prevKey] of matched) {
     const cur = curr.entities[currKey]!;
     const pre = prevEntities[prevKey]!;
@@ -1412,7 +1424,7 @@ export function diffSnapshots(
           ? { referencedBy: [...new Set(referencedBy)].sort() }
           : {}),
       };
-      actions.push(rebuild);
+      (inPlaceAlter ? actions : lateRebuilds).push(rebuild);
       continue;
     }
 
@@ -1422,6 +1434,7 @@ export function diffSnapshots(
     }
     actions.push(...idxCreates);
   }
+  actions.push(...lateRebuilds);
 
   actions.push(...dropsAfterRebuilds);
 

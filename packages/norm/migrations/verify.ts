@@ -16,7 +16,7 @@ import type {
 import { pgIdentifier } from './catalog.ts';
 import {
   fkName,
-  fkRelationOnlyReason,
+  fkRelationOnlyCode,
   indexActions,
   indexName,
   lookupIndexes,
@@ -219,15 +219,10 @@ function foreignKeys(
   const wanted: { alias: string; fk: SnapForeignKey; sig: string }[] = [];
   const relationOnly = new Map<string, VerifyFinding['leftover']>();
   for (const [alias, fk] of Object.entries(e.foreignKeys ?? {})) {
-    const reason = fkRelationOnlyReason(fk, byPhys);
+    const code = fkRelationOnlyCode(fk, byPhys);
     const sig = signature(cat, fk);
-    if (reason === undefined) wanted.push({ alias, fk, sig });
-    else {
-      relationOnly.set(
-        sig,
-        reason.includes('VIEW') ? 'FK_TO_VIEW' : 'FK_NOT_UNIQUE',
-      );
-    }
+    if (code === undefined) wanted.push({ alias, fk, sig });
+    else relationOnly.set(sig, code);
   }
   const leftoverOf = (fk: CatalogForeignKey): VerifyFinding['leftover'] => {
     if (fk.target.endsWith('__pre_migrate')) return 'PRE_MIGRATE_FK';
