@@ -1,10 +1,26 @@
 /**
- * Internal OAuth engine for pact — the per-instance client, its id_token
- * verifier, and the built-in provider presets. Not a public subpath
- * (yet): the engine surface is `Pact.oauthRedirect` / `Pact.oauthLogin`.
+ * Standalone OAuth 2.0 / OpenID Connect client and built-in provider
+ * presets (`@tundralibs/pact/oauth`). Use directly when your application
+ * loads per-tenant or dynamic provider credentials outside a `Pact`
+ * instance, or through `Pact.oauthRedirect` / `Pact.verifyOAuth` /
+ * `Pact.oauthLogin`.
  *
  * @module
  */
 export { OAuthClient } from './OAuthClient.ts';
-export { IdTokenVerifier } from './IdTokenVerifier.ts';
 export { PROVIDERS } from './providers.ts';
+export type {
+  PactOAuthCallbackParams,
+  PactOAuthClientAuth,
+  PactOAuthDiscoveryEndpointKind,
+  PactOAuthEndpoints,
+  PactOAuthFetch,
+  PactOAuthLogoutOptions,
+  PactOAuthProfile,
+  PactOAuthProfileNormalizer,
+  PactOAuthProviderConfig,
+  PactOAuthProviderKind,
+  PactOAuthProviderPreset,
+  PactOAuthRedirect,
+  PactOAuthTokens,
+} from '../types/mod.ts';

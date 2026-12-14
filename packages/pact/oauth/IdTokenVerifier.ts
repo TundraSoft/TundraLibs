@@ -328,7 +328,10 @@ export class IdTokenVerifier {
       // Bound the fetch: a stalling host must not hang login forever,
       // and an unbounded body must not OOM.
       const res = await this.__fetchRef()(uri, {
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'tundralibs-pact',
+        },
         signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
       });
       if (!res.ok) {
