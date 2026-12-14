@@ -8,6 +8,7 @@ changelog has those.
 
 - [1.17.0](#1170)
   - [A `rotateKey` dry run with `skipUndecryptable` decrypts](#a-rotatekey-dry-run-with-skipundecryptable-decrypts)
+  - [`verify()` checks primary keys and foreign-key actions](#verify-checks-primary-keys-and-foreign-key-actions)
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
   - [PostgreSQL refuses a cascading truncate that reaches a temporal table](#postgresql-refuses-a-cascading-truncate-that-reaches-a-temporal-table)
@@ -64,6 +65,18 @@ every cell as one to rotate. It now decrypts each cell the real run
 would, still writing nothing, and reports the same `undecryptable`
 entries and counts as the real run. Such a preview takes as long as the
 real run's decrypts. A dry run without `skipUndecryptable` is unchanged.
+
+### `verify()` checks primary keys and foreign-key actions
+
+`verify()` now compares each table's primary key, in key order, and the
+`ON DELETE` and `ON UPDATE` actions of each foreign key, on PostgreSQL,
+MariaDB and SQLite. On MongoDB it compares the keys of the `_pk` index.
+A database that reported nothing can now report a `primaryKey` finding,
+or a `foreignKey` finding whose `expected` and `actual` name the
+actions. An action the snapshot leaves out is compared as the engine's
+own default: `RESTRICT` or `NO ACTION` on MariaDB and MySQL, `NO ACTION`
+elsewhere. `notChecked` no longer lists either. Code that switches over a finding's `object`
+meets a new value, `primaryKey`.
 
 ## 1.16.1
 

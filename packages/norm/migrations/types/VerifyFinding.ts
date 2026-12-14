@@ -11,12 +11,18 @@ export type VerifyFinding = {
    * `actual` say how it differs. */
   readonly kind: 'missing' | 'extra' | 'differs';
   /** What kind of database object differs. */
-  readonly object: 'table' | 'view' | 'column' | 'foreignKey' | 'index';
+  readonly object:
+    | 'table'
+    | 'view'
+    | 'column'
+    | 'primaryKey'
+    | 'foreignKey'
+    | 'index';
   /** The registry key of the entity the object belongs to. */
   readonly entity: string;
-  /** The physical name: `schema.table`, `table.column`, a constraint or
-   * index name, or on SQLite, which keeps no foreign-key names,
-   * `table → target (columns)`. */
+  /** The physical name: `schema.table` for a table, view or primary
+   * key, `table.column`, a constraint or index name, or on SQLite, which
+   * keeps no foreign-key names, `table → target (columns)`. */
   readonly name: string;
   /** What the snapshot asks for, for `differs`. */
   readonly expected?: string;

@@ -1,8 +1,8 @@
 /**
  * `Migrator.verify()` against REAL Postgres, MariaDB and MongoDB: a
- * migrated database reports nothing, and each leftover a migration by
- * norm 1.15 could leave on that engine, made here by hand, is reported
- * as one. Skipped when the server in `packages/norm/.env` is
+ * migrated database reports nothing, each leftover a migration by norm
+ * 1.15 could leave on that engine, made here by hand, is reported as
+ * one, and so is a primary key or foreign-key action changed by hand. Skipped when the server in `packages/norm/.env` is
  * unreachable; with `LIVE_DB_REQUIRED=true` that fails the run instead.
  *
  * Each engine gets databases of its own, dropped afterwards.
@@ -193,6 +193,59 @@ for (const fx of sqlFixtures) {
       }
     });
 
+    it('a primary key on other columns and a foreign key with another ON DELETE action are reported', async () => {
+      const norm = await fresh();
+      const db = await migrated(norm, { Base, People });
+      try {
+        if (fx.dialect === 'postgres') {
+          const pk = (await db.raw(
+            `SELECT conname FROM pg_constraint WHERE contype = 'p' ` +
+              `AND conrelid = 'vl_people'::regclass`,
+          )).data[0]!.conname;
+          await db.raw(
+            `ALTER TABLE "vl_people" DROP CONSTRAINT "${pk}", ` +
+              'ADD PRIMARY KEY ("id", "baseId"), ' +
+              'DROP CONSTRAINT "fk_vl_people_Parent", ' +
+              'ADD CONSTRAINT "fk_vl_people_Parent" FOREIGN KEY ("baseId") ' +
+              'REFERENCES "vl_base" ("id") ON DELETE CASCADE',
+          );
+        } else {
+          await db.raw(
+            'ALTER TABLE vl_people DROP PRIMARY KEY, ADD PRIMARY KEY (id, baseId)',
+          );
+          await db.raw(
+            'ALTER TABLE vl_people DROP FOREIGN KEY fk_vl_people_Parent',
+          );
+          await db.raw(
+            'ALTER TABLE vl_people ADD CONSTRAINT fk_vl_people_Parent ' +
+              'FOREIGN KEY (baseId) REFERENCES vl_base (id) ON DELETE CASCADE',
+          );
+        }
+        // MariaDB gives a key that names no action RESTRICT, and shows
+        // names in lower case.
+        const [none, pkCols, fk] = fx.dialect === 'postgres'
+          ? ['NO ACTION', '(id, baseId)', 'fk_vl_people_Parent']
+          : ['RESTRICT', '(id, baseid)', 'fk_vl_people_parent'];
+        asserts.assertEquals(
+          (await db.verify()).map((
+            f,
+          ) => [f.object, f.name, f.expected, f.actual]),
+          [
+            ['primaryKey', 'vl_people', '(id)', pkCols],
+            [
+              'foreignKey',
+              fk,
+              `ON DELETE ${none}, ON UPDATE ${none}`,
+              `ON DELETE CASCADE, ON UPDATE ${none}`,
+            ],
+          ],
+        );
+      } finally {
+        await db.done();
+        await norm.disconnect();
+      }
+    });
+
     if (fx.dialect === 'postgres') {
       it('a plain view where the snapshot has a materialized one is reported', async () => {
         const Daily = Entity('vl_daily', { id: Column.integer() }, {
@@ -325,6 +378,34 @@ if (!(await reachable(mongoAdmin))) {
         asserts.assertEquals(tagged(await db.verify()), [
           ['missing', 'table', 'vs.vl_base', 'UNPREFIXED_COLLECTION'],
         ]);
+      } finally {
+        await db.done();
+        await norm.disconnect();
+      }
+    });
+
+    it('a primary-key index on other fields is reported', async () => {
+      await (await mongoAdmin.db()).dropDatabase();
+      const norm = new Norm({
+        database: { dialect: 'mongo', ...MONGO, database: DATABASE },
+      });
+      const db = await migrated(norm, { Base });
+      try {
+        asserts.assertEquals(await db.verify(), []);
+        const base = (await mongoAdmin.db()).collection('vl_base');
+        await base.dropIndex('_pk');
+        await base.createIndex({ code: 1, id: 1 }, {
+          unique: true,
+          name: '_pk',
+        });
+        asserts.assertEquals(await db.verify(), [{
+          kind: 'differs',
+          object: 'primaryKey',
+          entity: 'Base',
+          name: 'vl_base',
+          expected: '(id)',
+          actual: '(code, id)',
+        }]);
       } finally {
         await db.done();
         await norm.disconnect();
