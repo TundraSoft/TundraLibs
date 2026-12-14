@@ -7,7 +7,11 @@
  * @module
  */
 import type { Pact } from '../Pact.ts';
-import type { PactAuthContext, PermissionBits } from '../types/mod.ts';
+import type {
+  PactAuthContext,
+  PactCredential,
+  PermissionBits,
+} from '../types/mod.ts';
 import { PactError } from '../errors/mod.ts';
 import type {
   PactMiddlewareConfig,
@@ -19,6 +23,7 @@ import type {
 } from './types/mod.ts';
 import {
   failureResponse,
+  hasBody,
   isFreshTimestamp,
   queryOf,
   readCarrier,
@@ -71,21 +76,6 @@ function memoBody(req: PactMiddlewareRequest): PactMiddlewareRequest {
 /** The media type of a header value, without parameters, lowercased. */
 function mediaType(value: string | null): string {
   return (value ?? '').split(';', 1)[0]!.trim().toLowerCase();
-}
-
-/**
- * Whether the request carries a body. The raw bytes settle it when the
- * adapter can see them; otherwise the framing headers do — a parser may
- * have consumed the stream before the adapter ran.
- */
-function hasBody(
-  req: PactMiddlewareRequest,
-  raw: Uint8Array | string | null,
-): boolean {
-  if (raw !== null) return raw.length > 0;
-  const length = req.header('content-length');
-  return (length !== null && length !== '0') ||
-    req.header('transfer-encoding') !== null;
 }
 
 /**
@@ -257,13 +247,22 @@ export function createPactMiddleware<
       if (nonce !== null && (nonce === '' || nonce.length > MAX_NONCE_LENGTH)) {
         return { ok: false, denial: deny(401, 'INVALID_NONCE') };
       }
-      const credential = carrier.kind === 'credential' ? carrier.credential : {
-        scheme: 'HMAC' as const,
-        keyId: carrier.keyId,
-        signature: carrier.signature,
-        payload: await requestPayload(req, config),
-        algorithm: config.hmac.algorithm,
-      };
+      let credential: PactCredential;
+      if (carrier.kind === 'credential') {
+        credential = carrier.credential;
+      } else {
+        const payload = await requestPayload(req, config);
+        if (payload === null) {
+          return { ok: false, denial: deny(401, 'INVALID_CREDENTIALS') };
+        }
+        credential = {
+          scheme: 'HMAC',
+          keyId: carrier.keyId,
+          signature: carrier.signature,
+          payload,
+          algorithm: config.hmac.algorithm,
+        };
+      }
       let auth: PactAuthContext<M, B>;
       try {
         auth = await pact.authenticate(credential);

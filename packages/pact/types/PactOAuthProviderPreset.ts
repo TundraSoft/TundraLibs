@@ -14,9 +14,9 @@ export type PactOAuthProviderPreset = {
   userinfo?: string;
   /** JWKS endpoint for id_token verification; discovered for `OIDC`. */
   jwks?: string;
-  /** Expected `iss` on the id_token; for `OIDC` the CONFIGURED issuer
-   * is the anchor instead. */
-  issuer?: string;
+  /** Expected `iss` claim(s) on the id_token; for `OIDC` the CONFIGURED
+   * issuer is the anchor instead. */
+  issuer?: string | readonly string[];
   /** Default scopes (overridable per config). */
   scopes: string[];
   /** Extra authorization-URL params the provider requires. */

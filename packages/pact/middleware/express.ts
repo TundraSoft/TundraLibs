@@ -103,7 +103,7 @@ function wrapJson(
   if (raw === undefined) return;
   res.json = (body: unknown) => {
     const text = JSON.stringify(body);
-    respond({ status: res.statusCode ?? 200, body: text })
+    respond({ status: res.statusCode ?? 200, body: text ?? null })
       .then((patch) => {
         if (res.headersSent === true) return;
         res.setHeader?.(
@@ -113,7 +113,7 @@ function wrapJson(
         for (const [name, value] of Object.entries(patch.headers)) {
           res.setHeader?.(name, value);
         }
-        raw.call(res, patch.body ?? text);
+        raw.call(res, patch.body ?? text ?? '');
       })
       .catch(next);
     return res;

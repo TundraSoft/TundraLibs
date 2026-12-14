@@ -47,16 +47,16 @@ immediate.
 
 All shapes are exported from `@tundralibs/pact/types`.
 
-| Type                   | Purpose                                                                                                        |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `PactStoredUser`       | `id`, `status`, `passwordHash?`, `mfaSecret?`, `grants`, `metadata?`                                           |
-| `PactStoredApiKey`     | `id`, `userId?`, `status`, `secret` (raw at this boundary), `grants`, `metadata?`                              |
-| `PactStoredSession`    | `id` (token sha-256), `userId`, `expiresAt`, `generation?`, `rotatedAt?`, `metadata?`                          |
-| `PactStoredResetToken` | `id` (token sha-256), `userId`, `purpose` (`PASSWORD_RESET` \| `EMAIL_VERIFICATION`), `expiresAt`              |
-| `PactStoredPasskey`    | `id` (credential id), `userId`, `publicKey` (JWK string), `algorithm`, `signCount`, `transports?`, `metadata?` |
-| `PactUserQuery`        | `{by:'ID'}` \| `{by:'IDENTIFIER'}` \| `{by:'OAUTH', provider, subject}`                                        |
-| `PactCreateUserInput`  | What `createUser` receives, including the OAuth link on JIT provisioning                                       |
-| `PactPrincipal`        | What `getPrincipal` returns: `kind`, `id`, per-module bigint `grants` (keys may be tenant-scoped)              |
+| Type                   | Purpose                                                                                                                 |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `PactStoredUser`       | `id`, `status`, `passwordHash?`, `mfaSecret?`, `grants`, `metadata?`                                                    |
+| `PactStoredApiKey`     | `id`, `userId?`, `status`, `secret` (raw at this boundary), `grants`, `metadata?`                                       |
+| `PactStoredSession`    | `id` (token sha-256), `userId`, `expiresAt`, `generation?`, `rotatedAt?`, `metadata?`                                   |
+| `PactStoredResetToken` | `id` (token sha-256), `userId`, `purpose` (`PASSWORD_RESET` \| `EMAIL_VERIFICATION`), `expiresAt`, `code?`, `attempts?` |
+| `PactStoredPasskey`    | `id` (credential id), `userId`, `publicKey` (JWK string), `algorithm`, `signCount`, `transports?`, `metadata?`          |
+| `PactUserQuery`        | `{by:'ID'}` \| `{by:'IDENTIFIER'}` \| `{by:'OAUTH', provider, subject}`                                                 |
+| `PactCreateUserInput`  | What `createUser` receives, including the OAuth link on JIT provisioning                                                |
+| `PactPrincipal`        | What `getPrincipal` returns: `kind`, `id`, per-module bigint `grants` (keys may be tenant-scoped)                       |
 
 `grants` on stored records is the serialized form — a JSON object of module
 name to decimal bit-string, produced by `serializeGrants` and parsed by

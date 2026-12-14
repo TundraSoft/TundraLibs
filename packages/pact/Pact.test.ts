@@ -9,6 +9,7 @@ import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Cacher } from '@tundralibs/cacher';
 import { pbkdf2Hash, pbkdf2Verify, sha256 } from '@tundralibs/crypt/digest';
+import { decodeJWT } from '@tundralibs/crypt/JWT';
 import { generateTOTP } from '@tundralibs/crypt/OTP';
 import { signHMAC } from '@tundralibs/crypt/sign';
 import { Pact } from './mod.ts';
@@ -977,6 +978,26 @@ describe('Pact login and sessions', () => {
       null,
       'the fifth wrong guess burns the code',
     );
+
+    // Non-link inputs — including the code record's deterministic key
+    // preimage — must neither satisfy verifyEmail nor burn a live code
+    // through verifyEmail or resetPassword.
+    const live = (await pact.requestEmailVerification('ada@example.dev', {
+      kind: 'CODE',
+    }))!.token;
+    asserts.assertStrictEquals(
+      await pact.verifyEmail('email-verification-code:lu1'),
+      null,
+    );
+    asserts.assertFalse(
+      await pact.resetPassword('email-verification-code:lu1', 'hijacked'),
+    );
+    asserts.assertStrictEquals(
+      await pact.verifyEmailCode('ada@example.dev', live),
+      'lu1',
+      'a live code must survive bogus verifyEmail/resetPassword attempts',
+    );
+
     await expectCode(
       pact.requestEmailVerification('ada@example.dev', { ttl: 0 }),
       'INVALID_OPTION',
@@ -1361,6 +1382,43 @@ describe('Pact JWT and refresh', () => {
     asserts.assert(familyMs >= 600 * 60_000 && familyMs < 601 * 60_000);
     const accessMs = result.session.expiresAt.getTime() - before;
     asserts.assert(accessMs >= 60 * 60_000 && accessMs < 61 * 60_000);
+    // The refresh JWT's own `exp` must match the family lifetime (600m),
+    // not the shorter default session.refresh.ttl (60m), both on mint
+    // and after rotation.
+    const expectedExp = Math.floor(family.expiresAt.getTime() / 1000);
+    asserts.assertStrictEquals(
+      decodeJWT(result.session.refreshToken!).payload.exp,
+      expectedExp,
+    );
+    const rotated = await pact.refresh(result.session.refreshToken!);
+    asserts.assertStrictEquals(
+      decodeJWT(rotated.session.refreshToken!).payload.exp,
+      expectedExp,
+    );
+  });
+
+  it('grace 0 rejects immediate same-millisecond refresh reuse', async () => {
+    const strictStore = makeStore();
+    strictStore.seed('rf0', 'rf0@example.dev');
+    const strict = Pact.create({
+      ...BASE,
+      hooks: strictStore.hooks,
+      options: {
+        session: {
+          ttl: 60,
+          strategy: 'JWT',
+          secret: 'unit-test-signing-secret-32-chars-ok',
+          refresh: { ttl: 60, grace: 0 },
+        },
+      },
+    });
+    const login = await strict.login({
+      identifier: 'rf0@example.dev',
+      password: 'secret123',
+    });
+    const r0 = login.session.refreshToken!;
+    await strict.refresh(r0);
+    await expectCode(strict.refresh(r0), 'REFRESH_REUSED');
   });
 
   it('should rotate on refresh, absorb races in grace, kill the family on reuse', async () => {
@@ -2354,5 +2412,142 @@ describe('Pact password hashing', () => {
         'INVALID_OPTION',
       );
     }
+  });
+});
+
+describe('Pact boundary and cache-race hardening', () => {
+  it('rejects Object.prototype permission names in modulePermissions as UNKNOWN_PERMISSION', () => {
+    expectThrowCode(
+      () =>
+        Pact.create({
+          bits: { READ: 1n },
+          modulePermissions: { Post: ['toString' as never] },
+        }),
+      'UNKNOWN_PERMISSION',
+    );
+  });
+
+  it('does not treat a cached API-key principal as an active user owner', async () => {
+    const store = makeStore();
+    store.keys.set('k-owner', {
+      id: 'k-owner',
+      status: 'ACTIVE',
+      secret: 's-owner',
+      grants: serializeGrants({ Post: 1n }),
+    });
+    store.keys.set('k-child', {
+      id: 'k-child',
+      userId: 'k-owner',
+      status: 'ACTIVE',
+      secret: 's-child',
+      grants: serializeGrants({ Post: 1n }),
+    });
+    const cached = Pact.create({
+      ...BASE,
+      hooks: store.hooks,
+      options: { cache: { ttl: { principal: 5 } } },
+    });
+    // Warm k-owner in the principal cache as an APIKEY principal.
+    asserts.assertExists(await cached.principalOf('k-owner'));
+    // k-child's owner gate must NOT accept an APIKEY principal as a USER owner.
+    await expectCode(
+      cached.authenticate({
+        scheme: 'APIKEY',
+        keyId: 'k-child',
+        secret: 's-child',
+      }),
+      'INVALID_CREDENTIALS',
+    );
+  });
+
+  it('does not write a revoked API key or logged-out session back into cache after an in-flight lookup', async () => {
+    const store = makeStore();
+    store.seed('u1', 'u1@example.dev');
+    store.keys.set('k-race', {
+      id: 'k-race',
+      status: 'ACTIVE',
+      secret: 's-race',
+      grants: serializeGrants({ Post: 1n }),
+    });
+    let keyStarted!: () => void;
+    const onKeyStart = new Promise<void>((r) => {
+      keyStarted = r;
+    });
+    let releaseKey!: () => void;
+    const keyGate = new Promise<void>((r) => {
+      releaseKey = r;
+    });
+    let keyCalls = 0;
+
+    let sessStarted!: () => void;
+    const onSessStart = new Promise<void>((r) => {
+      sessStarted = r;
+    });
+    let releaseSess!: () => void;
+    const sessGate = new Promise<void>((r) => {
+      releaseSess = r;
+    });
+    let sessCalls = 0;
+
+    const cached = Pact.create({
+      ...BASE,
+      hooks: {
+        ...store.hooks,
+        getApiKey: async (id) => {
+          keyCalls++;
+          const row = store.keys.get(id) ?? null;
+          if (keyCalls === 1) {
+            keyStarted();
+            await keyGate;
+          }
+          return row;
+        },
+        getSession: async (id) => {
+          sessCalls++;
+          const row = store.sessions.get(id) ?? null;
+          if (sessCalls === 1) {
+            sessStarted();
+            await sessGate;
+          }
+          return row;
+        },
+      },
+      options: { cache: { ttl: { apiKey: 5, session: 5 } } },
+    });
+
+    // API key revocation race:
+    const keyAuth = cached.authenticate({
+      scheme: 'APIKEY',
+      keyId: 'k-race',
+      secret: 's-race',
+    });
+    await onKeyStart;
+    await cached.revokeApiKey('k-race');
+    releaseKey();
+    await keyAuth;
+    await expectCode(
+      cached.authenticate({
+        scheme: 'APIKEY',
+        keyId: 'k-race',
+        secret: 's-race',
+      }),
+      'INVALID_CREDENTIALS',
+    );
+
+    // Session logout race: clear cache first so getSession hits the hook.
+    const { session } = await cached.createSession('u1');
+    await cached.clearCache();
+    const sessAuth = cached.authenticate({
+      scheme: 'BEARER',
+      token: session.token,
+    });
+    await onSessStart;
+    await cached.logout(session.token);
+    releaseSess();
+    await sessAuth;
+    await expectCode(
+      cached.authenticate({ scheme: 'BEARER', token: session.token }),
+      'INVALID_CREDENTIALS',
+    );
   });
 });

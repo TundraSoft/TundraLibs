@@ -131,9 +131,25 @@ function extractCredential(
     return { scheme: 'BEARER', token: auth.slice(7) };
   }
   if (auth?.startsWith('Basic ')) {
-    const [identifier, password] = atob(auth.slice(6)).split(':', 2);
-    if (identifier === undefined || password === undefined) return null;
-    return { scheme: 'BASIC', identifier, password };
+    let raw: string;
+    try {
+      const latin1 = atob(auth.slice(6));
+      const bytes = Uint8Array.from(latin1, (c) => c.charCodeAt(0));
+      try {
+        raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch {
+        raw = latin1;
+      }
+    } catch {
+      return null;
+    }
+    const at = raw.indexOf(':');
+    if (at === -1) return null;
+    return {
+      scheme: 'BASIC',
+      identifier: raw.slice(0, at),
+      password: raw.slice(at + 1),
+    };
   }
   if (auth?.startsWith('ApiKey ')) {
     const [keyId, secret] = auth.slice(7).split(':', 2);

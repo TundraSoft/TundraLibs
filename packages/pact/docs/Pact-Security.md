@@ -28,6 +28,7 @@ the shipped [middleware](../middleware/Pact-Middleware.md) does via
 | `PACT_AUTH_FAILURE_CODES`: `INVALID_CREDENTIALS`, `NOT_ACTIVE`, `SESSION_EXPIRED`, `REFRESH_REUSED` | 401                                              |
 | `PERMISSION_DENIED`                                                                                 | 403                                              |
 | `USER_EXISTS`                                                                                       | 409                                              |
+| `ENCRYPTION_INVALID`                                                                                | 400                                              |
 | Everything else (`MISSING_HOOK`, `INVALID_GRANTS`, ...)                                             | 500 — config/storage faults, never auth verdicts |
 
 ## Enumeration resistance
@@ -90,10 +91,12 @@ a timestamp, and an RFC 9530 body digest, rejects timestamps outside
 body digest. Calling `authenticate` directly makes canonicalization your
 contract: cover at least what the default template covers.
 
-- **Replay**: the timestamp window bounds it; it does not remove it. A
-  nonce header is carried and echoed today, and a nonce store (reject a
-  seen nonce within the window) is on the [roadmap](Pact-Roadmap.md) —
-  until then, track nonces at the app layer where replays matter.
+- **Replay**: the timestamp window bounds replays; adding `${x-nonce}` to
+  the request signing template makes each request single-use within that
+  window (`INVALID_NONCE` / `NONCE_REUSED`). Nonces are tracked per process
+  by default; supply the `claimNonce` hook ([Hooks](Pact-Hooks.md)) across
+  multiple replicas. See
+  [Signed exchanges](../middleware/Pact-Middleware.md#signed-exchanges-hmac).
 - **Payload confidentiality** is separate from integrity: TLS in transit,
   or the middleware's key-bound JWE option end to end. That option derives
   one AES-GCM key per API key (HKDF over the secret, salted with the key

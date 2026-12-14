@@ -47,12 +47,12 @@
     "test": "bun test"
   },
   "devDependencies": {
-    "@oak/oak": "npm:@jsr/oak__oak@^17.0.0"
+    "@oak/oak": "npm:@jsr/oak__oak@^17.0.0",
+    "@tundralibs/compat": "workspace:*"
   },
   "dependencies": {
     "@std/encoding": "npm:@jsr/std__encoding@1.0.11",
     "@tundralibs/cacher": "workspace:*",
-    "@tundralibs/compat": "workspace:*",
     "@tundralibs/crypt": "workspace:*",
     "@tundralibs/guardian": "workspace:*",
     "@tundralibs/id": "workspace:*",

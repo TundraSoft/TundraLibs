@@ -61,6 +61,9 @@ export const PROVIDERS: Record<
     authorization: 'https://accounts.google.com/o/oauth2/v2/auth',
     token: 'https://oauth2.googleapis.com/token',
     userinfo: 'https://openidconnect.googleapis.com/v1/userinfo',
+    jwks: 'https://www.googleapis.com/oauth2/v3/certs',
+    // Google documents both spellings for `iss` on its ID tokens.
+    issuer: ['https://accounts.google.com', 'accounts.google.com'],
     scopes: ['openid', 'email', 'profile'],
     oidc: true,
     profile: (raw) => ({
@@ -91,6 +94,8 @@ export const PROVIDERS: Record<
       'https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize',
     token: 'https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token',
     userinfo: 'https://graph.microsoft.com/oidc/userinfo',
+    jwks: 'https://login.microsoftonline.com/{tenant}/discovery/v2.0/keys',
+    issuer: 'https://login.microsoftonline.com/{tenant}/v2.0',
     scopes: ['openid', 'email', 'profile'],
     oidc: true,
     profile: (raw) => ({

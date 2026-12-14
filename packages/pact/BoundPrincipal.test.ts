@@ -132,6 +132,104 @@ describe('BoundPrincipal', () => {
         'a reactivated actor recovers',
       );
     });
+
+    it('should not stamp stale grants with a post-revocation epoch or write them back to cache', async () => {
+      const liveGrants = new Map<string, bigint>([['race', 3n]]);
+      let releaseFirst!: () => void;
+      const firstStarted = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let unblockFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        unblockFirst = resolve;
+      });
+      let calls = 0;
+      const cachedPact = Pact.create({
+        bits: { READ: 1n, EDIT: 2n },
+        modulePermissions: { Post: ['READ', 'EDIT'] },
+        hooks: {
+          getPrincipal: async (id): Promise<PactPrincipal<Mods> | null> => {
+            calls++;
+            const mask = liveGrants.get(id);
+            if (calls === 1) {
+              releaseFirst();
+              await firstGate;
+            }
+            return mask === undefined
+              ? null
+              : { kind: 'USER', id, grants: { Post: mask } };
+          },
+        },
+        options: { cache: { ttl: { principal: 5 } } },
+      });
+
+      // Start an in-flight principalOf() that reads pre-revocation EDIT.
+      const pending = cachedPact.principalOf('race');
+      await firstStarted;
+      // Revoke EDIT and invalidate BEFORE the in-flight lookup settles.
+      liveGrants.set('race', 1n);
+      await cachedPact.invalidatePrincipal('race');
+      unblockFirst();
+
+      const fromRace = (await pending)!;
+      // The bound principal minted from the racing read must re-resolve
+      // and see the revocation immediately.
+      asserts.assertFalse(await fromRace.hasPermission('Post', 'EDIT'));
+      asserts.assert(await fromRace.hasPermission('Post', 'READ'));
+
+      // And a brand new principalOf() must NOT hit stale cached grants.
+      const fresh = (await cachedPact.principalOf('race'))!;
+      asserts.assertFalse(await fresh.hasPermission('Post', 'EDIT'));
+
+      // Same race during BoundPrincipal.__refreshIfStale():
+      liveGrants.set('race2', 3n);
+      let refreshCalls = 0;
+      let releaseRefresh!: () => void;
+      const refreshStarted = new Promise<void>((resolve) => {
+        releaseRefresh = resolve;
+      });
+      let unblockRefresh!: () => void;
+      const refreshGate = new Promise<void>((resolve) => {
+        unblockRefresh = resolve;
+      });
+      const refreshPact = Pact.create({
+        bits: { READ: 1n, EDIT: 2n },
+        modulePermissions: { Post: ['READ', 'EDIT'] },
+        hooks: {
+          getPrincipal: async (id): Promise<PactPrincipal<Mods> | null> => {
+            refreshCalls++;
+            const mask = liveGrants.get(id);
+            if (refreshCalls === 2) {
+              releaseRefresh();
+              await refreshGate;
+            }
+            return mask === undefined
+              ? null
+              : { kind: 'USER', id, grants: { Post: mask } };
+          },
+        },
+        options: { cache: { ttl: { principal: 5 } } },
+      });
+      const held = (await refreshPact.principalOf('race2'))!;
+      await refreshPact.invalidatePrincipal('race2');
+      // Kick off a refresh that reads pre-revocation grants (EDIT = 3n).
+      const checkPromise = held.hasPermission('Post', 'EDIT');
+      await refreshStarted;
+      // Revoke EDIT mid-refresh and invalidate again.
+      liveGrants.set('race2', 1n);
+      await refreshPact.invalidatePrincipal('race2');
+      unblockRefresh();
+
+      asserts.assertFalse(
+        await checkPromise,
+        'in-flight refresh must retry and deny the revoked permission',
+      );
+      asserts.assertFalse(await held.hasPermission('Post', 'EDIT'));
+      const freshAfterRefresh = (await refreshPact.principalOf('race2'))!;
+      asserts.assertFalse(
+        await freshAfterRefresh.hasPermission('Post', 'EDIT'),
+      );
+    });
   });
 
   describe('unforgeability', () => {

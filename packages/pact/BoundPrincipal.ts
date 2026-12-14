@@ -69,6 +69,7 @@ export class BoundPrincipal<B extends PermissionBits, M extends string> {
   constructor(
     source: PactPrincipal<M>,
     kernel: BoundPrincipalKernel<B, M>,
+    epoch = kernel.epoch(),
   ) {
     this.kind = source.kind;
     this.id = source.id;
@@ -76,7 +77,7 @@ export class BoundPrincipal<B extends PermissionBits, M extends string> {
     this.metadata = source.metadata;
     this.__grants = Object.freeze({ ...source.grants });
     this.__mintedAt = Date.now();
-    this.__epoch = kernel.epoch();
+    this.__epoch = epoch;
     KERNELS.set(this, kernel);
   }
 
@@ -130,13 +131,21 @@ export class BoundPrincipal<B extends PermissionBits, M extends string> {
       this.__epoch === kernel.epoch() &&
       Date.now() - this.__mintedAt < kernel.freshnessMs
     ) return;
-    const resolved = await kernel.resolve(this.id);
-    this.__grants = Object.freeze(
-      resolved === null ? {} : { ...resolved.grants },
-    );
-    // Re-stamp even on null so a revoked actor costs one resolution per
-    // window (not per check) and a reactivated one recovers next window.
-    this.__mintedAt = Date.now();
-    this.__epoch = kernel.epoch();
+    // Capture the epoch BEFORE resolving so a revocation that lands
+    // while resolve() is in flight never gets stamped over stale grants.
+    // Retry once immediately if that race happened, so this check sees
+    // the post-revocation state.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const epochBefore = kernel.epoch();
+      const resolved = await kernel.resolve(this.id);
+      this.__grants = Object.freeze(
+        resolved === null ? {} : { ...resolved.grants },
+      );
+      // Re-stamp even on null so a revoked actor costs one resolution per
+      // window (not per check) and a reactivated one recovers next window.
+      this.__mintedAt = Date.now();
+      this.__epoch = epochBefore;
+      if (kernel.epoch() === epochBefore) return;
+    }
   }
 }

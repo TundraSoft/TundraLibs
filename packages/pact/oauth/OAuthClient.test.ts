@@ -7,6 +7,7 @@
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
+import { issueJWT } from '@tundralibs/crypt/JWT';
 import { Pact } from '../mod.ts';
 import { PactError } from '../errors/mod.ts';
 import { OAuthClient } from './mod.ts';
@@ -231,6 +232,7 @@ describe('provider config validation', () => {
   it('should reject a malformed provider config at construction', () => {
     const cases = [
       { kind: 'GOOGLE', clientId: '', redirectUri: 'not-a-url' },
+      { kind: 'toString', clientId: 'x', redirectUri: 'https://a/cb' },
       { kind: 'OIDC', clientId: 'x', redirectUri: 'https://a/cb' }, // no issuer
       {
         kind: 'OIDC',
@@ -492,6 +494,198 @@ describe('OIDC discovery host guard', () => {
       ['tokens.acme-cdn.example'],
     );
     asserts.assert((await client.authorizationUrl()).url !== '');
+  });
+
+  it('does not refresh discovery TTL when a post-TTL refetch returns an untrusted endpoint', async () => {
+    let calls = 0;
+    const client = new OAuthClient('sso', {
+      kind: 'OIDC',
+      clientId: 'cid',
+      redirectUri: 'https://app.example.dev/cb',
+      issuer: 'https://login.acme.example',
+    });
+    // deno-lint-ignore no-explicit-any
+    const c = client as any;
+    c._makeRequest = () => {
+      calls++;
+      return {
+        status: 200,
+        body: calls === 2
+          ? { ...SAME_HOST, token_endpoint: 'https://evil.example/token' }
+          : SAME_HOST,
+      };
+    };
+    await client.authorizationUrl();
+    asserts.assertStrictEquals(calls, 1);
+    // Force discovery TTL expiry; the untrusted refetch throws and must NOT
+    // re-stamp __discoveredAt as fresh.
+    c.__discoveredAt = 0;
+    await expectCode(client.authorizationUrl(), 'OAUTH_EXCHANGE_FAILED');
+    asserts.assertStrictEquals(calls, 2);
+    // Next call must still retry discovery (calls becomes 3).
+    await client.authorizationUrl();
+    asserts.assertStrictEquals(calls, 3);
+  });
+});
+
+describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
+  async function makeKey(kid: string) {
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    );
+    const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+    return {
+      privateKey: pair.privateKey,
+      jwk: { ...jwk, kid, use: 'sig', alg: 'ES256' },
+    };
+  }
+
+  it('verifies GOOGLE id_tokens under REQUIRED for both documented iss spellings', async () => {
+    const key = await makeKey('g-1');
+    const seenUrls: string[] = [];
+    const client = new OAuthClient('google', {
+      kind: 'GOOGLE',
+      clientId: 'g-client',
+      redirectUri: 'https://app.example.dev/cb',
+      idToken: 'REQUIRED',
+    });
+    // deno-lint-ignore no-explicit-any
+    const c = client as any;
+    c._fetch = (url: string) => {
+      seenUrls.push(url);
+      return Promise.resolve(
+        new Response(JSON.stringify({ keys: [key.jwk] }), { status: 200 }),
+      );
+    };
+    const now = Math.floor(Date.now() / 1000);
+    for (const iss of ['https://accounts.google.com', 'accounts.google.com']) {
+      const idToken = await issueJWT(
+        'ES256',
+        { sub: 'g-42', iss, aud: 'g-client', exp: now + 300, nonce: 'n1' },
+        key.privateKey,
+        { kid: 'g-1' },
+      );
+      c._makeRequest = (opts: { method: string }) =>
+        opts.method === 'POST'
+          ? { status: 200, body: { access_token: 'at', id_token: idToken } }
+          : { status: 200, body: { sub: 'g-42', email: 'a@g.test' } };
+      const profile = await client.callback({
+        code: 'c',
+        state: 's',
+        expectedState: 's',
+        verifier: 'v',
+        expectedNonce: 'n1',
+      });
+      asserts.assertStrictEquals(profile.id, 'g-42');
+    }
+    asserts.assertStrictEquals(
+      seenUrls[0],
+      'https://www.googleapis.com/oauth2/v3/certs',
+    );
+  });
+
+  it('verifies MICROSOFT id_tokens under REQUIRED, pinning iss for concrete tenants and allowing tenant GUIDs on common', async () => {
+    const key = await makeKey('ms-1');
+    const now = Math.floor(Date.now() / 1000);
+    const makeClient = (tenant?: string) => {
+      const seenUrls: string[] = [];
+      const client = new OAuthClient('ms', {
+        kind: 'MICROSOFT',
+        clientId: 'ms-client',
+        redirectUri: 'https://app.example.dev/cb',
+        idToken: 'REQUIRED',
+        ...(tenant === undefined ? {} : { tenant }),
+      });
+      // deno-lint-ignore no-explicit-any
+      const c = client as any;
+      c._fetch = (url: string) => {
+        seenUrls.push(url);
+        return Promise.resolve(
+          new Response(JSON.stringify({ keys: [key.jwk] }), { status: 200 }),
+        );
+      };
+      return { client, c, seenUrls };
+    };
+
+    // Concrete tenant pins exact iss.
+    const single = makeClient('contoso-tid');
+    const goodSingle = await issueJWT(
+      'ES256',
+      {
+        sub: 'm-1',
+        iss: 'https://login.microsoftonline.com/contoso-tid/v2.0',
+        aud: 'ms-client',
+        exp: now + 300,
+        nonce: 'n2',
+      },
+      key.privateKey,
+      { kid: 'ms-1' },
+    );
+    single.c._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { access_token: 'at', id_token: goodSingle } }
+        : { status: 200, body: { sub: 'm-1' } };
+    const singleProfile = await single.client.callback({
+      code: 'c',
+      state: 's',
+      expectedState: 's',
+      verifier: 'v',
+      expectedNonce: 'n2',
+    });
+    asserts.assertStrictEquals(singleProfile.id, 'm-1');
+    asserts.assertStrictEquals(
+      single.seenUrls[0],
+      'https://login.microsoftonline.com/contoso-tid/discovery/v2.0/keys',
+    );
+
+    const wrongTenant = await issueJWT(
+      'ES256',
+      {
+        sub: 'm-1',
+        iss: 'https://login.microsoftonline.com/other-tid/v2.0',
+        aud: 'ms-client',
+        exp: now + 300,
+        nonce: 'n2',
+      },
+      key.privateKey,
+      { kid: 'ms-1' },
+    );
+    single.c._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { access_token: 'at', id_token: wrongTenant } }
+        : { status: 200, body: { sub: 'm-1' } };
+    await expectCode(
+      single.client.callback({
+        code: 'c',
+        state: 's',
+        expectedState: 's',
+        verifier: 'v',
+        expectedNonce: 'n2',
+      }),
+      'OAUTH_IDTOKEN_INVALID',
+    );
+
+    // Multi-tenant `common` verifies signature against /common/.../keys and
+    // accepts the user's real tenant GUID in `iss`.
+    const multi = makeClient();
+    multi.c._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { access_token: 'at', id_token: wrongTenant } }
+        : { status: 200, body: { sub: 'm-1' } };
+    const multiProfile = await multi.client.callback({
+      code: 'c',
+      state: 's',
+      expectedState: 's',
+      verifier: 'v',
+      expectedNonce: 'n2',
+    });
+    asserts.assertStrictEquals(multiProfile.id, 'm-1');
+    asserts.assertStrictEquals(
+      multi.seenUrls[0],
+      'https://login.microsoftonline.com/common/discovery/v2.0/keys',
+    );
   });
 });
 
