@@ -8,6 +8,9 @@ changelog has those.
 
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
+  - [PostgreSQL refuses a cascading truncate that reaches a temporal table](#postgresql-refuses-a-cascading-truncate-that-reaches-a-temporal-table)
+  - [A SQLite truncate mirrors the audited rows its foreign keys change](#a-sqlite-truncate-mirrors-the-audited-rows-its-foreign-keys-change)
+  - [A bare `null` on a related primary key matches the rows with no related row](#a-bare-null-on-a-related-primary-key-matches-the-rows-with-no-related-row)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
@@ -49,6 +52,33 @@ same. A `Buffer` method such as `.toString('hex')` is gone, `toString()`
 returns the bytes as numbers, such as `'1,2,3'`, and `JSON.stringify` writes
 `{"0":1,"1":2,"2":3}` instead of `{"type":"Buffer","data":[1,2,3]}`.
 Decode text with a `TextDecoder`.
+
+### PostgreSQL refuses a cascading truncate that reaches a temporal table
+
+On PostgreSQL, `truncate({ cascade: true })` ran `TRUNCATE … CASCADE`
+when a `temporal` table of the schema referenced the table, and so
+erased that table's history. It now fails with `NormUnsupportedError`
+before anything is removed, as on every other engine, since a temporal
+table's history is never bulk-erased. To empty the tables anyway, run
+`TRUNCATE … CASCADE` through `db.raw()`.
+
+### A SQLite truncate mirrors the audited rows its foreign keys change
+
+Without `cascade`, SQLite empties the table with `DELETE`, which runs
+the referencing tables' `ON DELETE` actions. An audited row that such an
+action removed kept its version open in the replica, and a row whose
+key was set to NULL kept its old version. Each is now mirrored as
+`delete()` mirrors it: the removed row's version is closed, and the
+changed row gets a new version. Versions an earlier truncate left open
+stay open.
+
+### A bare `null` on a related primary key matches the rows with no related row
+
+Through a relation that runs as an `EXISTS` subquery, a filter such as
+`{ '@Items.@id': null }` asked for a related row whose primary key is
+NULL and returned no rows. It now reads as `{ $null: true }` and returns
+the rows with no related row, as a joined relation does. Typed filters
+take no bare `null`, so only untyped callers see the change.
 
 ## 1.16.0
 
