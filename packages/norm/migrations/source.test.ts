@@ -148,14 +148,21 @@ describe('norm.migrations sources', () => {
     }
   });
 
-  it('memorySource rejects a non-integer version key', () => {
-    asserts.assertThrows(
+  it('memorySource refuses a non-integer key and a version it lacks', async () => {
+    const err = asserts.assertThrows(
       () =>
         memorySource({
           snapshots: { 1.5: {} as MigrationSnapshot },
         }),
-      TypeError,
+      NormMigrationError,
     );
+    asserts.assertEquals(err.code, 'INVALID_SOURCE');
+    const missing = await asserts.assertRejects(
+      () => memorySource({ snapshots: {} }).snapshot(3),
+      NormMigrationError,
+      'No snapshot for version 3.',
+    );
+    asserts.assertEquals(missing.code, 'MISSING_SNAPSHOT');
   });
 });
 

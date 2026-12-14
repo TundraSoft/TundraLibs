@@ -50,10 +50,32 @@ norm injects and manages two columns, `EffectiveFrom` and `EffectiveTo`
 (names configurable), and emits a `UNIQUE(Name, EffectiveTo)`
 constraint so exactly one version per key is ever "current".
 
-That is the only unique set a temporal table has. Every version of a
-record is a row, so a `unique` of your own would reject a record's
-second version; `Entity()` refuses any `unique` on a temporal table
-with `INVALID_INDEX`. Use `index` for lookups.
+A `unique` of your own must include `EffectiveTo`. Every version of a
+record is a row, so a unique without it would reject the record's second
+version. With it, the unique holds one current version per value: a
+record's closed versions each end at a different instant, and every
+current version ends at the sentinel. `UNIQUE(Email, EffectiveTo)`
+lets no two records be current with the same `Email`. `Entity()`
+refuses a `unique` without `EffectiveTo` with `INVALID_INDEX`. Use
+`index` for lookups.
+
+```typescript
+import { Column, Entity } from '@tundralibs/norm';
+
+const Members = Entity('members', {
+  Id: Column.uuid().default({ $$_expression: 'UUID' }),
+  Name: Column.varchar(30),
+  Email: Column.varchar(120),
+}, {
+  pk: ['Id'],
+  temporal: { key: ['Name'] },
+  unique: { members_email: ['Email', 'EffectiveTo'] },
+});
+```
+
+`index` and `unique` accept `EffectiveFrom` and `EffectiveTo` under
+their default names or the `EffectiveFromColumn` / `EffectiveToColumn`
+you declare.
 
 ## How the data looks
 
@@ -234,8 +256,8 @@ temporal: {
 ```
 
 A key column is matched by value, so it cannot be `.encrypt()` or a
-salted `Column.hash('PBKDF2')`: `Entity()` refuses the first with an
-`Error` and the second with `INVALID_INDEX`. A deterministic
+salted `Column.hash('PBKDF2')`: `Entity()` refuses both with
+`INVALID_INDEX`. A deterministic
 `Column.hash()` works; the versions are matched by digest. With
 `{ keyed: true }` and `legacyHashes: true`, a new version also closes
 the one stored under the plain digest.
