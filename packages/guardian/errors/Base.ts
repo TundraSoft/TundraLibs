@@ -39,6 +39,9 @@ import type { GuardianErrorMeta } from '../types/mod.ts';
  * ```
  */
 export class GuardianError extends BaseError<GuardianErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'GuardianError';
+
   /**
    * Guardian composes its messages at the throw site, so the template
    * is a bare passthrough. {@link _makeMessage} fast-paths on exactly
@@ -63,7 +66,6 @@ export class GuardianError extends BaseError<GuardianErrorMeta> {
   ) {
     // Message must be passed
     super(message, meta);
-    if (new.target === GuardianError) this.name = 'GuardianError';
   }
 
   /**

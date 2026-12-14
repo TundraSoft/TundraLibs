@@ -1,106 +1,173 @@
-#!/usr/bin/env -S deno run --allow-read
+#!/usr/bin/env -S deno run --allow-read --allow-write --allow-run --allow-env --allow-sys
 /**
- * @fileoverview Every error class names itself with a string literal.
+ * @fileoverview Every error class keeps its name through a bundler.
  *
- * `BaseError` (utils) and compat's `CompatError` / `CompatTypeError` fall
- * back to `this.constructor.name`. A bundler that renames classes breaks
- * that: esbuild emits `var GuardianError = class _GuardianError`, so
- * `err.name` comes out as `_GuardianError`. A string literal survives
- * bundling. This walks every package's source and fails for any class in
- * those families that does not give its own instances its class name as a
- * literal: `if (new.target === X) this.name = 'X';` after `super(…)`, or an
- * `override name` field testing `this.constructor === X` when the class has
- * no constructor. Only the class's own instances: a subclass, an app's own
- * included, keeps the name it would otherwise get.
+ * `BaseError` (utils), compat's `CompatError` / `CompatTypeError` and utils'
+ * `PortError` name an instance from its class's own `static errorName`, and
+ * fall back to the class's runtime name for a class that declares none. A
+ * bundler may rename a class, so each error class declares the literal, and
+ * nothing in its body may make esbuild rename it: a class body that refers to
+ * its own class makes esbuild emit `var X = class _X`, and `X.name`,
+ * `console.log` and `util.inspect` then show `_X`.
+ *
+ * This bundles every package export with `deno bundle` (esbuild, no
+ * `keepNames`), loads the bundle, and checks each exported error class:
+ * it declares its own `errorName`, equal to its export name; it keeps its
+ * name in the bundle; an instance gets that name; and a subclass of it
+ * gets the subclass's name.
  *
  * Run via `deno task check:error-names`.
  *
  * @module
  */
 
-/** Classes whose `name` falls back to the constructor's runtime name. */
-const ROOTS = ['BaseError', 'CompatError', 'CompatTypeError'];
+/**
+ * Classes whose own methods refer to the class, so esbuild renames them.
+ * Their `err.name` still comes from `errorName`; only `X.name` reads `_X`.
+ */
+const RENAMED_IN_BUNDLES: Record<string, string> = {
+  BaseError: 'methods test `instanceof BaseError`',
+  GuardianError: 'methods call its private static helpers by class name',
+  RapidError: '`RapidError.from` tests for and builds a RapidError',
+};
 
-/** Source that never ships: tests, examples, benches, fixtures. */
-const SKIP = /(\.test\.ts$|\/examples\/|\/bench|fixtures|node_modules)/;
+/**
+ * Constructor arguments for classes the placeholder cannot build, because
+ * they look their message up by a code.
+ */
+const ARGS: Record<string, unknown[]> = {
+  PactError: ['INVALID_OPTION'],
+  RapidError: ['RAPID_UNHANDLED'],
+};
 
-type Found = { name: string; parent: string; path: string; body: string };
+/** Stands in for any constructor argument: every read, call and coercion works. */
+// deno-lint-ignore no-explicit-any
+const ANY: any = new Proxy(function () {}, {
+  get: (_, key) =>
+    key === Symbol.toPrimitive
+      ? () => ''
+      : key === Symbol.iterator
+      ? [][Symbol.iterator]
+      : ANY,
+  apply: () => ANY,
+  construct: () => ANY,
+});
 
-/** Index just past the `close` that balances the `open` at `i`. */
-function balanced(text: string, i: number, open: string, close: string) {
-  let depth = 0;
-  for (; i < text.length; i++) {
-    if (text[i] === open) depth++;
-    else if (text[i] === close && text[i - 1] !== '=' && --depth === 0) {
-      return i + 1;
+/** A class whose prototype chain reaches `Error`. */
+type ErrorClass = (new (...args: unknown[]) => Error) & {
+  readonly errorName?: string;
+};
+
+/**
+ * Bundle `files` into one module, load it, and check every error class they
+ * export: how many there were, and a line for each problem.
+ */
+export async function checkErrorNames(
+  files: string[],
+): Promise<{ checked: number; problems: string[] }> {
+  const dir = await Deno.makeTempDir();
+  try {
+    const base = `file://${Deno.cwd()}/`;
+    await Deno.writeTextFile(
+      `${dir}/entry.ts`,
+      files.map((f, i) => `export * as m${i} from '${new URL(f, base)}';\n`)
+        .join(''),
+    );
+    const { code, stderr } = await new Deno.Command('deno', {
+      args: [
+        'bundle',
+        '--config',
+        decodeURIComponent(
+          new URL('../../deno.json', import.meta.url).pathname,
+        ),
+        '--platform',
+        'deno',
+        // Runtime-only SQLite bindings the drivers adapter imports on demand.
+        '--external=$sqlite_deno',
+        '--external=better-sqlite3',
+        `${dir}/entry.ts`,
+        '-o',
+        `${dir}/bundle.js`,
+      ],
+      stdout: 'null',
+      stderr: 'piped',
+    }).output();
+    if (code !== 0) throw new Error(new TextDecoder().decode(stderr));
+    const modules = await import(`file://${dir}/bundle.js`);
+
+    const classes = new Map<ErrorClass, string>();
+    for (const module of Object.values<Record<string, unknown>>(modules)) {
+      for (const [key, value] of Object.entries(module)) {
+        if (typeof value === 'function' && value.prototype instanceof Error) {
+          if (!classes.has(value as ErrorClass)) {
+            classes.set(value as ErrorClass, key);
+          }
+        }
+      }
+    }
+
+    const problems: string[] = [];
+    for (const [C, key] of classes) {
+      if (!Object.hasOwn(C, 'errorName')) {
+        problems.push(`${key}: declares no errorName of its own`);
+      } else if (C.errorName !== key) {
+        problems.push(`${key}: declares errorName '${C.errorName}'`);
+      }
+      const exempt = key in RENAMED_IN_BUNDLES;
+      if (C.name !== key && !exempt) {
+        problems.push(`${key}: the bundle renames the class to ${C.name}`);
+      }
+      if (C.name === key && exempt) {
+        problems.push(
+          `${key}: keeps its name now; drop it from RENAMED_IN_BUNDLES`,
+        );
+      }
+      const args = ARGS[key] ?? Array(Math.max(C.length, 1)).fill(ANY);
+      try {
+        const own = new C(...args).name;
+        if (own !== key) problems.push(`${key}: an instance is named ${own}`);
+        const sub = new (class Sub extends C {})(...args).name;
+        if (sub !== 'Sub') problems.push(`${key}: a subclass is named ${sub}`);
+      } catch (e) {
+        problems.push(`${key}: cannot build one (${e}); add it to ARGS`);
+      }
+    }
+    return { checked: classes.size, problems };
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+
+/** The file of every `exports` entry of every workspace package. */
+async function exportFiles(): Promise<string[]> {
+  const files: string[] = [];
+  for await (const entry of Deno.readDir('packages')) {
+    let config: { exports?: Record<string, string> };
+    try {
+      config = JSON.parse(
+        await Deno.readTextFile(`packages/${entry.name}/deno.json`),
+      );
+    } catch {
+      continue; // not a published package
+    }
+    for (const file of Object.values(config.exports ?? {})) {
+      files.push(`packages/${entry.name}/${file.replace(/^\.\//, '')}`);
     }
   }
-  return text.length;
+  return files.sort();
 }
 
-/** Every `class X extends Y { … }` in a file, comments removed first. */
-function classesIn(path: string, source: string): Found[] {
-  const text = source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
-  const found: Found[] = [];
-  for (const m of text.matchAll(/\bclass (\w+)\s*/g)) {
-    let i = m.index + m[0].length;
-    if (text[i] === '<') i = balanced(text, i, '<', '>');
-    const ext = /^\s*extends\s+(\w+)\s*/.exec(text.slice(i));
-    if (ext === null) continue;
-    let j = i + ext[0].length;
-    if (text[j] === '<') j = balanced(text, j, '<', '>');
-    const start = text.indexOf('{', j);
-    const body = text.slice(start, balanced(text, start, '{', '}'));
-    found.push({ name: m[1], parent: ext[1], path, body });
+if (import.meta.main) {
+  const { checked, problems } = await checkErrorNames(await exportFiles());
+  if (checked === 0) problems.push('no error classes found');
+  if (problems.length > 0) {
+    console.error(
+      `${problems.length} error-name problems. Each error class declares ` +
+        `\`static override readonly errorName: string = '<Name>';\` and ` +
+        `nothing else sets its name (see CONVENTIONS.md):`,
+    );
+    for (const p of problems) console.error(`  ${p}`);
+    Deno.exit(1);
   }
-  return found;
+  console.log(`Error names OK: ${checked} error classes keep their names.`);
 }
-
-async function* sources(dir: string): AsyncGenerator<string> {
-  for await (const entry of Deno.readDir(dir)) {
-    const path = `${dir}/${entry.name}`;
-    if (SKIP.test(path)) continue;
-    if (entry.isDirectory) yield* sources(path);
-    else if (path.endsWith('.ts')) yield path;
-  }
-}
-
-const all: Found[] = [];
-for await (const path of sources('packages')) {
-  all.push(...classesIn(path, await Deno.readTextFile(path)));
-}
-
-const family = new Set(ROOTS);
-for (let grew = true; grew;) {
-  grew = false;
-  for (const c of all) {
-    if (family.has(c.parent) && !family.has(c.name)) {
-      family.add(c.name);
-      grew = true;
-    }
-  }
-}
-
-// Only for the class itself: a subclass, an app's own included, keeps
-// the name it would otherwise get.
-// A later `this.name = this.constructor.name` would undo the literal.
-const unnamed = all.filter((c) =>
-  family.has(c.name) &&
-  (!new RegExp(
-    `(new\\.target|this\\.constructor) === ${c.name}\\b[^;]*'${c.name}'`,
-  ).test(c.body) ||
-    /this\.name\s*=\s*this\.constructor\.name/.test(c.body))
-);
-if (unnamed.length > 0) {
-  console.error(
-    `${unnamed.length} error classes take their name from the class, ` +
-      `which a bundler may rename. Set it as a literal:`,
-  );
-  for (const c of unnamed) console.error(`  ${c.path}: ${c.name}`);
-  Deno.exit(1);
-}
-console.log(
-  `Error names OK: ${[...family].length} classes name themselves.`,
-);
