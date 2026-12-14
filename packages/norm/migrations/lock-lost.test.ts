@@ -89,6 +89,27 @@ describe('norm.migrations lock loss', () => {
     }
   });
 
+  it('FileLock.touch looks again for a file a contender moved aside for a moment', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-lock-lost-aside-' });
+    try {
+      const holder = new FileLock(dir, 60_000);
+      await holder.acquire();
+      // A contender's reclaim renames the file aside, reads it, and puts
+      // back one that changed.
+      const path = `${dir}/${LOCK}`;
+      const text = await readTextFile(path);
+      await deleteFile(path);
+      const touched = holder.touch();
+      await new Promise((r) => setTimeout(r, 20));
+      await writeTextFile(path, text);
+      asserts.assertEquals(await touched, true);
+      asserts.assertEquals(holder.held, true);
+      await holder.release();
+    } finally {
+      await removeDir(dir, { recursive: true });
+    }
+  });
+
   it('FileLock does not reclaim a lock that changed after it was judged stale', async () => {
     const dir = await makeTempDir({ prefix: 'norm-lock-lost-judge-' });
     try {
@@ -209,6 +230,84 @@ describe('norm.migrations lock loss', () => {
       asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
       asserts.assertEquals((await applying).applied, [1]);
     } finally {
+      await close();
+    }
+  });
+
+  it('a lockStaleMs past the timer maximum does not re-stamp the lock every millisecond', async () => {
+    const { a, close } = await open();
+    try {
+      const db = a.use(Schema('App', { Items: Items() }));
+      const source = memorySource({
+        snapshots: {
+          1: buildSnapshot(runtimeOf(db).registry, '2026-01-01T00:00:00.000Z'),
+        },
+      });
+      let touches = 0;
+      const lock: MigrationLock = {
+        acquire: () => Promise.resolve(),
+        touch: () => {
+          touches++;
+          return Promise.resolve(true);
+        },
+        release: () => Promise.resolve(),
+      };
+      wrapExecutor(db, (real) => ({
+        ...real,
+        ddl: async (q, txId) => {
+          await new Promise((r) => setTimeout(r, 100));
+          return real.ddl(q, txId);
+        },
+      }));
+      // A third of it is 2^32 ms, past the 2^31 - 1 a timer takes.
+      const mig = new Migrator(db, { source, lock, lockStaleMs: 3 * 2 ** 32 });
+      asserts.assertEquals((await mig.apply()).applied, [1]);
+      // One touch before the version, one before its statement and one
+      // before its history row.
+      asserts.assertEquals(touches, 3);
+    } finally {
+      await close();
+    }
+  });
+
+  it('two migrators with their own migrations folders, as on two hosts, exclude each other', async () => {
+    const { a, b, dir, close } = await open();
+    const other = await makeTempDir({ prefix: 'norm-lock-lost-host-b-' });
+    try {
+      const dbA = a.use(Schema('App', { Items: Items() }));
+      await new Migrator(dbA, { dir }).snapshot();
+      await writeTextFile(
+        `${other}/0001.json`,
+        await readTextFile(`${dir}/0001.json`),
+      );
+      let paused!: () => void;
+      const stopped = new Promise<void>((r) => paused = r);
+      let resume!: () => void;
+      const resumed = new Promise<void>((r) => resume = r);
+      wrapExecutor(dbA, (real) => ({
+        ...real,
+        transaction: async (fn, opts) => {
+          paused();
+          await resumed;
+          return real.transaction(fn, opts);
+        },
+      }));
+      const applying = new Migrator(dbA, { dir }).apply();
+      await stopped;
+      const dbB = b.use(Schema('App', { Items: Items() }));
+      const err = await asserts.assertRejects(
+        () => new Migrator(dbB, { dir: other }).apply({ lockTimeoutMs: 300 }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+      resume();
+      asserts.assertEquals((await applying).applied, [1]);
+      asserts.assertEquals(
+        (await new Migrator(dbB, { dir: other }).apply()).applied,
+        [],
+      );
+    } finally {
+      await removeDir(other, { recursive: true });
       await close();
     }
   });

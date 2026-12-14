@@ -65,7 +65,13 @@ function recording(dialect: Dialect) {
       return ok();
     },
     insertQuery: ok,
-    update: ok,
+    // With no advisory lock the Migrator also takes a TableLock, whose
+    // re-stamp must find its row.
+    update: (q: Query<'UPDATE'>) =>
+      Promise.resolve({
+        data: [],
+        count: q.table === '_norm_migration_lock' ? 1 : 0,
+      }),
     delete: ok,
     count: () => Promise.resolve({ data: [{ Count: 0 }], count: 0 }),
     transaction: (fn: (scope: { id: string }) => Promise<unknown>) =>

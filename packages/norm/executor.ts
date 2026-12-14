@@ -105,7 +105,7 @@ export type ExecutorCapabilities = {
   readonly alterConstraints: boolean;
   /** Server-side advisory locks (pg_advisory_lock / GET_LOCK) —
    * multi-machine mutual exclusion. SQLite (file-local) and Mongo
-   * report false; the Migrator falls back to its file lock alone. */
+   * report false; the Migrator locks a row in the database instead. */
   readonly advisoryLock: boolean;
   /** Which translator family the engine speaks — the Migrator uses
    * this to pick the matching stored plan artifact. */
@@ -433,8 +433,11 @@ export function sqlExecutor(
         pins.set(key, handle.id);
         return await fn();
       } finally {
-        pins.delete(key);
         if (acquired) {
+          // Only the holder clears the pin: a second caller whose acquire
+          // failed would otherwise make advisoryLockHeld() report the
+          // holder's lock lost.
+          pins.delete(key);
           // Release on the reserved connection (same backend). Swallowed
           // for the same reason as above; the release is connection-affine
           // so it effectively never fails.

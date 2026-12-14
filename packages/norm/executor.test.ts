@@ -405,6 +405,24 @@ describe('norm.executor (seam adapters)', () => {
     );
   });
 
+  it('advisory locks: a second caller that fails to take a held lock leaves it reported held', async () => {
+    const maria = fakeLockEngine({
+      dialect: 'MARIA',
+      poolMax: 8,
+      // GET_LOCK for the holder, GET_LOCK refused for the second caller,
+      // then IS_USED_LOCK.
+      answers: [{ locked: 1 }, { locked: 0 }, { locked: 1 }],
+    });
+    const held = await maria.ex.withAdvisoryLock('k', 1_000, async () => {
+      await asserts.assertRejects(
+        () => maria.ex.withAdvisoryLock('k', 0, () => Promise.resolve()),
+        NormAdvisoryLockError,
+      );
+      return await maria.ex.advisoryLockHeld!('k');
+    });
+    asserts.assertEquals(held, true);
+  });
+
   it('advisory locks (single-connection): pooled acquire/unlock, naturally affine', async () => {
     // Pool max === 1: the one backend is reused for every statement, so
     // the executor does NOT pin a connection (which would starve fn). The

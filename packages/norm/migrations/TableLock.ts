@@ -2,11 +2,11 @@
  * @module
  *
  * A migration lock stored IN the database: one row of
- * `_norm_migration_lock`, claimed by INSERTing its primary key. For a
- * Migrator with no migrations folder (a {@link memorySource}) on an SQL
- * engine with no server-side advisory lock (SQLite, Turso, D1, Neon),
- * where there is no place for `migrator.lock` either. Same token +
- * stale-reclaim contract as {@link FileLock}.
+ * `_norm_migration_lock`, claimed by INSERTing its primary key. The
+ * Migrator takes it on every engine with no server-side advisory lock
+ * (SQLite, Turso, D1, Neon, MongoDB), so migrators on different hosts
+ * exclude each other. Same token + stale-reclaim contract as
+ * {@link FileLock}.
  *
  * @since 1.12.0
  */
@@ -14,8 +14,8 @@
 import type { Query } from '@tundralibs/oql/types';
 import { runtimeOf } from '../Norm.ts';
 import type { Executor } from '../executor.ts';
-import { NormMigrationError, NormUnsupportedError } from '../errors/mod.ts';
-import { DEFAULT_STALE_MS } from './FileLock.ts';
+import { NormMigrationError } from '../errors/mod.ts';
+import { DEFAULT_STALE_MS, ownerLabel } from './FileLock.ts';
 
 /** Reserved physical table name. */
 export const LOCK_TABLE_NAME = '_norm_migration_lock';
@@ -46,18 +46,10 @@ function lockCreateQuery(): Query<'CREATE_TABLE'> {
   };
 }
 
-/** Best-effort "who am I" for the timeout message. */
-function ownerLabel(): string {
-  // deno-lint-ignore no-explicit-any
-  const g = globalThis as any;
-  const pid = g.Deno?.pid ?? g.process?.pid;
-  return `pid ${pid ?? '?'}`;
-}
-
 /**
- * A database-row migration lock. Pass it as `lock` to a Migrator built
- * from a `source`; on an SQL engine with no advisory lock that Migrator
- * uses one by default.
+ * A database-row migration lock. A Migrator takes one by default on an
+ * engine with no advisory lock; pass it as `lock` to a Migrator built
+ * from a `source` to set its `staleMs`.
  *
  * @example
  * ```ts ignore
@@ -82,15 +74,9 @@ export class TableLock {
    * @param staleMs - Age at which an untouched lock row is abandoned and
    *   may be reclaimed (default {@linkcode DEFAULT_STALE_MS}). `Infinity`
    *   disables stale reclaim.
-   * @throws {NormUnsupportedError} On MongoDB, where the claim is not an
-   *   atomic primary-key insert.
    */
   constructor(db: object, staleMs: number = DEFAULT_STALE_MS) {
     this.__executor = runtimeOf(db).executor;
-    const dialect = this.__executor.capabilities.dialect;
-    if (dialect === 'mongo') {
-      throw new NormUnsupportedError({ feature: 'TableLock', dialect });
-    }
     const bytes = crypto.getRandomValues(new Uint8Array(8));
     this.__token = `${Date.now().toString(36)}-${
       Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
@@ -120,7 +106,9 @@ export class TableLock {
       try {
         // Inside the retry: on SQLite a contender's write — this DDL
         // included — fails with SQLITE_BUSY while the holder is mid-
-        // migration, and that is contention, not failure.
+        // migration, and that is contention, not failure. On MongoDB the
+        // CREATE returns once the unique index on the primary key is
+        // built, so there too a second INSERT of the row fails.
         if (!this.__ensured) {
           await this.__executor.ddl(lockCreateQuery());
           this.__ensured = true;

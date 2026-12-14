@@ -29,6 +29,7 @@ import {
   isRebuild,
   memorySource,
   type MigrationAction,
+  type MigrationLock,
   type MigrationSnapshot,
   Migrator,
   renderPlan,
@@ -2083,6 +2084,74 @@ describe('norm.migrations drift check recomputes the hash', () => {
     // Pinned from the 1.15.1 hash function: snapshots already on disk
     // and in _norm_migrations must keep verifying.
     asserts.assertEquals(snap.hash, 'fa74bc2f95fbec41');
+  });
+
+  it('rollback() refuses a snapshot its reverse diff reads that drifted, and reverts nothing', async () => {
+    // The applied head, then the version the rollback goes back to.
+    for (const edited of [2, 1]) {
+      await withDb(`rollback-drift-${edited}`, async (norm, dir) => {
+        await new Migrator(norm.use(Schema('App', { Users: UsersV1 })), {
+          dir,
+        }).snapshot();
+        const db = norm.use(Schema('App', { Users: UsersV2 }));
+        const mig = new Migrator(db, { dir });
+        await mig.snapshot();
+        await mig.apply();
+        const path = `${dir}/000${edited}.json`;
+        const snap = JSON.parse(await readTextFile(path)) as MigrationSnapshot;
+        (snap.entities.Users as unknown as Record<string, unknown>).note = 1;
+        await writeTextFile(path, JSON.stringify(snap, null, 2));
+
+        const err = await asserts.assertRejects(
+          () => new Migrator(db, { dir }).rollback(),
+          NormMigrationError,
+        );
+        asserts.assertEquals(err.code, 'DRIFT');
+        asserts.assertStringIncludes(err.message, `snapshot ${edited} `);
+        asserts.assertEquals((await mig.history()).map((h) => h.version), [
+          2,
+          1,
+        ]);
+      });
+    }
+  });
+
+  it('rollback() reads the applied head after it takes its locks', async () => {
+    await withDb('rollback-race', async (norm, dir) => {
+      const table = (name: string) =>
+        Entity(name, { id: Column.integer() }, { pk: ['id'] });
+      const v1 = norm.use(Schema('App', { One: table('one') }));
+      const v2 = norm.use(
+        Schema('App', { One: table('one'), Two: table('two') }),
+      );
+      const v3 = norm.use(Schema('App', {
+        One: table('one'),
+        Two: table('two'),
+        Three: table('three'),
+      }));
+      for (const db of [v1, v2]) {
+        await new Migrator(db, { dir }).snapshot();
+        await new Migrator(db, { dir }).apply();
+      }
+      await new Migrator(v3, { dir }).snapshot();
+      // Another migrator applies v3 while this rollback waits for its lock.
+      let raced = false;
+      const lock: MigrationLock = {
+        acquire: async () => {
+          if (raced) return;
+          raced = true;
+          await new Migrator(v3, { dir }).apply();
+        },
+        touch: () => Promise.resolve(true),
+        release: () => Promise.resolve(),
+      };
+      const mig = new Migrator(v3, { source: dirSource(dir), lock });
+      asserts.assertEquals((await mig.rollback()).reverted, [3]);
+      asserts.assertEquals((await mig.history()).map((h) => h.version), [
+        2,
+        1,
+      ]);
+    });
   });
 
   it('an edited applied snapshot is drift and apply() refuses', async () => {

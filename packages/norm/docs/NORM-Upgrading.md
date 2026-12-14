@@ -8,6 +8,8 @@ changelog has those.
 
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
+  - [A migrator without an advisory lock also locks a row in the database](#a-migrator-without-an-advisory-lock-also-locks-a-row-in-the-database)
+  - [`rollback()` reads the applied head inside its locks and refuses drift](#rollback-reads-the-applied-head-inside-its-locks-and-refuses-drift)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
@@ -49,6 +51,29 @@ same. A `Buffer` method such as `.toString('hex')` is gone, `toString()`
 returns the bytes as numbers, such as `'1,2,3'`, and `JSON.stringify` writes
 `{"0":1,"1":2,"2":3}` instead of `{"type":"Buffer","data":[1,2,3]}`.
 Decode text with a `TextDecoder`.
+
+### A migrator without an advisory lock also locks a row in the database
+
+On SQLite, Turso, D1, Neon and MongoDB, `apply()` and `rollback()` of a
+Migrator built with `dir` now take the row in `_norm_migration_lock`
+beside `migrator.lock`, and a Migrator built with `source` on MongoDB
+takes it by default. Migrators on different hosts, or with their own
+migrations folders, wait for each other instead of running at once. The
+table, a collection on MongoDB, is created by the first run. A row left
+by a process that was killed is reclaimed once it is older than
+`lockStaleMs` (15 minutes by default); until then another run fails
+with `LOCK_TIMEOUT`, where before a host with no `migrator.lock` of its
+own went ahead. `new TableLock(db)` no longer throws on MongoDB.
+
+### `rollback()` reads the applied head inside its locks and refuses drift
+
+`rollback()` read the applied head before it took its locks, and never
+checked the snapshots it diffs against. It now reads the head once the
+locks are held, so it reverts a version another migrator applied while
+it waited. Before running anything it refuses with `DRIFT` when one of
+those snapshots no longer hashes to its own `hash` field or to its
+recorded hash, and with `MISSING_SNAPSHOT` when one is gone, where
+before it reverted the versions above the missing one first.
 
 ## 1.16.0
 
