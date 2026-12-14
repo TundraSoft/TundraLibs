@@ -6,6 +6,8 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.8.0](#180)
+  - [SQLite `ARRAY_AGG` keeps every digit of a REAL and holds a BLOB](#sqlite-array_agg-keeps-every-digit-of-a-real-and-holds-a-blob)
 - [1.7.0](#170)
   - [A MongoDB column rename moves the field in every document](#a-mongodb-column-rename-moves-the-field-in-every-document)
 - [1.6.0](#160)
@@ -23,6 +25,19 @@ changelog has those.
   - [An unknown `UNIX_TIMESTAMP` unit throws](#an-unknown-unix_timestamp-unit-throws)
   - [Errors that changed](#errors-that-changed)
   - [Equal values in a write bind separately](#equal-values-in-a-write-bind-separately)
+
+## 1.8.0
+
+### SQLite `ARRAY_AGG` keeps every digit of a REAL and holds a BLOB
+
+On SQLite, `ARRAY_AGG` printed a REAL with 15 significant digits, so
+`0.30000000000000004` came back as `0.3`, and failed with
+`JSON cannot hold BLOB values` over a BLOB. It now writes a REAL with 17
+significant digits and a BLOB as `\x` and its hex digits, as JSON_ROW
+does. A REAL that 15 digits do not hold exactly reads differently. With
+`distinct`, an INTEGER `1` and a REAL `1.0` in a column without a
+numeric type are now two values. See
+[JSON_ROW and ARRAY_AGG values](OQL-Compatibility.md#json_row-and-array_agg-values).
 
 ## 1.7.0
 
