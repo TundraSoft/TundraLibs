@@ -197,8 +197,8 @@ export type EmittedReadHooks = {
 };
 
 /** TABLE options — the default kind (`type` may be omitted). `X` is
- * a further name `index` and `unique` may list: `Entity()` sets it to a
- * temporal table's `EffectiveTo` column. */
+ * the further names `index` and `unique` may list: `Entity()` sets it to
+ * a temporal table's `EffectiveFrom` and `EffectiveTo` columns. */
 export type EntityTableOptions<
   C extends Record<string, AnyColumnBuilder>,
   X extends string = never,
@@ -1142,18 +1142,26 @@ export function Entity<
   options: EntityQueryOptions<C>,
 ): QueryDefinition<C, N>;
 /** Define a TABLE (the default kind — `pk` required). A temporal
- * table's `index` and `unique` may also name its `EffectiveTo` column,
- * under the default name or a literal `EffectiveToColumn`. */
+ * table's `index` and `unique` may also name its `EffectiveFrom` and
+ * `EffectiveTo` columns, under the default names or a literal
+ * `EffectiveFromColumn` / `EffectiveToColumn`. */
 export function Entity<
   N extends string,
   C extends Record<string, AnyColumnBuilder>,
   const O extends EntityTableOptions<
     C,
-    O extends {
+    | (O extends {
+      readonly temporal: {
+        readonly EffectiveFromColumn: infer F extends string;
+      };
+    } ? (string extends F ? never : F)
+      : O extends { readonly temporal: object } ? 'EffectiveFrom'
+      : never)
+    | (O extends {
       readonly temporal: { readonly EffectiveToColumn: infer E extends string };
     } ? (string extends E ? never : E)
       : O extends { readonly temporal: object } ? 'EffectiveTo'
-      : never
+      : never)
   >,
 >(name: N, columns: C, options: O): TableDefinition<C, O, N>;
 /**

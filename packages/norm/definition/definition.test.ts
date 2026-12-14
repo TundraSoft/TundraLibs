@@ -1283,27 +1283,49 @@ describe('Entity() refuses definitions that can never work', () => {
     asserts.assertEquals(def.uniques as unknown, {
       t_temporal_current: ['k', 'EffectiveTo'],
     });
-    // With the end column, a unique holds one current version per value,
-    // and the types accept the column under its default or declared name.
+    // With the end column, a unique holds one current version per value.
+    // The types accept both temporal columns under their default or
+    // declared names.
     const current = Entity('t', cols, {
       ...pk,
       temporal,
-      unique: { e: ['email', 'EffectiveTo'] },
-      index: { to: ['EffectiveTo'] },
+      unique: {
+        e: ['email', 'EffectiveTo'],
+        f: ['email', 'EffectiveFrom', 'EffectiveTo'],
+      },
+      index: { from: ['EffectiveFrom'], to: ['EffectiveTo'] },
     });
     asserts.assertEquals(current.uniques as unknown, {
       e: ['email', 'EffectiveTo'],
+      f: ['email', 'EffectiveFrom', 'EffectiveTo'],
       t_temporal_current: ['k', 'EffectiveTo'],
     });
     const until = Entity('t', cols, {
       ...pk,
-      temporal: { ...temporal, EffectiveToColumn: 'Until' },
+      temporal: {
+        ...temporal,
+        EffectiveFromColumn: 'Since',
+        EffectiveToColumn: 'Until',
+      },
       unique: { e: ['email', 'Until'] },
+      index: { since: ['Since'] },
     });
     asserts.assertEquals(until.uniques as unknown, {
       e: ['email', 'Until'],
       t_temporal_current: ['k', 'Until'],
     });
+    asserts.assertEquals(until.indexes as unknown, { since: ['Since'] });
+    asserts.assertThrows(
+      () =>
+        // @ts-expect-error — the start column is named 'Since' here.
+        Entity('t', cols, {
+          ...pk,
+          temporal: { ...temporal, EffectiveFromColumn: 'Since' },
+          index: { from: ['EffectiveFrom'] },
+        }),
+      NormDefinitionError,
+      "column 'EffectiveFrom' does not exist",
+    );
     asserts.assertThrows(
       () =>
         // @ts-expect-error — the end column is named 'Until' here.

@@ -73,8 +73,9 @@ const Members = Entity('members', {
 });
 ```
 
-`index` and `unique` accept the end column under its default name or
-the `EffectiveToColumn` you declare.
+`index` and `unique` accept `EffectiveFrom` and `EffectiveTo` under
+their default names or the `EffectiveFromColumn` / `EffectiveToColumn`
+you declare.
 
 ## How the data looks
 
