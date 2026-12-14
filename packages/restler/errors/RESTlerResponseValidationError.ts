@@ -21,6 +21,9 @@ import { RESTlerErrorMeta } from './Base.ts';
  * validation failure won't fix it the way retrying a timeout might.
  */
 export class RESTlerResponseValidationError extends RESTlerRequestError {
+  /** @ignore */
+  static override readonly errorName: string = 'RESTlerResponseValidationError';
+
   /**
    * Build the error with a fixed message and the request whose response
    * failed validation
@@ -33,8 +36,5 @@ export class RESTlerResponseValidationError extends RESTlerRequestError {
     cause: Error,
   ) {
     super('Response failed schema validation', meta, cause);
-    if (new.target === RESTlerResponseValidationError) {
-      this.name = 'RESTlerResponseValidationError';
-    }
   }
 }

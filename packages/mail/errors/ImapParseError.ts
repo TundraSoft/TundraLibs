@@ -14,11 +14,13 @@ import { MailError } from './Base.ts';
  */
 export class ImapParseError
   extends MailError<{ reason: string; line: string }> {
+  /** @ignore */
+  static override readonly errorName: string = 'ImapParseError';
+
   constructor(reason: string, line: string) {
     super('IMAP response could not be parsed (${reason}): ${line}', {
       reason,
       line,
     });
-    if (new.target === ImapParseError) this.name = 'ImapParseError';
   }
 }

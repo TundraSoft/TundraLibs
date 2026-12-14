@@ -18,10 +18,11 @@ type CompatErrorLike = Error & { runtime: Runtime; os: OperatingSystem };
  */
 const finalizeCompatError = (
   self: CompatErrorLike,
-  // deno-lint-ignore no-explicit-any
-  target: new (...args: any[]) => unknown,
+  target: typeof CompatError | typeof CompatTypeError,
 ): void => {
-  self.name = self.constructor.name;
+  self.name = Object.hasOwn(target, 'errorName')
+    ? target.errorName
+    : target.name;
   Object.setPrototypeOf(self, target.prototype);
   if (Error.captureStackTrace) {
     Error.captureStackTrace(self, self.constructor);
@@ -42,6 +43,13 @@ const compatErrorToJSON = (self: CompatErrorLike): Record<string, unknown> => ({
 
 /** Base error for compat operations. Captures `runtime` and `os` at throw time. */
 export class CompatError extends Error {
+  /**
+   * The `name` every instance of this class gets. A string literal
+   * survives a bundler that renames the class, so each subclass declares
+   * its own. A subclass that declares none gets its class name.
+   */
+  static readonly errorName: string = 'CompatError';
+
   /** Runtime detected when the error was constructed. */
   public readonly runtime: Runtime;
   /** Operating system detected when the error was constructed. */
@@ -53,7 +61,6 @@ export class CompatError extends Error {
     this.runtime = RUNTIME;
     this.os = OS;
     finalizeCompatError(this, new.target);
-    if (new.target === CompatError) this.name = 'CompatError';
   }
 
   /** Structured form for logging. Flattens `cause` to `name`/`message`. */
@@ -64,6 +71,9 @@ export class CompatError extends Error {
 
 /** `TypeError` flavour of {@link CompatError}. Same fields, same `toJSON()`. */
 export class CompatTypeError extends TypeError {
+  /** As {@link CompatError.errorName}, for this class. */
+  static readonly errorName: string = 'CompatTypeError';
+
   /** Runtime detected when the error was constructed. */
   public readonly runtime: Runtime;
   /** Operating system detected when the error was constructed. */
@@ -75,7 +85,6 @@ export class CompatTypeError extends TypeError {
     this.runtime = RUNTIME;
     this.os = OS;
     finalizeCompatError(this, new.target);
-    if (new.target === CompatTypeError) this.name = 'CompatTypeError';
   }
 
   /** Structured form for logging. Flattens `cause` to `name`/`message`. */
@@ -90,6 +99,9 @@ export class CompatTypeError extends TypeError {
  * `timeoutMs`.
  */
 export class ConnectionTimeoutError extends CompatError {
+  /** @ignore */
+  static override readonly errorName: string = 'ConnectionTimeoutError';
+
   /** Target host. Absent for UNIX-socket connects. */
   public readonly hostname?: string;
   /** Target port. Absent for UNIX-socket connects. */
@@ -112,9 +124,6 @@ export class ConnectionTimeoutError extends CompatError {
     const location = path ? `path ${path}` : `${hostname}:${port}`;
     const timeoutInfo = timeoutMs ? ` after ${timeoutMs}ms` : '';
     super(`Connection to ${location} timed out${timeoutInfo}`);
-    if (new.target === ConnectionTimeoutError) {
-      this.name = 'ConnectionTimeoutError';
-    }
     this.hostname = hostname;
     this.port = port;
     this.path = path;
@@ -139,6 +148,9 @@ export class ConnectionTimeoutError extends CompatError {
  * detected runtime for diagnostics.
  */
 export class UnsupportedRuntimeError extends CompatError {
+  /** @ignore */
+  static override readonly errorName: string = 'UnsupportedRuntimeError';
+
   /** The call that could not be serviced, as named by the throw site. */
   public readonly operation: string;
   /** Runtime that lacked the feature. */
@@ -160,9 +172,6 @@ export class UnsupportedRuntimeError extends CompatError {
       ? `Operation '${operation}' is not supported in ${detectedRuntime} runtime: ${additionalDetails}`
       : `Operation '${operation}' is not supported in ${detectedRuntime} runtime`;
     super(message, cause);
-    if (new.target === UnsupportedRuntimeError) {
-      this.name = 'UnsupportedRuntimeError';
-    }
     this.operation = operation;
     this.detectedRuntime = detectedRuntime;
   }

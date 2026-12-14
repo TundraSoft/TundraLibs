@@ -24,6 +24,9 @@ export type CacherErrorMeta = {
  */
 export class CacherEngineError<M extends CacherErrorMeta = CacherErrorMeta>
   extends CacherError<M> {
+  /** @ignore */
+  static override readonly errorName: string = 'CacherEngineError';
+
   /**
    * The error code this instance was constructed with, for programmatic
    * branching. An unrecognised code is coerced to `'UNKNOWN_ERROR'` and the
@@ -54,7 +57,6 @@ export class CacherEngineError<M extends CacherErrorMeta = CacherErrorMeta>
       code = 'UNKNOWN_ERROR';
     }
     super(CacherEngineErrorCodes[code], meta, cause);
-    if (new.target === CacherEngineError) this.name = 'CacherEngineError';
     this.code = code;
   }
 }

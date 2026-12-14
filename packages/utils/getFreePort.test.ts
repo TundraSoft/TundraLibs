@@ -83,6 +83,12 @@ describe('utils.getFreePort', () => {
     );
   });
 
+  it('names a PortError subclass after itself', () => {
+    class NoPortError extends PortError {}
+    asserts.assertEquals(new PortError('m').name, 'PortError');
+    asserts.assertEquals(new NoPortError('m').name, 'NoPortError');
+  });
+
   it('throws on invalid port numbers', async () => {
     await asserts.assertRejects(
       () => getFreePort({ min: -1 }),

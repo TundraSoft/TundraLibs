@@ -49,6 +49,9 @@ import { NormError } from './Base.ts';
  * ```
  */
 export class NormValidationError extends NormError<ValidationErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'NormValidationError';
+
   /**
    * Flattens `meta.issues` into a multi-line message; the model and op
    * of the FIRST issue label the whole batch.
@@ -68,6 +71,5 @@ export class NormValidationError extends NormError<ValidationErrorMeta> {
       meta,
       cause,
     );
-    if (new.target === NormValidationError) this.name = 'NormValidationError';
   }
 }

@@ -28,8 +28,6 @@ export type UnregisteredVialContext = {
  */
 export class UnregisteredVialError
   extends DoctorError<UnregisteredVialContext> {
-  /** `'UnregisteredVialError'` for a UnregisteredVialError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === UnregisteredVialError
-    ? 'UnregisteredVialError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'UnregisteredVialError';
 }

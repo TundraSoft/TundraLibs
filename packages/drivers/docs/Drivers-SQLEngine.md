@@ -253,8 +253,17 @@ with a hole in it. Such a block is rolled back whole and its
 `tx.transaction(fn)` rejects with `SAVEPOINT_ROLLED_BACK`, the statement's own
 error as `cause`; the outer transaction survives, as with any other nested
 failure. A block resolves normally after a caught failure only when nothing was
-lost: no statement ran before the failure, or only `SELECT`s did. A statement
-that does not start with `SELECT` counts as a write.
+lost: no statement ran before the failure, or only reads did. A statement that
+does not start with `SELECT` counts as a write. On Postgres a `SELECT … INTO`
+creates a table and counts as a write too; an `INTO` in quoted text or a
+comment does not. On MariaDB a `SELECT … INTO` stays a read: it sets a user
+variable or writes a server file, and a savepoint rollback undoes neither.
+
+A `SELECT` that calls a function which writes, such as `SELECT add_item(1)`,
+cannot be told from a read by its text and counts as a read: a failure caught
+inside the block rolls its write back and the block still resolves. Catch
+around such a block, not inside it, or run the routine with a statement that
+counts as a write, such as `CALL` of a procedure.
 
 ```typescript
 import { EngineError } from '@tundralibs/drivers/errors';
