@@ -4767,13 +4767,22 @@ export class Repo<
       );
       res.time += asked.time;
       res.isSlow ||= asked.isSlow;
-      res.returned = [];
-      for (const row of rows) {
-        const stored = nullKey(row)
+      const found = rows.map((row) =>
+        nullKey(row)
           ? nullKeyed.shift()
-          : byKey.get(keyOf(row)) ?? asked.rows.get(row);
-        if (stored !== undefined) res.returned.push(stored);
-      }
+          : byKey.get(keyOf(row)) ?? asked.rows.get(row)
+      );
+      // A key from an expression such as `UUID` reads as a new value, so
+      // its row takes the next written row that no other row was given.
+      const given = new Set(found.flatMap((s) => s ? [keyOf(s)] : []));
+      const left = written.filter((w) => !nullKey(w) && !given.has(keyOf(w)));
+      res.returned = rows.flatMap((row, i) => {
+        const stored = found[i] ??
+          (conflictCols.some((col) => isExpressionValue(row[col]))
+            ? left.shift()
+            : undefined);
+        return stored === undefined ? [] : [stored];
+      });
       return res;
     };
     let res: Awaited<ReturnType<typeof run>>;
@@ -4839,8 +4848,9 @@ export class Repo<
   /** The stored rows whose conflict columns match any of `rows`, read in
    * scope. Rows with a null conflict value can never conflict and are
    * skipped. A conflict value is data, a `DATE` is compared as the UTC
-   * day the write stores, and a JSON value as a filter on its column
-   * compares it. With `tag`, a stored row also carries `<tag><i>`: 1
+   * day the write stores, a JSON value as a filter on its column
+   * compares it, and an expression as the database evaluates it, so
+   * `UUID` matches no stored row and `CURRENT_DATE` today's. With `tag`, a stored row also carries `<tag><i>`: 1
    * when it matches the i-th row of `rows` that has no null conflict
    * value, 0 otherwise. */
   private async __selectByConflict(
@@ -4854,6 +4864,8 @@ export class Repo<
     const specs = c.def.columns as Record<string, ColumnSpec>;
     const sent = (col: string, v: unknown) => {
       const type = specs[col]?.type;
+      // A default expression: the database evaluates it, as the write will.
+      if (isExpressionValue(v)) return { $eq: v };
       if (v instanceof Date && type === 'DATE') return utcDay(v);
       if ((type === 'JSON' || type === 'JSONB') && typeof v === 'object') {
         return jsonCondition(`@${col}`, { $eq: v }).cond;
@@ -4877,7 +4889,7 @@ export class Repo<
         `${tag}${i}`,
         {
           $$_expression: 'CASE',
-          args: { cases: [{ when, then: 1 }], else: 0 },
+          args: { cases: [{ when, then: 1 }], else: 0 }, // NOSONAR - a CASE branch, not a thenable
         },
       ]),
     );

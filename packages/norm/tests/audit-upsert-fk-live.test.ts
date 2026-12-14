@@ -1,8 +1,8 @@
 /**
  * An upsert whose conflict update fires a foreign key's `ON UPDATE
  * CASCADE`, against REAL databases — SQLite, Postgres, MariaDB and
- * MongoDB. The audited rows the database changes get a new version.
- * Engines that are unreachable are skipped, not failed, unless
+ * MongoDB. The audited rows the database changes get a new version,
+ * also when a conflict key comes from a default expression. Engines that are unreachable are skipped, not failed, unless
  * `LIVE_DB_REQUIRED=true`.
  *
  * Each server gets a database of its own, dropped afterwards.
@@ -10,7 +10,7 @@
  * @module
  */
 
-import { afterAll, describe, it } from '@tundralibs/compat/test';
+import { afterAll, beforeAll, describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { makeTempDir, removeDir } from '@tundralibs/compat/file';
 import { MariaEngine } from '@tundralibs/drivers/maria';
@@ -61,8 +61,24 @@ const Badges = Entity('uf_badges', {
   fk: { Org: { model: 'Orgs', on: { orgCode: 'code' }, onUpdate: 'CASCADE' } },
   audit: { name: 'UfBadgeAudit' },
 });
+// Each conflict key comes from a default expression the database runs.
+const Days = Entity('uf_days', {
+  day: Column.date().default({ $$_expression: 'CURRENT_DATE' }),
+  site: Column.varchar(10),
+  ref: Column.uuid().default({ $$_expression: 'UUID' }),
+  code: Column.varchar(10),
+}, { pk: ['day', 'site'], unique: { ref: ['ref'], code: ['code'] } });
+const Marks = Entity('uf_marks', {
+  id: Column.integer(),
+  dayCode: Column.varchar(10),
+}, {
+  pk: ['id'],
+  fk: { Day: { model: 'Days', on: { dayCode: 'code' }, onUpdate: 'CASCADE' } },
+  audit: { name: 'UfMarkAudit' },
+});
 const open = (norm: Norm) =>
-  norm.use(Schema('AuditUpsertFk', { Orgs, Badges }));
+  norm.use(Schema('AuditUpsertFk', { Orgs, Badges, Days, Marks }));
+const CURRENT = { '@EffectiveTo': { $gt: new Date('2090-01-01T00:00:00Z') } };
 
 type Admin = {
   connect(): Promise<unknown>;
@@ -162,7 +178,18 @@ for (const fx of FIXTURES) {
 
   describe(name, () => {
     let norm: Norm | undefined;
+    let db: ReturnType<typeof open>;
     let dir = '';
+
+    beforeAll(async () => {
+      const config = await fx.open();
+      dir = await makeTempDir({ prefix: 'norm-upsertfk-mig-' });
+      norm = new Norm({ name: `upsertfk-${fx.name}`, database: config });
+      db = open(norm);
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      await mig.apply();
+    });
 
     afterAll(async () => {
       await norm?.disconnect();
@@ -172,13 +199,6 @@ for (const fx of FIXTURES) {
     });
 
     it('each audited row the cascade changed has its new state as the open version', async () => {
-      const config = await fx.open();
-      dir = await makeTempDir({ prefix: 'norm-upsertfk-mig-' });
-      norm = new Norm({ name: `upsertfk-${fx.name}`, database: config });
-      const db = open(norm);
-      const mig = new Migrator(db, { dir });
-      await mig.snapshot();
-      await mig.apply();
       await db.repo('Orgs').insert([
         { id: 1, code: 'a' },
         { id: 2, code: 'b' },
@@ -192,12 +212,37 @@ for (const fx of FIXTURES) {
       });
       // MongoDB acts on no foreign key, so its badges keep their codes.
       const badges = (await db.repo('Badges').find({})).data;
-      const current = await db.repo('UfBadgeAudit').find({
-        '@EffectiveTo': { $gt: new Date('2090-01-01T00:00:00Z') },
-      });
+      const current = await db.repo('UfBadgeAudit').find(CURRENT);
       const codes = (rows: ReadonlyArray<{ id: number; orgCode: string }>) =>
         rows.map((r) => `${r.id}:${r.orgCode}`).sort();
       asserts.assertEquals(codes(current.data), codes(badges));
+    });
+
+    // MongoDB's upsert takes no expression in a conflict key.
+    if (fx.name === 'mongo') return;
+
+    it('a conflict key from a default expression is compared as the database evaluates it', async () => {
+      await db.repo('Days').insert({ site: 's', code: 'd1' });
+      await db.repo('Marks').insert({ id: 1, dayCode: 'd1' });
+      // Today's row conflicts, and its marks follow the new code.
+      await db.repo('Days').upsert({ site: 's', code: 'd2' }, {
+        conflictKeys: ['day', 'site'],
+      });
+      const current = await db.repo('UfMarkAudit').find(CURRENT);
+      asserts.assertEquals(current.data.map((m) => m.dayCode), ['d2']);
+      const kept = await db.repo('Days').upsert(
+        [{ site: 's', code: 'zz' }, { site: 't', code: 'd3' }],
+        { conflictKeys: ['day', 'site'], updateOnConflict: [] },
+      );
+      asserts.assertEquals(kept.count, 1);
+      asserts.assertEquals(kept.data.map((d) => d.code), ['d2', 'd3']);
+      // A new UUID matches no stored row: each row comes back written.
+      const fresh = await db.repo('Days').upsert(
+        [{ site: 'u', code: 'u1' }, { site: 'v', code: 'v1' }],
+        { conflictKeys: ['ref'], updateOnConflict: [] },
+      );
+      asserts.assertEquals(fresh.count, 2);
+      asserts.assertEquals(fresh.data.map((d) => d.code), ['u1', 'v1']);
     });
   });
 }

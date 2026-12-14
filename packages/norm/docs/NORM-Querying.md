@@ -929,6 +929,10 @@ another form than you passed it in: Postgres pads a `char()`, Postgres
 and MariaDB store a `uuid()` in lower case, a MariaDB collation may
 ignore case, Postgres `jsonb` reorders an object's keys. Such rows are
 returned too, at the cost of one more read for every 200 of them.
+A conflict key that a default expression fills is compared as the
+database evaluates it: `CURRENT_DATE` matches today's row, and a `UUID`
+matches none, so that row comes back as the one written. MongoDB takes
+no expression in a conflict key, so there such an upsert fails.
 
 An `update` payload suits counters, since its expressions read the
 existing row:
