@@ -24,6 +24,19 @@ describe(
       );
 
       it(
+        'names an instance from its own errorName, else its class name',
+        () => {
+          // `Renamed` stands for a class a bundler renamed.
+          const Renamed = class extends BaseError {
+            static override readonly errorName: string = 'Declared';
+          };
+          class Undeclared extends Renamed {}
+          asserts.assertEquals(new Renamed('m').name, 'Declared');
+          asserts.assertEquals(new Undeclared('m').name, 'Undeclared');
+        },
+      );
+
+      it(
         'should store provided context',
         () => {
           const context = { userId: 123 };

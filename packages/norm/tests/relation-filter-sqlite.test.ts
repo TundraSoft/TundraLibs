@@ -1,7 +1,8 @@
 /**
  * Filters through a relation that runs as an EXISTS subquery, on a REAL
- * engine (SQLite, offline): asking for rows with no related row, and
- * comparing a related column with a column of the row itself.
+ * engine (SQLite, offline): asking for rows with no related row,
+ * comparing a related column with a column of the row itself, and a
+ * list of JSON values beside another condition on the relation.
  *
  * @module
  */
@@ -31,6 +32,7 @@ const Items = Entity('rf_items', {
   id: Column.integer(),
   orderId: Column.integer().nullable(),
   label: Column.varchar(20).nullable(),
+  meta: Column.json().nullable(),
 }, {
   pk: ['id'],
   fk: {
@@ -61,7 +63,7 @@ describe('norm filters through an EXISTS relation (live sqlite)', () => {
       'CREATE TABLE rf_orders (id INTEGER PRIMARY KEY, name VARCHAR(20))',
     );
     await db.raw(
-      'CREATE TABLE rf_items (id INTEGER PRIMARY KEY, "orderId" INTEGER, label VARCHAR(20))',
+      'CREATE TABLE rf_items (id INTEGER PRIMARY KEY, "orderId" INTEGER, label VARCHAR(20), meta TEXT)',
     );
     await orders().insert([
       { id: 1, name: 'a' },
@@ -70,8 +72,8 @@ describe('norm filters through an EXISTS relation (live sqlite)', () => {
       { id: 4, name: 'd' },
     ]);
     await db.repo('Items').insert([
-      { id: 1, orderId: 1, label: 'a' },
-      { id: 2, orderId: 1, label: 'x' },
+      { id: 1, orderId: 1, label: 'a', meta: { a: 1 } },
+      { id: 2, orderId: 1, label: 'x', meta: { a: 2 } },
       { id: 3, orderId: 2, label: 'a' },
       { id: 4, orderId: 2, label: null },
       { id: 5, orderId: 3, label: '@name' },
@@ -155,6 +157,23 @@ describe('norm filters through an EXISTS relation (live sqlite)', () => {
     asserts.assertEquals(ids(found.data), [3]);
   });
 
+  it('a list of JSON values and another condition on the relation meet one related row', async () => {
+    for (
+      const [filter, expected] of [
+        [{ '@Items.@id': 2, '@Items.@meta': { $in: [{ a: 1 }] } }, []],
+        [{ '@Items.@id': 2, '@Items.@meta': { $in: [{ a: 2 }, { a: 9 }] } }, [
+          1,
+        ]],
+        [{ '@Items.@id': 2, '@Items.@meta': [{ a: 1 }] }, []],
+        [{ '@Items.@id': 2, '@Items.@meta': { $nin: [{ a: 2 }] } }, []],
+        [{ '@Items.@id': 2, '@Items.@meta': { $nin: [{ a: 1 }] } }, [1]],
+      ] as Array<[Record<string, unknown>, number[]]>
+    ) {
+      const found = await orders().find(filter as never);
+      asserts.assertEquals(ids(found.data), expected, JSON.stringify(filter));
+    }
+  });
+
   it('a pattern operand that names no relation column is text, as when the relation joins', async () => {
     const joined = {
       project: { '@id': true, '@Items': { '@id': true } },
@@ -187,6 +206,69 @@ describe('norm filters through an EXISTS relation (live sqlite)', () => {
       );
       asserts.assertEquals(err.context.code, 'INVALID_PROJECTION');
       asserts.assertEquals(queries, before);
+    }
+  });
+});
+
+// A keyed digest as the related primary key, in the `legacyHashes`
+// window, where a condition on it also matches the unkeyed form.
+const Keys = Entity('rf_keys', {
+  token: Column.hash('SHA-256', { keyed: true }),
+  orderId: Column.integer().nullable(),
+}, {
+  pk: ['token'],
+  fk: { Order: { model: 'Orders', on: { orderId: 'id' }, reverseAs: 'Keys' } },
+});
+
+function keysRegistry() {
+  return use(Schema('RelationKeys', { Orders, Keys }));
+}
+
+describe('norm filters through an EXISTS relation keyed by a digest (live sqlite)', () => {
+  let db: NormDb<ReturnType<typeof keysRegistry>>;
+  let norm: Norm;
+  let dbDir = '';
+  const ids = (rows: ReadonlyArray<{ id: number }>) =>
+    rows.map((row) => row.id).sort();
+
+  beforeAll(async () => {
+    dbDir = await makeTempDir({ prefix: 'norm-relation-keys-db-' });
+    norm = new Norm({
+      database: { dialect: 'sqlite', path: dbDir },
+      secret: 'relation-keys-secret-0123456789abcdef',
+      hashPepper: 'relation-keys-pepper-0123456789abcdef',
+      legacyHashes: true,
+    });
+    db = norm.use(Schema('RelationKeys', { Orders, Keys }));
+    await norm.connect();
+    await db.raw(
+      'CREATE TABLE rf_orders (id INTEGER PRIMARY KEY, name VARCHAR(20))',
+    );
+    await db.raw(
+      'CREATE TABLE rf_keys (token TEXT PRIMARY KEY, "orderId" INTEGER)',
+    );
+    await db.repo('Orders').insert([
+      { id: 1, name: 'a' },
+      { id: 2, name: 'b' },
+    ]);
+    await db.repo('Keys').insert({ token: 'secret-1', orderId: 1 });
+  });
+
+  afterAll(async () => {
+    await norm.disconnect();
+    await removeDir(dbDir, { recursive: true });
+  });
+
+  it('$null on the related key asks whether a related row exists', async () => {
+    const orders = db.repo('Orders');
+    for (
+      const [filter, want] of [
+        [{ '@Keys.@token': { $null: true } }, [2]],
+        [{ '@Keys.@token': { $null: false } }, [1]],
+        [{ '@Keys.@token': 'secret-1' }, [1]],
+      ] as const
+    ) {
+      asserts.assertEquals(ids((await orders.find(filter)).data), [...want]);
     }
   });
 });

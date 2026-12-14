@@ -14,6 +14,9 @@ import { CompatError } from './Error.ts';
 //#region TLSOptions
 /** Invalid TLS configuration. `source` names the offending field (`'cert'`, `'key'`, `'ca[0]'`). */
 export class FetchTLSError extends CompatError {
+  /** @ignore */
+  static override readonly errorName: string = 'FetchTLSError';
+
   /** Offending field, e.g. `'cert'`, `'keyFile'`, `'ca[0]'`, or `'tls'`. */
   public readonly source: string;
 
@@ -24,7 +27,6 @@ export class FetchTLSError extends CompatError {
    */
   constructor(message: string, source: string, cause?: Error) {
     super(message, cause);
-    if (new.target === FetchTLSError) this.name = 'FetchTLSError';
     this.source = source;
   }
 
@@ -39,15 +41,15 @@ export class FetchTLSError extends CompatError {
 
 /** A file referenced by `tls` options or a UNIX socket path doesn't exist. */
 export class FetchFileNotFoundError extends CompatError {
+  /** @ignore */
+  static override readonly errorName: string = 'FetchFileNotFoundError';
+
   /** Path as supplied by the caller, before resolution. */
   public readonly path: string;
 
   /** Builds the message from `path`. */
   constructor(path: string, cause?: Error) {
     super(`File not found: ${path}`, cause);
-    if (new.target === FetchFileNotFoundError) {
-      this.name = 'FetchFileNotFoundError';
-    }
     this.path = path;
   }
 
@@ -62,14 +64,15 @@ export class FetchFileNotFoundError extends CompatError {
 
 /** PEM didn't parse: missing/wrong markers, mismatched type, or oversize. */
 export class FetchInvalidPEMError extends FetchTLSError {
-  /** `'FetchInvalidPEMError'` for a FetchInvalidPEMError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === FetchInvalidPEMError
-    ? 'FetchInvalidPEMError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'FetchInvalidPEMError';
 }
 
 /** Path-traversal guard tripped — `../` or null byte in a user-supplied path. */
 export class FetchPathTraversalError extends CompatError {
+  /** @ignore */
+  static override readonly errorName: string = 'FetchPathTraversalError';
+
   /** Path as supplied by the caller, before resolution. */
   public readonly path: string;
   /** Fixed discriminator, so handlers can branch without `instanceof`. */
@@ -78,9 +81,6 @@ export class FetchPathTraversalError extends CompatError {
   /** Builds the message from `path`. */
   constructor(path: string, cause?: Error) {
     super(`Path traversal detected: ${path}`, cause);
-    if (new.target === FetchPathTraversalError) {
-      this.name = 'FetchPathTraversalError';
-    }
     this.path = path;
   }
 

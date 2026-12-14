@@ -16,8 +16,10 @@ export class ImapConnectionError extends MailError<{
   operation: string;
   reason: string;
 }> {
+  /** @ignore */
+  static override readonly errorName: string = 'ImapConnectionError';
+
   constructor(operation: string, reason: string, cause?: Error) {
     super('IMAP ${operation} failed: ${reason}', { operation, reason }, cause);
-    if (new.target === ImapConnectionError) this.name = 'ImapConnectionError';
   }
 }

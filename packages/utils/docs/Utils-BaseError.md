@@ -124,6 +124,8 @@ type ValidationContext = {
 };
 
 class ValidationError extends BaseError<ValidationContext> {
+  static override readonly errorName = 'ValidationError';
+
   protected override get _messageTemplate(): string {
     return 'Validation failed for ${field}: ${rule}';
   }
@@ -135,6 +137,9 @@ throw new ValidationError('', {
   rule: 'must be valid email address',
 });
 ```
+
+`errorName` keeps `err.name` as `'ValidationError'` when a bundler renames
+the class. A class that declares none gets its runtime class name.
 
 ### Code Snippet Extraction
 
