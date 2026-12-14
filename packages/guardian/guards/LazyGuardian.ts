@@ -108,6 +108,8 @@ export class LazyGuardian<T> extends BaseGuardian<T> {
    * @param metaData - Optional metadata. Sets `title`/`description` on
    *                   the schema-emit surface so recursive types can
    *                   surface a useful identifier in generated docs.
+   * @throws {GuardianError} When `metaData` sets `requiredMessage` or
+   *   `typeMessage`: set them on the guardian the thunk returns.
    */
   constructor(
     thunk: () => FinishedGuardian<T>,
