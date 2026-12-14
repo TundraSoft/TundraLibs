@@ -56,7 +56,10 @@ describe('normalizePasskeyConfig', () => {
   });
 
   it('should reject malformed blocks with INVALID_OPTION', () => {
-    const cases: Record<string, unknown>[] = [
+    const cases: unknown[] = [
+      null,
+      'bad',
+      [],
       { rpId: '', rpName: 'x', origins: [ORIGIN] },
       { rpId: 'https://x.dev', rpName: 'x', origins: [ORIGIN] },
       { rpId: RP_ID, rpName: '', origins: [ORIGIN] },

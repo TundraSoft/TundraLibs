@@ -58,6 +58,9 @@ function invalid(reason: string): PactError {
 export function normalizePasskeyConfig(
   config: PactPasskeyConfig,
 ): NormalizedPasskeyConfig {
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+    throw invalid('must be a PactPasskeyConfig object');
+  }
   if (typeof config.rpId !== 'string' || config.rpId.trim() === '') {
     throw invalid('rpId must be a non-empty domain');
   }

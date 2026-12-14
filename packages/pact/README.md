@@ -54,7 +54,7 @@ or better-auth. All cryptography is delegated to
 | [Security](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Security)                   | The error contract, enumeration resistance, bound principals, threat notes                       |
 | [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware)               | express / fastify / oak / hono adapters and the neutral core                                     |
 | [Passkeys](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Passkeys)                   | WebAuthn registration and login, usernameless sign-in, clone detection                           |
-| [Roadmap](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Roadmap)                     | Known limitations and planned work                                                               |
+| [Roadmap](https://github.com/TundraSoft/TundraLibs/blob/main/packages/pact/ROADMAP.md)    | Known limitations and planned work                                                               |
 
 ## Installation
 
@@ -214,7 +214,7 @@ See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
   [Tenants](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Tenants).
 - **OAuth as helpers, not a framework** — `oauthRedirect()` (URL, state,
   PKCE verifier, nonce) and `oauthLogin()` feeding the standard session
-  pipeline. Seven presets plus generic OIDC discovery; inbound `id_token`s
+  pipeline. Six presets plus generic OIDC discovery; inbound `id_token`s
   are JWKS-verified with the algorithm pinned to the key. See
   [OAuth](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuth).
 - **Opt-in caching with a named namespace** — no config means every check
@@ -274,7 +274,7 @@ authorization ("edit this post" is app
 logic); group/role membership resolution (compose effective grants in your
 `getUser`).
 
-See the [Roadmap](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Roadmap) for known limitations and planned
+See the [Roadmap](https://github.com/TundraSoft/TundraLibs/blob/main/packages/pact/ROADMAP.md) for known limitations and planned
 work.
 
 ## License

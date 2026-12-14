@@ -93,15 +93,16 @@ both directions. `created_at` columns are app-only; pact never reads them.
 
 ### users
 
-| Column          | Type | Null     | Hook field · TS type                     | Requirement                                                                     |
-| --------------- | ---- | -------- | ---------------------------------------- | ------------------------------------------------------------------------------- |
-| `id`            | TEXT | NOT NULL | `PactStoredUser.id` · `string`           | Primary key; becomes the USER principal id; one id namespace with API keys      |
-| `identifier`    | TEXT | NOT NULL | — (lookup only)                          | UNIQUE — serves `getUser({by:'IDENTIFIER'})` and settles register races         |
-| `status`        | TEXT | NOT NULL | `.status` · `string`                     | Must hold a value comparable against `activeStatuses`                           |
-| `password_hash` | TEXT | NULL     | `.passwordHash?` · `string`              | pact-written pbkdf2 string via `createUser`/`setPassword`; NULL = password-less |
-| `mfa_secret`    | TEXT | NULL     | `.mfaSecret?` · `string`                 | Store encrypted; `getUser` returns it decrypted (raw base32 seed)               |
-| `grants`        | TEXT | NOT NULL | `.grants` · `string`                     | Verbatim `serializeGrants` JSON; never edited in SQL                            |
-| `metadata`      | JSON | NULL     | `.metadata?` · `Record<string, unknown>` | Copied verbatim onto the resolved principal                                     |
+| Column          | Type   | Null     | Hook field · TS type                     | Requirement                                                                       |
+| --------------- | ------ | -------- | ---------------------------------------- | --------------------------------------------------------------------------------- |
+| `id`            | TEXT   | NOT NULL | `PactStoredUser.id` · `string`           | Primary key; becomes the USER principal id; one id namespace with API keys        |
+| `identifier`    | TEXT   | NOT NULL | — (lookup only)                          | UNIQUE — serves `getUser({by:'IDENTIFIER'})` and settles register races           |
+| `status`        | TEXT   | NOT NULL | `.status` · `string`                     | Must hold a value comparable against `activeStatuses`                             |
+| `password_hash` | TEXT   | NULL     | `.passwordHash?` · `string`              | pact-written pbkdf2 string via `createUser`/`setPassword`; NULL = password-less   |
+| `mfa_secret`    | TEXT   | NULL     | `.mfaSecret?` · `string`                 | Store encrypted; `getUser` returns it decrypted (raw base32 seed)                 |
+| `totp_step`     | BIGINT | NULL     | `claimTotpStep` hook                     | Last accepted 30-second TOTP step; updated monotonically (`WHERE totp_step < $2`) |
+| `grants`        | TEXT   | NOT NULL | `.grants` · `string`                     | Verbatim `serializeGrants` JSON; never edited in SQL                              |
+| `metadata`      | JSON   | NULL     | `.metadata?` · `Record<string, unknown>` | Copied verbatim onto the resolved principal                                       |
 
 ### user_oauth_links
 
@@ -197,13 +198,18 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
     };
   },
   saveSession: (s) =>
-    db.run(
-      `INSERT INTO sessions (id, user_id, expires_at, generation, rotated_at, metadata)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (id) DO UPDATE
-         SET expires_at = $3, generation = $4, rotated_at = $5`,
-      [s.id, s.userId, s.expiresAt, s.generation, s.rotatedAt, s.metadata],
-    ),
+    (s.generation ?? 0) > 0
+      // Rotation write: update an existing family only, so a refresh racing
+      // a concurrent logout cannot resurrect a deleted session.
+      ? db.run(
+        `UPDATE sessions SET generation = $2, rotated_at = $3 WHERE id = $1`,
+        [s.id, s.generation, s.rotatedAt],
+      )
+      : db.run(
+        `INSERT INTO sessions (id, user_id, expires_at, generation, rotated_at, metadata)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [s.id, s.userId, s.expiresAt, s.generation, s.rotatedAt, s.metadata],
+      ),
   getSession: (id) => db.one('SELECT ... FROM sessions WHERE id = $1', [id]),
   deleteSession: (id) => db.run('DELETE FROM sessions WHERE id = $1', [id]),
   deleteSessions: (userId) =>
@@ -232,9 +238,9 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
   status; keep the row when you want revoked keys auditable.
 - **sessions** — for the JWT strategy each row is a refresh family
   (`id` = the `sid` claim), not an access token; access tokens are signed,
-  not stored. The upsert shown updates only rotation fields for an existing
-  id — see the `saveSession` note in [Hooks](Pact-Hooks.md) about not
-  resurrecting deleted sessions with blind writes. An `expires_at` sweep
+  not stored. The sketch above inserts on initial mint (`generation` absent
+  or `0`) and runs a plain `UPDATE` on rotation (`generation > 0`) so a
+  refresh racing a logout cannot resurrect a deleted row — see [Hooks](Pact-Hooks.md). An `expires_at` sweep
   (cron `DELETE WHERE expires_at < now()`) keeps the table bounded; expiry
   is enforced by pact regardless.
 - **passkeys** — one row per registered authenticator; a user may hold

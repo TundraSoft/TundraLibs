@@ -231,6 +231,31 @@ describe('createPactMiddleware — HMAC', () => {
     asserts.assert(!swapped.ok);
   });
 
+  it('rejects an HMAC request when a body arrived but raw bytes are unavailable, even when optional', async () => {
+    const core = createPactMiddleware(pact, { hmac: {}, optional: true });
+    const framings: Record<string, string>[] = [
+      { 'content-length': '19' },
+      { 'transfer-encoding': 'chunked' },
+    ];
+    for (const framing of framings) {
+      const emptySigned = await signed({ body: null, headers: framing });
+      const verdict = await core.authenticate({
+        ...emptySigned,
+        body: () => Promise.resolve(null),
+      });
+      asserts.assert(!verdict.ok, JSON.stringify(framing));
+      asserts.assertEquals(verdict.denial.status, 401);
+      asserts.assertEquals(verdict.denial.body, {
+        error: 'INVALID_CREDENTIALS',
+      });
+    }
+    const zeroLength = await signed({
+      body: null,
+      headers: { 'content-length': '0' },
+    });
+    asserts.assert((await core.authenticate(zeroLength)).ok);
+  });
+
   it('rejects a missing, malformed, or stale timestamp before reading the body or verifying', async () => {
     const core = createPactMiddleware(pact, { hmac: { maxSkew: 60 } });
     const now = Math.floor(Date.now() / 1000);

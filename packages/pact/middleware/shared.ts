@@ -29,6 +29,42 @@ export const DEFAULT_SCHEMES: readonly PactCredential['scheme'][] = [
 ];
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
+const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true });
+
+/**
+ * Whether the request carries a body. The raw bytes settle it when the
+ * adapter can see them; otherwise the framing headers do — a parser may
+ * have consumed the stream before the adapter ran.
+ */
+export function hasBody(
+  req: PactMiddlewareRequest,
+  raw: Uint8Array | string | null,
+): boolean {
+  if (raw !== null) return raw.length > 0;
+  const length = req.header('content-length');
+  return (length !== null && length.trim() !== '0') ||
+    req.header('transfer-encoding') !== null;
+}
+
+/**
+ * Decode Basic base64 bytes as UTF-8 (RFC 7617), falling back to
+ * Latin-1 (legacy RFC 2617 clients) when the bytes are not valid UTF-8.
+ */
+function decodeBasic(encoded: string): string | null {
+  let latin1: string;
+  try {
+    latin1 = atob(encoded);
+  } catch {
+    return null;
+  }
+  const bytes = new Uint8Array(latin1.length);
+  for (let i = 0; i < latin1.length; i++) bytes[i] = latin1.charCodeAt(i);
+  try {
+    return UTF8_STRICT.decode(bytes);
+  } catch {
+    return latin1;
+  }
+}
 
 /**
  * An empty prefix reads the whole header, so it must not share that
@@ -220,12 +256,8 @@ function readBasic(
 ): PactCredential | null | undefined {
   const encoded = carried(req, config.basic);
   if (encoded === null) return undefined;
-  let decoded: string;
-  try {
-    decoded = atob(encoded);
-  } catch {
-    return null;
-  }
+  const decoded = decodeBasic(encoded);
+  if (decoded === null) return null;
   const pair = splitPair(decoded);
   if (pair === null) return null;
   return config.basic.credential === 'apiKey'
@@ -288,18 +320,24 @@ export function readCarrier(
  * Render the request signing template — the string the client signed.
  * Derived components come from the request view, `${x-…}` keys from the
  * configured headers, `${content-digest}` from the raw body, any other
- * key from the header of that name (empty when absent).
+ * key from the header of that name (empty when absent). Returns `null`
+ * when `${content-digest}` is signed and the framing headers show a body
+ * arrived whose raw bytes are unavailable (e.g. consumed by a body
+ * parser without `rawBody`), so empty bytes are never hashed in its place.
  */
 export async function requestPayload(
   req: PactMiddlewareRequest,
   config: PactMiddlewareConfig,
-): Promise<string> {
+): Promise<string | null> {
   const query = queryOf(req);
   const authority = (req.authority ?? '').toLowerCase();
   const scheme = (req.scheme ?? '').toLowerCase();
-  const digest = config.hmac.template.keys.includes('content-digest')
-    ? await contentDigest(await req.body?.() ?? null)
-    : '';
+  let digest = '';
+  if (config.hmac.template.keys.includes('content-digest')) {
+    const raw = await req.body?.() ?? null;
+    if (raw === null && hasBody(req, null)) return null;
+    digest = await contentDigest(raw);
+  }
   return config.hmac.template.render((key) => {
     switch (key) {
       case '@method':
@@ -360,11 +398,13 @@ export async function extractCredential(
   const carrier = readCarrier(req, config);
   if (carrier === null) return null;
   if (carrier.kind === 'credential') return carrier.credential;
+  const payload = await requestPayload(req, config);
+  if (payload === null) return null;
   return {
     scheme: 'HMAC',
     keyId: carrier.keyId,
     signature: carrier.signature,
-    payload: await requestPayload(req, config),
+    payload,
     algorithm: config.hmac.algorithm,
   };
 }

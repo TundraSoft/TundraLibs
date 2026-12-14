@@ -58,15 +58,15 @@ running (one per tenant, say), see
 
 ## Presets
 
-| Kind        | Notes                                                          |
-| ----------- | -------------------------------------------------------------- |
-| `GOOGLE`    | OIDC; nonce + id_token verification                            |
-| `GITHUB`    | Plain OAuth2; profile from the userinfo API                    |
-| `MICROSOFT` | Tenant-scoped endpoints — `tenant` option, default `common`    |
-| `APPLE`     | Identity from the id_token; `response_mode=form_post` callback |
-| `DISCORD`   | Plain OAuth2                                                   |
-| `FACEBOOK`  | Plain OAuth2                                                   |
-| `OIDC`      | Generic: endpoint discovery from `issuer`                      |
+| Kind        | Notes                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------ |
+| `GOOGLE`    | OIDC; nonce + id_token verification                                                              |
+| `GITHUB`    | Plain OAuth2; profile from the userinfo API                                                      |
+| `MICROSOFT` | OIDC; tenant-scoped endpoints (`tenant` option, default `common`), nonce + id_token verification |
+| `APPLE`     | Identity from the id_token; `response_mode=form_post` callback                                   |
+| `DISCORD`   | Plain OAuth2                                                                                     |
+| `FACEBOOK`  | Plain OAuth2                                                                                     |
+| `OIDC`      | Generic: endpoint discovery from `issuer`                                                        |
 
 `scopes` overrides a preset's defaults; `authParams` adds authorization-URL
 extras but can never override the generated `state`, PKCE, nonce, or
@@ -156,7 +156,12 @@ defaults is the hook's decision.
 
 Where a preset carries an id_token, its signature is verified against the
 provider's JWKS with the algorithm taken from the matched key, never from
-the token header. The `idToken` option sets the availability policy:
+the token header. `GOOGLE` accepts both documented Google `iss` values
+(`https://accounts.google.com` and `accounts.google.com`); `MICROSOFT`
+checks `iss` against `https://login.microsoftonline.com/{tenant}/v2.0` for
+a concrete tenant and skips `iss` pinning for multi-tenant aliases
+(`common`, `organizations`, `consumers`), where tokens carry the user's
+actual tenant id. The `idToken` option sets the availability policy:
 `'PREFERRED'` (default) degrades to claim-validated decoding when the key
 set is unreachable, emitting the `idTokenUnverified` event; `'REQUIRED'`
 fails the login instead. Signature and claim failures are fatal under both

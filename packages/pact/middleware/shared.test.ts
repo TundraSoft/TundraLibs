@@ -5,6 +5,7 @@
  * @module
  */
 import * as asserts from '@std/asserts';
+import { encodeBase64 } from '@std/encoding';
 import { describe, it } from '@tundralibs/compat/test';
 import {
   extractCredential,
@@ -47,6 +48,21 @@ describe('extractCredential', () => {
     asserts.assertEquals(
       await extractCredential(request({ authorization: 'ApiKey k1:s:1' })),
       { scheme: 'APIKEY', keyId: 'k1', secret: 's:1' },
+    );
+  });
+
+  it('should decode UTF-8 Basic credentials and still preserve legacy Latin-1 clients', async () => {
+    const utf8 = encodeBase64(
+      new TextEncoder().encode('josé@example.com:pässwörd'),
+    );
+    asserts.assertEquals(
+      await extractCredential(request({ authorization: `Basic ${utf8}` })),
+      { scheme: 'BASIC', identifier: 'josé@example.com', password: 'pässwörd' },
+    );
+    const latin1 = btoa('jos\u00e9:p\u00e4ss');
+    asserts.assertEquals(
+      await extractCredential(request({ authorization: `Basic ${latin1}` })),
+      { scheme: 'BASIC', identifier: 'josé', password: 'päss' },
     );
   });
 
@@ -188,6 +204,30 @@ describe('extractCredential', () => {
         null,
       )}`,
     );
+    // A request whose framing headers show a body arrived, but whose raw
+    // bytes are unavailable, must not silently digest empty bytes.
+    asserts.assertStrictEquals(
+      await extractCredential(
+        request({ ...headers, 'content-length': '17' }, { method: 'post' }),
+        { hmac: {} },
+      ),
+      null,
+    );
+    asserts.assertStrictEquals(
+      await extractCredential(
+        request({ ...headers, 'transfer-encoding': 'chunked' }, {
+          method: 'post',
+        }),
+        { hmac: {} },
+      ),
+      null,
+    );
+    // An explicit Content-Length: 0 is genuinely bodiless.
+    const zeroLen = await extractCredential(
+      request({ ...headers, 'content-length': '0' }, { method: 'post' }),
+      { hmac: {} },
+    );
+    asserts.assert(zeroLen?.scheme === 'HMAC');
   });
 
   it('should treat a scheme excluded by options as absent', async () => {

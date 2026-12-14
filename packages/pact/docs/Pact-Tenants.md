@@ -169,10 +169,12 @@ choice when the tenant is known from the account:
   group's tenant instead of the user's. The principal then carries one set
   of keys per tenant, which suits tens of tenants per person.
 - A tenant's own SSO provider must link to the existing account instead of
-  creating a second one. pact never links automatically, to prevent account takeover,
-  so leave `autoProvision` off for tenant providers. pact then throws
-  `OAUTH_UNLINKED`, and your app links the identity after checking that the
-  tenant vouches for that email.
+  creating a second one. Automatic linking is off by default to prevent
+  account takeover: leave `autoProvision` and `linkVerifiedEmail` off and
+  link manually after `verifyOAuth` (or `OAUTH_UNLINKED`) once you confirm
+  the tenant vouches for that address, or opt into `linkVerifiedEmail` with
+  the `linkOAuth` hook for providers whose verified emails you trust
+  ([OAuth](Pact-OAuth.md#provisioning-and-linking)).
 
 ### One account per tenant
 

@@ -11,8 +11,8 @@ block production use; each has a documented workaround today.
 | `TOKEN` scheme (static webhook-style tokens) | Model as API keys                                                                              | First-class hashed static tokens                                                                                             |
 | OAuth provider-token access                  | Provider tokens serve the login exchange and are discarded                                     | Surfacing (and refreshing) provider tokens for API calls on the user's behalf                                                |
 | Claims/attribute rules                       | Bitmask modules only; attribute logic stays in app code                                        | A small claims DSL over the bitmask kernel                                                                                   |
-| Encrypted cache entries                      | API-key cache trusts the engine ([Caching](Pact-Caching.md))                                   | Optional pact-side encryption of its own cache payloads                                                                      |
+| Encrypted cache entries                      | API-key cache trusts the engine ([Caching](docs/Pact-Caching.md))                              | Optional pact-side encryption of its own cache payloads                                                                      |
 
 ---
 
-[← Back to Pact](../README.md)
+[← Back to Pact](README.md)

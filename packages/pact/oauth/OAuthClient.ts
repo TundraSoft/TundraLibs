@@ -42,6 +42,16 @@ const EMAIL_TRUST: ReadonlySet<string> = new Set(['CLAIM', 'ALWAYS', 'NEVER']);
 /** OIDC discovery-document cache lifetime — one hour. */
 const DISCOVERY_TTL_MS = 3_600_000;
 
+/**
+ * Microsoft multi-tenant endpoint aliases: tokens issued through these
+ * carry the user's actual tenant GUID in `iss`, not the literal alias.
+ */
+const MULTI_TENANT_ALIASES: ReadonlySet<string> = new Set([
+  'common',
+  'organizations',
+  'consumers',
+]);
+
 /** Resolved provider endpoints (preset constants or oidc discovery). */
 type Endpoints = {
   authorization: string;
@@ -149,7 +159,9 @@ function resolveAnchor(name: string, config: PactOAuthProviderConfig): string {
       reason: "must be 'CLAIM', 'ALWAYS' or 'NEVER'",
     });
   }
-  const preset = PROVIDERS[config.kind];
+  const preset = Object.hasOwn(PROVIDERS, config.kind)
+    ? PROVIDERS[config.kind]
+    : undefined;
   if (preset === undefined) {
     throw new PactError('INVALID_OPTION', {
       option: `oauth.${name}.kind`,
@@ -411,12 +423,25 @@ export class OAuthClient extends RESTler {
       // For OIDC the anchor is the CONFIGURED (https-validated) issuer —
       // checking a token against an issuer the discovery document itself
       // supplied would be circular.
-      issuer: this.__config.kind === 'OIDC'
-        ? this.__config.issuer
-        : this.__preset.issuer,
+      issuer: this.__expectedIssuer(),
       audience: this.__config.clientId,
       nonce: params.expectedNonce,
     });
+  }
+
+  /** Expected `iss` claim(s) for this instance's id_token verification. */
+  private __expectedIssuer(): string | readonly string[] | undefined {
+    if (this.__config.kind === 'OIDC') return this.__config.issuer;
+    const presetIssuer = this.__preset.issuer;
+    if (
+      typeof presetIssuer !== 'string' || !presetIssuer.includes('{tenant}')
+    ) {
+      return presetIssuer;
+    }
+    const tenant = this.__config.tenant ?? 'common';
+    return MULTI_TENANT_ALIASES.has(tenant.toLowerCase())
+      ? undefined
+      : presetIssuer.replace('{tenant}', tenant);
   }
 
   /** Preset endpoints, with oidc discovery cached. */
@@ -457,7 +482,6 @@ export class OAuthClient extends RESTler {
             reason: 'discovery document failed schema validation',
           }, cause as Error);
         }
-        this.__discoveredAt = Date.now();
         this.__discovered = {
           authorization: this.__requireTrusted(
             discovered.authorization_endpoint,
@@ -473,6 +497,7 @@ export class OAuthClient extends RESTler {
             ? undefined
             : this.__requireTrusted(discovered.jwks_uri, 'jwks'),
         };
+        this.__discoveredAt = Date.now();
       }
       return this.__discovered;
     }
