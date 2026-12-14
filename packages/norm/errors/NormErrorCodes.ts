@@ -61,6 +61,9 @@ export type NormErrorCode =
   /** A write was given nothing to write — `insert()` / `upsert()` with
    * no rows, or `update()` with no column to set. */
   | 'EMPTY_PAYLOAD'
+  /** An `update()` on an audited entity sets a primary-key column from
+   * an expression, so norm cannot know the new key to mirror. */
+  | 'AUDIT_KEY_EXPRESSION'
   // ── Crypto surface ({@link NormCryptoError}) ───────────────────────
   /** Encryption / decryption was requested but no `secret` was
    * supplied to `new Norm({ secret })`. */

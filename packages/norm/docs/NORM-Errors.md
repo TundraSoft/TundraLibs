@@ -117,7 +117,7 @@ surface that raises them.
 
 ## Query surface codes
 
-Thirteen codes, all carried by `NormQueryError` and all raised before the
+Fourteen codes, all carried by `NormQueryError` and all raised before the
 engine is touched. They describe a shape the repository cannot execute,
 never a database failure. Two of them (`TEMPORAL_PAST`,
 `TEMPORAL_OVERLAP`) apply only to a `temporal` entity's `insert()`.
@@ -137,6 +137,7 @@ never a database failure. Two of them (`TEMPORAL_PAST`,
 | `INVALID_FILTER`        | A filter passes an empty list of values (`$in: []`, `$nin: []`, or `[]` as the value), or an `update()` / `delete()` filter key reads through a declared relation (`'@Alias.@col'`). Those two filter on the entity's own columns only.                                                                                                         |                                                                                                                                                                          |
 | `INVALID_PAGING`        | A `limit` or `offset` passed to `find()` / `findOne()` is not a whole number, zero or more.                                                                                                                                                                                                                                                     |                                                                                                                                                                          |
 | `EMPTY_PAYLOAD`         | `insert()` or `upsert()` was given an empty array, or `update()` was left with no column to set once validation and `defaultOnUpdate` ran.                                                                                                                                                                                                      |                                                                                                                                                                          |
+| `AUDIT_KEY_EXPRESSION`  | `update()` on an [audited](NORM-Audit.md) entity sets a primary-key column from an expression, such as `ADD`. The replica needs each row's new key, and only the database computes it.                                                                                                                                                          | Set the key to a value: read the rows, then update each by its primary key.                                                                                              |
 
 Three refusals reuse an existing code rather than getting one of their
 own: ordering by, or supplying a filter value from, an unprojected
