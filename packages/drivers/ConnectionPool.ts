@@ -738,9 +738,15 @@ export class ConnectionPool<T> {
  * Construction-time shape check for the `pool` option. Verifies field
  * types and the `min ≤ max`, `max ≥ 1` and `min ≤ maxIdle ≤ max`
  * invariants; called by the engine's option processing.
+ *
+ * @param socketPool - `false` for an engine without the built-in socket
+ *   pool: an unset `max` is then the engine's own default, which this
+ *   module does not know, so `min` and `maxIdle` are checked only against
+ *   an explicit `max`.
  */
 export function validatePoolOptions(
   value: unknown,
+  socketPool = true,
 ): value is EnginePoolOptions {
   if (value === undefined) return true;
   if (typeof value !== 'object' || value === null) return false;
@@ -753,6 +759,7 @@ export function validatePoolOptions(
   // waiters queue forever. Require at least one slot when the pool is
   // explicitly configured.
   if (pool.max !== undefined && (pool.max as number) < 1) return false;
+  const defaultMax = socketPool ? MULTI_CONNECTION_DEFAULTS.max : Infinity;
   // Enforce `min ≤ max` against the *effective* max the pool will actually
   // run with. When `max` is omitted, `resolveOptions` fills it from
   // `MULTI_CONNECTION_DEFAULTS.max` (a configured `pool` object never falls
@@ -764,16 +771,14 @@ export function validatePoolOptions(
   if (typeof pool.min === 'number') {
     const effectiveMax = pool.max !== undefined
       ? (pool.max as number)
-      : MULTI_CONNECTION_DEFAULTS.max;
+      : defaultMax;
     if (pool.min > effectiveMax) return false;
   }
   if (pool.maxIdle !== undefined) {
     // `min ≤ maxIdle ≤ max`: a warm floor above the idle cap would open
     // connections only to close them, and a cap above `max` caps nothing.
     if (!nonNegativeInt(pool.maxIdle)) return false;
-    const max = pool.max !== undefined
-      ? (pool.max as number)
-      : MULTI_CONNECTION_DEFAULTS.max;
+    const max = pool.max !== undefined ? (pool.max as number) : defaultMax;
     const min = typeof pool.min === 'number'
       ? pool.min
       : MULTI_CONNECTION_DEFAULTS.min;
