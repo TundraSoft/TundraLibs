@@ -34,9 +34,14 @@ On SQLite, `ARRAY_AGG` printed a REAL with 15 significant digits, so
 `0.30000000000000004` came back as `0.3`, and failed with
 `JSON cannot hold BLOB values` over a BLOB. It now writes a REAL with 17
 significant digits and a BLOB as `\x` and its hex digits, as JSON_ROW
-does. A REAL that 15 digits do not hold exactly reads differently. With
-`distinct`, an INTEGER `1` and a REAL `1.0` in a column without a
-numeric type are now two values. See
+does. A REAL that 15 digits do not hold exactly reads differently.
+
+With `distinct`, values now compare as written, in a column holding more
+than one storage class. An INTEGER `1` and a REAL `1.0` are two values,
+where they were one. A REAL and a TEXT holding the characters of its
+written form, such as `0.3` and `'0.3'` on SQLite 3.54, are one, where
+they were two. The bytes `X'0102'` and the TEXT `'\x0102'` are one too.
+Which of a merged pair is listed depends on row order. See
 [JSON_ROW and ARRAY_AGG values](OQL-Compatibility.md#json_row-and-array_agg-values).
 
 ## 1.7.0
