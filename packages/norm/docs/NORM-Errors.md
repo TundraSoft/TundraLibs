@@ -89,7 +89,7 @@ failures.
 | Class                   | Thrown by                                                                                                                                                                                                                                                                                            | Carries a code                                        |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | `NormError`             | The instance and configuration surface: `new Norm({...})`, dialect resolution, `runtimeOf()`; and the zoned date helpers. Also the base class.                                                                                                                                                       | Yes: four instance codes, two date helper codes.      |
-| `NormQueryError`        | The read/write surface, before any engine call: filters, projections, aggregates, upserts, scopes. An unknown local column is OQL's `TypeError`, not this; see [caveats](#guarantees-and-caveats).                                                                                                   | Yes: the 13 query-surface codes, and `INVALID_DATE`.  |
+| `NormQueryError`        | The read/write surface, before any engine call: filters, projections, aggregates, upserts, scopes. An unknown local column is OQL's `TypeError`, not this; see [caveats](#guarantees-and-caveats).                                                                                                   | Yes: the 14 query-surface codes, and `INVALID_DATE`.  |
 | `NormCryptoError`       | The crypto path: a cell that would not decrypt or decode, or a request needing a `secret` that was never configured.                                                                                                                                                                                 | Only for `MISSING_SECRET`; read-path failures do not. |
 | `NormDefinitionError`   | `Column` builders, `Entity()` / `Schema()` / `use()` and the compile pass. Aggregates every finding on `context.issues`.                                                                                                                                                                             | Yes, every definition code.                           |
 | `NormMigrationError`    | The `Migrator`: drift, blocked drops, plan mismatches, lock contention, refused rewrites. Also `memorySource()`, for a snapshot key that is not a version.                                                                                                                                           | Yes, the migration codes, plus `MISSING_SECRET`.      |
@@ -121,12 +121,12 @@ in one process are told apart without parsing anything. Definition
 errors from `Entity()` / `Schema()` are raised before any instance
 exists and carry no `norm`.
 
-There are 45 codes in the `NormErrorCode` union, grouped below by the
+There are 46 codes in the `NormErrorCode` union, grouped below by the
 surface that raises them.
 
 ## Query surface codes
 
-Thirteen codes, all carried by `NormQueryError` and all raised before the
+Fourteen codes, all carried by `NormQueryError` and all raised before the
 engine is touched. They describe a shape the repository cannot execute,
 never a database failure. Two of them (`TEMPORAL_PAST`,
 `TEMPORAL_OVERLAP`) apply only to a `temporal` entity's `insert()`.
@@ -146,6 +146,7 @@ never a database failure. Two of them (`TEMPORAL_PAST`,
 | `INVALID_FILTER`        | A filter passes an empty list of values (`$in: []`, `$nin: []`, or `[]` as the value), or an `update()` / `delete()` filter key reads through a declared relation (`'@Alias.@col'`). Those two filter on the entity's own columns only.                                                                                                         | With no values, skip the call for `$in` or drop the condition for `$nin`. For `update()` / `delete()`, find the rows first, then use their keys.                         |
 | `INVALID_PAGING`        | A `limit` or `offset` passed to `find()` / `findOne()` is not a whole number, zero or more.                                                                                                                                                                                                                                                     | Pass a whole number, zero or more, or leave `limit` / `offset` out.                                                                                                      |
 | `EMPTY_PAYLOAD`         | `insert()` or `upsert()` was given an empty array, or `update()` was left with no column to set once validation and `defaultOnUpdate` ran.                                                                                                                                                                                                      | Skip the call when there is nothing to write; give `update()` at least one column to set.                                                                                |
+| `AUDIT_KEY_EXPRESSION`  | `update()` on an [audited](NORM-Audit.md) entity sets a primary-key column from an expression, such as `ADD`. The replica needs each row's new key, and only the database computes it.                                                                                                                                                          | Set the key to a value: read the rows, then update each by its primary key.                                                                                              |
 
 Three refusals reuse an existing code rather than getting one of their
 own: ordering by, or supplying a filter value from, an unprojected

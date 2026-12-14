@@ -20,6 +20,9 @@ changelog has those.
   - [A temporal `unique` with `EffectiveTo` is accepted again](#a-temporal-unique-with-effectiveto-is-accepted-again)
   - [An `insertOnly()` column is not stamped by `defaultOnUpdate()`](#an-insertonly-column-is-not-stamped-by-defaultonupdate)
   - [A definition mistake throws `NormDefinitionError`](#a-definition-mistake-throws-normdefinitionerror)
+  - [A JSON list through a to-many relation is met by one related row](#a-json-list-through-a-to-many-relation-is-met-by-one-related-row)
+  - [Audit tells timestamp keys apart to the millisecond](#audit-tells-timestamp-keys-apart-to-the-millisecond)
+  - [An audited update that sets the key from an expression is refused](#an-audited-update-that-sets-the-key-from-an-expression-is-refused)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
@@ -193,6 +196,36 @@ text still matches.
 positive integer. It now throws `NormMigrationError` with the code
 `INVALID_SOURCE` and the same message, so a `catch` that tests for
 `TypeError` no longer matches it.
+
+### A JSON list through a to-many relation is met by one related row
+
+A filter through a relation the read does not project runs as an EXISTS
+subquery. A `$in`, `$nin` or list of JSON objects in it, such as
+`{ '@Items.@id': 2, '@Items.@meta': { $in: [{ a: 1 }] } }`, became a
+subquery of its own, so two different related rows could meet the
+filter. One related row must now meet the list and the relation's other
+conditions together, and such a filter returns fewer rows than before.
+A filter on a keyed digest in the `legacyHashes` window changes the same
+way.
+
+### Audit tells timestamp keys apart to the millisecond
+
+When a foreign-key action deleted or changed rows of an audited table,
+norm matched those rows by their primary key as text, which drops a
+timestamp's milliseconds. Two rows whose keys were less than a second
+apart were taken for one, so a cascading delete on Postgres or MariaDB
+left one of their replica versions open. Each row's version is now
+closed. A version an earlier release left open stays open.
+
+### An audited update that sets the key from an expression is refused
+
+An `update()` on an audited entity that sets a primary-key column from
+an expression, such as `{ id: { $$_expression: 'ADD', args: ['@id', 100] } }`,
+ran, but the replica did not follow the key change: the old key's
+version stayed open. It now throws a `NormQueryError` with code
+`AUDIT_KEY_EXPRESSION` before any write. A key set to bytes or to a
+`LITERAL` had the same gap; it is now mirrored like any other value, so
+the old key's version closes and the new key's opens.
 
 ## 1.16.0
 
