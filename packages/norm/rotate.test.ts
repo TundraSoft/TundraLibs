@@ -238,7 +238,7 @@ describe('norm.rotateKey — in-place key rotation', () => {
       skipUndecryptable: true,
     });
     asserts.assertEquals(report.undecryptable, [
-      { entity: 'Vaults', column: 'secret', key: 'oldKey', cells: 1 },
+      { entity: 'Vaults', column: 'secret', key: 'oldKey', cells: 1, pks: [2] },
     ]);
     asserts.assertEquals(report.undecryptableCells, 1);
     asserts.assertEquals(report.entities[0]!.undecryptableCells, 1);
@@ -270,6 +270,62 @@ describe('norm.rotateKey — in-place key rotation', () => {
     });
     asserts.assertEquals(again.rotatedCells, 0);
     asserts.assertEquals(again.undecryptableCells, 1);
+  });
+
+  it('skipUndecryptable lists the primary keys of the first 100 cells it leaves', async () => {
+    const db = norm(KEY_A);
+    await db.repo('Vaults').insert(
+      Array.from({ length: 100 }, (_, i) => ({
+        id: i + 4,
+        secret: `s${i}`,
+        label: 'x',
+      })),
+    );
+    // Damage the body of every cell but row 1's, the key stamp intact.
+    await db.raw(
+      `UPDATE "vaults" SET "secret" = substr("secret", 1, length("secret") - 6)
+        || CASE WHEN substr("secret", -6) = 'AAAAAA' THEN 'BBBBBB'
+        ELSE 'AAAAAA' END WHERE "id" >= 2`,
+    );
+    const report = await rotateKey(db, {
+      oldKey: KEY_A,
+      newKey: KEY_B,
+      skipUndecryptable: true,
+    });
+    asserts.assertEquals(report.rotatedCells, 1);
+    asserts.assertEquals(report.undecryptable.length, 1);
+    const [left] = report.undecryptable;
+    asserts.assertEquals(left!.cells, 102);
+    asserts.assertEquals(
+      left!.pks,
+      Array.from({ length: 100 }, (_, i) => i + 2),
+    );
+  });
+
+  it('a dry run with skipUndecryptable reports what the real run leaves, writing nothing', async () => {
+    await corruptRow2();
+    const before = await norm(KEY_A).raw('SELECT * FROM "vaults"');
+    const preview = await rotateKey(norm(KEY_A), {
+      oldKey: KEY_A,
+      newKey: KEY_B,
+      rehash: true,
+      dryRun: true,
+      skipUndecryptable: true,
+    });
+    asserts.assertEquals(preview.undecryptable, [
+      { entity: 'Vaults', column: 'secret', key: 'oldKey', cells: 1, pks: [2] },
+    ]);
+    asserts.assertEquals(
+      (await norm(KEY_A).raw('SELECT * FROM "vaults"')).data,
+      before.data,
+    );
+    const real = await rotateKey(norm(KEY_A), {
+      oldKey: KEY_A,
+      newKey: KEY_B,
+      rehash: true,
+      skipUndecryptable: true,
+    });
+    asserts.assertEquals({ ...preview, dryRun: false }, real);
   });
 
   it('upgrades a legacy (un-stamped) cell as it rotates', async () => {
