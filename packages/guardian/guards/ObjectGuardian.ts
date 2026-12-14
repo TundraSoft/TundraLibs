@@ -9,7 +9,7 @@
  */
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
-import { GuardianError } from '../errors/Base.ts';
+import { GuardianError, setOwn } from '../errors/Base.ts';
 import { gateAsyncStepResult, typeMessage } from '../helpers/mod.ts';
 import type {
   FinishedGuardian,
@@ -184,6 +184,8 @@ export class ObjectGuardian<
    * both `__mode` and this in one go.
    */
   private __catchallGuard: FinishedGuardian<unknown> | undefined = undefined;
+  /** The `strict(message)` text; `undefined` keeps `Unknown property`. */
+  private __strictMessage: string | undefined = undefined;
   /**
    * Precomputed cache of `Object.entries(this.__schema)`. Schemas are
    * effectively immutable per instance (every schema-manipulation
@@ -316,8 +318,10 @@ export class ObjectGuardian<
   /**
    * Sets the validation mode to strict - allows only properties defined in the schema.
    * Each extra property fails at its own path with the message
-   * `Unknown property`, in the same error as any failing declared field.
+   * `Unknown property`, or `message` when given, in the same error as
+   * any failing declared field.
    *
+   * @param message - Optional custom error message for each unknown key
    * @returns A new ObjectGuardian with the validation applied (the receiver is never mutated)
    *
    * @example
@@ -334,8 +338,8 @@ export class ObjectGuardian<
    * err?.listCauses(); // { id: '…', age: 'Unknown property' }
    * ```
    */
-  strict(): this {
-    return this.__withMode('strict');
+  strict(message?: string): this {
+    return this.__withMode('strict', message);
   }
 
   /**
@@ -459,6 +463,7 @@ export class ObjectGuardian<
    */
   private __withMode(
     mode: 'strict' | 'strip' | 'passthrough',
+    strictMessage?: string,
   ): this {
     this.__assertModeBeforeChain(mode);
     const cloned = new ObjectGuardian<TInput, TOutput>(
@@ -466,9 +471,25 @@ export class ObjectGuardian<
       this._metaData ? { ...this._metaData } : undefined,
     );
     cloned.__mode = mode;
+    cloned.__strictMessage = strictMessage;
     // `__catchallGuard` is intentionally left undefined — flipping into
     // strict/strip/passthrough clears the catchall.
     return cloned as this;
+  }
+
+  /**
+   * Copy how unknown keys are handled (mode, catchall guardian, strict
+   * message) onto a guardian rebuilt from this one.
+   *
+   * @internal
+   */
+  private __copyModeTo<
+    I extends Record<string, unknown>,
+    O extends Record<string, unknown>,
+  >(target: ObjectGuardian<I, O>): void {
+    target.__mode = this.__mode;
+    target.__catchallGuard = this.__catchallGuard;
+    target.__strictMessage = this.__strictMessage;
   }
 
   //#endregion
@@ -591,8 +612,7 @@ export class ObjectGuardian<
     );
 
     // Copy ObjectGuardian-specific properties
-    newGuardian.__mode = this.__mode;
-    newGuardian.__catchallGuard = this.__catchallGuard;
+    this.__copyModeTo(newGuardian);
 
     // Don't copy _composedTransform - the constructor creates the correct one
     // that references the new extendedSchema
@@ -639,8 +659,7 @@ export class ObjectGuardian<
     );
 
     // Copy ObjectGuardian-specific properties
-    newGuardian.__mode = this.__mode;
-    newGuardian.__catchallGuard = this.__catchallGuard;
+    this.__copyModeTo(newGuardian);
 
     // Don't copy _composedTransform - the constructor creates the correct one
     // that references the new pickedSchema
@@ -685,8 +704,7 @@ export class ObjectGuardian<
     );
 
     // Copy ObjectGuardian-specific properties
-    newGuardian.__mode = this.__mode;
-    newGuardian.__catchallGuard = this.__catchallGuard;
+    this.__copyModeTo(newGuardian);
 
     // Don't copy _composedTransform - the constructor creates the correct one
     // that references the new omittedSchema
@@ -730,8 +748,7 @@ export class ObjectGuardian<
     );
 
     // Copy ObjectGuardian-specific properties
-    newGuardian.__mode = this.__mode;
-    newGuardian.__catchallGuard = this.__catchallGuard;
+    this.__copyModeTo(newGuardian);
 
     // Don't copy _composedTransform - the constructor creates the correct one
     // that references the new partialSchema
@@ -779,8 +796,7 @@ export class ObjectGuardian<
     );
 
     // Copy ObjectGuardian-specific properties
-    newGuardian.__mode = this.__mode;
-    newGuardian.__catchallGuard = this.__catchallGuard;
+    this.__copyModeTo(newGuardian);
 
     // Don't copy _composedTransform - the constructor creates the correct one
     // that references the new requiredSchema
@@ -827,8 +843,7 @@ export class ObjectGuardian<
     );
 
     // Copy ObjectGuardian-specific properties
-    newGuardian.__mode = this.__mode;
-    newGuardian.__catchallGuard = this.__catchallGuard;
+    this.__copyModeTo(newGuardian);
 
     // Don't copy _composedTransform - the constructor creates the correct one
     // that references the new schema
@@ -875,8 +890,7 @@ export class ObjectGuardian<
       mergedSchema,
       this._metaData,
     );
-    newGuardian.__mode = this.__mode;
-    newGuardian.__catchallGuard = this.__catchallGuard;
+    this.__copyModeTo(newGuardian);
     return newGuardian;
   }
 
@@ -902,8 +916,7 @@ export class ObjectGuardian<
       partialSchema,
       this._metaData,
     );
-    newGuardian.__mode = this.__mode;
-    newGuardian.__catchallGuard = this.__catchallGuard;
+    this.__copyModeTo(newGuardian);
     return newGuardian;
   }
 
@@ -965,8 +978,7 @@ export class ObjectGuardian<
       [to]: sourceGuard,
     } as unknown as ObjectSchema<Out>;
     const newGuardian = new ObjectGuardian<Out, Out>(newSchema, this._metaData);
-    newGuardian.__mode = this.__mode;
-    newGuardian.__catchallGuard = this.__catchallGuard;
+    this.__copyModeTo(newGuardian);
     // Pre-parse step: the input still arrives keyed on `from`, but the
     // new schema is keyed on `to`. Remap the key BEFORE the schema runs
     // — validating first (against `to`) would strip/reject the `from`
@@ -1041,8 +1053,7 @@ export class ObjectGuardian<
     // inconsistent state (introspection like `toOpenAPI()` then emits
     // `additionalProperties: false` instead of the catchall schema, and
     // any later re-chaining loses the guard entirely).
-    result.__mode = this.__mode;
-    result.__catchallGuard = this.__catchallGuard;
+    this.__copyModeTo(result);
 
     // Copy the composed transform from the transformed guardian
     (result as unknown as {
@@ -1112,20 +1123,21 @@ export class ObjectGuardian<
 
     for (const key of Object.keys(inputObj)) {
       if (schemaKeys.has(key)) continue;
-      // Defined, not assigned: `errors['__proto__'] = …` would set the
-      // map's prototype instead, drop the error and let the input pass.
-      Object.defineProperty(errors, key, {
-        value: new GuardianError('Unknown property', {
+      // Not `errors[key] = …`: for `__proto__` that sets the map's
+      // prototype, dropping the error and letting the input pass. `got`
+      // stays empty: the key is in `path`, and `toJSON()` would redact
+      // it as a value from the message and every stack line.
+      setOwn(
+        errors,
+        key,
+        new GuardianError(this.__strictMessage ?? 'Unknown property', {
           expected: 'no extra properties',
-          got: key,
+          got: undefined,
           comparison: 'strict_validation',
           type: 'unknown_property',
           path: [key],
         }),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      );
     }
   }
 
@@ -1538,8 +1550,7 @@ export class ObjectGuardian<
   ): this {
     const cloned = new ObjectGuardian<TInput, TOutput>(this.__schema, metaData);
     cloned._composedTransform = transform;
-    cloned.__mode = this.__mode;
-    cloned.__catchallGuard = this.__catchallGuard;
+    this.__copyModeTo(cloned);
     // Carry the base-transform reference so the "was a step chained on
     // top?" tell survives cloning: `describe()` / `clone()` copy the
     // parent's (possibly already-wrapped) `_composedTransform` onto a
