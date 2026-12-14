@@ -775,12 +775,19 @@ MongoDB, whose `$group` emits nothing; a `count()` query is `0` on every
 dialect. ARRAY_AGG and JSON_ROW over no rows are `NULL` on Postgres and
 MariaDB and `'[]'` on SQLite.
 
-### JSON_ROW values
+### JSON_ROW and ARRAY_AGG values
 
-JSON has no bytes, and SQLite's `json_object` prints a REAL with 15
-significant digits and refuses a BLOB. On SQLite, JSON_ROW writes a REAL
-as a JSON number with 17 significant digits and a BLOB as a string of
-`\x` and its hex digits, the form Postgres gives a `bytea` in JSON.
+JSON has no bytes, and SQLite's `json_object` and `json_group_array`
+print a REAL with 15 significant digits and refuse a BLOB. On SQLite,
+JSON_ROW and ARRAY_AGG write a REAL as a JSON number with 17 significant
+digits and a BLOB as a string of `\x` and its hex digits, the form
+Postgres gives a `bytea` in JSON. An ARRAY_AGG with `distinct` compares
+the values as written, not as SQLite stores them, which matters in a
+column holding more than one storage class. An INTEGER `1` and a REAL
+`1.0` are two values. A REAL and a TEXT holding the characters of its
+written form are one, such as `0.3` and `'0.3'` on SQLite 3.54, and so
+are the bytes `X'0102'` and the TEXT `'\x0102'`. Which of a merged pair
+is listed, the number or the string, depends on row order.
 The number is as exact as SQLite's own conversion of a double to text:
 SQLite 3.54 returned every double tested unchanged, while SQLite 3.46 is
 exact between about 1e-80 and 1e100 and was up to two units in the last

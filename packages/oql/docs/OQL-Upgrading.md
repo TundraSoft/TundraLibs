@@ -6,6 +6,8 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.8.0](#180)
+  - [SQLite `ARRAY_AGG` keeps every digit of a REAL and holds a BLOB](#sqlite-array_agg-keeps-every-digit-of-a-real-and-holds-a-blob)
 - [1.7.1](#171)
   - [MongoDB: the conditions on one join hold for one joined document](#mongodb-the-conditions-on-one-join-hold-for-one-joined-document)
   - [MongoDB writes and filters that ran differently](#mongodb-writes-and-filters-that-ran-differently)
@@ -31,6 +33,24 @@ changelog has those.
   - [An unknown `UNIX_TIMESTAMP` unit throws](#an-unknown-unix_timestamp-unit-throws)
   - [Errors that changed](#errors-that-changed)
   - [Equal values in a write bind separately](#equal-values-in-a-write-bind-separately)
+
+## 1.8.0
+
+### SQLite `ARRAY_AGG` keeps every digit of a REAL and holds a BLOB
+
+On SQLite, `ARRAY_AGG` printed a REAL with 15 significant digits, so
+`0.30000000000000004` came back as `0.3`, and failed with
+`JSON cannot hold BLOB values` over a BLOB. It now writes a REAL with 17
+significant digits and a BLOB as `\x` and its hex digits, as JSON_ROW
+does. A REAL that 15 digits do not hold exactly reads differently.
+
+With `distinct`, values now compare as written, in a column holding more
+than one storage class. An INTEGER `1` and a REAL `1.0` are two values,
+where they were one. A REAL and a TEXT holding the characters of its
+written form, such as `0.3` and `'0.3'` on SQLite 3.54, are one, where
+they were two. The bytes `X'0102'` and the TEXT `'\x0102'` are one too.
+Which of a merged pair is listed depends on row order. See
+[JSON_ROW and ARRAY_AGG values](OQL-Compatibility.md#json_row-and-array_agg-values).
 
 ## 1.7.1
 
