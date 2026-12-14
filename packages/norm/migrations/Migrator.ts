@@ -266,11 +266,10 @@ export class Migrator {
   private __hold: LockHold | undefined;
   private __historyEnsured = false;
   private __progressEnsured = false;
-  /** Parsed snapshots by version — files are write-once per version, so
-   * one apply()'s status/plan/verify passes read each at most once. */
+  /** Parsed snapshots by version, kept for one public call (see
+   * `__fresh`), so its drift checks and its plan read the same content. */
   private readonly __snapshotCache = new Map<number, MigrationSnapshot>();
-  /** Memoized source version scan; invalidated whenever `snapshot()`
-   * writes a new version. */
+  /** The source's version scan, kept for one public call. */
   private __versionsCache: number[] | undefined;
 
   /**
@@ -456,6 +455,7 @@ export class Migrator {
    * @throws {NormMigrationError} `READ_ONLY_SOURCE` when the source
    *   cannot be written (e.g. a {@link memorySource}). */
   async snapshot(): Promise<SnapshotResult> {
+    this.__fresh();
     const source = this.__writable('snapshot');
     const current = buildSnapshot(
       this.__runtime.registry,
@@ -497,6 +497,7 @@ export class Migrator {
   async renderPlans(): Promise<
     ReadonlyArray<{ version: number; files: ReadonlyArray<string> }>
   > {
+    this.__fresh();
     const source = this.__writable('renderPlans');
     const versions = await this.__fsVersions();
     const out: Array<{ version: number; files: string[] }> = [];
@@ -527,6 +528,7 @@ export class Migrator {
    * edited (`editedPending`). Hashes are recomputed from the files'
    * content on every call. */
   async status(): Promise<MigratorStatus> {
+    this.__fresh();
     const versions = await this.__fsVersions();
     const fsVersion = versions.at(-1) ?? 0;
     const dbVersion = await this.__dbHeadVersion();
@@ -561,13 +563,14 @@ export class Migrator {
    * @since 1.16.0
    */
   async verify(): Promise<VerifyResult> {
+    this.__fresh();
     const ex = this.__runtime.executor;
     const dialect = ex.capabilities.dialect;
     const notChecked = notCheckedOn(dialect);
     if (dialect === 'mongo' && ex.collections === undefined) {
       throw new NormUnsupportedError({ feature: 'verify', dialect });
     }
-    const version = await this.__appliedVersion();
+    const version = await this.__dbHeadVersion();
     if (version === 0) return { version, findings: [], notChecked };
     const head = (await this.__readSnapshot(version)).entities;
     const earlier: Record<string, SnapEntity>[] = [];
@@ -587,7 +590,7 @@ export class Migrator {
 
   /** The highest applied version, read without creating the history
    * table: a database without one has applied nothing. */
-  private async __appliedVersion(): Promise<number> {
+  private async __dbHeadVersion(): Promise<number> {
     try {
       const res = await this.__runtime.executor.execute<Row>({
         type: 'SELECT',
@@ -632,6 +635,12 @@ export class Migrator {
   /** The DDL each pending version would run, oldest first. Throws
    * loudly when a step needs an ALTER this dialect cannot do. */
   async plan(opts: { allowDrop?: boolean } = {}): Promise<PlannedStep[]> {
+    this.__fresh();
+    return await this.__plan(opts);
+  }
+
+  /** {@linkcode Migrator.plan} on the snapshots this call already read. */
+  private async __plan(opts: { allowDrop?: boolean }): Promise<PlannedStep[]> {
     const versions = await this.__fsVersions();
     const dbVersion = await this.__dbHeadVersion();
     if (dbVersion > 0 && !versions.includes(dbVersion)) {
@@ -704,8 +713,9 @@ export class Migrator {
   async apply(opts: ApplyOptions = {}): Promise<ApplyResult> {
     const started = Date.now();
     if (opts.dryRun === true) {
+      this.__fresh();
       await this.__refuseDrift();
-      const steps = await this.plan({ allowDrop: opts.allowDrop });
+      const steps = await this.__plan({ allowDrop: opts.allowDrop });
       return {
         applied: [],
         durationMs: Date.now() - started,
@@ -727,8 +737,11 @@ export class Migrator {
       // executor pins acquire+release to one connection and releases on
       // every exit path (see __withAdvisoryLock).
       await this.__withAdvisoryLock(hold, opts.lockTimeoutMs, async () => {
+        // Read again once the locks are held: a call that ran while this
+        // one waited may have read files edited since.
+        this.__fresh();
         await this.__refuseDrift();
-        const steps = await this.plan({ allowDrop: opts.allowDrop });
+        const steps = await this.__plan({ allowDrop: opts.allowDrop });
         const blocked = steps.flatMap((s) =>
           s.blockedDrops.map((b) => `v${s.version}: ${b}`)
         );
@@ -875,6 +888,7 @@ export class Migrator {
       // must not strand migrator.lock on this host, and a head read
       // before the wait could revert what a concurrent apply left.
       await this.__withAdvisoryLock(hold, opts.lockTimeoutMs, async () => {
+        this.__fresh();
         const dbVersion = await this.__dbHeadVersion();
         if (dbVersion === 0) return;
         const target = opts.to ?? dbVersion - 1;
@@ -1570,9 +1584,14 @@ export class Migrator {
     });
   }
 
-  /** The source's snapshot versions (sorted). Memoized for the run —
-   * only `snapshot()` adds versions, and it clears the memo when it does
-   * — so status/plan share ONE scan per apply(). */
+  /** Forget the snapshots and versions an earlier call read: a file
+   * edited or added since is read again, and hashed again. */
+  private __fresh(): void {
+    this.__snapshotCache.clear();
+    this.__versionsCache = undefined;
+  }
+
+  /** The source's snapshot versions (sorted), scanned once per call. */
   private async __fsVersions(): Promise<number[]> {
     return this.__versionsCache ??= await this.__source.versions();
   }
@@ -1619,22 +1638,6 @@ export class Migrator {
     if (this.__historyEnsured) return;
     await this.__runtime.executor.ddl(historyCreateQuery());
     this.__historyEnsured = true;
-  }
-
-  private async __dbHeadVersion(): Promise<number> {
-    await this.__ensureHistory();
-    const res = await this.__runtime.executor.execute<Row>(
-      {
-        type: 'SELECT',
-        table: HISTORY_TABLE_NAME,
-        columns: ['version'],
-        projection: { '@version': true },
-        orderBy: { '@version': 'DESC' },
-        limit: 1,
-      },
-    );
-    const row = (res.data as Row[])[0];
-    return row === undefined ? 0 : coerceCount(row.version);
   }
 
   /** The recorded hash for an applied version — the ONLY field
@@ -1787,9 +1790,6 @@ export class Migrator {
   }
 }
 
-/** Stable fingerprint of a version's action list. Two runs that produce
- * the same actions produce the same hash, which is what makes resuming
- * from a checkpoint safe. */
 /** Why a snapshot's content fails its own `hash` field, as the tail of
  * the DRIFT message; `undefined` when it holds. */
 function ownHashDrift(snap: MigrationSnapshot): string | undefined {
@@ -1798,9 +1798,12 @@ function ownHashDrift(snap: MigrationSnapshot): string | undefined {
   return `no longer matches its own hash (file says ${snap.hash}, ` +
     `content hashes to ${computed}) — was the file edited? A snapshot ` +
     `from norm 1.15 or earlier whose view query holds a Date needs ` +
-    `the one-time repair in NORM-Migrations.md.`;
+    `the one-time repair in NORM-Upgrading.md.`;
 }
 
+/** Stable fingerprint of a version's action list. Two runs that produce
+ * the same actions produce the same hash, which is what makes resuming
+ * from a checkpoint safe. */
 function actionsHash(actions: ReadonlyArray<MigrationAction>): string {
   return fnv1a64(JSON.stringify(actions));
 }
