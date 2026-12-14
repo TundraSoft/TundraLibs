@@ -10,6 +10,11 @@ not listed; the changelog has those.
   - [A MongoDB TLS failure fails the connect at once](#a-mongodb-tls-failure-fails-the-connect-at-once)
 - [1.11.0](#1110)
   - [A Postgres number of more than 15 significant digits is sent as `numeric`](#a-postgres-number-of-more-than-15-significant-digits-is-sent-as-numeric)
+  - [MongoDB honours `ssl` and `pool`](#mongodb-honours-ssl-and-pool)
+  - [A nested transaction that catches a failure rejects](#a-nested-transaction-that-catches-a-failure-rejects)
+  - [A dead connection is `CONNECTION_LOST`](#a-dead-connection-is-connection_lost)
+  - [MariaDB writes a `Uint8Array` as its bytes](#mariadb-writes-a-uint8array-as-its-bytes)
+  - [SQLite on Deno stores a whole number beyond int64 as `REAL`](#sqlite-on-deno-stores-a-whole-number-beyond-int64-as-real)
 - [1.9.0](#190)
   - [A Postgres session runs in UTC](#a-postgres-session-runs-in-utc)
   - [Neon types a `Date` parameter as `timestamptz`](#neon-types-a-date-parameter-as-timestamptz)
@@ -62,6 +67,71 @@ The Neon engine is unchanged: Neon binds each parameter as text that
 Postgres types from where it is used, so a `numeric` column already
 received every digit. See
 [Postgres → Numbers as parameters](../engines/postgres/Drivers-Postgres.md#numbers-as-parameters).
+
+### MongoDB honours `ssl` and `pool`
+
+drivers 1.10.0 accepted `ssl` and `pool` on the MongoDB engine and ignored
+both. They now reach the driver:
+
+| Setting                                                 | drivers 1.10.0                  | Now                                                                         |
+| ------------------------------------------------------- | ------------------------------- | --------------------------------------------------------------------------- |
+| `ssl: true` or an `ssl` object, server without TLS      | connects in plaintext           | the connect fails when server selection gives up, 30 s by default           |
+| the same with `ssl.enforce: false`                      | connects in plaintext           | connects in plaintext and emits a `notice`                                  |
+| `ssl` next to a `uri` that says `tls=false`/`ssl=false` | connects in plaintext           | `INVALID_CONFIG_VALUE` at construction                                      |
+| `pool.max`                                              | the driver's `maxPoolSize`, 100 | caps the driver's pool                                                      |
+| `pool.min`                                              | none kept open                  | `minPoolSize`: that many connections kept open                              |
+| `pool.idleTimeoutSeconds`                               | no idle limit                   | `maxIdleTimeMS`: a connection idle that long is closed                      |
+| `pool.acquireTimeoutSeconds`                            | no wait limit                   | `waitQueueTimeoutMS`: an operation that waits longer for a connection fails |
+
+The same keys in `driverOptions` still win. See
+[MongoDB → Pool](../engines/mongo/Drivers-Mongo.md#pool) and
+[MongoDB → TLS](../engines/mongo/Drivers-Mongo.md#tls).
+
+### A nested transaction that catches a failure rejects
+
+A failed statement inside a nested `tx.transaction()` block rolls back to
+the block's savepoint, taking the block's earlier statements with it. In
+drivers 1.10.0 a block that caught that error and carried on resolved, and
+the outer transaction committed without those statements.
+
+Such a block is now rolled back whole, and its `tx.transaction()` rejects
+with `SAVEPOINT_ROLLED_BACK`, the statement's error as `cause`. The outer
+transaction stays usable. A block still resolves after a caught failure when
+no statement ran before the failure, or only `SELECT` statements did. See
+[SQLEngine → Nested transactions](Drivers-SQLEngine.md#nested-transactions--savepoints).
+
+### A dead connection is `CONNECTION_LOST`
+
+| Failure                                                                                                                 | drivers 1.10.0                          | Now                                                                  |
+| ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------- |
+| Postgres and Neon: SQLSTATE `57P04` database dropped, `57P05` idle session timeout, `25P03` idle in transaction timeout | `QUERY_EXECUTION_FAILED`                | `CONNECTION_LOST`, `sqlState` kept                                   |
+| Postgres on Bun and Node: a statement written to a connection the server closed (`EPIPE`)                               | `QUERY_EXECUTION_FAILED`, no `sqlState` | the server's error by its SQLSTATE, as above, else `CONNECTION_LOST` |
+| Postgres: a socket read that fails after the handshake, such as a reset                                                 | `QUERY_EXECUTION_FAILED`                | `CONNECTION_LOST`                                                    |
+| MariaDB: `EPIPE`, `ER_SOCKET_UNEXPECTED_CLOSE`, `ER_CMD_CONNECTION_CLOSED`                                              | `QUERY_EXECUTION_FAILED`                | `CONNECTION_LOST`                                                    |
+| Redis: a failed socket write or read                                                                                    | `OPERATION_FAILED`                      | `CONNECTION_LOST`                                                    |
+| Memcached: a failed socket write or read                                                                                | the transport's own `Error`             | `CONNECTION_LOST`                                                    |
+| Memcached: `get`, `gets` or `getMany` whose connection ended mid-reply                                                  | `OPERATION_FAILED`                      | `CONNECTION_LOST`                                                    |
+| MariaDB: a transaction timeout that fires while a statement runs                                                        | the statement never settled             | `QUERY_TIMEOUT`                                                      |
+
+A failure while connecting is still `CONNECTION_FAILED`. Whether the failed
+statement ran is under
+[`CONNECTION_LOST`](Drivers-Errors.md#connection_lost).
+
+### MariaDB writes a `Uint8Array` as its bytes
+
+drivers 1.10.0 sent a `Uint8Array` parameter that was not a Node `Buffer`
+as its JSON text, `{"0":1,"1":2,…}`. It is now sent as its bytes, alone or
+inside a list parameter. Rows written before keep the text;
+[MariaDB → Type round-trips](../engines/maria/Drivers-Maria.md#type-round-trips)
+has a query that finds them and one that repairs them.
+
+### SQLite on Deno stores a whole number beyond int64 as `REAL`
+
+On Deno, drivers 1.10.0 wrapped a whole `number` beyond the int64 range,
+in a column and in a filter value alike: `1e19` stored as
+`-8446744073709551616`, and `1e100` as `0`. It is now stored as that number,
+a `REAL`, as on Bun and Node. Rows written before keep the wrapped value.
+Whole numbers inside the int64 range and `bigint` values bind as before.
 
 ## 1.9.0
 
