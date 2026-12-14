@@ -5,8 +5,9 @@ instance at construction — the right shape for a fixed set of global
 providers (Google/GitHub sign-in for every user, say). It stops fitting
 the moment provider instances are one **per tenant** instead: each
 customer brings their own enterprise identity provider (their own
-Microsoft Entra ID tenant, their own Google Workspace, their own generic
-OIDC issuer), added, edited, and removed while the app keeps running —
+Microsoft Entra ID tenant, Okta, Auth0, Cognito, Keycloak, Google Workspace
+with `allowedDomains`, or generic OIDC issuer), added, edited, and removed
+while the app keeps running —
 you cannot know that set at construction, and you cannot restart every
 running process every time one customer changes their SSO settings.
 
@@ -67,9 +68,10 @@ loop, do no network I/O — even the `OIDC` kind only resolves its
 discovery document lazily, on first `oauthRedirect`/`oauthLogin` call.
 That is also when a tenant's discovery document pointing an endpoint off
 its issuer's host is refused (see [OAuth](Pact-OAuth.md)); validate any
-`discoveryHosts` a tenant admin supplies as strictly as the issuer itself.
-Registering a thousand tenant IdPs costs nothing until a user from one of
-them actually tries to log in.
+`discoveryHosts` or `trustDiscoveryEndpoint` policy a tenant uses as strictly
+as the issuer itself, and pass an SSRF-hardened `fetch` wrapper when issuers
+are customer-supplied. Registering a thousand tenant IdPs costs nothing until a
+user from one of them actually tries to log in.
 
 ## Naming convention
 
@@ -201,10 +203,11 @@ Putting the pieces together, a per-tenant OAuth deployment is:
 
 ## What NOT to do
 
-- **Don't build an `OAuthClient` yourself outside `updateOAuth`.** The
-  class is exported for pact's own internal use; `updateOAuth` is the
-  supported way to register one, and it stays in sync with whatever
-  validation the constructor's `oauth` loop does as pact evolves.
+- **Pick one registration model.** Use `updateOAuth`/`removeOAuth` when `Pact`
+  drives the login and user-linking hooks; if your app owns account linking
+  itself and loads tenant configs dynamically per request, import
+  `OAuthClient` directly from `@tundralibs/pact/oauth` and cache instances per
+  `(tenantId, configVersion)` to reuse discovery and JWKS caches.
 - **Don't persist a tenant's config before `updateOAuth` accepts it.**
   Persist-then-validate lets a bad config sit in your database, silently
   broken, until the affected tenant's first login attempt discovers it —

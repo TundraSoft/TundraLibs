@@ -89,8 +89,7 @@ are not converted. This finds them in column `data` of table `files`:
 
 ```sql
 SELECT id FROM files
-WHERE CONVERT(data USING utf8mb4)
-  REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
+WHERE data REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
 ```
 
 and this writes each one back as its bytes (MariaDB 10.6 or later, for
@@ -105,9 +104,14 @@ UPDATE files SET data = (
     COLUMNS (i FOR ORDINALITY, b INT PATH '$')
   ) AS j
 )
-WHERE CONVERT(data USING utf8mb4)
-  REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
+WHERE data REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
 ```
+
+Both queries match the pattern against the stored bytes. A
+`CONVERT(data USING utf8mb4)` in the `WHERE` clause fails the `UPDATE` with
+`ERROR 1300` under strict mode, the default, once any row holds bytes that are
+not valid UTF-8, such as an image. The `CONVERT` inside `JSON_TABLE` sees only
+the matched rows, which are ASCII.
 
 An empty `Uint8Array` was stored as `{}`, the same two bytes as `0x7B7D`, so
 neither query touches it: check such values by hand.

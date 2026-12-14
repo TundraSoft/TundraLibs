@@ -11,6 +11,26 @@ import { BaseError, BaseErrorJson, variableReplacer } from '@tundralibs/utils';
 import type { GuardianErrorMeta } from '../types/mod.ts';
 
 /**
+ * Store `value` under `key` as an own property. Cause keys come from
+ * input, and on Node and Bun `map['__proto__'] = value` calls the
+ * inherited `__proto__` setter instead, so the entry is lost.
+ *
+ * @internal
+ */
+export function setOwn<T>(
+  map: Record<string, T>,
+  key: string,
+  value: T,
+): void {
+  Object.defineProperty(map, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+/**
  * The error every guardian raises when validation fails. Beyond the
  * message it carries structured {@link GuardianErrorMeta} context
  * (`expected`, `got`, `comparison`, `type`, `path`) plus a `cause` map
@@ -86,7 +106,7 @@ export class GuardianError extends BaseError<GuardianErrorMeta> {
         // Redact each child against ITS OWN `got` — a child message may
         // embed the child's raw offending value (default validator
         // messages interpolate it), and that value can be a secret / PII.
-        GuardianError.__setOwn(
+        setOwn(
           causeValue,
           key,
           error.__redactMessage(error.message),
@@ -238,27 +258,7 @@ export class GuardianError extends BaseError<GuardianErrorMeta> {
    */
   public addCause(key: string, error: GuardianError): void {
     this.context.cause ??= {};
-    GuardianError.__setOwn(this.context.cause, key, error);
-  }
-
-  /**
-   * Store `value` under `key` as an own property. Cause keys come from
-   * input, and on Node and Bun `map['__proto__'] = value` calls the
-   * inherited `__proto__` setter instead, so the entry is lost.
-   *
-   * @internal
-   */
-  private static __setOwn<T>(
-    map: Record<string, T>,
-    key: string,
-    value: T,
-  ): void {
-    Object.defineProperty(map, key, {
-      value,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(this.context.cause, key, error);
   }
 
   /**
@@ -397,11 +397,11 @@ export class GuardianError extends BaseError<GuardianErrorMeta> {
     for (const [key, error] of Object.entries(this.context.cause)) {
       if (visited.has(error)) {
         // Circular reference detected - just use the error message
-        GuardianError.__setOwn(causes, key, `${error.message} [circular]`);
+        setOwn(causes, key, `${error.message} [circular]`);
       } else {
         const subCauses = error.__listCausesWithVisited(visited);
         if (Object.keys(subCauses).length === 0) {
-          GuardianError.__setOwn(causes, key, error.message);
+          setOwn(causes, key, error.message);
         } else {
           for (const [subKey, subError] of Object.entries(subCauses)) {
             causes[`${key}.${subKey}`] = subError;

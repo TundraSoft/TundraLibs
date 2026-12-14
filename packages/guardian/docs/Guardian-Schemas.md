@@ -60,7 +60,7 @@ This is safer than the typical "passthrough" default — extra keys from the cli
 | -------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | `.strip()` (default) | drop unknown keys silently                                     | API request validation, internal boundaries                                |
 | `.passthrough()`     | keep unknown keys on the output                                | forward-compatible wire protocols where unknown fields should flow through |
-| `.strict()`          | fail each unknown key at its own path, beside any field errors | strict API contracts, config files                                         |
+| `.strict(msg?)`      | fail each unknown key at its own path, beside any field errors | strict API contracts, config files                                         |
 | `.catchall(g)`       | run guardian `g` against every **unknown** key's value         | partially-typed bags where extras must still pass a shared validator       |
 
 ```typescript
@@ -68,6 +68,10 @@ import { Guardian } from '@tundralibs/guardian';
 
 const Strict = Guardian.object({ id: Guardian.number() }).strict();
 Strict.parse({ id: 1, extra: 'x' }); // throws — `extra`: 'Unknown property'
+
+const Form = Guardian.object({ id: Guardian.number() })
+  .strict('Not a field of this form');
+Form.parse({ id: 1, extra: 'x' }); // throws — `extra`: 'Not a field of this form'
 
 const Open = Guardian.object({ id: Guardian.number() }).passthrough();
 Open.parse({ id: 1, extra: 'x' }); // → { id: 1, extra: 'x' }
