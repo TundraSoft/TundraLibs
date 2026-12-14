@@ -452,7 +452,8 @@ Requests carry `rapid-swap: 1` (the only header the representer reads) plus
   fires on it with `{ url, method }`.
 - **Events:** `rapid:swapped` after a successful swap (a
   `data-swap-status` status included, so read `detail.status`) — detail
-  `{ status, url, method, swap, title? }`, the full swap identity, so
+  `{ status, url, method, swap, swapStatus?, title? }`, the full swap
+  identity (`swapStatus` as the swap was given it), so
   listeners (and the history module) never re-derive it (re-init widgets
   there — for `data-swap="outer"` it fires on the REPLACEMENT node, since
   the original was detached); `rapid:error` with `{ status, body }` when
@@ -791,8 +792,9 @@ until then, live updates are a listening-server feature.
 The opt-in **history module** (`/__rapid/history.js`, served like the
 runtime) gives swap navigation a working address bar and back button —
 with **no DOM cache, ever**: back/forward RE-FETCHES the recorded URL
-into the recorded region (marker-keyed `history.state`; a full
-navigation when the region is gone), so what restore shows is always
+into the recorded region, with the `swap` and `swapStatus` the pushed
+swap had (marker-keyed `history.state`; a full navigation when the
+region is gone or the swap fails), so what restore shows is always
 what the server would serve, with auth/etag/`Vary` in the path.
 
 Pushes are per-interaction opt-in, never automatic:

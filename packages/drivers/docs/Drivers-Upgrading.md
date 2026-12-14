@@ -6,6 +6,8 @@ not listed; the changelog has those.
 
 ## Table of Contents
 
+- [1.12.0](#1120)
+  - [A MongoDB TLS failure fails the connect at once](#a-mongodb-tls-failure-fails-the-connect-at-once)
 - [1.11.0](#1110)
   - [A Postgres number of more than 15 significant digits is sent as `numeric`](#a-postgres-number-of-more-than-15-significant-digits-is-sent-as-numeric)
   - [MongoDB honours `ssl` and `pool`](#mongodb-honours-ssl-and-pool)
@@ -21,6 +23,16 @@ not listed; the changelog has those.
   - [A colon after a colon never opens a placeholder](#a-colon-after-a-colon-never-opens-a-placeholder)
   - [Error codes and messages](#error-codes-and-messages)
   - [SQLite binds `-0` as `0` and whole numbers as integers](#sqlite-binds--0-as-0-and-whole-numbers-as-integers)
+
+## 1.12.0
+
+### A MongoDB TLS failure fails the connect at once
+
+With `ssl` set and `ssl.enforce` not `false`, a connect whose servers all
+fail at the TLS layer (a server without TLS, a refused certificate)
+rejected when server selection gave up, 30 s by default. It now rejects as
+soon as the driver reports the failure, within milliseconds, with the same
+`OPERATION_FAILED` code and reason.
 
 ## 1.11.0
 
