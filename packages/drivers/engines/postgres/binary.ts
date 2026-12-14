@@ -17,7 +17,8 @@
  *   …outside int8 range → float8 (701)      binary, 8 bytes BE IEEE 754
  * - non-integer `number`→ float8 (701)      binary, 8 bytes BE IEEE 754
  *   …either of the float8 cases, finite, whose shortest text (`String(n)`)
- *   has more than 15 significant digits
+ *   has more than 15 significant digits, unless it lies halfway between
+ *   two float4 values (that one stays float8)
  *                       → numeric (1700)    text, `String(n)`
  * - `bigint`            → int8 (20)         binary, 8 bytes BE
  *   …outside int8 range → unspecified (0)   text, exact decimal (numeric coercion)
