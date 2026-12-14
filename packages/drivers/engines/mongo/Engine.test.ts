@@ -524,6 +524,12 @@ describe('drivers.MongoEngine.__clientOptions', () => {
       maxPoolSize: 8,
     });
   });
+
+  it("accepts a pool min above the socket pool's default max, since an unset max is the driver's", () => {
+    asserts.assertEquals(extras({ host: 'db', pool: { min: 11 } }), {
+      minPoolSize: 11,
+    });
+  });
 });
 
 describe('drivers.MongoEngine - ssl it cannot honour is refused at construction', () => {
