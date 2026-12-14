@@ -6,8 +6,18 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.8.0](#180)
+  - [SQLite `ARRAY_AGG` keeps every digit of a REAL and holds a BLOB](#sqlite-array_agg-keeps-every-digit-of-a-real-and-holds-a-blob)
+- [1.7.1](#171)
+  - [MongoDB: the conditions on one join hold for one joined document](#mongodb-the-conditions-on-one-join-hold-for-one-joined-document)
+  - [MongoDB writes and filters that ran differently](#mongodb-writes-and-filters-that-ran-differently)
 - [1.7.0](#170)
+  - [A MongoDB `schema` is part of the collection name](#a-mongodb-schema-is-part-of-the-collection-name)
+  - [`CREATE_SCHEMA` and `DROP_SCHEMA` do nothing on MongoDB and SQLite](#create_schema-and-drop_schema-do-nothing-on-mongodb-and-sqlite)
+  - [A MongoDB filter on a joined column matches the rows a LEFT join returns](#a-mongodb-filter-on-a-joined-column-matches-the-rows-a-left-join-returns)
   - [A MongoDB column rename moves the field in every document](#a-mongodb-column-rename-moves-the-field-in-every-document)
+  - [SQLite `JSON_ROW` keeps every digit of a REAL and holds a BLOB](#sqlite-json_row-keeps-every-digit-of-a-real-and-holds-a-blob)
+  - [A Postgres `BIT` column is a `SMALLINT`](#a-postgres-bit-column-is-a-smallint)
 - [1.6.0](#160)
   - [`COUNT` is a number](#count-is-a-number)
   - [`MODULO` and `ROUND` results](#modulo-and-round-results)
@@ -24,19 +34,126 @@ changelog has those.
   - [Errors that changed](#errors-that-changed)
   - [Equal values in a write bind separately](#equal-values-in-a-write-bind-separately)
 
+## 1.8.0
+
+### SQLite `ARRAY_AGG` keeps every digit of a REAL and holds a BLOB
+
+On SQLite, `ARRAY_AGG` printed a REAL with 15 significant digits, so
+`0.30000000000000004` came back as `0.3`, and failed with
+`JSON cannot hold BLOB values` over a BLOB. It now writes a REAL with 17
+significant digits and a BLOB as `\x` and its hex digits, as JSON_ROW
+does. A REAL that 15 digits do not hold exactly reads differently.
+
+With `distinct`, values now compare as written, in a column holding more
+than one storage class. An INTEGER `1` and a REAL `1.0` are two values,
+where they were one. A REAL and a TEXT holding the characters of its
+written form, such as `0.3` and `'0.3'` on SQLite 3.54, are one, where
+they were two. The bytes `X'0102'` and the TEXT `'\x0102'` are one too.
+Which of a merged pair is listed depends on row order. See
+[JSON_ROW and ARRAY_AGG values](OQL-Compatibility.md#json_row-and-array_agg-values).
+
+## 1.7.1
+
+### MongoDB: the conditions on one join hold for one joined document
+
+A filter on one join that mixed a condition comparing with a value and
+one comparing with a column or an expression, or held `$null: true`
+beside another operator on one column, let a different joined document
+meet each part. With rows `p(10)` and `a(pid 10, x 5, y 1)`,
+`a(pid 10, x 20, y 2)`, `{ '@A.@y': 1, '@A.@x': { $gt: '@id' } }`
+returned `10`, which no single joined row matches. Such a filter now
+runs every condition on the join in one expression per joined document,
+so it returns the rows SQL returns, which can be fewer. Conditions that
+all compare with values, or all with columns or expressions, were
+already met by one joined document and are unchanged.
+
+### MongoDB writes and filters that ran differently
+
+| Query on MongoDB                                                                                                                                      | oql 1.7.0                                                              | Now                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------ |
+| UPSERT whose conflict key holds a `LITERAL`                                                                                                           | failed on the server: `unknown operator: $$_expression`                | matches on the literal's value |
+| UPSERT whose conflict key holds another expression, such as `UUID` or `NOW`                                                                           | failed on the server                                                   | `DialectUnsupportedError`      |
+| a `unique` index with `nullable` and a `where` holding an `$or` beside another condition                                                              | failed on the server: `partialFilterExpression depth may not exceed 4` | created                        |
+| a filter on a column named `__proto__`, on Node and Bun                                                                                               | the condition was dropped, so a DELETE removed every document          | applied, as on Deno            |
+| an INSERT, UPDATE or UPSERT value for a column named `__proto__`, on Node and Bun                                                                     | the value was dropped                                                  | written                        |
+| an `@` value naming no column, such as `'@email.com'` beside a column `email`, in a CASE condition or in a condition that names a declared expression | compared with the field `email.com`                                    | compared as text               |
+| a grouped SELECT projecting a column named `__proto__`                                                                                                | every document fell into one group                                     | grouped by the column          |
+| a projected column, expression, aggregate or `JSON_ROW` key named `__proto__`, on Node and Bun                                                        | dropped: projecting only that column returned every field              | kept                           |
+
 ## 1.7.0
+
+Each entry compares a query written against oql 1.6.4 with the same query
+now.
+
+### A MongoDB `schema` is part of the collection name
+
+MongoDB ignored a query's `schema`: a table `Item` in schema `s1` read
+and wrote the collection `Item`, so two schemas shared one collection
+and its unique indexes. A `schema` is now a `<schema>_<name>` prefix, as
+on SQLite, wherever a collection is named: SELECT, COUNT, INSERT, UPDATE,
+DELETE, UPSERT, TRUNCATE, a join and an `$exists` subquery by their own
+schema, and the table, index and view statements. Index names take no
+prefix.
+
+Documents written with a schema by an earlier version stay in `Item`, so
+a query with `schema: 's1'` now finds none of them. When you upgrade,
+rename each such collection once; its indexes move with it:
+`db.Item.renameCollection('s1_Item')`. When several schemas shared
+`Item`, copy each schema's documents to its own `<schema>_Item` instead.
+Create each view with a schema again: its name and its source take the
+prefix too.
+
+### `CREATE_SCHEMA` and `DROP_SCHEMA` do nothing on MongoDB and SQLite
+
+A schema there is only a name prefix, so there is no schema object.
+
+| Statement                | oql 1.6.4                                          | Now             |
+| ------------------------ | -------------------------------------------------- | --------------- |
+| `CREATE_SCHEMA`, MongoDB | threw `DialectUnsupportedError`                    | a `noop` action |
+| `DROP_SCHEMA`, MongoDB   | `dropDatabase` of the database named by the schema | a `noop` action |
+| either statement, SQLite | threw `DialectUnsupportedError`                    | `SELECT 1`      |
+
+`DROP_SCHEMA` removes no collection or table, with or without `cascade`:
+the prefix of schema `a` also starts the names of schema `a_b`. Drop the
+tables, or drop a MongoDB database through the driver.
+`MongoTranslator.createSchema()` and `dropSchema()` return
+`MongoNoopAction`; code that typed the `dropSchema()` result as
+`MongoDropDatabaseAction` must change it.
+
+### A MongoDB filter on a joined column matches the rows a LEFT join returns
+
+A `$lookup` leaves the joined documents in an array. A condition on a
+joined column was matched against that array as a whole; it now asks
+for one joined document that meets it.
+
+| Condition on a joined column                         | oql 1.6.4                                                                               | Now                                                                                                                                          |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$null: true`, base document with no joined document | no match                                                                                | match, as the LEFT join's NULL row                                                                                                           |
+| `$null: false`, `$ne`, `$nin`, `$nlike`, `$nilike`   | matched a document with no joined document, missed one with a passing and a failing one | one joined document meets it                                                                                                                 |
+| a base column as the value, `{ '@A.@x': '@id' }`     | matched nothing                                                                         | compared per joined document                                                                                                                 |
+| two conditions on the same join                      | each met by any joined document                                                         | met by the same one when both compare with values, or both with columns or expressions; one of each could still be met by two different ones |
+
+Conditions on one join in different `$and` or `$or` branches are still
+each met by any joined document. See
+[Compatibility § JOINs](OQL-Compatibility.md#joins).
 
 ### A MongoDB column rename moves the field in every document
 
-An `ALTER_TABLE` with `renameColumns` on MongoDB translated to index
-work only: no document changed, so every existing document kept its
-value under the old field. It now translates to one
+An `ALTER_TABLE` with `renameColumns` on MongoDB emitted nothing: no
+document changed, so every existing document kept its value under the
+old field. It now translates to one
 `updateMany({}, { $rename: { … } })` carrying every pair, before any
 `renameCollection`. What this changes for a caller:
 
 - The rename rewrites every document of the collection. It is not
   atomic: a failure midway leaves some documents renamed, and running
   it again finishes the job.
+- A unique index on the old name, such as the one CREATE_TABLE makes
+  for the primary key and for each unique key, fails the rename with a
+  duplicate-key error (E11000) at the second document: every renamed
+  document has no value under the indexed name. Running it again fails
+  the same way. Drop the index first, rename, then create it on the new
+  name.
 - A document that already holds a field under the new name loses that
   value to the renamed one, as `$rename` does.
 - A name that is both an old and a new name in one query, as in a swap
@@ -46,9 +163,37 @@ value under the old field. It now translates to one
   `Array<MongoUpdateAction | MongoRenameCollectionAction>`. Code that
   typed the result as `MongoRenameCollectionAction[]` must widen it.
 
-A collection renamed by an earlier version still has the old field in
-its documents; run the same `$rename` by hand. See
-[Compatibility § ALTER TABLE](OQL-Compatibility.md#alter-table).
+A column renamed on MongoDB by an earlier version still has its value
+under the old field in every document; run the same `$rename` by hand.
+See [Compatibility § ALTER TABLE](OQL-Compatibility.md#alter-table).
+
+### SQLite `JSON_ROW` keeps every digit of a REAL and holds a BLOB
+
+On SQLite, `JSON_ROW` printed a REAL with 15 significant digits, so
+`0.30000000000000004` read as `0.3` and the largest double as
+`Infinity`, and failed with `JSON cannot hold BLOB values` when a value
+was a BLOB. It now writes a REAL with 17 significant digits and a BLOB
+as `\x` and its hex digits, the form Postgres gives a `bytea` in JSON.
+A REAL that 15 digits do not hold exactly reads differently. See
+[Compatibility § Aggregates](OQL-Compatibility.md#aggregates).
+
+### A Postgres `BIT` column is a `SMALLINT`
+
+PostgreSQL only. CREATE_TABLE and ALTER_TABLE rendered a `BIT` column as
+`BIT`, a bit string, so every insert, update or filter that gave it a
+number failed: column is of type bit but expression is of type integer,
+or operator does not exist: bit = integer. They now render `SMALLINT`,
+which takes and returns the number.
+
+A column created earlier stays `BIT`. Convert it by hand:
+
+```sql
+ALTER TABLE flags ALTER COLUMN on_off TYPE SMALLINT USING on_off::integer;
+```
+
+An `alterColumns` entry of type `BIT` cannot convert it: it emits
+`USING on_off::SMALLINT`, and Postgres has no cast from `bit` to
+`smallint`.
 
 ## 1.6.0
 

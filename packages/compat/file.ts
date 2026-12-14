@@ -95,6 +95,9 @@ const nodeStream: typeof import('node:stream') = loadBuiltin(
  * ```
  */
 export class FileOperationError extends CompatError {
+  /** @ignore */
+  static override readonly errorName: string = 'FileOperationError';
+
   /** The file or directory path involved in the operation */
   public readonly path: string;
   /** The operation that was being performed */
@@ -117,7 +120,6 @@ export class FileOperationError extends CompatError {
     super(message, cause);
     this.path = path;
     this.operation = operation;
-    if (new.target === FileOperationError) this.name = 'FileOperationError';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -149,6 +151,9 @@ export class FileOperationError extends CompatError {
  * ```
  */
 export class FileNotFound extends FileOperationError {
+  /** @ignore */
+  static override readonly errorName: string = 'FileNotFound';
+
   /**
    * Creates a new FileNotFound error.
    *
@@ -158,7 +163,6 @@ export class FileNotFound extends FileOperationError {
    */
   constructor(path: string, operation: string, cause?: Error) {
     super(`File or directory not found: ${path}`, path, operation, cause);
-    if (new.target === FileNotFound) this.name = 'FileNotFound';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -180,6 +184,9 @@ export class FileNotFound extends FileOperationError {
  * ```
  */
 export class FileAlreadyExists extends FileOperationError {
+  /** @ignore */
+  static override readonly errorName: string = 'FileAlreadyExists';
+
   /**
    * Creates a new FileAlreadyExists error.
    *
@@ -189,7 +196,6 @@ export class FileAlreadyExists extends FileOperationError {
    */
   constructor(path: string, operation: string, cause?: Error) {
     super(`File or directory already exists: ${path}`, path, operation, cause);
-    if (new.target === FileAlreadyExists) this.name = 'FileAlreadyExists';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -211,6 +217,9 @@ export class FileAlreadyExists extends FileOperationError {
  * ```
  */
 export class FileAccessDenied extends FileOperationError {
+  /** @ignore */
+  static override readonly errorName: string = 'FileAccessDenied';
+
   /**
    * Creates a new FileAccessDenied error.
    *
@@ -220,7 +229,6 @@ export class FileAccessDenied extends FileOperationError {
    */
   constructor(path: string, operation: string, cause?: Error) {
     super(`Access denied: ${path}`, path, operation, cause);
-    if (new.target === FileAccessDenied) this.name = 'FileAccessDenied';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -242,6 +250,9 @@ export class FileAccessDenied extends FileOperationError {
  * ```
  */
 export class FileInvalidPath extends FileOperationError {
+  /** @ignore */
+  static override readonly errorName: string = 'FileInvalidPath';
+
   /**
    * Creates a new FileInvalidPath error.
    *
@@ -257,7 +268,6 @@ export class FileInvalidPath extends FileOperationError {
       operation,
       cause,
     );
-    if (new.target === FileInvalidPath) this.name = 'FileInvalidPath';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -280,6 +290,9 @@ export class FileInvalidPath extends FileOperationError {
  * ```
  */
 export class FileTypeMismatch extends FileOperationError {
+  /** @ignore */
+  static override readonly errorName: string = 'FileTypeMismatch';
+
   /**
    * Creates a new FileTypeMismatch error.
    *
@@ -302,7 +315,6 @@ export class FileTypeMismatch extends FileOperationError {
       operation,
       cause,
     );
-    if (new.target === FileTypeMismatch) this.name = 'FileTypeMismatch';
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);

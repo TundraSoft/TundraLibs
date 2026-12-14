@@ -974,6 +974,9 @@ Two more rules keep a rebuild from breaking what depends on the table:
 - When a version drops a table that a rebuilt table still references,
   the drop runs after the rebuild, so the old foreign key cannot delete
   the rebuilt table's rows or block the drop.
+- On SQLite, Turso and D1 the rebuilds run after the version's changes
+  to other tables, so a rebuilt table's new foreign key finds the
+  column and unique index it references.
 
 ### Caveats
 

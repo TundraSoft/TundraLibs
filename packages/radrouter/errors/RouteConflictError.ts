@@ -48,6 +48,9 @@ export type RouteConflictErrorMeta = {
  * ```
  */
 export class RouteConflictError extends RadRouterError<RouteConflictErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'RouteConflictError';
+
   /**
    * Raised by the router when a registration collides with an existing
    * parameter binding; construct one directly only to re-raise that
@@ -59,6 +62,5 @@ export class RouteConflictError extends RadRouterError<RouteConflictErrorMeta> {
    */
   constructor(message: string, meta: RouteConflictErrorMeta, cause?: Error) {
     super(message, meta, cause);
-    if (new.target === RouteConflictError) this.name = 'RouteConflictError';
   }
 }

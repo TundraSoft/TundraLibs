@@ -14,6 +14,9 @@ import { CompatError } from '../Error.ts';
  * `'PERMISSION'`) that triggered the failure.
  */
 export class ServerError extends CompatError {
+  /** @ignore */
+  static override readonly errorName: string = 'ServerError';
+
   /** Lifecycle step that failed, e.g. `'start'`, `'CONFIGURATION'`. */
   public readonly operation: string;
   /** `'N/A'` when the failure is mode-independent (e.g. invalid mode itself). */
@@ -27,7 +30,6 @@ export class ServerError extends CompatError {
     cause?: Error,
   ) {
     super(message, cause);
-    if (new.target === ServerError) this.name = 'ServerError';
     this.mode = mode;
     this.operation = operation;
     Object.setPrototypeOf(this, new.target.prototype);
@@ -49,6 +51,9 @@ export class ServerError extends CompatError {
 
 /** Thrown when an op needs the server running but it isn't (e.g. `stop()` on a stopped server). */
 export class ServerNotRunningError extends ServerError {
+  /** @ignore */
+  static override readonly errorName: string = 'ServerNotRunningError';
+
   /**
    * The message is fixed.
    *
@@ -56,9 +61,6 @@ export class ServerNotRunningError extends ServerError {
    */
   constructor(mode: ServerMode, operation: string) {
     super('Cannot perform action as server is not running.', mode, operation);
-    if (new.target === ServerNotRunningError) {
-      this.name = 'ServerNotRunningError';
-    }
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -68,6 +70,9 @@ export class ServerNotRunningError extends ServerError {
 
 /** Thrown by `start()` if the server is not in `'STOPPED'` state. */
 export class ServerAlreadyRunningError extends ServerError {
+  /** @ignore */
+  static override readonly errorName: string = 'ServerAlreadyRunningError';
+
   /**
    * The message is fixed.
    *
@@ -79,9 +84,6 @@ export class ServerAlreadyRunningError extends ServerError {
       mode,
       operation,
     );
-    if (new.target === ServerAlreadyRunningError) {
-      this.name = 'ServerAlreadyRunningError';
-    }
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
@@ -94,6 +96,9 @@ export class ServerAlreadyRunningError extends ServerError {
  * out of range, or references a missing TLS file / UNIX socket dir.
  */
 export class ServerConfigurationError extends ServerError {
+  /** @ignore */
+  static override readonly errorName: string = 'ServerConfigurationError';
+
   /** Option that failed validation (e.g. `'port'`, `'tls.certFile'`). */
   public readonly option: string;
   /** The rejected value, as supplied. */
@@ -117,9 +122,6 @@ export class ServerConfigurationError extends ServerError {
       message += `. Expected: ${expected}`;
     }
     super(message, mode, 'CONFIGURATION');
-    if (new.target === ServerConfigurationError) {
-      this.name = 'ServerConfigurationError';
-    }
     this.option = option;
     this.value = value;
     this.expected = expected;
@@ -145,12 +147,12 @@ export class ServerConfigurationError extends ServerError {
  * UNIX socket directory.
  */
 export class ServerPermissionError extends ServerError {
+  /** @ignore */
+  static override readonly errorName: string = 'ServerPermissionError';
+
   /** `operation` is always `'PERMISSION'`. */
   constructor(message: string, mode: ServerMode) {
     super(message, mode, 'PERMISSION');
-    if (new.target === ServerPermissionError) {
-      this.name = 'ServerPermissionError';
-    }
     Object.setPrototypeOf(this, new.target.prototype);
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);

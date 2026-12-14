@@ -226,20 +226,22 @@ import { BaseError } from '@tundralibs/utils';
 export class RadRouterError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
-  /** `'RadRouterError'` for a RadRouterError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === RadRouterError
-    ? 'RadRouterError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'RadRouterError';
 }
 ```
 
-Every error class gives its own instances its name as a string literal:
-`if (new.target === X) this.name = 'X';` right after `super(…)`, or the
-field above when the class has no constructor. `BaseError` falls back to
-`this.constructor.name`, and a bundler may rename the class (esbuild emits
-`class _RadRouterError`), so `err.name` would stop matching. The test on the
-class itself leaves a subclass, an app's own included, with its own name.
-`deno task check:error-names` enforces it.
+Every error class declares its name as a string literal in `errorName`, as
+above. `BaseError` (and compat's `CompatError` / `CompatTypeError`) names an
+instance from its class's own `errorName`, so a subclass that declares none,
+an app's own included, gets its class name. A bundler may rename a class
+(esbuild without `keepNames`), and a literal survives that. Nothing else in
+the class sets `name`, and nothing in its body names the class: a class that
+refers to itself makes esbuild emit `var X = class _X`, and `X.name` and
+`console.log(err)` then show `_X`. `@ignore` keeps the field out of each
+class's docs; `BaseError.errorName` documents it once.
+`deno task check:error-names` enforces it, and lists the classes whose
+methods still refer to their own class.
 
 ### Derived classes per scenario
 

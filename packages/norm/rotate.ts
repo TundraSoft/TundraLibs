@@ -50,7 +50,10 @@
  * By default the run stops at the first such cell with a
  * {@link NormCryptoError}. `skipUndecryptable: true` leaves the cell
  * exactly as stored, rotates everything else, and lists what it left in
- * the report's `undecryptable`.
+ * the report's `undecryptable`: per column, a count and the primary keys
+ * of up to 100 of those rows. With `dryRun` too, it decrypts each cell
+ * and writes nothing, so the preview finds those cells before the real
+ * run.
  *
  * ## Audit replicas rotate too
  * An `audit` replica stores its own copy of every version's ciphertext
@@ -97,8 +100,9 @@ export type RotateKeyOptions = {
   /** Preview only: classify + count what WOULD rotate, decrypt nothing,
    * write nothing. A fast estimate of the job size (it does NOT verify
    * `oldKey` can actually decrypt — the real run does that cell by cell,
-   * failing loudly and having written nothing on a bad key). Default
-   * `false`. */
+   * failing loudly and having written nothing on a bad key). With
+   * `skipUndecryptable`, it decrypts every cell the real run would, at
+   * the same cost, and reports those that fail. Default `false`. */
   readonly dryRun?: boolean;
   /** Called after each chunk and once when an entity finishes, for
    * progress reporting. May be async — it is awaited. */
@@ -109,9 +113,10 @@ export type RotateKeyOptions = {
   readonly rehash?: boolean;
   /** Leave a cell that will not decrypt exactly as stored, and its
    * sibling digest with it, instead of stopping the run. Each is counted
-   * in the report ({@linkcode RotateKeyReport.undecryptable}). A dry run
-   * decrypts nothing, so it finds none. Default `false`: the run stops
-   * at the first such cell with a {@link NormCryptoError}.
+   * in the report ({@linkcode RotateKeyReport.undecryptable}). With
+   * `dryRun`, each cell is decrypted and nothing is written, so the
+   * preview reports what the real run would leave. Default `false`: the
+   * run stops at the first such cell with a {@link NormCryptoError}.
    * @since 1.16.0 */
   readonly skipUndecryptable?: boolean;
 };
@@ -129,7 +134,15 @@ export type RotateKeyUndecryptable = {
   readonly key: 'oldKey' | 'newKey';
   /** How many cells. */
   readonly cells: number;
+  /** The primary keys of the first 100 of those rows, in primary-key
+   * order: the value for a one-column key, an object of the columns for
+   * a composite key. Shorter than `cells` when more were left.
+   * @since 1.17.0 */
+  readonly pks: readonly unknown[];
 };
+
+/** Most primary keys one {@linkcode RotateKeyUndecryptable} lists. */
+const UNDECRYPTABLE_PK_LIMIT = 100;
 
 /** A progress tick from {@linkcode rotateKey}. */
 export type RotateKeyProgress = {
@@ -251,7 +264,10 @@ export async function rotateKey(
   let skippedCells = 0;
   let unknownCells = 0;
   let rehashedCells = 0;
-  const undecryptable = new Map<string, RotateKeyUndecryptable>();
+  const undecryptable = new Map<
+    string,
+    RotateKeyUndecryptable & { cells: number; pks: unknown[] }
+  >();
 
   for (const [key, ce] of runtime.compiled) {
     const def = ce.def as {
@@ -326,10 +342,10 @@ export async function rotateKey(
           const current = id === fpNew && envelope!.tag === targetTag;
           if (current) entSkipped++;
           if (current && sibling === undefined) continue;
-          // A dry run decrypts nothing: `canonical` stays undefined and
-          // the cell is only counted.
+          // A dry run decrypts only to find the cells that will not
+          // (`skipUndecryptable`); it encrypts and writes nothing.
           let canonical: string | undefined;
-          if (!dryRun) {
+          if (!dryRun || skipUndecryptable) {
             // Decrypt with the key the cell is ACTUALLY under: newKey for
             // a same-key envelope move, oldKey for a stamped-old or legacy
             // cell.
@@ -357,21 +373,23 @@ export async function rotateKey(
               // stay exactly as stored.
               entUndecryptable++;
               const slot = `${key}.${col}.${under}`;
-              undecryptable.set(slot, {
-                entity: key,
-                column: col,
-                key: under,
-                cells: (undecryptable.get(slot)?.cells ?? 0) + 1,
-              });
+              const left = undecryptable.get(slot) ??
+                { entity: key, column: col, key: under, cells: 0, pks: [] };
+              left.cells++;
+              if (left.pks.length < UNDECRYPTABLE_PK_LIMIT) {
+                left.pks.push(pkOf(row, pkCols));
+              }
+              undecryptable.set(slot, left);
               continue;
             }
           }
+          const plain = dryRun ? undefined : canonical;
           if (!current) {
             rowRotations++;
             entRotated++;
-            if (canonical !== undefined) {
+            if (plain !== undefined) {
               changed[col] = await crypto.encrypt(
-                canonical,
+                plain,
                 newKey,
                 crypto.algorithm,
               );
@@ -380,10 +398,10 @@ export async function rotateKey(
           if (sibling !== undefined) {
             rowRotations++;
             entRehashed++;
-            if (canonical !== undefined) {
+            if (plain !== undefined) {
               changed[sibling] = await digestOf(
                 crypto,
-                canonical,
+                plain,
                 SIBLING_HASH_ALGORITHM,
                 crypto.keyedHash !== undefined,
               );
@@ -458,8 +476,9 @@ export async function rotateKey(
   };
 }
 
-/** Extract a row's primary key for error context (scalar for a single
- * column, object for a composite). Never encrypted — safe to surface. */
+/** Extract a row's primary key for error context and the report (scalar
+ * for a single column, object for a composite). Never encrypted — safe
+ * to surface. */
 function pkOf(
   row: Record<string, unknown>,
   pkCols: readonly string[],

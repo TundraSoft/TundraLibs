@@ -34,12 +34,9 @@ something else would mislead callers.
 On MongoDB and SQLite, creating a schema does nothing, and dropping one
 removes nothing, with or without `cascade`: the prefix of schema `a` also
 starts the names of schema `a_b`, so no table or collection is dropped
-by prefix. Drop the tables. Earlier releases threw
-`DialectUnsupportedError` for both statements there.
-
-Earlier releases ignored `schema` on MongoDB, so two schemas shared one
-collection. A collection `Item` that was used with schema `s1` must be
-renamed once: `db.Item.renameCollection('s1_Item')`.
+by prefix. Drop the tables. What changed for existing MongoDB
+collections and schema statements is in
+[Upgrade notes § 1.7.0](OQL-Upgrading.md#170).
 
 ### Materialized views
 
@@ -113,7 +110,10 @@ as a partial index covering only the documents where each of those
 fields holds a value: a `$type` of every BSON type but `null` and
 `undefined`, since a partial filter takes no `$ne` or `$not` and
 `$exists: true` keeps an explicit `null`. Combined with a `where`, the
-two are joined by `$and`. This builds the index the declaration asks for,
+test and each top-level condition of the `where` form one `$and`.
+MongoDB caps how deep a partial filter nests, so a `where` that is a
+single `$or` already at that depth is refused once the test is added.
+This builds the index the declaration asks for,
 uniqueness among the rows that have a value, rather than evening out an
 engine difference. The query planner uses a partial index only for a
 filter that holds its condition, and MongoDB 8.3 and 9.0 do not derive a
@@ -327,7 +327,10 @@ helpers, which skip the re-fetch.
   overwriting it. Any such row **throws** `DialectUnsupportedError` rather
   than corrupt an unrelated record; the guard tests the value, not merely
   key presence. (On the SQL dialects the same row is a benign plain insert:
-  the column takes DEFAULT/NULL and `ON CONFLICT` never fires.)
+  the column takes DEFAULT/NULL and `ON CONFLICT` never fires.) A conflict
+  key holding a `LITERAL` matches on its value, an object or array as a
+  whole with `$eq`. Any other expression there throws
+  `DialectUnsupportedError`: a match filter evaluates none.
 
 ### Expressions on MongoDB
 
@@ -772,12 +775,19 @@ MongoDB, whose `$group` emits nothing; a `count()` query is `0` on every
 dialect. ARRAY_AGG and JSON_ROW over no rows are `NULL` on Postgres and
 MariaDB and `'[]'` on SQLite.
 
-### JSON_ROW values
+### JSON_ROW and ARRAY_AGG values
 
-JSON has no bytes, and SQLite's `json_object` prints a REAL with 15
-significant digits and refuses a BLOB. On SQLite, JSON_ROW writes a REAL
-as a JSON number with 17 significant digits and a BLOB as a string of
-`\x` and its hex digits, the form Postgres gives a `bytea` in JSON.
+JSON has no bytes, and SQLite's `json_object` and `json_group_array`
+print a REAL with 15 significant digits and refuse a BLOB. On SQLite,
+JSON_ROW and ARRAY_AGG write a REAL as a JSON number with 17 significant
+digits and a BLOB as a string of `\x` and its hex digits, the form
+Postgres gives a `bytea` in JSON. An ARRAY_AGG with `distinct` compares
+the values as written, not as SQLite stores them, which matters in a
+column holding more than one storage class. An INTEGER `1` and a REAL
+`1.0` are two values. A REAL and a TEXT holding the characters of its
+written form are one, such as `0.3` and `'0.3'` on SQLite 3.54, and so
+are the bytes `X'0102'` and the TEXT `'\x0102'`. Which of a merged pair
+is listed, the number or the string, depends on row order.
 The number is as exact as SQLite's own conversion of a double to text:
 SQLite 3.54 returned every double tested unchanged, while SQLite 3.46 is
 exact between about 1e-80 and 1e100 and was up to two units in the last
@@ -957,7 +967,8 @@ We **throw** (as `DialectUnsupportedError`) when:
   `CREATE OR REPLACE VIEW` natively.
 - `UPSERT` on MongoDB where a data row omits a conflict key, or supplies
   it as `undefined`/`null` — an empty/partial or `{ key: null }` match
-  filter would overwrite an arbitrary document.
+  filter would overwrite an arbitrary document — or holds an expression
+  other than `LITERAL` there, which a match filter cannot evaluate.
 
 The validator (a `TypeError`, separate from `DialectUnsupportedError`)
 also rejects, on every dialect, a `having` clause on a `COUNT` query.

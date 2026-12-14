@@ -1129,6 +1129,62 @@ describe('norm.migrations (real SQLite end to end)', () => {
     }
   });
 
+  it('an engine with no session rebuilds a child after the unique index its new foreign key needs', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-late-rebuild-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-late-rebuild-db-' });
+    const engine2 = new SQLiteEngine('mig-late-rebuild', { path: dbDir2 });
+    await engine2.connect();
+    // Turso and D1 report no transactions and keep foreign keys on.
+    const stateless = Object.create(engine2, {
+      Capabilities: {
+        value: { ...engine2.Capabilities, transactions: false },
+      },
+    });
+    // `Orders` sorts before `Users`, so pass 4 meets the child first.
+    const Orders = Entity('orders', {
+      id: Column.integer(),
+      userCode: Column.varchar(10),
+    }, {
+      pk: ['id'],
+      fk: { User: { model: 'Users', on: { userCode: 'code' } } },
+    });
+    const users = (unique: boolean) =>
+      Entity('users', {
+        id: Column.integer(),
+        code: Column.varchar(10),
+      }, { pk: ['id'], ...(unique ? { unique: { code: ['code'] } } : {}) });
+    try {
+      const norm = normOn(stateless, SECRET);
+      const v1 = norm.use(Schema('App', { Orders, Users: users(false) }));
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      await m1.apply();
+      await v1.repo('Users').insert({ id: 1, code: 'u1' });
+      await v1.repo('Orders').insert({ id: 1, userCode: 'u1' });
+
+      const v2 = norm.use(Schema('App', { Orders, Users: users(true) }));
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      const plan = (await m2.plan())[0]!.queries;
+      const rebuildAt = plan.findIndex((q) => 'kind' in q);
+      const indexAt = plan.findIndex((q) =>
+        !('kind' in q) && q.type === 'CREATE_INDEX'
+      );
+      asserts.assert(indexAt >= 0 && indexAt < rebuildAt);
+      asserts.assertEquals((await m2.apply()).applied, [2]);
+      asserts.assertEquals(
+        (await engine2.execute({ sql: 'PRAGMA foreign_key_list(orders)' }))
+          .data.map((r) => r.to),
+        ['code'],
+      );
+      asserts.assertEquals((await v2.repo('Orders').find()).data.length, 1);
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
   it('an engine with no session drops a parent table without deleting the child rows', async () => {
     const dir = await makeTempDir({ prefix: 'norm-mig-drop-parent-' });
     const dbDir2 = await makeTempDir({ prefix: 'norm-mig-drop-parent-db-' });
@@ -2286,6 +2342,100 @@ describe('norm.migrations drift check recomputes the hash', () => {
         (await new Migrator(next, { dir }).apply()).applied,
         [2],
       );
+    });
+  });
+
+  it('one long-lived Migrator sees a snapshot edited after its last call', async () => {
+    await withDb('longlived', async (norm, dir) => {
+      const db = norm.use(Schema('App', { Users: UsersV1, Events }));
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      await mig.apply();
+      asserts.assertEquals((await mig.status()).hashOk, true);
+
+      const path = `${dir}/0001.json`;
+      const edited = JSON.parse(await readTextFile(path)) as MigrationSnapshot;
+      (edited.entities.Events!.columns.at as { length: number }).length = 64;
+      await writeTextFile(path, JSON.stringify(edited, null, 2));
+
+      asserts.assertEquals((await mig.status()).hashOk, false);
+      const err = await asserts.assertRejects(
+        () => mig.apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'DRIFT');
+    });
+  });
+
+  for (const call of ['apply', 'rollback'] as const) {
+    it(`${call}() reads snapshots again after waiting for a call on the same Migrator`, async () => {
+      await withDb(`waited-${call}`, async (norm, dir) => {
+        await new Migrator(norm.use(Schema('App', { Users: UsersV1 })), {
+          dir,
+        }).snapshot();
+        const db = norm.use(Schema('App', { Users: UsersV1, Events }));
+        await new Migrator(db, { dir }).snapshot();
+        // The first call stops after each version's transaction.
+        let pausing = true;
+        const stops: Array<() => void> = [];
+        let stopped!: () => void;
+        let atStop = new Promise<void>((r) => stopped = r);
+        const rt = runtimeOf(db) as { executor: Executor };
+        const real = rt.executor;
+        rt.executor = {
+          ...real,
+          transaction: async (fn, opts) => {
+            const out = await real.transaction(fn, opts);
+            if (pausing) {
+              await new Promise<void>((r) => {
+                stops.push(r);
+                stopped();
+              });
+            }
+            return out;
+          },
+        };
+        const resume = () => {
+          atStop = new Promise<void>((r) => stopped = r);
+          stops.shift()!();
+        };
+        const mig = new Migrator(db, { dir });
+        const first = mig.apply();
+        await atStop;
+        // The second call waits for the lock while the first reads
+        // snapshot 2 again for version 2, which is then edited.
+        const second = mig[call]().then(() => undefined, (e) => e);
+        resume();
+        await atStop;
+        const path = `${dir}/0002.json`;
+        const edited = JSON.parse(
+          await readTextFile(path),
+        ) as MigrationSnapshot;
+        (edited.entities.Events!.columns.at as { length: number }).length = 64;
+        await writeTextFile(path, JSON.stringify(edited, null, 2));
+        pausing = false;
+        resume();
+        asserts.assertEquals((await first).applied, [1, 2]);
+        const err = await second;
+        asserts.assertInstanceOf(err, NormMigrationError);
+        asserts.assertEquals([err.code, err.context.version], ['DRIFT', 2]);
+      });
+    });
+  }
+
+  it('status() and plan() on a fresh database create no history table', async () => {
+    await withDb('readonly', async (norm, dir) => {
+      const db = norm.use(Schema('App', { Users: UsersV1 }));
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      asserts.assertEquals((await mig.status()).pending, [1]);
+      asserts.assertEquals((await mig.plan()).length, 1);
+      const tables = await db.raw(
+        `SELECT name FROM sqlite_master WHERE name = '_norm_migrations'`,
+      );
+      asserts.assertEquals(tables.data, []);
+      asserts.assertEquals((await mig.apply()).applied, [1]);
+      asserts.assertEquals((await mig.status()).dbVersion, 1);
     });
   });
 
