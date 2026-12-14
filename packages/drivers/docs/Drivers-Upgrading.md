@@ -6,6 +6,8 @@ not listed; the changelog has those.
 
 ## Table of Contents
 
+- [1.11.1](#1111)
+  - [A Postgres `SELECT … INTO` counts as a write in a nested block](#a-postgres-select--into-counts-as-a-write-in-a-nested-block)
 - [1.11.0](#1110)
   - [A Postgres number of more than 15 significant digits is sent as `numeric`](#a-postgres-number-of-more-than-15-significant-digits-is-sent-as-numeric)
 - [1.9.0](#190)
@@ -16,6 +18,17 @@ not listed; the changelog has those.
   - [A colon after a colon never opens a placeholder](#a-colon-after-a-colon-never-opens-a-placeholder)
   - [Error codes and messages](#error-codes-and-messages)
   - [SQLite binds `-0` as `0` and whole numbers as integers](#sqlite-binds--0-as-0-and-whole-numbers-as-integers)
+
+## 1.11.1
+
+### A Postgres `SELECT … INTO` counts as a write in a nested block
+
+A nested `tx.transaction()` block that caught a statement failure after a
+`SELECT … INTO` resolved, although the failure's rollback had dropped the table
+the `SELECT … INTO` created. Such a block is now rolled back whole and rejects
+with `SAVEPOINT_ROLLED_BACK`, as after any other write. An `INTO` in quoted
+text or a comment does not count. MariaDB is unchanged: its `SELECT … INTO`
+sets a user variable or writes a file, which the rollback keeps.
 
 ## 1.11.0
 

@@ -37,8 +37,9 @@ export type TransactionScope = {
    *
    * @throws {EngineError} `SAVEPOINT_ROLLED_BACK` when `fn` resolves after
    *   a statement failure it caught rolled back statements that ran before
-   *   it in the block, other than a `SELECT`. The block is rolled back
-   *   whole; the statement's error is the `cause`.
+   *   it in the block, other than a `SELECT`. A Postgres `SELECT … INTO`
+   *   counts; a `SELECT` that calls a writing function does not. The block
+   *   is rolled back whole; the statement's error is the `cause`.
    */
   transaction<T>(fn: (tx: TransactionScope) => Promise<T>): Promise<T>;
 };

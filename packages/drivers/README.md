@@ -193,7 +193,9 @@ Catch the failure **around** the nested block, as above, never inside it. A
 failed statement has already rolled the block back to its savepoint, so the
 statements before it are gone. A block that catches the failure and resolves
 anyway is rolled back whole and rejected with `SAVEPOINT_ROLLED_BACK`, unless
-nothing but `SELECT`s ran before the failure.
+nothing but `SELECT`s ran before the failure. A Postgres `SELECT … INTO` counts
+as a write; a `SELECT` that calls a writing function counts as a read, see
+[Nested transactions = savepoints](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-SQLEngine#nested-transactions--savepoints).
 
 Savepoints nest arbitrarily deep (LIFO). The `SAVEPOINT` syntax is identical
 across SQLite, PostgreSQL, and MariaDB; MongoDB has no transactions, so
