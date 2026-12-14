@@ -8,7 +8,7 @@ changelog has those.
 
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
-  - [A SQLite rebuild runs after the version's index changes](#a-sqlite-rebuild-runs-after-the-versions-index-changes)
+  - [A SQLite rebuild runs after the version's other table changes](#a-sqlite-rebuild-runs-after-the-versions-other-table-changes)
   - [`status()` and `plan()` create no history table](#status-and-plan-create-no-history-table)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
@@ -52,16 +52,17 @@ returns the bytes as numbers, such as `'1,2,3'`, and `JSON.stringify` writes
 `{"0":1,"1":2,"2":3}` instead of `{"type":"Buffer","data":[1,2,3]}`.
 Decode text with a `TextDecoder`.
 
-### A SQLite rebuild runs after the version's index changes
+### A SQLite rebuild runs after the version's other table changes
 
-On SQLite, Turso and D1, a version that rebuilds one table and adds,
-drops or changes another table's indexes now runs the rebuild after the
-index statements. Before, a rebuild could run first. On Turso and D1
-that failed with `foreign key mismatch` when the rebuilt table gained a
-foreign key to a column made `unique` in the same version. It failed
-after the table was renamed aside, so `<name>__pre_migrate` holds every
-row. Before applying again, put the table back and drop the version's
-checkpoint, if it has one. `orders` and version `2` are placeholders:
+On SQLite, Turso and D1, a version that rebuilds one table and changes
+another now runs the rebuild after the other table's statements, such
+as an added column or an index change. Before, a rebuild could run
+first. On Turso and D1 that failed with `foreign key mismatch` when the
+rebuilt table gained a foreign key to a column made `unique` in the
+same version. It failed after the table was renamed aside, so
+`<name>__pre_migrate` holds every row. Before applying again, put the
+table back and drop the version's checkpoint, if it has one. `orders`
+and version `2` are placeholders:
 
 ```sql
 DROP TABLE "orders";

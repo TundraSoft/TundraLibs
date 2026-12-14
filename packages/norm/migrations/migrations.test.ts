@@ -2260,6 +2260,53 @@ describe('norm.migrations drift check recomputes the hash', () => {
     });
   });
 
+  it('apply() reads snapshots again after waiting for a call on the same Migrator', async () => {
+    await withDb('waited', async (norm, dir) => {
+      await new Migrator(norm.use(Schema('App', { Users: UsersV1 })), { dir })
+        .snapshot();
+      const db = norm.use(Schema('App', { Users: UsersV1, Events }));
+      await new Migrator(db, { dir }).snapshot();
+      // The first call stops after each version's transaction.
+      const stops: Array<() => void> = [];
+      let stopped!: () => void;
+      let atStop = new Promise<void>((r) => stopped = r);
+      const rt = runtimeOf(db) as { executor: Executor };
+      const real = rt.executor;
+      rt.executor = {
+        ...real,
+        transaction: async (fn, opts) => {
+          const out = await real.transaction(fn, opts);
+          await new Promise<void>((r) => {
+            stops.push(r);
+            stopped();
+          });
+          return out;
+        },
+      };
+      const resume = () => {
+        atStop = new Promise<void>((r) => stopped = r);
+        stops.shift()!();
+      };
+      const mig = new Migrator(db, { dir });
+      const first = mig.apply();
+      await atStop;
+      // The second call waits for the lock while the first reads
+      // snapshot 2 again for version 2, which is then edited.
+      const second = mig.apply().then(() => undefined, (e) => e);
+      resume();
+      await atStop;
+      const path = `${dir}/0002.json`;
+      const edited = JSON.parse(await readTextFile(path)) as MigrationSnapshot;
+      (edited.entities.Events!.columns.at as { length: number }).length = 64;
+      await writeTextFile(path, JSON.stringify(edited, null, 2));
+      resume();
+      asserts.assertEquals((await first).applied, [1, 2]);
+      const err = await second;
+      asserts.assertInstanceOf(err, NormMigrationError);
+      asserts.assertEquals([err.code, err.context.version], ['DRIFT', 2]);
+    });
+  });
+
   it('status() and plan() on a fresh database create no history table', async () => {
     await withDb('readonly', async (norm, dir) => {
       const db = norm.use(Schema('App', { Users: UsersV1 }));

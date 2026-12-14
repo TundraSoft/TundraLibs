@@ -1208,9 +1208,9 @@ export function diffSnapshots(
 
   // ── Pass 4: alters on matched TABLE pairs ─────────────────────────
   // Without in-place ALTER (the sqlite dialect) every rebuild waits for
-  // the other tables' index changes: a rebuilt table's new foreign key
-  // can need a unique index another table gains in this pass, and
-  // Turso and D1 check it while the rows are copied.
+  // the other tables' changes in this pass: a rebuilt table's new
+  // foreign key can need a column or unique index another table gains
+  // here, and Turso and D1 check it while the rows are copied.
   const lateRebuilds: RebuildTable[] = [];
   for (const [currKey, prevKey] of matched) {
     const cur = curr.entities[currKey]!;

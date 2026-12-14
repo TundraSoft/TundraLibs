@@ -665,8 +665,8 @@ export class Migrator {
    */
   async apply(opts: ApplyOptions = {}): Promise<ApplyResult> {
     const started = Date.now();
-    this.__fresh();
     if (opts.dryRun === true) {
+      this.__fresh();
       await this.__refuseDrift();
       const steps = await this.__plan({ allowDrop: opts.allowDrop });
       return {
@@ -692,6 +692,9 @@ export class Migrator {
       // executor pins acquire+release to one connection and releases on
       // every exit path (see __withAdvisoryLock).
       await this.__withAdvisoryLock(opts.lockTimeoutMs ?? 30_000, async () => {
+        // Read again once the locks are held: a call that ran while this
+        // one waited may have read files edited since.
+        this.__fresh();
         await this.__refuseDrift();
         const steps = await this.__plan({ allowDrop: opts.allowDrop });
         const blocked = steps.flatMap((s) =>
