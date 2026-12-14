@@ -1,11 +1,11 @@
 /**
- * @fileoverview Tests for the shared `:name:` placeholder scanner.
+ * @fileoverview Tests for the shared `:name:` placeholder and `INTO` scanner.
  * @module
  */
 
 import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
-import { replacePlaceholders } from './placeholders.ts';
+import { hasInto, replacePlaceholders } from './placeholders.ts';
 
 /** Rewrites every placeholder to `<name>` and returns the names seen, in order. */
 const scan = (sql: string, dialect: string): [string, string[]] => {
@@ -84,6 +84,30 @@ describe('drivers.replacePlaceholders', () => {
     ];
     for (const [dialect, sql, expected, names] of cases) {
       asserts.assertEquals(scan(sql, dialect), [expected, names], sql);
+    }
+  });
+});
+
+describe('drivers.hasInto', () => {
+  it('finds INTO in any case, on any line', () => {
+    for (const dialect of ['postgres', 'maria', 'sqlite', 'custom']) {
+      for (const sql of ['SELECT id INTO t FROM w', 'select id\ninto t']) {
+        asserts.assert(hasInto(sql, dialect), `${dialect}: ${sql}`);
+      }
+    }
+  });
+
+  it('skips INTO in quoted text, comments and longer identifiers', () => {
+    const cases: Array<[string, string]> = [
+      ['postgres', `SELECT 'into', "into", pinto, into_x, a$into -- into`],
+      ['postgres', `SELECT /* /* */ into */ $$into$$, $f$ into $f$`],
+      ['postgres', `SELECT E'\\' into', 1`],
+      ['maria', 'SELECT `into`, "a\\" into", 1 # into'],
+      ['sqlite', 'SELECT [into], `into`, 1 /* into */'],
+      ['custom', `SELECT 'it''s into', "into" -- into`],
+    ];
+    for (const [dialect, sql] of cases) {
+      asserts.assertFalse(hasInto(sql, dialect), `${dialect}: ${sql}`);
     }
   });
 });

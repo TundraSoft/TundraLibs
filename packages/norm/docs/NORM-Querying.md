@@ -315,11 +315,7 @@ await db.repo('Links').find({ '@Visits.@country': 'IN' }, {
 });
 ```
 
-A foreign key joined on columns that are not exactly the related
-entity's primary key or one of its `unique` groups is a relation only.
-No database can hold a constraint on it, so migrations create none:
-nothing checks that the related row exists, and the key's `onDelete`
-and `onUpdate` never run. See
+A foreign key joined on such columns gets no database constraint; see
 [Referential actions](NORM-Schema.md#referential-actions).
 
 To ask for the rows with no related row, test a primary-key column of
@@ -976,9 +972,12 @@ await db.repo('Links').truncate({ cascade: true });
 ```
 
 `{ cascade: true }` also empties the tables that reference this one,
-through every level. Without it, a table that another table references
-is refused by PostgreSQL and MariaDB, and by SQLite while a referencing
-row exists. A table whose foreign key has
+through every level. Without it, PostgreSQL and MariaDB refuse a table
+that another table references. SQLite empties the table with `DELETE`,
+so each referencing row's foreign key acts as it does on `delete`:
+`onDelete: 'CASCADE'` removes the row, `'SET_NULL'` clears its key, and
+any other action makes the call fail while a referencing row exists. A
+table whose foreign key has
 [no database constraint](NORM-Schema.md#referential-actions) does not
 reference this one: it is left as it is.
 
@@ -991,9 +990,15 @@ reference this one: it is left as it is.
   MongoDB has no transaction here: a failure part-way leaves the tables
   already emptied empty.
 - A `temporal` table among the referencing tables makes norm refuse
-  with `NormUnsupportedError`; PostgreSQL empties it.
+  with `NormUnsupportedError` on every engine, before anything is
+  removed: a temporal table's history is never bulk-erased.
 
 The audit versions of every table emptied are closed, on every engine.
+An audited row that a SQLite foreign key removes or changes is
+[mirrored](NORM-Audit.md#writing-mirrored-automatically) as on
+`delete`: a removed row's version is closed, and a changed row gets a
+new version.
+
 On MariaDB, where `TRUNCATE` commits on its own, norm empties an
 audited table with `DELETE` in one transaction with that audit write,
 so the table and its replica change together or not at all. That is

@@ -1,8 +1,9 @@
 /**
  * `truncate({ cascade: true })` on an engine with no native cascade
- * (SQLite, offline): norm empties the referencing tables itself. And
- * `truncate()` of an audited table on the maria dialect, through a SQLite
- * engine that reports it.
+ * (SQLite, offline): norm empties the referencing tables itself. And,
+ * through a SQLite engine that reports another dialect, `truncate()` of
+ * an audited table on maria and a cascade on postgres that reaches a
+ * temporal table.
  *
  * @module
  */
@@ -252,5 +253,48 @@ describe('norm truncate on the maria dialect (stand-in engine)', () => {
     calls.length = 0;
     await db.repo('Folders').truncate();
     asserts.assertEquals(calls, ['TRUNCATE tc_folders']);
+  });
+});
+
+describe('norm truncate cascade on the postgres dialect (stand-in engine)', () => {
+  it('refuses, and runs no statement, when a temporal table references it', async () => {
+    const dirs: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      dirs.push(await makeTempDir({ prefix: 'norm-trunc-pg-' }));
+    }
+    const engine = new SQLiteEngine('trunc-pg', { path: dirs[0]! });
+    await engine.connect();
+    try {
+      const db = normOn(engine).use(WithRates);
+      const mig = new Migrator(db, { dir: dirs[1]! });
+      await mig.snapshot();
+      await mig.apply();
+      await db.repo('Orgs').insert({ id: 1, name: 'a' });
+      await db.repo('Rates').insert({ orgId: 1, amount: 5 });
+      // TRUNCATE … CASCADE would erase the temporal table's history.
+      const truncated: string[] = [];
+      const postgres = Object.create(engine, {
+        Dialect: { value: 'postgres' },
+        truncate: {
+          value: (q: { table: string }, txId?: string) => {
+            truncated.push(q.table);
+            return engine.truncate(q as never, txId);
+          },
+        },
+      });
+      await asserts.assertRejects(
+        () =>
+          normOn(postgres).use(WithRates).repo('Orgs').truncate({
+            cascade: true,
+          }),
+        NormUnsupportedError,
+        'temporal',
+      );
+      asserts.assertEquals(truncated, []);
+      asserts.assertEquals((await db.repo('Rates').find()).data.length, 1);
+    } finally {
+      await engine.disconnect();
+      for (const d of dirs) await removeDir(d, { recursive: true });
+    }
   });
 });

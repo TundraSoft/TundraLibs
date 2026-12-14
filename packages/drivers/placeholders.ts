@@ -2,7 +2,9 @@
  * @module
  *
  * The one `:name:` placeholder scanner every SQL engine rewrites through, so
- * the engines cannot drift apart on what counts as a placeholder.
+ * the engines cannot drift apart on what counts as a placeholder. The same
+ * quote and comment rules find an `INTO` keyword for the engines' read/write
+ * classification.
  *
  * A placeholder is a colon, a letter or underscore, word characters, and a
  * closing colon. A colon that follows a colon never opens one, so a Postgres
@@ -18,6 +20,11 @@
  * match is checked in {@link replacePlaceholders}.
  */
 const NAME = String.raw`:([A-Za-z_]\w*):`;
+/**
+ * The `INTO` keyword, matched with the `i` flag; capture group 1. Whether it
+ * stands alone, not inside an identifier, is checked in {@link hasInto}.
+ */
+const INTO = '(into)';
 const SINGLE = String.raw`'[^']*(?:''[^']*)*(?:'|$)`;
 const SINGLE_BACKSLASH = String.raw`'[^'\\]*(?:(?:\\[\s\S]|'')[^'\\]*)*(?:'|$)`;
 const DOUBLE = String.raw`"[^"]*(?:""[^"]*)*(?:"|$)`;
@@ -35,40 +42,78 @@ const MARIA_LINE_COMMENT = String.raw`(?:#|--(?=[\x00-\x20]|$))[^\n]*`;
 const ESCAPE_STRING = new RegExp(SINGLE_BACKSLASH, 'y');
 /** A character that can end an identifier, so a `$` or `E` after it is part of it. */
 const IDENT_CHAR = /[\w$]/;
+/** A character of an unquoted identifier in any dialect. */
+const WORD_CHAR = /[\w$\u0080-\uFFFF]/;
 
-const scanner = (...skip: string[]): RegExp =>
-  new RegExp([NAME, ...skip].join('|'), 'g');
+/** One scanner per dialect for a token, plus one for an unknown dialect. */
+type Scanners = { dialects: ReadonlyMap<string, RegExp>; fallback: RegExp };
 
-const SCANNERS: ReadonlyMap<string, RegExp> = new Map([
-  [
-    'postgres',
-    // Dollar quotes and block comments: the opener alone, the end found by
-    // `postgresSkipEnd`.
-    scanner(SINGLE, DOUBLE, DOLLAR_OPEN, LINE_COMMENT, String.raw`\/\*`),
-  ],
-  [
-    'maria',
-    scanner(
-      SINGLE_BACKSLASH,
-      DOUBLE_BACKSLASH,
-      BACKTICK,
-      MARIA_LINE_COMMENT,
-      BLOCK_COMMENT,
-    ),
-  ],
-  [
-    'sqlite',
-    scanner(
-      SINGLE,
-      DOUBLE,
-      BACKTICK,
-      BRACKET,
-      LINE_COMMENT,
-      BLOCK_COMMENT,
-    ),
-  ],
-]);
-const DEFAULT_SCANNER = scanner(SINGLE, DOUBLE, LINE_COMMENT, BLOCK_COMMENT);
+/** Scanners that match `token`, which must hold capture group 1, or skip a
+ * quote or comment. */
+const scanners = (token: string, flags: string): Scanners => {
+  const scanner = (...skip: string[]): RegExp =>
+    new RegExp([token, ...skip].join('|'), flags);
+  return {
+    dialects: new Map([
+      [
+        'postgres',
+        // Dollar quotes and block comments: the opener alone, the end found
+        // by `postgresSkipEnd`.
+        scanner(SINGLE, DOUBLE, DOLLAR_OPEN, LINE_COMMENT, String.raw`\/\*`),
+      ],
+      [
+        'maria',
+        scanner(
+          SINGLE_BACKSLASH,
+          DOUBLE_BACKSLASH,
+          BACKTICK,
+          MARIA_LINE_COMMENT,
+          BLOCK_COMMENT,
+        ),
+      ],
+      [
+        'sqlite',
+        scanner(
+          SINGLE,
+          DOUBLE,
+          BACKTICK,
+          BRACKET,
+          LINE_COMMENT,
+          BLOCK_COMMENT,
+        ),
+      ],
+    ]),
+    fallback: scanner(SINGLE, DOUBLE, LINE_COMMENT, BLOCK_COMMENT),
+  };
+};
+
+const PLACEHOLDER_SCANNERS = scanners(NAME, 'g');
+const INTO_SCANNERS = scanners(INTO, 'gi');
+
+/**
+ * Calls `onToken` with each match of the scanner's capture group 1 that lies
+ * outside quoted text and comments, left to right, until it returns `true`.
+ * `onToken` may move the scanner's `lastIndex` to resume elsewhere.
+ */
+function scan(
+  sql: string,
+  dialect: string,
+  from: Scanners,
+  onToken: (m: RegExpExecArray, re: RegExp) => boolean,
+): void {
+  const re = from.dialects.get(dialect) ?? from.fallback;
+  const postgres = dialect === 'postgres';
+  re.lastIndex = 0;
+  for (let m = re.exec(sql); m !== null; m = re.exec(sql)) {
+    if (m[1] !== undefined) {
+      if (onToken(m, re)) return;
+    } else if (postgres && sql[m.index] !== '"') {
+      // A quoted identifier, the commonest match in OQL's SQL, needs no more
+      // work. The text is read from `sql`, not `m[0]`, which is slow on Bun.
+      re.lastIndex = postgresSkipEnd(sql, m.index, re.lastIndex);
+    }
+  }
+}
 
 /**
  * Replaces every `:name:` placeholder outside quoted text and comments with
@@ -86,28 +131,39 @@ export function replacePlaceholders(
   dialect: string,
   replace: (name: string) => string,
 ): string {
-  const re = SCANNERS.get(dialect) ?? DEFAULT_SCANNER;
-  const postgres = dialect === 'postgres';
-  re.lastIndex = 0;
   let out = '';
   let last = 0;
-  for (let m = re.exec(sql); m !== null; m = re.exec(sql)) {
+  scan(sql, dialect, PLACEHOLDER_SCANNERS, (m, re) => {
     const at = m.index;
-    if (m[1] !== undefined) {
-      // A colon that follows a colon never opens a placeholder.
-      if (sql[at - 1] === ':') {
-        re.lastIndex = at + 1;
-        continue;
-      }
-      out += sql.slice(last, at) + replace(m[1]);
-      last = re.lastIndex;
-    } else if (postgres && sql[at] !== '"') {
-      // A quoted identifier, the commonest match in OQL's SQL, needs no more
-      // work. The text is read from `sql`, not `m[0]`, which is slow on Bun.
-      re.lastIndex = postgresSkipEnd(sql, at, re.lastIndex);
+    // A colon that follows a colon never opens a placeholder.
+    if (sql[at - 1] === ':') {
+      re.lastIndex = at + 1;
+      return false;
     }
-  }
+    out += sql.slice(last, at) + replace(m[1]!);
+    last = re.lastIndex;
+    return false;
+  });
   return last === 0 ? sql : out + sql.slice(last);
+}
+
+/**
+ * Whether `sql` has the keyword `INTO`, in any case, outside quoted text and
+ * comments, by the quoting rules of `dialect`. `INTO` inside a longer
+ * identifier, such as `pinto` or `into_x`, does not count.
+ *
+ * @param sql - The statement.
+ * @param dialect - The engine's translator dialect; an unknown one gets the
+ *   standard SQL quoting rules.
+ */
+export function hasInto(sql: string, dialect: string): boolean {
+  let found = false;
+  scan(sql, dialect, INTO_SCANNERS, (m, re) => {
+    found = !WORD_CHAR.test(sql[m.index - 1] ?? ' ') &&
+      !WORD_CHAR.test(sql[re.lastIndex] ?? ' ');
+    return found;
+  });
+  return found;
 }
 
 /** Whether the character before `index` can end an identifier. */
