@@ -1,7 +1,7 @@
 /**
  * The audit replica follows writes whose rows the write's own filter
  * cannot find again, and rows the database changes through a foreign
- * key.
+ * key, an upsert's conflict update included.
  *
  * @module
  */
@@ -169,6 +169,20 @@ describe('norm audit mirrors every row a write changes (live sqlite)', () => {
 
   it('ON UPDATE CASCADE is mirrored as a new version', async () => {
     await db.repo('Orgs').update({ code: 'z' }, { '@id': 2 });
+    asserts.assertEquals(
+      await versions('am_badge_audit', 'id, orgCode'),
+      [
+        { id: 1, orgCode: 'a', open: true },
+        { id: 2, orgCode: 'b', open: false },
+        { id: 2, orgCode: 'z', open: true },
+      ],
+    );
+  });
+
+  it('ON UPDATE CASCADE from an upsert conflict is mirrored as a new version', async () => {
+    await db.repo('Orgs').upsert([{ id: 2, code: 'z' }, { id: 3, code: 'c' }], {
+      conflictKeys: ['id'],
+    });
     asserts.assertEquals(
       await versions('am_badge_audit', 'id, orgCode'),
       [

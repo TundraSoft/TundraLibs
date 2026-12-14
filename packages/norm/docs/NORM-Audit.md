@@ -112,15 +112,19 @@ rows before the write and finds them again by key. A changed primary
 key closes the old key's history and opens one under the new key.
 
 Rows the database changes through a foreign key are mirrored too.
-Before a `delete()`, or an `update()` that sets a column a foreign key
-references, norm reads the audited rows that an `onDelete` or `onUpdate`
-action of `CASCADE` or `SET_NULL` will reach, passing through tables
-that are not audited. After the write it mirrors each row the database
-removed or changed, and leaves the others alone. This costs one read of
-those rows before the write and one after. The limits:
+Before a `delete()`, an `update()` that sets a column a foreign key
+references, or an `upsert()` whose conflict update sets one, norm reads
+the audited rows that an `onDelete` or `onUpdate` action of `CASCADE` or
+`SET_NULL` will reach, passing through tables that are not audited.
+After the write it mirrors each row the database removed or changed, and
+leaves the others alone. This costs one read of those rows before the
+write and one after. The limits:
 
 - Only foreign keys declared in the schema are followed.
-- `upsert()` and `raw()` are not covered.
+- `raw()` is not covered.
+- An `upsert()` follows the stored rows its `conflictKeys` match.
+  MariaDB also updates a row that conflicts on another unique key; a
+  foreign-key action from that row is not mirrored.
 - A primary key set from an expression is mirrored by the write's own
   filter, as before.
 - `ON UPDATE CASCADE` into a column that is part of the referencing

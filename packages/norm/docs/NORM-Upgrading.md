@@ -6,6 +6,8 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.17.0](#1170)
+  - [An upsert's foreign-key action reaches the audit replica](#an-upserts-foreign-key-action-reaches-the-audit-replica)
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
 - [1.16.0](#1160)
@@ -36,6 +38,18 @@ changelog has those.
   - [A relation projection without the primary key keeps rows apart](#a-relation-projection-without-the-primary-key-keeps-rows-apart)
   - [A to-one relation that can match several rows returns each row once](#a-to-one-relation-that-can-match-several-rows-returns-each-row-once)
   - [A matched relation row whose projected columns are all NULL is kept](#a-matched-relation-row-whose-projected-columns-are-all-null-is-kept)
+
+## 1.17.0
+
+### An upsert's foreign-key action reaches the audit replica
+
+An `upsert()` whose conflict update sets a column that a foreign key
+with `onUpdate: 'CASCADE'` or `'SET_NULL'` references now mirrors each
+audited row the database changes through that key, as `update()` does:
+the row's open version closes and a version with its new state opens.
+Before, those rows kept their old version open. Such an upsert reads
+the affected rows before and after the write, and on a
+transaction-capable engine runs in one transaction.
 
 ## 1.16.1
 
