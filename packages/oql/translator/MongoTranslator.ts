@@ -1602,10 +1602,10 @@ export class MongoTranslator {
             setOwn(flatten, name, reduce(`$${name}`));
             continue;
           }
-          // deno-lint-ignore no-explicit-any
           setOwn(
             groupBody,
             name,
+            // deno-lint-ignore no-explicit-any
             this.__translateAggregate(agg as any, columns),
           );
           if (fn === 'STRING_AGG') {
