@@ -10,7 +10,7 @@ own the lifecycle — no double-pooling.
 
 ## Capabilities
 
-- Connects to MariaDB and MySQL (8.0+ via `mariadb` package)
+- Connects to MariaDB 10.5+ and MySQL 8.0+ ([MySQL](#mysql))
 - Native named parameters (`:name:` rewritten to `:name`)
 - `BIGINT` returned as `bigint` (`supportBigInt: true`)
 - `DECIMAL` returned as `number` (`decimalAsNumber: true`)
@@ -42,16 +42,47 @@ await engine.disconnect();
 
 Extends [`SQLEngineOptions`](../../docs/Drivers-SQLEngine.md#configuration).
 
-| Option             | Type     | Default | Notes                                                                                                                                                                                             |
-| ------------------ | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `host`             | `string` | —       | Required.                                                                                                                                                                                         |
-| `port`             | `number` | `3306`  |                                                                                                                                                                                                   |
-| `database`         | `string` | —       | Required.                                                                                                                                                                                         |
-| `username`         | `string` | —       | Required.                                                                                                                                                                                         |
-| `password`         | `string` | —       | Optional.                                                                                                                                                                                         |
-| `ssl`              | various  | —       | See [SSL/TLS](../../docs/Drivers-BaseEngine.md#configuration).                                                                                                                                    |
-| `connectTimeoutMs` | `number` | `10000` | Passed to the connector as `connectTimeout`, which bounds the dial, TLS, handshake, login and session setup together. Past it the attempt fails with `CONNECTION_FAILED`. `0` waits indefinitely. |
-| `applicationName`  | `string` | `Name`  | Sent as the `program_name` connect attribute (`performance_schema.session_connect_attrs`).                                                                                                        |
+| Option                    | Type      | Default | Notes                                                                                                                                                                                             |
+| ------------------------- | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`                    | `string`  | —       | Required.                                                                                                                                                                                         |
+| `port`                    | `number`  | `3306`  |                                                                                                                                                                                                   |
+| `database`                | `string`  | —       | Required.                                                                                                                                                                                         |
+| `username`                | `string`  | —       | Required.                                                                                                                                                                                         |
+| `password`                | `string`  | —       | Optional.                                                                                                                                                                                         |
+| `ssl`                     | various   | —       | See [SSL/TLS](../../docs/Drivers-BaseEngine.md#configuration).                                                                                                                                    |
+| `connectTimeoutMs`        | `number`  | `10000` | Passed to the connector as `connectTimeout`, which bounds the dial, TLS, handshake, login and session setup together. Past it the attempt fails with `CONNECTION_FAILED`. `0` waits indefinitely. |
+| `applicationName`         | `string`  | `Name`  | Sent as the `program_name` connect attribute (`performance_schema.session_connect_attrs`).                                                                                                        |
+| `allowPublicKeyRetrieval` | `boolean` | `false` | Lets the connector fetch a MySQL server's RSA key to send the password on a connection without TLS ([MySQL](#mysql)).                                                                             |
+
+## MySQL
+
+The engine reads which server it reached from the first connection's
+handshake. On MySQL, which lacks a few statements MariaDB has, the OQL
+methods write MySQL's spelling:
+
+- `insert()` and `upsert()` return the written rows without `RETURNING`: the
+  write and a `SELECT` of the rows by key run in one transaction, the
+  caller's when a `transactionId` is given. The key is an upsert's conflict
+  keys, else the table's primary key. An `AUTO_INCREMENT` key the row leaves
+  out comes from `LAST_INSERT_ID()`; a key given as an expression, such as
+  `UUID()`, is computed by a `SELECT` before the write. A table with no
+  primary key returns `data: []`. A row that leaves another primary key
+  column to its default is refused with `UNSUPPORTED_OPERATION` before
+  anything is written, as the engine could not find it again.
+- `createTable()` and `alterTable()` write a `UUID` column as `CHAR(36)`.
+- `createIndex()` with `ifNotExists` looks the index up in
+  `information_schema.STATISTICS` and sends nothing when it exists.
+
+MySQL 8's default `caching_sha2_password` login sends the password over TLS
+(`ssl`), or encrypted with the server's RSA key when
+`allowPublicKeyRetrieval` is `true`. The key arrives unauthenticated, so
+prefer TLS on a network you do not trust. With neither, a connect fails with
+`CONNECTION_FAILED` until the account has logged in once over TLS since the
+server started.
+
+Values are the server's own: on MySQL an integer literal such as `SELECT 1`
+is a `BIGINT` and reads as a `bigint`, and the default `sql_mode` turns
+`CAST('0000-00-00' AS DATE)` into `NULL`.
 
 ## Type round-trips
 
@@ -89,29 +120,35 @@ are not converted. This finds them in column `data` of table `files`:
 
 ```sql
 SELECT id FROM files
-WHERE data REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
+WHERE CONVERT(TRIM(TRAILING 0x00 FROM data) USING latin1)
+  REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
 ```
 
-and this writes each one back as its bytes (MariaDB 10.6 or later, for
-`JSON_TABLE`). `GROUP_CONCAT` cuts its result at `group_concat_max_len`, 1 MiB
-by default, so raise it for the session first if a value can exceed 512 KiB:
+and this writes each one back as its bytes (MariaDB 10.6 or later, or MySQL
+8.0, for `JSON_TABLE`). `GROUP_CONCAT` writes two characters per byte and no
+more than `group_concat_max_len`, 1 MiB by default on MariaDB and 1024 bytes
+on MySQL, so raise it for the session first if a value can exceed half of
+that:
 
 ```sql
 UPDATE files SET data = (
   SELECT UNHEX(GROUP_CONCAT(LPAD(HEX(j.b), 2, '0') ORDER BY j.i SEPARATOR ''))
   FROM JSON_TABLE(
-    CONVERT(data USING utf8mb4), '$.*'
+    CONVERT(TRIM(TRAILING 0x00 FROM data) USING utf8mb4), '$.*'
     COLUMNS (i FOR ORDINALITY, b INT PATH '$')
   ) AS j
 )
-WHERE data REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
+WHERE CONVERT(TRIM(TRAILING 0x00 FROM data) USING latin1)
+  REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
 ```
 
-Both queries match the pattern against the stored bytes. A
-`CONVERT(data USING utf8mb4)` in the `WHERE` clause fails the `UPDATE` with
-`ERROR 1300` under strict mode, the default, once any row holds bytes that are
-not valid UTF-8, such as an image. The `CONVERT` inside `JSON_TABLE` sees only
-the matched rows, which are ASCII.
+Both queries match the pattern against the stored bytes read as `latin1`,
+which has a character for every byte. MySQL refuses to match the bytes
+themselves against a text pattern (`ERROR 3995`). Converting them to `utf8mb4`
+in the `WHERE` clause fails the `UPDATE` with `ERROR 1300` under strict mode,
+the default, once any row holds bytes that are not valid UTF-8, such as an
+image. `TRIM` drops the zero bytes a `BINARY(n)` column pads the text with.
+The `CONVERT` inside `JSON_TABLE` sees only the matched rows, which are ASCII.
 
 An empty `Uint8Array` was stored as `{}`, the same two bytes as `0x7B7D`, so
 neither query touches it: check such values by hand.
@@ -121,7 +158,7 @@ neither query touches it: check such values by hand.
 MariaDB error codes (`ER_*`) are mapped to standard `EngineError.code`
 values. Both the driver-native `code` (e.g. `ER_DUP_ENTRY`) and the
 MariaDB `errno` and `sqlState` are preserved in the error meta for
-debugging.
+debugging. MySQL's failed CHECK, errno `3819`, is `CHECK_VIOLATION`.
 
 A connection that died is `CONNECTION_LOST`: a `KILL`, `wait_timeout`, a
 shutdown, or a socket that closed or failed. Whether the failed statement ran
