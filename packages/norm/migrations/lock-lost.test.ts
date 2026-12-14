@@ -316,6 +316,42 @@ describe('norm.migrations lock loss', () => {
     }
   });
 
+  it('clearProgress() waits for the locks of a running apply()', async () => {
+    const { a, b, dir, close } = await open();
+    try {
+      const db = a.use(Schema('App', { Items: Items() }));
+      await new Migrator(db, { dir }).snapshot();
+      let paused!: () => void;
+      const stopped = new Promise<void>((r) => paused = r);
+      let resume!: () => void;
+      const resumed = new Promise<void>((r) => resume = r);
+      wrapExecutor(db, (real) => ({
+        ...real,
+        transaction: async (fn, opts) => {
+          paused();
+          await resumed;
+          return real.transaction(fn, opts);
+        },
+      }));
+      const applying = new Migrator(db, { dir }).apply();
+      await stopped;
+      const other = new Migrator(b.use(Schema('App', { Items: Items() })), {
+        dir,
+      });
+      const err = await asserts.assertRejects(
+        () => other.clearProgress(1, { lockTimeoutMs: 200 }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+      asserts.assertEquals(await pathExists(`${dir}/${LOCK}`), true);
+      resume();
+      asserts.assertEquals((await applying).applied, [1]);
+      asserts.assertEquals(await other.clearProgress(1), false);
+    } finally {
+      await close();
+    }
+  });
+
   it('two migrators with their own migrations folders, as on two hosts, exclude each other', async () => {
     const { a, b, dir, close } = await open();
     const other = await makeTempDir({ prefix: 'norm-lock-lost-host-b-' });
