@@ -9,6 +9,7 @@ changelog has those.
 - [1.17.0](#1170)
   - [A `rotateKey` dry run with `skipUndecryptable` decrypts](#a-rotatekey-dry-run-with-skipundecryptable-decrypts)
   - [`verify()` checks primary keys and foreign-key actions](#verify-checks-primary-keys-and-foreign-key-actions)
+  - [An upsert's foreign-key action reaches the audit replica](#an-upserts-foreign-key-action-reaches-the-audit-replica)
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
   - [PostgreSQL refuses a cascading truncate that reaches a temporal table](#postgresql-refuses-a-cascading-truncate-that-reaches-a-temporal-table)
@@ -77,6 +78,16 @@ actions. An action the snapshot leaves out is compared as the engine's
 own default: `RESTRICT` or `NO ACTION` on MariaDB and MySQL, `NO ACTION`
 elsewhere. `notChecked` no longer lists either. Code that switches over a finding's `object`
 meets a new value, `primaryKey`.
+
+### An upsert's foreign-key action reaches the audit replica
+
+An `upsert()` whose conflict update sets a column that a foreign key
+with `onUpdate: 'CASCADE'` or `'SET_NULL'` references now mirrors each
+audited row the database changes through that key, as `update()` does:
+the row's open version closes and a version with its new state opens.
+Before, those rows kept their old version open. Such an upsert reads
+the affected rows before and after the write, and on a
+transaction-capable engine runs in one transaction.
 
 ## 1.16.1
 

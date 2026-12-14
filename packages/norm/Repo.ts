@@ -255,6 +255,10 @@ type AuditSnapshot = { e: CompiledEntity; rows: Row[] };
 /** How many keys one dependent-row read carries. */
 const AUDIT_KEY_CHUNK = 200;
 
+/** How many rows one read of a do-nothing upsert's conflicts matches,
+ * with a `CASE` column for each. */
+const CONFLICT_ROW_CHUNK = 200;
+
 /** Clock expressions that hold an instant. */
 const CLOCKS: ReadonlySet<string> = new Set([
   'NOW',
@@ -4781,18 +4785,28 @@ export class Repo<
     } as Query<'UPSERT'>;
     // DO NOTHING returns no row for a conflict (Postgres/SQLite), and a
     // conflicted row must not reach the audit replica as a new version.
-    // Both need to know which rows already exist, read first.
+    // Both need to know which rows already exist, read first. So does a
+    // conflict update of a column a foreign key acts on: the rows it
+    // updates are the parents of the audited rows that action changes.
     const keyOf = (row: Row) => this.__conflictKey(row, conflictCols);
+    const setCols = [...copied, ...Object.keys(updateSet ?? {})];
+    const cascades = this.__auditEdges(c, 'update').some((edge) =>
+      Object.keys(edge.on).some((col) => setCols.includes(col))
+    );
     const run = async (txId: string | undefined) => {
-      const existing = doNothing
+      const existing = doNothing || cascades
         ? await this.__selectByConflict(rows, conflictCols, scopeApplied, txId)
         : { data: [] as Row[], time: 0, isSlow: false };
-      const before = new Set(existing.data.map(keyOf));
+      const dependents = cascades
+        ? await this.__auditDependents(existing.data, 'update', txId, setCols)
+        : [];
+      const before = new Set(doNothing ? existing.data.map(keyOf) : []);
       const r = await this._executor.execute<Row>(q, txId);
       const written = r.data.filter((row) => !before.has(keyOf(row)));
       const res = {
         written,
         returned: written,
+        dependents,
         time: existing.time + r.time,
         isSlow: existing.isSlow || r.isSlow,
       };
@@ -4814,48 +4828,49 @@ export class Repo<
         if (nullKey(row)) nullKeyed.push(row);
         else byKey.set(keyOf(row), row);
       }
-      res.returned = [];
-      for (const row of rows) {
-        if (nullKey(row)) {
-          const stored = nullKeyed.shift();
-          if (stored !== undefined) res.returned.push(stored);
-          continue;
-        }
-        let stored = byKey.get(keyOf(row));
-        if (stored === undefined) {
-          const asked = await this.__selectByConflict(
-            [row],
-            conflictCols,
-            scopeApplied,
-            txId,
-          );
-          stored = asked.data[0];
-          res.time += asked.time;
-          res.isSlow ||= asked.isSlow;
-        }
-        if (stored !== undefined) res.returned.push(stored);
-      }
+      const asked = await this.__storedFor(
+        rows.filter((row) => !nullKey(row) && !byKey.has(keyOf(row))),
+        conflictCols,
+        scopeApplied,
+        txId,
+      );
+      res.time += asked.time;
+      res.isSlow ||= asked.isSlow;
+      const found = rows.map((row) =>
+        nullKey(row)
+          ? nullKeyed.shift()
+          : byKey.get(keyOf(row)) ?? asked.rows.get(row)
+      );
+      // A key from an expression such as `UUID` reads as a new value, so
+      // its row takes the next written row that no other row was given.
+      const given = new Set(found.flatMap((s) => s ? [keyOf(s)] : []));
+      const left = written.filter((w) => !nullKey(w) && !given.has(keyOf(w)));
+      res.returned = rows.flatMap((row, i) => {
+        const stored = found[i] ??
+          (conflictCols.some((col) => isExpressionValue(row[col]))
+            ? left.shift()
+            : undefined);
+        return stored === undefined ? [] : [stored];
+      });
       return res;
     };
     let res: Awaited<ReturnType<typeof run>>;
-    if (c.audit !== undefined) {
+    if (c.audit !== undefined || cascades) {
       res = await this._withTx(async (txId) => {
         const r = await run(txId);
-        for (const row of r.written) {
+        for (const row of c.audit !== undefined ? r.written : []) {
           const m = await this._auditMirror(this._pkValuesOf(row), row, txId);
           r.time += m.time;
           r.isSlow ||= m.isSlow;
         }
+        await this.__auditReconcile(r.dependents, txId);
         return r;
       });
     } else {
       res = await run(undefined);
     }
     this._emitCall('UPSERT', res.time, res.isSlow, id);
-    await this._invalidateCache([
-      ...copied,
-      ...Object.keys(updateSet ?? {}),
-    ]);
+    await this._invalidateCache(setCols);
     const returned = await this.__finishReturning(
       res.returned,
       opts.decrypt !== false,
@@ -4902,18 +4917,24 @@ export class Repo<
   /** The stored rows whose conflict columns match any of `rows`, read in
    * scope. Rows with a null conflict value can never conflict and are
    * skipped. A conflict value is data, a `DATE` is compared as the UTC
-   * day the write stores, and a JSON value as a filter on its column
-   * compares it. */
+   * day the write stores, a JSON value as a filter on its column
+   * compares it, and an expression as the database evaluates it, so
+   * `UUID` matches no stored row and `CURRENT_DATE` today's. With `tag`, a stored row also carries `<tag><i>`: 1
+   * when it matches the i-th row of `rows` that has no null conflict
+   * value, 0 otherwise. */
   private async __selectByConflict(
     rows: Row[],
     conflictCols: string[],
     scopeApplied: Map<string, unknown> | null,
     txId: string | undefined,
+    tag?: string,
   ): Promise<{ data: Row[]; time: number; isSlow: boolean }> {
     const c = this._compiled;
     const specs = c.def.columns as Record<string, ColumnSpec>;
     const sent = (col: string, v: unknown) => {
       const type = specs[col]?.type;
+      // A default expression: the database evaluates it, as the write will.
+      if (isExpressionValue(v)) return { $eq: v };
       if (v instanceof Date && type === 'DATE') return utcDay(v);
       if ((type === 'JSON' || type === 'JSONB') && typeof v === 'object') {
         return jsonCondition(`@${col}`, { $eq: v }).cond;
@@ -4932,16 +4953,66 @@ export class Repo<
       (matches.length === 1 ? matches[0] : { $or: matches }) as QueryFilter,
       scopeApplied,
     );
+    const tags = Object.fromEntries(
+      tag === undefined ? [] : matches.map((when, i) => [
+        `${tag}${i}`,
+        {
+          $$_expression: 'CASE',
+          args: { cases: [{ when, then: 1 }], else: 0 }, // NOSONAR - a CASE branch, not a thenable
+        },
+      ]),
+    );
+    const read = [...c.columnNames, ...Object.keys(tags)];
     const selQ = {
       type: 'SELECT',
       ...this._irBase(),
       columns: c.columnNames,
-      projection: Object.fromEntries(
-        c.columnNames.map((col) => [`@${col}`, true]),
-      ),
+      ...(tag !== undefined ? { expressions: tags } : {}),
+      projection: Object.fromEntries(read.map((col) => [`@${col}`, true])),
       where,
     } as Query<'SELECT'>;
     return await this._executor.execute<Row>(selQ, txId);
+  }
+
+  /** The stored row each of `rows` conflicts with, read in scope, as the
+   * database compares their keys: one read per {@link CONFLICT_ROW_CHUNK}
+   * rows, in which a `CASE` per row marks the stored rows that row
+   * matches. Each row gets a copy of its own, and a row with no stored
+   * row is left out. Every row must have a conflict value in each
+   * conflict column. */
+  private async __storedFor(
+    rows: Row[],
+    conflictCols: string[],
+    scopeApplied: Map<string, unknown> | null,
+    txId: string | undefined,
+  ): Promise<{ rows: Map<Row, Row>; time: number; isSlow: boolean }> {
+    const cols = this._compiled.columnNames;
+    let tag = '__match';
+    while (cols.some((col) => col.startsWith(tag))) tag = `_${tag}`;
+    const out = { rows: new Map<Row, Row>(), time: 0, isSlow: false };
+    for (let i = 0; i < rows.length; i += CONFLICT_ROW_CHUNK) {
+      const chunk = rows.slice(i, i + CONFLICT_ROW_CHUNK);
+      const res = await this.__selectByConflict(
+        chunk,
+        conflictCols,
+        scopeApplied,
+        txId,
+        tag,
+      );
+      out.time += res.time;
+      out.isSlow ||= res.isSlow;
+      chunk.forEach((row, j) => {
+        const stored = res.data.find((s) => Number(s[`${tag}${j}`]) === 1);
+        if (stored === undefined) return;
+        out.rows.set(
+          row,
+          Object.fromEntries(
+            Object.entries(stored).filter(([k]) => !k.startsWith(tag)),
+          ),
+        );
+      });
+    }
+    return out;
   }
 
   /**

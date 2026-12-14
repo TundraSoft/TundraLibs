@@ -115,16 +115,20 @@ refused with `AUDIT_KEY_EXPRESSION`, because only the database knows
 each row's new key.
 
 Rows the database changes through a foreign key are mirrored too.
-Before a `delete()`, a `truncate()` without `cascade` on SQLite, or an
-`update()` that sets a column a foreign key references, norm reads the
-audited rows that an `onDelete` or `onUpdate` action of `CASCADE` or
-`SET_NULL` will reach, passing through tables that are not audited.
-After the write it mirrors each row the database removed or changed,
-and leaves the others alone. This costs one read of those rows before
-the write and one after. The limits:
+Before a `delete()`, a `truncate()` without `cascade` on SQLite, an
+`update()` that sets a column a foreign key references, or an `upsert()`
+whose conflict update sets one, norm reads the audited rows that an
+`onDelete` or `onUpdate` action of `CASCADE` or `SET_NULL` will reach,
+passing through tables that are not audited. After the write it mirrors
+each row the database removed or changed, and leaves the others alone.
+This costs one read of those rows before the write and one after. The
+limits:
 
 - Only foreign keys declared in the schema are followed.
-- `upsert()` and `raw()` are not covered.
+- `raw()` is not covered.
+- An `upsert()` follows the stored rows its `conflictKeys` match.
+  MariaDB also updates a row that conflicts on another unique key; a
+  foreign-key action from that row is not mirrored.
 - `ON UPDATE CASCADE` into a column that is part of the referencing
   table's own primary key closes the old key and opens no new one.
 
