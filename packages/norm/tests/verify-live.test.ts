@@ -23,6 +23,7 @@ import '@tundralibs/norm/engines/postgres';
 import { Column, Entity, Norm, Schema } from '../mod.ts';
 import { Migrator, type VerifyFinding } from '../migrations/mod.ts';
 import { runtimeOf } from '../Norm.ts';
+import { onMysql } from './onMysql.ts';
 import { requireLive } from './requireLive.ts';
 
 const env = envArgs('./packages/norm/');
@@ -308,10 +309,14 @@ for (const fx of sqlFixtures) {
         });
         try {
           asserts.assertEquals(await db.verify(), []);
-          await db.raw(
-            'ALTER TABLE vl_book ADD CONSTRAINT fk_vl_book_ByCode ' +
-              'FOREIGN KEY (code) REFERENCES vl_base (code)',
-          );
+          // MySQL 8.4 refuses a foreign key to columns that are not unique.
+          const mysql = fx.dialect === 'maria' && await onMysql(db.raw);
+          if (!mysql) {
+            await db.raw(
+              'ALTER TABLE vl_book ADD CONSTRAINT fk_vl_book_ByCode ' +
+                'FOREIGN KEY (code) REFERENCES vl_base (code)',
+            );
+          }
           // Two statements: MariaDB 11 refuses dropping and re-adding a
           // constraint of the same name in one ALTER (errno 121).
           await db.raw(
@@ -323,7 +328,9 @@ for (const fx of sqlFixtures) {
               `REFERENCES ${OTHER}.vl_users (id)`,
           );
           asserts.assertEquals(tagged(await db.verify()), [
-            ['extra', 'foreignKey', 'fk_vl_book_bycode', 'FK_NOT_UNIQUE'],
+            ...(mysql ? [] : [
+              ['extra', 'foreignKey', 'fk_vl_book_bycode', 'FK_NOT_UNIQUE'],
+            ]),
             [
               'differs',
               'foreignKey',

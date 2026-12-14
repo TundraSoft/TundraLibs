@@ -13,6 +13,7 @@ import * as asserts from '@std/asserts';
 import { envArgs } from '@tundralibs/utils';
 import '@tundralibs/norm/engines/sqlite';
 import { Column, type DatabaseConfig, Entity, Norm, Schema } from '../mod.ts';
+import { onMysql } from './onMysql.ts';
 import { requireLive } from './requireLive.ts';
 
 const env = envArgs('./packages/norm/');
@@ -29,9 +30,11 @@ const Keys = Entity('ucl_keys', {
   pk: ['id'],
   unique: Object.fromEntries(KEYS.map((key) => [key, [key]])),
 });
-const DDL = 'id INTEGER PRIMARY KEY, amount DECIMAL(10,2) NOT NULL UNIQUE, ' +
+/** MySQL has no UUID type: norm stores `Column.uuid()` there as CHAR(36). */
+const ddl = (uuid: string) =>
+  'id INTEGER PRIMARY KEY, amount DECIMAL(10,2) NOT NULL UNIQUE, ' +
   'born DATE NOT NULL UNIQUE, clock TIME NOT NULL UNIQUE, ' +
-  'code CHAR(5) NOT NULL UNIQUE, ref UUID NOT NULL UNIQUE';
+  `code CHAR(5) NOT NULL UNIQUE, ref ${uuid} NOT NULL UNIQUE`;
 const Tags = Entity('ucl_tags', {
   id: Column.integer(),
   tag: Column.varchar(10).nullable(),
@@ -111,7 +114,10 @@ for (const [i, fx] of FIXTURES.entries()) {
       norm.on('query', () => void queries++);
       db = open(norm);
       await db.raw('DROP TABLE IF EXISTS ucl_keys');
-      await db.raw(`CREATE TABLE ucl_keys (${DDL})`);
+      const mysql = fx.name === 'maria' && await onMysql((sql) => db!.raw(sql));
+      await db.raw(
+        `CREATE TABLE ucl_keys (${ddl(mysql ? 'CHAR(36)' : 'UUID')})`,
+      );
       await db.raw('DROP TABLE IF EXISTS ucl_tags');
       await db.raw(
         'CREATE TABLE ucl_tags (id INTEGER PRIMARY KEY, tag VARCHAR(10) UNIQUE)',

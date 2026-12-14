@@ -704,14 +704,15 @@ This finds them, here in the column `tag` of the table `files`:
 
 ```sql
 SELECT id FROM files
-WHERE TRIM(TRAILING 0x00 FROM tag)
+WHERE CONVERT(TRIM(TRAILING 0x00 FROM tag) USING latin1)
   REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
 ```
 
 and this writes each one back as its bytes. `JSON_TABLE` needs MariaDB
-10.6 or later. `GROUP_CONCAT` cuts its result at `group_concat_max_len`,
-1 MiB by default, so raise it for the session first if a value can exceed
-512 KiB:
+10.6 or later, or MySQL 8.0. `GROUP_CONCAT` writes two characters per
+byte and no more than `group_concat_max_len`, 1 MiB by default on MariaDB
+and 1024 bytes on MySQL, so raise it for the session first if a value can
+exceed half of that:
 
 ```sql
 UPDATE files SET tag = (
@@ -721,15 +722,17 @@ UPDATE files SET tag = (
     COLUMNS (i FOR ORDINALITY, b INT PATH '$')
   ) AS j
 )
-WHERE TRIM(TRAILING 0x00 FROM tag)
+WHERE CONVERT(TRIM(TRAILING 0x00 FROM tag) USING latin1)
   REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
 ```
 
-Both compare the stored bytes. Do not convert the column to text in the
-`WHERE`: under the default strict SQL mode the `UPDATE` then fails with
-`Invalid utf8mb4 character string` as soon as one row holds bytes that
-are not UTF-8. `TRIM` drops the zero bytes a `binary(n)` column pads the
-text with.
+Both match the pattern against the stored bytes read as `latin1`, which
+has a character for every byte. MySQL refuses to match the bytes
+themselves against a text pattern (`ERROR 3995`). Do not convert them to
+`utf8mb4` in the `WHERE`: under the default strict SQL mode the `UPDATE`
+then fails with `Invalid utf8mb4 character string` as soon as one row
+holds bytes that are not UTF-8. `TRIM` drops the zero bytes a `binary(n)`
+column pads the text with.
 
 An empty `Uint8Array` was stored as `{}`, the same two bytes as `0x7B7D`,
 so neither query touches it: check such values by hand.

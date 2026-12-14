@@ -24,6 +24,7 @@ import '@tundralibs/norm/engines/postgres';
 import '@tundralibs/norm/engines/sqlite';
 import { Column, type DatabaseConfig, Entity, Norm, Schema } from '../mod.ts';
 import { Migrator } from '../migrations/mod.ts';
+import { onMysql } from './onMysql.ts';
 import { requireLive } from './requireLive.ts';
 
 const env = envArgs('./packages/norm/');
@@ -244,6 +245,12 @@ for (const fx of FIXTURES) {
       asserts.assertEquals(updated.data.map((r) => r.id), [1]);
       asserts.assertEquals(bytesOf(updated.data[0]!.body), [7]);
 
+      // MySQL has no RETURNING: the engine looks up the table's columns,
+      // then reads the upserted row back.
+      const readBack = fx.name === 'maria' &&
+          await onMysql((sql) => db!.raw(sql))
+        ? 2
+        : 0;
       const before = queries;
       const kept = await files().upsert(
         { id: 3, tag: tag(), body: null },
@@ -252,7 +259,11 @@ for (const fx of FIXTURES) {
       asserts.assertEquals(kept.count, 0, 'nothing was written');
       asserts.assertEquals(kept.data.map((r) => r.id), [1]);
       asserts.assertEquals(bytesOf(kept.data[0]!.tag), TAG);
-      asserts.assertEquals(queries - before, 2, 'one read, one upsert');
+      asserts.assertEquals(
+        queries - before,
+        2 + readBack,
+        'one read, one upsert',
+      );
     });
 
     it('reads a binary column inside a relation as a Uint8Array', async () => {

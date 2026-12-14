@@ -24,6 +24,7 @@ import '@tundralibs/norm/engines/postgres';
 import '@tundralibs/norm/engines/sqlite';
 import { Column, type DatabaseConfig, Entity, Norm, Schema } from '../mod.ts';
 import { Migrator } from '../migrations/mod.ts';
+import { onMysql } from './onMysql.ts';
 import { requireLive } from './requireLive.ts';
 
 const env = envArgs('./packages/norm/');
@@ -161,6 +162,20 @@ for (const fx of FIXTURES) {
     const why = `${fx.name} unreachable`;
     describe(name, () => {
       it(`SKIPPED — ${why}`, () => requireLive(why));
+    });
+    continue;
+  }
+  if (
+    fx.admin === mariaAdmin &&
+    await onMysql((sql) => mariaAdmin.execute({ sql }))
+  ) {
+    await mariaAdmin.disconnect();
+    describe(name, () => {
+      it({
+        name: 'SKIPPED — MySQL cannot index a JSON column',
+        ignore: true,
+        fn() {},
+      });
     });
     continue;
   }

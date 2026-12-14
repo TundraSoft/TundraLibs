@@ -13,7 +13,9 @@
  * One difference is by design: on MariaDB the executor names the
  * connection's database in a foreign key from a table with a `dbSchema`
  * to a table without one (see `sqlExecutor`), and the artifact keeps the
- * bare name so one file serves every environment.
+ * bare name so one file serves every environment. On MySQL the engine
+ * also writes `CHAR(36)` for a UUID column and leaves `IF NOT EXISTS` out
+ * of `CREATE INDEX`; the `maria` artifact keeps MariaDB's spelling.
  *
  * Artifacts always render with `allowDrop: true`: reviewers must SEE
  * the drops a version implies; the apply-time allowDrop gate is a

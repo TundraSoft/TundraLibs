@@ -30,6 +30,7 @@ drift detection, a table-rebuild engine, and drop guards.
 - [Foreign key referential actions](#foreign-key-referential-actions)
 - [Dialect notes](#dialect-notes)
   - [MariaDB: a foreign key into the default schema](#mariadb-a-foreign-key-into-the-default-schema)
+  - [MySQL](#mysql)
   - [SQLite `dbSchema` is a physical name prefix](#sqlite-dbschema-is-a-physical-name-prefix)
 - [API reference](#api-reference)
 - [Related documentation](#related-documentation)
@@ -552,7 +553,8 @@ hashes differ, apply refuses:
 The guarantee: what runs in production is exactly what was reviewed,
 regardless of who regenerated what in between. MariaDB has one
 difference between the file and the statement, by design: see
-[a foreign key into the default schema](#mariadb-a-foreign-key-into-the-default-schema). The gate is active only
+[a foreign key into the default schema](#mariadb-a-foreign-key-into-the-default-schema).
+MySQL has [a few more](#mysql). The gate is active only
 once an artifact is on disk. With no stored artifact, `apply()`
 executes the freshly computed plan, since SQL plans are opt-in (see the
 [`MISSING_ARTIFACT` caveat](NORM-Errors.md#guarantees-and-caveats)).
@@ -1116,12 +1118,26 @@ CREATE TABLE IF NOT EXISTS `sales`.`Orders` ( … REFERENCES `Users` (`Id`));
 CREATE TABLE IF NOT EXISTS `sales`.`Orders` ( … REFERENCES `app`.`Users` (`Id`));
 ```
 
-This is the only place where the executed statement differs from the
-plan artifact. The artifact and its `plan-hash` keep the bare name, so
+On MariaDB this is the only place where the executed statement differs
+from the plan artifact. The artifact and its `plan-hash` keep the bare name, so
 one reviewed file is valid for every environment, whatever each one
 calls its database. The name comes from the `database` of the
 connection config or URL, not from the server: a session moved to
 another database with a raw `USE` is not followed.
+
+### MySQL
+
+The `maria` dialect also runs on MySQL 8.0 and later. The engine reads
+which server it reached when it connects and writes MySQL's spelling of
+the statements that differ: a `uuid()` column is `CHAR(36)`, an index is
+created without `IF NOT EXISTS` and skipped when it exists, and an insert
+or upsert reads its rows back by key, as MySQL has no `RETURNING`. The
+`000N.maria.sql` artifact and its `plan-hash` keep MariaDB's spelling, so
+one reviewed file serves both servers.
+
+MySQL refuses two structures MariaDB accepts: a unique index on a
+`json()` column, so a JSON conflict key, and, from 8.4, a foreign key to
+columns with no unique index.
 
 ### SQLite `dbSchema` is a physical name prefix
 
