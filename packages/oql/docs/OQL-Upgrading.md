@@ -7,6 +7,9 @@ changelog has those.
 ## Table of Contents
 
 - [1.7.0](#170)
+  - [A MongoDB `schema` is part of the collection name](#a-mongodb-schema-is-part-of-the-collection-name)
+  - [`CREATE_SCHEMA` and `DROP_SCHEMA` do nothing on MongoDB and SQLite](#create_schema-and-drop_schema-do-nothing-on-mongodb-and-sqlite)
+  - [A MongoDB filter on a joined column matches the rows a LEFT join returns](#a-mongodb-filter-on-a-joined-column-matches-the-rows-a-left-join-returns)
   - [A MongoDB column rename moves the field in every document](#a-mongodb-column-rename-moves-the-field-in-every-document)
 - [1.6.0](#160)
   - [`COUNT` is a number](#count-is-a-number)
@@ -26,17 +29,78 @@ changelog has those.
 
 ## 1.7.0
 
+Each entry compares a query written against oql 1.6.4 with the same query
+now.
+
+### A MongoDB `schema` is part of the collection name
+
+MongoDB ignored a query's `schema`: a table `Item` in schema `s1` read
+and wrote the collection `Item`, so two schemas shared one collection
+and its unique indexes. A `schema` is now a `<schema>_<name>` prefix, as
+on SQLite, wherever a collection is named: SELECT, COUNT, INSERT, UPDATE,
+DELETE, UPSERT, TRUNCATE, a join and an `$exists` subquery by their own
+schema, and the table, index and view statements. Index names take no
+prefix.
+
+Documents written with a schema by an earlier version stay in `Item`, so
+a query with `schema: 's1'` now finds none of them. When you upgrade,
+rename each such collection once; its indexes move with it:
+`db.Item.renameCollection('s1_Item')`. When several schemas shared
+`Item`, copy each schema's documents to its own `<schema>_Item` instead.
+Create each view with a schema again: its name and its source take the
+prefix too.
+
+### `CREATE_SCHEMA` and `DROP_SCHEMA` do nothing on MongoDB and SQLite
+
+A schema there is only a name prefix, so there is no schema object.
+
+| Statement                | oql 1.6.4                                          | Now             |
+| ------------------------ | -------------------------------------------------- | --------------- |
+| `CREATE_SCHEMA`, MongoDB | threw `DialectUnsupportedError`                    | a `noop` action |
+| `DROP_SCHEMA`, MongoDB   | `dropDatabase` of the database named by the schema | a `noop` action |
+| either statement, SQLite | threw `DialectUnsupportedError`                    | `SELECT 1`      |
+
+`DROP_SCHEMA` removes no collection or table, with or without `cascade`:
+the prefix of schema `a` also starts the names of schema `a_b`. Drop the
+tables, or drop a MongoDB database through the driver.
+`MongoTranslator.createSchema()` and `dropSchema()` return
+`MongoNoopAction`; code that typed the `dropSchema()` result as
+`MongoDropDatabaseAction` must change it.
+
+### A MongoDB filter on a joined column matches the rows a LEFT join returns
+
+A `$lookup` leaves the joined documents in an array. A condition on a
+joined column was matched against that array as a whole; it now asks
+for one joined document that meets it.
+
+| Condition on a joined column                         | oql 1.6.4                                                                               | Now                                                |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `$null: true`, base document with no joined document | no match                                                                                | match, as the LEFT join's NULL row                 |
+| `$null: false`, `$ne`, `$nin`, `$nlike`, `$nilike`   | matched a document with no joined document, missed one with a passing and a failing one | one joined document meets it                       |
+| a base column as the value, `{ '@A.@x': '@id' }`     | matched nothing                                                                         | compared per joined document                       |
+| two conditions on the same join                      | each met by any joined document                                                         | met by the same one when both compare with a value |
+
+Conditions on one join in different `$and` or `$or` branches are still
+each met by any joined document. See
+[Compatibility § JOINs](OQL-Compatibility.md#joins).
+
 ### A MongoDB column rename moves the field in every document
 
-An `ALTER_TABLE` with `renameColumns` on MongoDB translated to index
-work only: no document changed, so every existing document kept its
-value under the old field. It now translates to one
+An `ALTER_TABLE` with `renameColumns` on MongoDB emitted nothing: no
+document changed, so every existing document kept its value under the
+old field. It now translates to one
 `updateMany({}, { $rename: { … } })` carrying every pair, before any
 `renameCollection`. What this changes for a caller:
 
 - The rename rewrites every document of the collection. It is not
   atomic: a failure midway leaves some documents renamed, and running
   it again finishes the job.
+- A unique index on the old name, such as the one CREATE_TABLE makes
+  for the primary key and for each unique key, fails the rename with a
+  duplicate-key error (E11000) at the second document: every renamed
+  document has no value under the indexed name. Running it again fails
+  the same way. Drop the index first, rename, then create it on the new
+  name.
 - A document that already holds a field under the new name loses that
   value to the renamed one, as `$rename` does.
 - A name that is both an old and a new name in one query, as in a swap
@@ -46,9 +110,9 @@ value under the old field. It now translates to one
   `Array<MongoUpdateAction | MongoRenameCollectionAction>`. Code that
   typed the result as `MongoRenameCollectionAction[]` must widen it.
 
-A collection renamed by an earlier version still has the old field in
-its documents; run the same `$rename` by hand. See
-[Compatibility § ALTER TABLE](OQL-Compatibility.md#alter-table).
+A column renamed on MongoDB by an earlier version still has its value
+under the old field in every document; run the same `$rename` by hand.
+See [Compatibility § ALTER TABLE](OQL-Compatibility.md#alter-table).
 
 ## 1.6.0
 

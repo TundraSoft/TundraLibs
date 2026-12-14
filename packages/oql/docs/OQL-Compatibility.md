@@ -34,12 +34,9 @@ something else would mislead callers.
 On MongoDB and SQLite, creating a schema does nothing, and dropping one
 removes nothing, with or without `cascade`: the prefix of schema `a` also
 starts the names of schema `a_b`, so no table or collection is dropped
-by prefix. Drop the tables. Earlier releases threw
-`DialectUnsupportedError` for both statements there.
-
-Earlier releases ignored `schema` on MongoDB, so two schemas shared one
-collection. A collection `Item` that was used with schema `s1` must be
-renamed once: `db.Item.renameCollection('s1_Item')`.
+by prefix. Drop the tables. What changed for existing MongoDB
+collections and schema statements is in
+[Upgrade notes § 1.7.0](OQL-Upgrading.md#170).
 
 ### Materialized views
 
