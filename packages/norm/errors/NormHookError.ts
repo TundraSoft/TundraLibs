@@ -37,6 +37,9 @@ import { NormError } from './Base.ts';
  * ```
  */
 export class NormHookError extends NormError<HookErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'NormHookError';
+
   /**
    * Wraps whatever a user hook threw, labelled with the model and hook
    * name.
@@ -50,6 +53,5 @@ export class NormHookError extends NormError<HookErrorMeta> {
       meta,
       cause,
     );
-    if (new.target === NormHookError) this.name = 'NormHookError';
   }
 }

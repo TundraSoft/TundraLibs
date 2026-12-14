@@ -54,6 +54,14 @@ export class BaseError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends Error {
   /**
+   * The `name` every instance of this class gets. A string literal
+   * survives a bundler that renames the class, so each error class
+   * declares its own. A subclass that declares none, an app's own
+   * included, gets its class name.
+   */
+  static readonly errorName: string = 'BaseError';
+
+  /**
    * When the error was constructed. Also exposed to
    * {@link BaseError._messageTemplate} as `${timeStamp}`, and serialized
    * as an ISO string by {@link BaseError.toJSON}.
@@ -99,7 +107,9 @@ export class BaseError<
     Object.setPrototypeOf(this, new.target.prototype);
 
     this._baseMessage = message;
-    this.name = new.target === BaseError ? 'BaseError' : this.constructor.name;
+    this.name = Object.hasOwn(new.target, 'errorName')
+      ? new.target.errorName
+      : new.target.name;
     if (Error.captureStackTrace) {
       Error.captureStackTrace(this, this.constructor);
     }

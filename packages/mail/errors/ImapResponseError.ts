@@ -20,6 +20,9 @@ export class ImapResponseError extends MailError<{
   text: string;
   code?: string;
 }> {
+  /** @ignore */
+  static override readonly errorName: string = 'ImapResponseError';
+
   constructor(
     command: string,
     status: 'NO' | 'BAD',
@@ -32,6 +35,5 @@ export class ImapResponseError extends MailError<{
       text,
       code,
     });
-    if (new.target === ImapResponseError) this.name = 'ImapResponseError';
   }
 }

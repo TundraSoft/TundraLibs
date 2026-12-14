@@ -981,7 +981,8 @@ A nested `tx.transaction()` block caught a statement failure and resolved, but
 the failure had already rolled back the statements that ran before it in the
 block. The block is rolled back whole and the outer transaction stays usable.
 The failed statement's error is the `cause`. Not raised when nothing but
-`SELECT`s ran before the failure. See
+`SELECT`s ran before the failure, other than a Postgres `SELECT … INTO`. A
+`SELECT` that calls a writing function counts as a read. See
 [Nested transactions = savepoints](Drivers-SQLEngine.md#nested-transactions--savepoints).
 
 **Template:** `A statement failed inside a nested transaction on ${instanceId} (txn ${transactionId}) and rolled back the statements before it; the nested block was rolled back`

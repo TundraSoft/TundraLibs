@@ -27,6 +27,7 @@ import type {
   TableHooks,
 } from './definition/mod.ts';
 import { type DigestAlgorithm, hashSiblingOf } from './definition/Column.ts';
+import { droppedUpdateDefaults } from './definition/entity.ts';
 import { isComposedRegistry } from './definition/schema.ts';
 import {
   buildCellGuardian,
@@ -128,7 +129,9 @@ export type NormEvents = {
    * that declared `defaultPageSize: 0`, or a grouped report that filled
    * the default page (`grouped-page-cap` — the report is very likely
    * truncated). Wire this to your logger/alerting — it replaces the old
-   * console.warn. */
+   * console.warn. `update-default-ignored` fires from `norm.use()`, op
+   * `USE`, once per `insertOnly()` column that also declares
+   * `defaultOnUpdate()`: the column is never stamped on update. */
   warning: (
     entity: string,
     op: string,
@@ -139,7 +142,8 @@ export type NormEvents = {
       | 'grouped-page-cap'
       | 'raw-sql'
       | 'cache-skip'
-      | 'cache-error',
+      | 'cache-error'
+      | 'update-default-ignored',
     message: string,
   ) => void;
   /** An encrypted cell failed to decrypt on read (corruption, tamper, or
@@ -689,6 +693,19 @@ export function compileRuntime(
       if (rel.eager === true) keys.push(name);
     }
     if (keys.length > 0) eager.set(key, keys);
+  }
+
+  for (const [key, def] of Object.entries(registry)) {
+    for (const col of droppedUpdateDefaults(def)) {
+      emit(
+        'warning',
+        key,
+        'USE',
+        'update-default-ignored',
+        `${key}.${col} is insertOnly(), so its defaultOnUpdate() never ` +
+          `runs: an update leaves the column as it is. Remove one of the two.`,
+      );
+    }
   }
 
   return {

@@ -45,6 +45,9 @@ const LF = 0x0a;
 
 /** Server-side error frame. Distinct class so callers can `instanceof` it. */
 export class RespError extends DriverError<{ prefix: string }> {
+  /** @ignore */
+  static override readonly errorName: string = 'RespError';
+
   /** The error's first token, e.g. `ERR`, `WRONGTYPE`, `NOSCRIPT`. */
   public readonly prefix: string;
   /**
@@ -55,7 +58,6 @@ export class RespError extends DriverError<{ prefix: string }> {
    */
   constructor(message: string, prefix: string) {
     super(message, { prefix });
-    if (new.target === RespError) this.name = 'RespError';
     this.prefix = prefix;
   }
 }

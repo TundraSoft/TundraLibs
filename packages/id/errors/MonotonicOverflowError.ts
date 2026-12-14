@@ -38,6 +38,9 @@ export type MonotonicOverflowErrorMeta = {
  */
 export class MonotonicOverflowError
   extends IDError<MonotonicOverflowErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'MonotonicOverflowError';
+
   /**
    * Construct directly only when implementing a monotonic generator with
    * the same overflow guarantee; the bundled monotonic paths raise it
@@ -55,8 +58,5 @@ export class MonotonicOverflowError
     cause?: Error,
   ) {
     super(message, meta, cause);
-    if (new.target === MonotonicOverflowError) {
-      this.name = 'MonotonicOverflowError';
-    }
   }
 }

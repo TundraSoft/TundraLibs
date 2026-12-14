@@ -43,6 +43,9 @@ export type InvalidOptionErrorMeta = {
  * ```
  */
 export class InvalidOptionError extends IDError<InvalidOptionErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'InvalidOptionError';
+
   /**
    * Construct directly only when writing a generator that shares this
    * validation contract; the bundled generators raise it themselves.
@@ -58,6 +61,5 @@ export class InvalidOptionError extends IDError<InvalidOptionErrorMeta> {
     cause?: Error,
   ) {
     super(message, meta, cause);
-    if (new.target === InvalidOptionError) this.name = 'InvalidOptionError';
   }
 }

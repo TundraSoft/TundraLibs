@@ -700,6 +700,42 @@ describe('norm.Repo (edge paths over mock executor)', () => {
     asserts.assertEquals(q.data.label, 'replaced');
   });
 
+  it('an insertOnly() column is not stamped by its defaultOnUpdate(), and use() warns', async () => {
+    const Stamped = Entity('stamped', {
+      id: Column.integer(),
+      note: Column.varchar(9),
+      by: Column.varchar(9).default('a').insertOnly().defaultOnUpdate('b'),
+    }, { pk: ['id'] });
+    const exec = new MockExec();
+    const events: Array<[string, ...unknown[]]> = [];
+    const runtime = compileRuntime(
+      use(Schema('S', { Stamped })),
+      {},
+      exec,
+      (event, ...args) => void events.push([event, ...args]),
+    );
+    const warnings = events.filter((e) => e[0] === 'warning');
+    asserts.assertEquals(warnings.length, 1);
+    asserts.assertEquals(warnings[0]!.slice(1, 4), [
+      'Stamped',
+      'USE',
+      'update-default-ignored',
+    ]);
+    asserts.assertStringIncludes(String(warnings[0]![4]), 'Stamped.by');
+
+    const db = new NormDb<{ Stamped: typeof Stamped }>(runtime, exec);
+    await db.repo('Stamped').insert({ id: 1, note: 'n' });
+    asserts.assertEquals(
+      (exec.lastOf('INSERT') as unknown as { data: Row[] }).data[0]!.by,
+      'a',
+    );
+    await db.repo('Stamped').update({ note: 'm' }, { '@id': 1 });
+    asserts.assertEquals(
+      (exec.lastOf('UPDATE') as unknown as { data: Row }).data,
+      { note: 'm' },
+    );
+  });
+
   it('beforeDelete hook sees the filter, can veto, and skips on truncate', async () => {
     const { db, exec } = makeDb();
     deleteLog.length = 0;
