@@ -28,6 +28,7 @@ Guardian builds validation pipelines as composable transform functions. You desc
 | [Errors](https://github.com/TundraSoft/TundraLibs/wiki/Guardian-Errors)                    | `GuardianError`, paths, causes, multi-field reporting       |
 | [Documentation Emit](https://github.com/TundraSoft/TundraLibs/wiki/Guardian-Documentation) | `.toOpenAPI()` · `.toJSONSchema()` · `.toMarkdown()`        |
 | [Examples](https://github.com/TundraSoft/TundraLibs/wiki/Guardian-Examples)                | Request validation, form parsing, config loading, more      |
+| [Upgrade notes](https://github.com/TundraSoft/TundraLibs/wiki/Guardian-Upgrading)          | Results and errors that changed between releases            |
 
 ## Installation
 
