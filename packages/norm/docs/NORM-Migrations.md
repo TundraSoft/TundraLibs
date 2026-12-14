@@ -246,7 +246,7 @@ exactly, and the `ul_` lookup index beside it
 ([TABLE](NORM-Schema.md#table)). ⁴ The keys of the `_pk` index, when it
 exists; a missing one is reported as a missing index. ⁵ An action the
 snapshot leaves out is compared as the engine's own default: `RESTRICT`
-on MariaDB, `NO ACTION` elsewhere.
+or `NO ACTION` on MariaDB and MySQL, `NO ACTION` elsewhere.
 
 Never checked: column types and defaults, the columns of a view or an
 index, and view queries. Tables and views the snapshot does not name are

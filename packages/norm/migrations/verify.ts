@@ -93,12 +93,14 @@ function describeFk(fk: CatalogForeignKey): string {
   return `${fk.targetName} (${fk.pairs.join(', ')})`;
 }
 
-/** The action an engine gives a foreign key that names none. */
-const DEFAULT_ACTION: Record<Catalog['dialect'], string> = {
-  postgres: 'NO_ACTION',
-  maria: 'RESTRICT',
-  sqlite: 'NO_ACTION',
-  mongo: 'NO_ACTION',
+/** The actions an engine reports for a foreign key that names none,
+ * the first shown when another is found. MariaDB reports RESTRICT and
+ * MySQL NO ACTION, which InnoDB treats alike. */
+const DEFAULT_ACTIONS: Record<Catalog['dialect'], ReadonlyArray<string>> = {
+  postgres: ['NO_ACTION'],
+  maria: ['RESTRICT', 'NO_ACTION'],
+  sqlite: ['NO_ACTION'],
+  mongo: ['NO_ACTION'],
 };
 
 /** `ON DELETE … ON UPDATE …` as SQL spells it. */
@@ -115,9 +117,12 @@ function actionsFinding(
   actual: CatalogForeignKey,
   at: Pick<VerifyFinding, 'entity' | 'name'>,
 ): VerifyFinding | undefined {
+  const defaults = DEFAULT_ACTIONS[cat.dialect];
+  const want = (named: string | undefined, found: string): string =>
+    named ?? (defaults.includes(found) ? found : defaults[0]!);
   const expected = describeActions(
-    fk.onDelete ?? DEFAULT_ACTION[cat.dialect],
-    fk.onUpdate ?? DEFAULT_ACTION[cat.dialect],
+    want(fk.onDelete, actual.onDelete),
+    want(fk.onUpdate, actual.onUpdate),
   );
   const got = describeActions(actual.onDelete, actual.onUpdate);
   return expected === got ? undefined : {

@@ -211,9 +211,17 @@ describe('norm.migrations verify: the comparison', () => {
       found('postgres', cascading, { onDelete: 'CASCADE' }),
       [],
     );
-    // MariaDB gives a key that names no action RESTRICT.
+    // MariaDB gives a key that names no action RESTRICT, MySQL NO ACTION.
     const folded = { name: 'fk_people_parent', pairs: ['baseid>id'] };
     asserts.assertEquals(found('maria', people, folded), []);
+    asserts.assertEquals(
+      found('maria', people, {
+        ...folded,
+        onDelete: 'NO_ACTION',
+        onUpdate: 'NO_ACTION',
+      }),
+      [],
+    );
     asserts.assertEquals(
       found('maria', people, { ...folded, onUpdate: 'SET_NULL' }),
       [{

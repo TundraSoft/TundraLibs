@@ -49,8 +49,8 @@ MariaDB and SQLite. On MongoDB it compares the keys of the `_pk` index.
 A database that reported nothing can now report a `primaryKey` finding,
 or a `foreignKey` finding whose `expected` and `actual` name the
 actions. An action the snapshot leaves out is compared as the engine's
-own default: `RESTRICT` on MariaDB, `NO ACTION` elsewhere. `notChecked`
-no longer lists either. Code that switches over a finding's `object`
+own default: `RESTRICT` or `NO ACTION` on MariaDB and MySQL, `NO ACTION`
+elsewhere. `notChecked` no longer lists either. Code that switches over a finding's `object`
 meets a new value, `primaryKey`.
 
 ## 1.16.1
