@@ -48,6 +48,9 @@ export type TursoHttpErrorMeta = {
  * reaching into metadata.
  */
 export class TursoHttpError extends DriverError<TursoHttpErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'TursoHttpError';
+
   /** SQLite error code, when the server supplied one. */
   public readonly code?: string;
 
@@ -61,7 +64,6 @@ export class TursoHttpError extends DriverError<TursoHttpErrorMeta> {
    */
   constructor(message: string, meta: TursoHttpErrorMeta = {}, cause?: Error) {
     super(message, meta, cause);
-    if (new.target === TursoHttpError) this.name = 'TursoHttpError';
     this.code = meta.code;
     this.status = meta.status;
   }

@@ -1464,6 +1464,37 @@ describe({
           await engine.disconnect();
         }
       });
+
+      it('a SELECT … INTO creates a table, so a swallowed failure cannot lose it silently', async () => {
+        const engine = new PostgresEngine('pg-txform-sp-into', TEST_CONFIG);
+        await engine.connect();
+        const t = tableName('txform_sp_into');
+        const copy = `${t}_copy`;
+        try {
+          await engine.execute({
+            sql: `CREATE TABLE ${t} (id INT PRIMARY KEY)`,
+          });
+          await engine.execute({ sql: `INSERT INTO ${t} VALUES (1)` });
+          await engine.transaction(async (tx) => {
+            const err = await asserts.assertRejects(
+              () =>
+                tx.transaction(async (sp) => {
+                  await sp.execute({ sql: `SELECT id INTO ${copy} FROM ${t}` });
+                  // Fails, and the engine rolls the new table back with it.
+                  await asserts.assertRejects(() =>
+                    sp.execute({ sql: `INSERT INTO ${t} VALUES (1)` })
+                  );
+                }),
+              EngineError,
+            );
+            asserts.assertEquals(err.code, 'SAVEPOINT_ROLLED_BACK');
+          });
+        } finally {
+          await engine.execute({ sql: `DROP TABLE IF EXISTS ${copy}` });
+          await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
+          await engine.disconnect();
+        }
+      });
     });
 
     describe('stats and events', () => {

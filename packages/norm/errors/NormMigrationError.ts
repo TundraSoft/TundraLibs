@@ -29,6 +29,9 @@ export type MigrationErrorMeta = {
 
 /** A migration operation failed or was refused. */
 export class NormMigrationError extends NormError<MigrationErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'NormMigrationError';
+
   /**
    * Construct a migration error.
    *
@@ -36,6 +39,5 @@ export class NormMigrationError extends NormError<MigrationErrorMeta> {
    */
   constructor(message: string, meta: MigrationErrorMeta = {}, cause?: Error) {
     super(message, meta, cause);
-    if (new.target === NormMigrationError) this.name = 'NormMigrationError';
   }
 }

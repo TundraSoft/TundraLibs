@@ -17,13 +17,13 @@ export class ImapMessageTooLargeError extends MailError<{
   size: number;
   maxSize: number;
 }> {
+  /** @ignore */
+  static override readonly errorName: string = 'ImapMessageTooLargeError';
+
   constructor(uid: number, size: number, maxSize: number) {
     super(
       'IMAP message UID ${uid} is ${size} bytes, over the ${maxSize} byte limit',
       { uid, size, maxSize },
     );
-    if (new.target === ImapMessageTooLargeError) {
-      this.name = 'ImapMessageTooLargeError';
-    }
   }
 }

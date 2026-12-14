@@ -110,7 +110,10 @@ as a partial index covering only the documents where each of those
 fields holds a value: a `$type` of every BSON type but `null` and
 `undefined`, since a partial filter takes no `$ne` or `$not` and
 `$exists: true` keeps an explicit `null`. Combined with a `where`, the
-two are joined by `$and`. This builds the index the declaration asks for,
+test and each top-level condition of the `where` form one `$and`.
+MongoDB caps how deep a partial filter nests, so a `where` that is a
+single `$or` already at that depth is refused once the test is added.
+This builds the index the declaration asks for,
 uniqueness among the rows that have a value, rather than evening out an
 engine difference. The query planner uses a partial index only for a
 filter that holds its condition, and MongoDB 8.3 and 9.0 do not derive a
@@ -324,7 +327,10 @@ helpers, which skip the re-fetch.
   overwriting it. Any such row **throws** `DialectUnsupportedError` rather
   than corrupt an unrelated record; the guard tests the value, not merely
   key presence. (On the SQL dialects the same row is a benign plain insert:
-  the column takes DEFAULT/NULL and `ON CONFLICT` never fires.)
+  the column takes DEFAULT/NULL and `ON CONFLICT` never fires.) A conflict
+  key holding a `LITERAL` matches on its value, an object or array as a
+  whole with `$eq`. Any other expression there throws
+  `DialectUnsupportedError`: a match filter evaluates none.
 
 ### Expressions on MongoDB
 
@@ -954,7 +960,8 @@ We **throw** (as `DialectUnsupportedError`) when:
   `CREATE OR REPLACE VIEW` natively.
 - `UPSERT` on MongoDB where a data row omits a conflict key, or supplies
   it as `undefined`/`null` — an empty/partial or `{ key: null }` match
-  filter would overwrite an arbitrary document.
+  filter would overwrite an arbitrary document — or holds an expression
+  other than `LITERAL` there, which a match filter cannot evaluate.
 
 The validator (a `TypeError`, separate from `DialectUnsupportedError`)
 also rejects, on every dialect, a `having` clause on a `COUNT` query.

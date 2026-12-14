@@ -44,6 +44,9 @@ export type DuplicateRouteErrorMeta = {
  */
 export class DuplicateRouteError
   extends RadRouterError<DuplicateRouteErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'DuplicateRouteError';
+
   /**
    * Composes the message from `meta`, so callers supply only the route
    * that was registered twice.
@@ -57,6 +60,5 @@ export class DuplicateRouteError
       meta,
       cause,
     );
-    if (new.target === DuplicateRouteError) this.name = 'DuplicateRouteError';
   }
 }

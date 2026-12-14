@@ -405,6 +405,64 @@ describe('norm.executor (seam adapters)', () => {
     );
   });
 
+  it('advisory locks: a second caller that fails to take a held lock leaves it reported held', async () => {
+    const maria = fakeLockEngine({
+      dialect: 'MARIA',
+      poolMax: 8,
+      // GET_LOCK for the holder, GET_LOCK refused for the second caller,
+      // then IS_USED_LOCK.
+      answers: [{ locked: 1 }, { locked: 0 }, { locked: 1 }],
+    });
+    const held = await maria.ex.withAdvisoryLock('k', 1_000, async () => {
+      await asserts.assertRejects(
+        () => maria.ex.withAdvisoryLock('k', 0, () => Promise.resolve()),
+        NormAdvisoryLockError,
+      );
+      return await maria.ex.advisoryLockHeld!('k');
+    });
+    asserts.assertEquals(held, true);
+  });
+
+  it('advisory locks: two holders of one key each ask about, and unpin, only their own', async () => {
+    // Caller 1 holds `k`; caller 2 takes it too, as after caller 1's
+    // connection closed, or on one connection, where a session takes its
+    // own lock again. Caller 1 checks and leaves, then caller 2 checks.
+    const twoHolders = async (ex: Executor) => {
+      let entered!: () => void;
+      const inside = new Promise<void>((r) => entered = r);
+      let leave!: () => void;
+      const left = new Promise<void>((r) => leave = r);
+      let second!: Promise<boolean>;
+      await ex.withAdvisoryLock('k', 1_000, async (first) => {
+        second = ex.withAdvisoryLock('k', 1_000, async (own) => {
+          entered();
+          await left;
+          return await ex.advisoryLockHeld!('k', own);
+        });
+        await inside;
+        await ex.advisoryLockHeld!('k', first);
+      });
+      leave();
+      return await second;
+    };
+    const pg = fakeLockEngine({
+      dialect: 'POSTGRES',
+      poolMax: 8,
+      answers: [{ locked: true }],
+    });
+    asserts.assertEquals(await twoHolders(pg.ex), true);
+    asserts.assertEquals(
+      pg.calls.filter((c) => c.sql.includes('pg_locks')).map((c) => c.txId),
+      ['lock-tx-1', 'lock-tx-2'],
+    );
+    const one = fakeLockEngine({
+      dialect: 'MARIA',
+      poolMax: 1,
+      answers: [{ locked: 1 }],
+    });
+    asserts.assertEquals(await twoHolders(one.ex), true);
+  });
+
   it('advisory locks (single-connection): pooled acquire/unlock, naturally affine', async () => {
     // Pool max === 1: the one backend is reused for every statement, so
     // the executor does NOT pin a connection (which would starve fn). The

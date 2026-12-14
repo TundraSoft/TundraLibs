@@ -5,9 +5,8 @@
  * (gitignore it). Guards two processes on the SAME box from applying
  * concurrently. Multi-machine races are covered by the SERVER-SIDE
  * advisory lock the Migrator takes automatically on dialects that
- * have one (pg_advisory_lock / GET_LOCK — see executor capabilities);
- * on SQLite the database is a local file, so this file lock is the
- * whole story.
+ * have one (pg_advisory_lock / GET_LOCK — see executor capabilities),
+ * and on every other engine by a `TableLock` row it takes as well.
  *
  * The lock file carries the owner's token AND the time it was taken, so
  * a lock left behind by a killed process self-heals: a contender
@@ -80,8 +79,8 @@ function parsePayload(text: string): LockPayload | null {
   }
 }
 
-/** Best-effort "who am I" for the timeout message. */
-function ownerLabel(): string {
+/** Best-effort "who am I", `host/pid`, for the timeout message. */
+export function ownerLabel(): string {
   try {
     // deno-lint-ignore no-explicit-any
     const g = globalThis as any;
@@ -102,9 +101,10 @@ function randomSuffix(): string {
 }
 
 /**
- * Cross-process advisory lock backed by an exclusive `migrator.lock`
- * file in the migrations directory, so two machines can't run `apply()`
- * concurrently. Complements the engine's server-side advisory lock.
+ * Cross-process lock backed by a `migrator.lock` file in the migrations
+ * directory, so two processes on one host can't run `apply()`
+ * concurrently. The Migrator takes it beside the engine's server-side
+ * advisory lock or a `TableLock`, which guard across hosts.
  */
 export class FileLock {
   private readonly __path: string;
@@ -183,9 +183,10 @@ export class FileLock {
    * Refresh our stamp so a long-running hold is not mistaken for an
    * abandoned lock, and report whether we still hold it. Never throws.
    *
-   * @returns `false` when the lock is not held, or the file is gone or
-   *   carries another token (a contender judged it stale and took it
-   *   over); the lock then counts as released. `true` otherwise,
+   * @returns `false` when the lock is not held, or the file is still
+   *   gone when looked for again 100ms later, or carries another token
+   *   (a contender judged it stale and took it over); the lock then
+   *   counts as released. `true` otherwise,
    *   including when the file cannot be read or written for another
    *   reason: that only leaves the stamp unrefreshed.
    */
@@ -198,14 +199,23 @@ export class FileLock {
 
   private async __touch(): Promise<boolean> {
     if (!this.__held) return false;
-    try {
-      if (!this.__owns(await readTextFile(this.__path))) return this.__lost();
-      // `create: false`: a lock a contender has removed is never re-made.
-      await this.__write(false);
-    } catch (error) {
-      if (error instanceof FileNotFound) return this.__lost();
+    // A contender judging the lock stale moves the file aside for a
+    // moment and puts it back if it changed, so a file missing once is
+    // looked for again before the lock counts as lost.
+    for (let attempt = 1;; attempt++) {
+      try {
+        if (!this.__owns(await readTextFile(this.__path))) {
+          return this.__lost();
+        }
+        // `create: false`: a lock a contender has removed is never re-made.
+        await this.__write(false);
+        return true;
+      } catch (error) {
+        if (!(error instanceof FileNotFound)) return true;
+        if (attempt === 2) return this.__lost();
+      }
+      await new Promise((r) => setTimeout(r, POLL_MS));
     }
-    return true;
   }
 
   /** Release if held by US; a foreign holder's lock is left alone.

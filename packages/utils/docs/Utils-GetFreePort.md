@@ -49,6 +49,7 @@ Custom error class for port allocation failures.
 
 ```typescript ignore
 class PortError extends Error {
+  static readonly errorName: string; // 'PortError'
   constructor(message: string);
 }
 ```
