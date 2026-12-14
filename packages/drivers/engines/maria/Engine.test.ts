@@ -1403,6 +1403,32 @@ describe({
           await engine.disconnect();
         }
       });
+
+      it('a SELECT … INTO @var stays a read: the savepoint rollback keeps the variable', async () => {
+        const engine = new MariaEngine('maria-txform-9', TEST_CONFIG);
+        await engine.connect();
+        const t = tableName('txform_sp_into');
+        try {
+          await engine.execute({
+            sql: `CREATE TABLE ${t} (id INT PRIMARY KEY)`,
+          });
+          await engine.execute({ sql: `INSERT INTO ${t} VALUES (1)` });
+          const v = await engine.transaction(async (tx) => {
+            await tx.transaction(async (sp) => {
+              await sp.execute({ sql: 'SELECT 5 INTO @drivers_sp_into' });
+              await asserts.assertRejects(() =>
+                sp.execute({ sql: `INSERT INTO ${t} VALUES (1)` })
+              );
+            });
+            const r = await tx.execute({ sql: 'SELECT @drivers_sp_into AS v' });
+            return Number((r.data[0] as { v: unknown }).v);
+          });
+          asserts.assertStrictEquals(v, 5);
+        } finally {
+          await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
+          await engine.disconnect();
+        }
+      });
     });
 
     describe('stats and events', () => {
