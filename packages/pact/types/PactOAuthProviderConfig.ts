@@ -65,7 +65,12 @@ export type PactOAuthProviderConfig = {
     kind: PactOAuthDiscoveryEndpointKind,
   ) => boolean;
   /**
-   * Tenant for tenant-scoped presets (`MICROSOFT`).
+   * Tenant for tenant-scoped presets (`MICROSOFT`). Pin a concrete
+   * organization tenant GUID or domain to use `emailTrust: 'ALWAYS'` or
+   * `allowedDomains`; multi-tenant aliases (`common`, `organizations`,
+   * `consumers`) and the personal MSA GUID
+   * (`9188040d-6c67-4c5b-b112-36a304b66dad`) reject both with
+   * `INVALID_OPTION`.
    * @default 'common'
    */
   tenant?: string;
@@ -105,8 +110,11 @@ export type PactOAuthProviderConfig = {
    * Restrict logins to verified email addresses under these domains
    * (lowercase hostnames). On `GOOGLE`, also requires the Workspace `hd`
    * hosted-domain claim to match, rejecting consumer or unmanaged
-   * accounts. Rejects non-matching or unverified identities with
-   * `OAUTH_DOMAIN_NOT_ALLOWED`.
+   * accounts. On `MICROSOFT`, rejected with `INVALID_OPTION` for
+   * multi-tenant aliases (`common`, `organizations`, `consumers`) and the
+   * personal MSA GUID (`9188040d-6c67-4c5b-b112-36a304b66dad`); pin a
+   * concrete organization tenant instead. Rejects non-matching or
+   * unverified identities with `OAUTH_DOMAIN_NOT_ALLOWED`.
    */
   allowedDomains?: readonly string[];
   /**
@@ -127,9 +135,13 @@ export type PactOAuthProviderConfig = {
    * the provider's own flag (Google's `email_verified`, GitHub's verified
    * primary address), `'ALWAYS'` trusts every address it returns — only
    * for an IdP whose users' domains you control, such as one tenant's own
-   * SSO with tenant-scoped identifiers — and `'NEVER'` trusts none. A
-   * verified address becomes the provisioned identifier and may link an
-   * existing account (`linkVerifiedEmail`).
+   * SSO with tenant-scoped identifiers — and `'NEVER'` trusts none. On
+   * `MICROSOFT`, `'ALWAYS'` throws `INVALID_OPTION` for multi-tenant
+   * aliases (`common`, `organizations`, `consumers`) and the personal MSA
+   * GUID (`9188040d-6c67-4c5b-b112-36a304b66dad`); pin a concrete
+   * organization tenant or inspect `profile.idTokenClaims`. A verified
+   * address becomes the provisioned identifier and may link an existing
+   * account (`linkVerifiedEmail`).
    * @default 'CLAIM'
    */
   emailTrust?: 'CLAIM' | 'ALWAYS' | 'NEVER';

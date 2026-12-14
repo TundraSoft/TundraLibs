@@ -61,24 +61,24 @@ running (one per tenant, say), see
 
 ## Presets
 
-| Kind        | Required / key options            | Notes                                                                                                |
-| ----------- | --------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `GOOGLE`    | —                                 | OIDC; nonce + id_token verification; `allowedDomains` also enforces the Workspace `hd` claim         |
-| `GITHUB`    | —                                 | Plain OAuth2; profile from `/user`, verified primary address from `/user/emails`                     |
-| `MICROSOFT` | `tenant?` (default `'common'`)    | OIDC; tenant-scoped endpoints, id_token verification, and v2.0 `end_session` logout URL              |
-| `APPLE`     | —                                 | Identity from `id_token`; `response_mode=form_post`; supports a dynamic `clientSecret` callback      |
-| `DISCORD`   | —                                 | Plain OAuth2                                                                                         |
-| `FACEBOOK`  | —                                 | Plain OAuth2                                                                                         |
-| `GITLAB`    | `baseUrl?` (`https://gitlab.com`) | OIDC + JWKS; set `baseUrl` for self-hosted GitLab instances                                          |
-| `SLACK`     | —                                 | Sign in with Slack OIDC + JWKS; handles Slack's HTTP 200 `{ ok: false }` errors                      |
-| `LINKEDIN`  | —                                 | Sign in with LinkedIn OIDC + JWKS (`iss: 'https://www.linkedin.com/oauth'`)                          |
-| `X`         | —                                 | OAuth 2.0 + PKCE (`tweet.read users.read users.email`); defaults to `clientAuth: 'BASIC'`            |
-| `OKTA`      | `domain`, `authServer?`           | OIDC discovery; omit `authServer` for the org server (`https://{domain}`), or set e.g. `'default'`   |
-| `AUTH0`     | `domain`                          | OIDC discovery; pins Auth0's trailing-slash issuer (`https://{domain}/`)                             |
-| `COGNITO`   | `region`, `userPoolId`, `domain`  | OIDC discovery; auto-trusts Hosted UI `domain`, uses `logout_uri`, accepts `'true'` `email_verified` |
-| `KEYCLOAK`  | `baseUrl`, `realm`                | OIDC discovery against `{baseUrl}/realms/{realm}`                                                    |
-| `OIDC`      | `issuer`, `discoveryHosts?`       | Generic OIDC discovery from `<issuer>/.well-known/openid-configuration`                              |
-| `CUSTOM`    | `endpoints`, `profile?`           | Plain OAuth2 with explicit `https://` `authorization`, `token`, and `userinfo` URLs                  |
+| Kind        | Required / key options            | Notes                                                                                                      |
+| ----------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `GOOGLE`    | —                                 | OIDC; nonce + id_token verification; `allowedDomains` also enforces the Workspace `hd` claim               |
+| `GITHUB`    | —                                 | Plain OAuth2; profile from `/user`, verified primary address from `/user/emails`                           |
+| `MICROSOFT` | `tenant?` (default `'common'`)    | OIDC; `{tid}` `iss` binding, v2.0 logout; pin an org tenant for `emailTrust: 'ALWAYS'` or `allowedDomains` |
+| `APPLE`     | —                                 | Identity from `id_token`; `response_mode=form_post`; supports a dynamic `clientSecret` callback            |
+| `DISCORD`   | —                                 | Plain OAuth2                                                                                               |
+| `FACEBOOK`  | —                                 | Plain OAuth2                                                                                               |
+| `GITLAB`    | `baseUrl?` (`https://gitlab.com`) | OIDC + JWKS; set `baseUrl` for self-hosted GitLab instances                                                |
+| `SLACK`     | —                                 | Sign in with Slack OIDC + JWKS; handles Slack's HTTP 200 `{ ok: false }` errors                            |
+| `LINKEDIN`  | —                                 | Sign in with LinkedIn OIDC + JWKS (`iss: 'https://www.linkedin.com/oauth'`)                                |
+| `X`         | —                                 | OAuth 2.0 + PKCE (`tweet.read users.read users.email`); defaults to `clientAuth: 'BASIC'`                  |
+| `OKTA`      | `domain`, `authServer?`           | OIDC discovery; omit `authServer` for the org server (`https://{domain}`), or set e.g. `'default'`         |
+| `AUTH0`     | `domain`                          | OIDC discovery; pins Auth0's trailing-slash issuer (`https://{domain}/`)                                   |
+| `COGNITO`   | `region`, `userPoolId`, `domain`  | OIDC discovery; auto-trusts Hosted UI `domain`, uses `logout_uri`, accepts `'true'` `email_verified`       |
+| `KEYCLOAK`  | `baseUrl`, `realm`                | OIDC discovery against `{baseUrl}/realms/{realm}`                                                          |
+| `OIDC`      | `issuer`, `discoveryHosts?`       | Generic OIDC discovery from `<issuer>/.well-known/openid-configuration`                                    |
+| `CUSTOM`    | `endpoints`, `profile?`           | Plain OAuth2 with explicit `https://` `authorization`, `token`, and `userinfo` URLs                        |
 
 `scopes` overrides a preset's defaults; `authParams` adds authorization-URL
 extras and never overrides the generated `state`, PKCE, nonce, or
@@ -217,21 +217,25 @@ Which addresses count as verified is the provider's `emailTrust`.
 `'CLAIM'`, the default, takes the provider's own flag: Google's, Apple's,
 Discord's, GitLab's, Slack's, LinkedIn's, and OIDC issuers' `email_verified`,
 and GitHub's verified primary address from `/user/emails`. Microsoft's userinfo
-carries no such claim, so its addresses are not verified. `'ALWAYS'` trusts
-every address a provider returns and `'NEVER'` trusts none. Use `'ALWAYS'` only
-for an IdP whose users' domains you control, such as one tenant's own SSO
-with tenant-scoped identifiers: with `linkVerifiedEmail`, whoever an
-`'ALWAYS'` provider vouches for gets that account.
+carries no such claim, so its addresses are not verified under `'CLAIM'`;
+inspect `profile.idTokenClaims` (for example `xms_edov` and `tid`) for
+multi-tenant Microsoft verification rules. `'ALWAYS'` trusts every address a
+provider returns and `'NEVER'` trusts none. Use `'ALWAYS'` only for an IdP
+whose users' domains you control, such as one tenant's own SSO with
+tenant-scoped identifiers: with `linkVerifiedEmail`, whoever an `'ALWAYS'`
+provider vouches for gets that account.
 
 Set `allowedDomains` (e.g. `['acme.com']`) to restrict a provider instance to
 verified addresses under those domains. Non-matching or unverified identities
 fail with `OAUTH_DOMAIN_NOT_ALLOWED`. On `GOOGLE`, `allowedDomains` also
 requires the Google Workspace `hd` hosted-domain claim to match, blocking
 consumer and unmanaged Google accounts even if they hold an org email. On
-`MICROSOFT`, neither `emailTrust: 'ALWAYS'` nor `allowedDomains` is permitted
-on multi-tenant aliases (`common`, `organizations`, `consumers`) or the
-personal MSA tenant GUID (`9188040d-6c67-4c5b-b112-36a304b66dad`) — pin a
-concrete organization tenant instead.
+`MICROSOFT`, configuring `emailTrust: 'ALWAYS'` or `allowedDomains` on
+multi-tenant aliases (`common` — the default, `organizations`, `consumers`) or
+the personal MSA tenant GUID (`9188040d-6c67-4c5b-b112-36a304b66dad`) throws
+`INVALID_OPTION` at construction and in `updateOAuth`, because an external
+tenant could assert arbitrary email addresses. Pin a concrete organization
+tenant GUID or domain instead.
 
 `verifyOAuth` is the same resolution without the session: it returns the
 `profile`, the bound `principal` or `null` for an unlinked identity, and
