@@ -174,7 +174,7 @@ choice when the tenant is known from the account:
   link manually after `verifyOAuth` (or `OAUTH_UNLINKED`) once you confirm
   the tenant vouches for that address, or opt into `linkVerifiedEmail` with
   the `linkOAuth` hook for providers whose verified emails you trust
-  ([OAuth](Pact-OAuth.md#provisioning-and-linking)).
+  ([OAuth](Pact-OAuth.md#provisioning-linking-and-domain-restrictions)).
 
 ### One account per tenant
 

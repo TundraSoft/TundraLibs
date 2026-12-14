@@ -13,21 +13,33 @@
  * - **MICROSOFT** userinfo carries no verification claim: its addresses
  *   are never verified under the default `emailTrust`.
  * - **MICROSOFT** endpoints are tenant-scoped (`{tenant}`, default
- *   `common`).
+ *   `common`), including its v2.0 RP-Initiated Logout endpoint.
  * - **APPLE** has no userinfo endpoint — identity comes from the
  *   `id_token` returned by the (TLS, server-to-server) token exchange,
  *   so the preset carries `jwks`/`issuer` for its verification. Apple
  *   requires `response_mode=form_post` when scopes are requested, and
- *   its client secret is an ES256 JWT the consumer mints out-of-band.
- * - **OIDC** (generic) discovers endpoints from
- *   `<issuer>/.well-known/openid-configuration` — handled by the
- *   client, including `jwks_uri`; the preset only carries scopes + the
- *   standard-claims normalizer.
+ *   its client secret is an ES256 JWT the consumer mints out-of-band
+ *   (or supplies via a `clientSecret` callback).
+ * - **OIDC** (generic) and the enterprise wrappers (**OKTA**, **AUTH0**,
+ *   **COGNITO**, **KEYCLOAK**) discover endpoints from
+ *   `<issuer>/.well-known/openid-configuration`, including `jwks_uri`
+ *   and `end_session_endpoint`. **COGNITO** auto-trusts its Hosted UI
+ *   domain and accepts string `'true'` for `email_verified`.
+ * - **GITLAB** substitutes `{baseUrl}` (default `'https://gitlab.com'`)
+ *   so self-hosted instances need no discovery round-trip.
+ * - **SLACK** uses OIDC v2 and reports token/userinfo failures as HTTP
+ *   200 `{ ok: false, error }` (`okFlag: true`).
+ * - **LINKEDIN** uses OIDC with `iss: 'https://www.linkedin.com/oauth'`.
+ * - **X** authenticates confidential clients with `Authorization: Basic`
+ *   (`clientAuth: 'BASIC'`), requests `tweet.read users.read users.email`,
+ *   and nests `/2/users/me` claims under `data`.
+ * - **CUSTOM** takes explicit `https://` `endpoints` for plain OAuth2.
  *
  * @module
  */
 
 import type {
+  PactOAuthProfileNormalizer,
   PactOAuthProviderKind,
   PactOAuthProviderPreset,
 } from '../types/mod.ts';
@@ -49,6 +61,15 @@ const subject = (v: unknown): string | undefined => {
   return undefined;
 };
 
+/** Standard OpenID Connect userinfo / id_token profile normalizer. */
+const oidcProfile: PactOAuthProfileNormalizer = (raw) => ({
+  id: subject(raw.sub),
+  email: str(raw.email),
+  emailVerified: raw.email_verified === true,
+  name: str(raw.name),
+  avatar: str(raw.picture),
+});
+
 /**
  * Built-in provider presets keyed by kind — endpoints, default scopes,
  * and a profile normalizer per provider.
@@ -66,13 +87,7 @@ export const PROVIDERS: Record<
     issuer: ['https://accounts.google.com', 'accounts.google.com'],
     scopes: ['openid', 'email', 'profile'],
     oidc: true,
-    profile: (raw) => ({
-      id: subject(raw.sub),
-      email: str(raw.email),
-      emailVerified: raw.email_verified === true,
-      name: str(raw.name),
-      avatar: str(raw.picture),
-    }),
+    profile: oidcProfile,
   },
 
   GITHUB: {
@@ -95,6 +110,7 @@ export const PROVIDERS: Record<
     token: 'https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token',
     userinfo: 'https://graph.microsoft.com/oidc/userinfo',
     jwks: 'https://login.microsoftonline.com/{tenant}/discovery/v2.0/keys',
+    endSession: 'https://login.microsoftonline.com/{tenant}/oauth2/v2.0/logout',
     issuer: 'https://login.microsoftonline.com/{tenant}/v2.0',
     scopes: ['openid', 'email', 'profile'],
     oidc: true,
@@ -158,17 +174,141 @@ export const PROVIDERS: Record<
     }),
   },
 
-  OIDC: {
-    authorization: '', // resolved via issuer discovery
-    token: '',
+  GITLAB: {
+    authorization: '{baseUrl}/oauth/authorize',
+    token: '{baseUrl}/oauth/token',
+    userinfo: '{baseUrl}/oauth/userinfo',
+    jwks: '{baseUrl}/oauth/discovery/keys',
+    issuer: '{baseUrl}',
     scopes: ['openid', 'email', 'profile'],
     oidc: true,
     profile: (raw) => ({
       id: subject(raw.sub),
       email: str(raw.email),
       emailVerified: raw.email_verified === true,
-      name: str(raw.name),
+      name: str(raw.name) ?? str(raw.nickname),
       avatar: str(raw.picture),
+    }),
+  },
+
+  SLACK: {
+    authorization: 'https://slack.com/openid/connect/authorize',
+    token: 'https://slack.com/api/openid.connect.token',
+    userinfo: 'https://slack.com/api/openid.connect.userInfo',
+    jwks: 'https://slack.com/openid/connect/keys',
+    issuer: 'https://slack.com',
+    scopes: ['openid', 'email', 'profile'],
+    oidc: true,
+    okFlag: true,
+    profile: (raw) => ({
+      id: subject(raw.sub),
+      email: str(raw.email),
+      emailVerified: raw.email_verified === true,
+      name: str(raw.name),
+      avatar: str(raw.picture) ?? str(raw['https://slack.com/user_image_192']),
+    }),
+  },
+
+  LINKEDIN: {
+    authorization: 'https://www.linkedin.com/oauth/v2/authorization',
+    token: 'https://www.linkedin.com/oauth/v2/accessToken',
+    userinfo: 'https://api.linkedin.com/v2/userinfo',
+    jwks: 'https://www.linkedin.com/oauth/openid/jwks',
+    issuer: 'https://www.linkedin.com/oauth',
+    scopes: ['openid', 'profile', 'email'],
+    oidc: true,
+    profile: oidcProfile,
+  },
+
+  X: {
+    authorization: 'https://x.com/i/oauth2/authorize',
+    token: 'https://api.x.com/2/oauth2/token',
+    userinfo:
+      'https://api.x.com/2/users/me?user.fields=profile_image_url,confirmed_email',
+    scopes: ['tweet.read', 'users.read', 'users.email'],
+    clientAuth: 'BASIC',
+    profile: (raw) => {
+      const data = raw.data !== null && typeof raw.data === 'object'
+        ? raw.data as Record<string, unknown>
+        : raw;
+      return {
+        id: subject(data.id),
+        email: str(data.confirmed_email),
+        name: str(data.name) ?? str(data.username),
+        avatar: str(data.profile_image_url),
+      };
+    },
+  },
+
+  OIDC: {
+    authorization: '', // resolved via issuer discovery
+    token: '',
+    scopes: ['openid', 'email', 'profile'],
+    discovery: true,
+    oidc: true,
+    profile: oidcProfile,
+  },
+
+  OKTA: {
+    authorization: '', // resolved via Okta OIDC discovery
+    token: '',
+    scopes: ['openid', 'email', 'profile'],
+    discovery: true,
+    oidc: true,
+    profile: oidcProfile,
+  },
+
+  AUTH0: {
+    authorization: '', // resolved via Auth0 OIDC discovery
+    token: '',
+    scopes: ['openid', 'email', 'profile'],
+    discovery: true,
+    oidc: true,
+    profile: oidcProfile,
+  },
+
+  COGNITO: {
+    authorization: '', // resolved via Cognito OIDC discovery
+    token: '',
+    scopes: ['openid', 'email', 'profile'],
+    discovery: true,
+    oidc: true,
+    profile: (raw) => ({
+      id: subject(raw.sub),
+      email: str(raw.email),
+      // Cognito's /oauth2/userInfo returns email_verified as the string 'true'.
+      emailVerified: raw.email_verified === true ||
+        raw.email_verified === 'true',
+      name: str(raw.name) ?? str(raw['cognito:username']) ?? str(raw.username),
+      avatar: str(raw.picture),
+    }),
+  },
+
+  KEYCLOAK: {
+    authorization: '', // resolved via Keycloak realm OIDC discovery
+    token: '',
+    scopes: ['openid', 'email', 'profile'],
+    discovery: true,
+    oidc: true,
+    profile: (raw) => ({
+      id: subject(raw.sub),
+      email: str(raw.email),
+      emailVerified: raw.email_verified === true,
+      name: str(raw.name) ?? str(raw.preferred_username),
+      avatar: str(raw.picture),
+    }),
+  },
+
+  CUSTOM: {
+    authorization: '', // supplied via config.endpoints
+    token: '',
+    scopes: [],
+    profile: (raw) => ({
+      id: subject(raw.sub ?? raw.id),
+      email: str(raw.email),
+      emailVerified: raw.email_verified === true,
+      name: str(raw.name) ?? str(raw.login) ?? str(raw.username),
+      avatar: str(raw.picture) ?? str(raw.avatar_url),
     }),
   },
 };

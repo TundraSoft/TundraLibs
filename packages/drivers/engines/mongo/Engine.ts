@@ -15,9 +15,10 @@
  *
  * **TLS:** `ssl: true | { … }` turns TLS on in the `npm:mongodb` driver and
  * hands it the CA, client certificate and key (inline PEM or file paths),
- * `rejectUnauthorized` and `servername`. A TLS failure fails the connect,
- * unless `ssl.enforce` is `false`: then the engine connects once more
- * without the TLS settings `ssl` added, in plaintext, and emits a `notice`.
+ * `rejectUnauthorized` and `servername`. A TLS failure on every server
+ * fails the connect at once, without waiting for server selection, unless
+ * `ssl.enforce` is `false`: then the engine connects once more without the
+ * TLS settings `ssl` added, in plaintext, and emits a `notice`.
  * With `ssl` unset or `false` the connection URI alone decides
  * (`mongodb+srv://`, `?tls=true`, `tlsCAFile`, …); `ssl` set next to a `uri`
  * that says `tls=false` / `ssl=false` is rejected at construction.
@@ -242,12 +243,26 @@ export class MongoEngine
   /**
    * Open the underlying `MongoClient`. Isolated as an overridable seam so
    * the connect-race behaviour can be unit-tested without a live server.
+   *
+   * With `ssl` set, a TLS failure on every server the driver knows fails
+   * the connect at once, or with `ssl.enforce: false` connects once more
+   * without the TLS settings `ssl` added.
+   *
+   * @emits notice - When TLS failed and `ssl.enforce: false` tries plaintext.
    */
-  protected _connectClient(): Promise<MongoClient> {
+  protected async _connectClient(): Promise<MongoClient> {
     const ssl = this._getOption('ssl');
-    return typeof ssl === 'object' && ssl.enforce === false
-      ? this.__connectOrFallBack()
-      : this._newClient(this.__clientOptions()).connect();
+    const client = this._newClient(this.__clientOptions());
+    if (!ssl) return await client.connect();
+    const failure = await this.__connectUnlessTlsFails(client);
+    if (failure === undefined) return client;
+    if (ssl === true || ssl.enforce !== false) throw failure;
+    this._emit(
+      'notice',
+      this.instanceId,
+      `WARNING: TLS failed (${failure.message}); falling back to plaintext per ssl.enforce=false`,
+    );
+    return await this._newClient(this.__clientOptions(false)).connect();
   }
 
   /** Build an unconnected `MongoClient`. A seam, so tests can supply a fake. */
@@ -256,17 +271,18 @@ export class MongoEngine
   }
 
   /**
-   * The `ssl.enforce: false` connect: with TLS first and, when every server
-   * the driver knows failed its monitoring handshake at the TLS layer, once
-   * more without the TLS settings `ssl` added. The driver reports that
-   * failure per server long before `connect()` gives up on server selection
-   * (30 s by default), so the fallback does not wait for it. Any other
-   * failure (authentication, DNS, a refused port) surfaces untouched.
+   * Connect `client`, or stop once every server the driver knows failed its
+   * monitoring handshake at the TLS layer. The driver reports that failure
+   * per server long before `connect()` gives up on server selection (30 s
+   * by default), so this does not wait for it. Any other failure
+   * (authentication, DNS, a refused port) rejects untouched.
    *
-   * @emits notice - When TLS failed and the plaintext connect is tried.
+   * @returns `undefined` once connected, else the TLS failure, with the
+   *   client closed.
    */
-  private async __connectOrFallBack(): Promise<MongoClient> {
-    const client = this._newClient(this.__clientOptions());
+  private async __connectUnlessTlsFails(
+    client: MongoClient,
+  ): Promise<Error | undefined> {
     let failure: Error | undefined;
     const tlsFailed = new Promise<void>((resolve) => {
       client.on('topologyDescriptionChanged', (event) => {
@@ -281,16 +297,11 @@ export class MongoEngine
       failure ??= tlsFailureOf((e as { reason?: TopologyDescription }).reason);
       if (failure === undefined) throw e;
     }
-    if (failure === undefined) return client;
+    if (failure === undefined) return undefined;
     // The abandoned attempt rejects once its client is closed.
     connecting.catch(() => {});
     await client.close().catch(() => {});
-    this._emit(
-      'notice',
-      this.instanceId,
-      `WARNING: TLS failed (${failure.message}); falling back to plaintext per ssl.enforce=false`,
-    );
-    return await this._newClient(this.__clientOptions(false)).connect();
+    return failure;
   }
 
   /**

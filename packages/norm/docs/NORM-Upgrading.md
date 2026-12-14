@@ -76,6 +76,12 @@ its applied snapshots are the same, so nothing is planned for it. Check
 each such database once for the cases below. The table, view and
 constraint names in the examples are placeholders.
 
+[`Migrator.verify()`](NORM-Migrations.md#verify) reports the leftover
+views, foreign keys, MongoDB collections and MongoDB unique indexes
+below, each tagged with its case in `leftover`. It changes nothing, and
+it does not find rounded rows, binary values stored as JSON text, `BIT`
+columns, checkpoints, plan files or MongoDB document fields.
+
 #### A view whose `materialized` flag changed is still its old kind
 
 PostgreSQL only; every other engine creates a plain view for either
@@ -145,15 +151,15 @@ ALTER TABLE people DROP FOREIGN KEY fk_folks_Parent,
 
 Such a key is a relation only: no engine can hold it as a constraint,
 and a migration now creates none (see
-[Foreign keys and relations](NORM-Schema.md#foreign-keys-and-relations)).
+[Referential actions](NORM-Schema.md#referential-actions)).
 What 1.15 left depends on the engine:
 
-| Engine     | What 1.15 left                                                                                                                                                               |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SQLite     | The constraint. Every insert into the table fails with `foreign key mismatch`. For a key to columns that are not unique, so does every update or delete in the target table. |
-| MariaDB    | For a key to columns that are not unique but carry an index: the constraint, still enforced. Removing the relation plans no statement, and dropping the target table fails.  |
-| MariaDB    | For any other such key: the version failed at that statement. See [a checkpoint](#a-checkpoint-of-a-version-that-failed-halfway).                                            |
-| PostgreSQL | Nothing. The version was refused and rolled back, and now applies.                                                                                                           |
+| Engine     | What 1.15 left                                                                                                                                                                                                                                                                                              |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SQLite     | The constraint. Every insert or delete in the table, and every update of the key's columns, fails with `foreign key mismatch`. For a key to columns that are not unique, so does every delete in the target table and every update of the target columns. Other updates, and inserts into the target, pass. |
+| MariaDB    | For a key to columns that are not unique but carry an index: the constraint, still enforced. Removing the relation plans no statement, and dropping the target table fails.                                                                                                                                 |
+| MariaDB    | For any other such key: the version failed at that statement. See [a checkpoint](#a-checkpoint-of-a-version-that-failed-halfway).                                                                                                                                                                           |
+| PostgreSQL | Nothing. The version was refused and rolled back, and now applies.                                                                                                                                                                                                                                          |
 
 On MariaDB, drop the constraint:
 
@@ -280,6 +286,13 @@ delete the row and apply:
 DELETE FROM _norm_migration_progress WHERE version = 1;
 ```
 
+Where 1.16 plans the version the same way, the checkpoint is honoured.
+1.15 counted whole actions, where 1.16 counts statements, so the retry
+starts at the first statement of the action that was interrupted. If
+that action had several statements and some of them had already run,
+the database refuses the repeated one; undo those statements by hand
+and apply again.
+
 #### MongoDB: a renamed column's values are still under the old field
 
 Up to 1.15 a column rename changed no document on MongoDB: every
@@ -316,15 +329,50 @@ key. On Postgres and MariaDB, 1.16 adds that key after the copy, with
 `ALTER TABLE … ADD CONSTRAINT` before the aside table is dropped, where
 1.15 put it inside the `CREATE TABLE`.
 
+#### A view snapshot with a `Date`
+
+The drift hash is now taken over the snapshot's JSON form, so what is
+written always verifies. Versions up to 1.15 hashed the snapshot in
+memory instead. The two agree except for a VIEW whose `query` holds a
+`Date` (the file stores its ISO string) or a key whose value is
+`undefined` (the file drops it). A snapshot written by those versions
+with such a view reports `DRIFT` once: nobody edited it, but its content
+never hashed to the stored value. Check with version control that the
+file is unchanged, then repair the stored hash in its two places. First
+the file:
+
+```typescript
+import { dirSource, snapshotHash } from '@tundralibs/norm/migrations';
+
+const version = 3; // the version the DRIFT error names
+const source = dirSource('./migrations');
+const snap = await source.snapshot(version);
+const hash = snapshotHash(snap.entities);
+await source.writeSnapshot(version, { ...snap, hash });
+console.log(hash);
+```
+
+Then, if that version is applied, set the same value in the `hash`
+column of its `_norm_migrations` row (on MongoDB, the `hash` field of
+the document with that `version`):
+
+```sql
+UPDATE _norm_migrations SET hash = '<printed hash>' WHERE version = 3;
+```
+
+A pending snapshot of that kind is refused the same way, and the
+file step alone repairs it.
+
+There is no Migrator command for this. Do it only for this case: for
+any other drift, restore the file from version control.
+
 #### Other changes that need a manual step
 
 - MongoDB: an entity with a `dbSchema` now reads and writes the
   collection `<dbSchema>_<name>`, so a read finds none of the documents
-  an earlier version wrote. Rename the collection once:
+  an earlier version wrote. Rename the collection once, for example
+  `db.Account.renameCollection('UserGroup_Account')`; see
   [SQLite `dbSchema` is a physical name prefix](NORM-Migrations.md#sqlite-dbschema-is-a-physical-name-prefix).
-- A snapshot whose view `query` holds a `Date` reports `DRIFT` until its
-  stored hash is repaired:
-  [One-time repair](NORM-Migrations.md#one-time-repair).
 - A number enum with a fraction: the next section.
 - MariaDB binary values written as JSON text:
   [Bytes written to MariaDB as JSON text](#bytes-written-to-mariadb-as-json-text).
@@ -400,13 +448,13 @@ versions sent the row and the database refused it. MongoDB has no NOT
 NULL and stored the document without the field: there such an insert or
 upsert now throws.
 
-norm supports database structures its Migrator created. It does not yet
-import a structure made by other means, and it does not read the
-database's own defaults or triggers. A column the database fills itself
-(a `DEFAULT` the norm definition does not declare, or a trigger) worked
-before when it was outside the pick-list, and now fails. Declare the
-default on the column, or make it `.nullable()`. A table the Migrator
-created is not affected: its database default comes from the definition.
+A column the database fills itself (a `DEFAULT` the norm definition
+does not declare, or a trigger) worked before when it was outside the
+pick-list, and now fails, because norm does not read the database's own
+defaults or triggers
+([supported structures](../README.md#migrations)). Declare the default
+on the column, or make it `.nullable()`. A table the Migrator created is
+not affected: its database default comes from the definition.
 
 ### Bytes written to MariaDB as JSON text
 
@@ -423,7 +471,7 @@ This finds them, here in the column `tag` of the table `files`:
 
 ```sql
 SELECT id FROM files
-WHERE CONVERT(tag USING utf8mb4)
+WHERE TRIM(TRAILING 0x00 FROM tag)
   REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
 ```
 
@@ -436,13 +484,19 @@ and this writes each one back as its bytes. `JSON_TABLE` needs MariaDB
 UPDATE files SET tag = (
   SELECT UNHEX(GROUP_CONCAT(LPAD(HEX(j.b), 2, '0') ORDER BY j.i SEPARATOR ''))
   FROM JSON_TABLE(
-    CONVERT(tag USING utf8mb4), '$.*'
+    CONVERT(TRIM(TRAILING 0x00 FROM tag) USING utf8mb4), '$.*'
     COLUMNS (i FOR ORDINALITY, b INT PATH '$')
   ) AS j
 )
-WHERE CONVERT(tag USING utf8mb4)
+WHERE TRIM(TRAILING 0x00 FROM tag)
   REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
 ```
+
+Both compare the stored bytes. Do not convert the column to text in the
+`WHERE`: under the default strict SQL mode the `UPDATE` then fails with
+`Invalid utf8mb4 character string` as soon as one row holds bytes that
+are not UTF-8. `TRIM` drops the zero bytes a `binary(n)` column pads the
+text with.
 
 An empty `Uint8Array` was stored as `{}`, the same two bytes as `0x7B7D`,
 so neither query touches it: check such values by hand.
