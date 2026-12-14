@@ -43,7 +43,7 @@ import type { Query } from '@tundralibs/oql/types';
 import { ConnectionEngine } from './ConnectionEngine.ts';
 import { ConnectionPool, type Waiter } from './ConnectionPool.ts';
 import { EngineError } from './errors/mod.ts';
-import { replacePlaceholders } from './placeholders.ts';
+import { hasInto, replacePlaceholders } from './placeholders.ts';
 import {
   createEnginePool,
   poolConnect,
@@ -74,9 +74,8 @@ const SQL_DEFAULTS: Partial<SQLEngineOptions> = {
   autoRollbackOnFailure: true,
 };
 
-/** A statement that reads only. Anything else may have written, so its
- * loss to a savepoint rollback must not pass silently. */
-const READ_ONLY_STATEMENT = /^\s*SELECT\b/i;
+/** A statement that starts with `SELECT`. */
+const SELECT_STATEMENT = /^\s*SELECT\b/i;
 
 /** Internal record for a tracked transaction. */
 type TxRecord<T> = {
@@ -292,7 +291,7 @@ export abstract class SQLConnectionEngine<
     try {
       const raw = await this._execute<R>(standardized, client);
       const open = txTurn?.savepoints[txTurn.savepoints.length - 1];
-      if (open !== undefined && !READ_ONLY_STATEMENT.test(standardized.sql)) {
+      if (open !== undefined && this.__mayWrite(standardized.sql)) {
         txTurn!.spDirty.add(open);
       }
       return this._finishQuery<R>(
@@ -644,6 +643,20 @@ export abstract class SQLConnectionEngine<
         tx.spDirty.delete(name);
       }
     }
+  }
+
+  /**
+   * Whether a statement may have written, so that its loss to a savepoint
+   * rollback must not pass silently. Only a `SELECT` reads, and not one with
+   * an `INTO` outside quoted text and comments: on Postgres that creates a
+   * table. MariaDB's `SELECT … INTO` sets a user variable or writes a server
+   * file, which a savepoint rollback does not undo, so there it stays a read.
+   * A `SELECT` that calls a writing function cannot be told from its text and
+   * counts as a read.
+   */
+  private __mayWrite(sql: string): boolean {
+    if (!SELECT_STATEMENT.test(sql)) return true;
+    return this.Dialect !== 'maria' && hasInto(sql, this.Dialect);
   }
 
   /** Drop the write tracking of every savepoint from stack index `from`
