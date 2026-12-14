@@ -11,6 +11,8 @@ changelog has those.
   - [`CREATE_SCHEMA` and `DROP_SCHEMA` do nothing on MongoDB and SQLite](#create_schema-and-drop_schema-do-nothing-on-mongodb-and-sqlite)
   - [A MongoDB filter on a joined column matches the rows a LEFT join returns](#a-mongodb-filter-on-a-joined-column-matches-the-rows-a-left-join-returns)
   - [A MongoDB column rename moves the field in every document](#a-mongodb-column-rename-moves-the-field-in-every-document)
+  - [SQLite `JSON_ROW` keeps every digit of a REAL and holds a BLOB](#sqlite-json_row-keeps-every-digit-of-a-real-and-holds-a-blob)
+  - [A Postgres `BIT` column is a `SMALLINT`](#a-postgres-bit-column-is-a-smallint)
 - [1.6.0](#160)
   - [`COUNT` is a number](#count-is-a-number)
   - [`MODULO` and `ROUND` results](#modulo-and-round-results)
@@ -73,12 +75,12 @@ A `$lookup` leaves the joined documents in an array. A condition on a
 joined column was matched against that array as a whole; it now asks
 for one joined document that meets it.
 
-| Condition on a joined column                         | oql 1.6.4                                                                               | Now                                                |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `$null: true`, base document with no joined document | no match                                                                                | match, as the LEFT join's NULL row                 |
-| `$null: false`, `$ne`, `$nin`, `$nlike`, `$nilike`   | matched a document with no joined document, missed one with a passing and a failing one | one joined document meets it                       |
-| a base column as the value, `{ '@A.@x': '@id' }`     | matched nothing                                                                         | compared per joined document                       |
-| two conditions on the same join                      | each met by any joined document                                                         | met by the same one when both compare with a value |
+| Condition on a joined column                         | oql 1.6.4                                                                               | Now                                                                                                                                          |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$null: true`, base document with no joined document | no match                                                                                | match, as the LEFT join's NULL row                                                                                                           |
+| `$null: false`, `$ne`, `$nin`, `$nlike`, `$nilike`   | matched a document with no joined document, missed one with a passing and a failing one | one joined document meets it                                                                                                                 |
+| a base column as the value, `{ '@A.@x': '@id' }`     | matched nothing                                                                         | compared per joined document                                                                                                                 |
+| two conditions on the same join                      | each met by any joined document                                                         | met by the same one when both compare with values, or both with columns or expressions; one of each could still be met by two different ones |
 
 Conditions on one join in different `$and` or `$or` branches are still
 each met by any joined document. See
@@ -113,6 +115,34 @@ old field. It now translates to one
 A column renamed on MongoDB by an earlier version still has its value
 under the old field in every document; run the same `$rename` by hand.
 See [Compatibility § ALTER TABLE](OQL-Compatibility.md#alter-table).
+
+### SQLite `JSON_ROW` keeps every digit of a REAL and holds a BLOB
+
+On SQLite, `JSON_ROW` printed a REAL with 15 significant digits, so
+`0.30000000000000004` read as `0.3` and the largest double as
+`Infinity`, and failed with `JSON cannot hold BLOB values` when a value
+was a BLOB. It now writes a REAL with 17 significant digits and a BLOB
+as `\x` and its hex digits, the form Postgres gives a `bytea` in JSON.
+A REAL that 15 digits do not hold exactly reads differently. See
+[Compatibility § Aggregates](OQL-Compatibility.md#aggregates).
+
+### A Postgres `BIT` column is a `SMALLINT`
+
+PostgreSQL only. CREATE_TABLE and ALTER_TABLE rendered a `BIT` column as
+`BIT`, a bit string, so every insert, update or filter that gave it a
+number failed: column is of type bit but expression is of type integer,
+or operator does not exist: bit = integer. They now render `SMALLINT`,
+which takes and returns the number.
+
+A column created earlier stays `BIT`. Convert it by hand:
+
+```sql
+ALTER TABLE flags ALTER COLUMN on_off TYPE SMALLINT USING on_off::integer;
+```
+
+An `alterColumns` entry of type `BIT` cannot convert it: it emits
+`USING on_off::SMALLINT`, and Postgres has no cast from `bit` to
+`smallint`.
 
 ## 1.6.0
 
