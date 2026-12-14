@@ -105,7 +105,7 @@ export type ExecutorCapabilities = {
   readonly alterConstraints: boolean;
   /** Server-side advisory locks (pg_advisory_lock / GET_LOCK) —
    * multi-machine mutual exclusion. SQLite (file-local) and Mongo
-   * report false; the Migrator falls back to its file lock alone. */
+   * report false; the Migrator locks a row in the database instead. */
   readonly advisoryLock: boolean;
   /** Which translator family the engine speaks — the Migrator uses
    * this to pick the matching stored plan artifact. */
@@ -160,26 +160,32 @@ export type Executor = {
    * already reuses the one backend, so the pooled pair is affine and
    * no connection is held back.
    *
-   * `fn`'s own errors propagate unchanged; the lock is released on
-   * every exit path. Throws {@link NormAdvisoryLockError} when the
-   * lock cannot be taken in time, or {@link NormUnsupportedError} when
-   * the dialect has no advisory locks (callers gate on
-   * `capabilities.advisoryLock`).
+   * `fn` receives the id of the reserved connection that holds the
+   * lock (`undefined` on a single-connection pool), for
+   * {@link Executor.advisoryLockHeld}. `fn`'s own errors propagate
+   * unchanged; the lock is released on every exit path. Throws
+   * {@link NormAdvisoryLockError} when the lock cannot be taken in
+   * time, or {@link NormUnsupportedError} when the dialect has no
+   * advisory locks (callers gate on `capabilities.advisoryLock`).
    */
   withAdvisoryLock<T>(
     key: string,
     timeoutMs: number,
-    fn: () => Promise<T>,
+    fn: (lockId?: string) => Promise<T>,
   ): Promise<T>;
   /**
    * Whether the connection that took `key` in a running
    * {@link Executor.withAdvisoryLock} still holds it. The lock dies
    * with its connection, and the server can close that connection
    * while the guarded work runs. Resolves `false` when the lock is
-   * gone and rejects when its connection cannot be queried. Inside a
-   * transaction pass its id: on a single-connection pool that
-   * transaction has the only connection. Absent on executors with no
-   * advisory locks.
+   * gone and rejects when its connection cannot be queried. Pass the
+   * `lockId` that `withAdvisoryLock` gave `fn` to ask about that
+   * call's own connection: after a closed connection let a second
+   * caller in, the two hold the key on different connections, and
+   * without it the check asks the newest one. Inside a transaction
+   * on a single-connection pool pass the transaction's id instead:
+   * it has the only connection. Absent on executors with no advisory
+   * locks.
    *
    * @since 1.16.0
    */
@@ -310,9 +316,22 @@ export function sqlExecutor(
     dialect === 'maria' && database !== undefined
       ? inDefaultSchema(q, database)
       : q;
-  // Held advisory locks → the reserved connection each is pinned to
-  // (`undefined` on a single-connection pool, which reserves none).
-  const pins = new Map<string, string | undefined>();
+  // Held advisory locks → the reserved connection of each caller that
+  // holds the key, newest last (`undefined` on a single-connection pool,
+  // which reserves none). More than one only after a closed connection
+  // let a second caller in, or on one connection, where a session takes
+  // its own lock again.
+  const pins = new Map<string, Array<string | undefined>>();
+  /** Record a holder of `key`; the returned function removes it. */
+  const pin = (key: string, id: string | undefined): () => void => {
+    pins.set(key, [...pins.get(key) ?? [], id]);
+    return () => {
+      const held = [...pins.get(key) ?? []];
+      held.splice(held.lastIndexOf(id), 1);
+      if (held.length > 0) pins.set(key, held);
+      else pins.delete(key);
+    };
+  };
   return {
     capabilities: {
       transactions: engine.Capabilities.transactions === true,
@@ -333,7 +352,7 @@ export function sqlExecutor(
     async withAdvisoryLock<T>(
       key: string,
       timeoutMs: number,
-      fn: () => Promise<T>,
+      fn: (lockId?: string) => Promise<T>,
     ): Promise<T> {
       // Honour the engine's own capability — a pg-wire server without
       // advisory locks (CockroachDB) must not be issued pg_advisory_lock.
@@ -400,11 +419,11 @@ export function sqlExecutor(
       // Pinning a connection here would only starve the guarded `fn`.
       if (effectivePoolMax(engine) <= 1) {
         await acquire();
-        pins.set(key, undefined);
+        const unpin = pin(key, undefined);
         try {
           return await fn();
         } finally {
-          pins.delete(key);
+          unpin();
           // Swallow release errors so they cannot mask `fn`'s own error;
           // the single backend that holds the lock is the one released.
           await release().catch(() => {});
@@ -428,15 +447,17 @@ export function sqlExecutor(
       // would then throw TRANSACTION_NOT_FOUND (swallowed) and never
       // unlock. Any apply() exceeding 120s would strand the lock.
       const handle = await engine.transaction({ timeout: 0 });
-      let acquired = false;
+      let unpin: (() => void) | undefined;
       try {
         await acquire(handle.id);
-        acquired = true;
-        pins.set(key, handle.id);
-        return await fn();
+        unpin = pin(key, handle.id);
+        return await fn(handle.id);
       } finally {
-        pins.delete(key);
-        if (acquired) {
+        if (unpin !== undefined) {
+          // Each holder removes only its own pin: a caller whose acquire
+          // failed, or whose connection closed and let another in, would
+          // otherwise make advisoryLockHeld() report that one lost.
+          unpin();
           // Release on the reserved connection (same backend). Swallowed
           // for the same reason as above; the release is connection-affine
           // so it effectively never fails.
@@ -447,7 +468,14 @@ export function sqlExecutor(
       }
     },
     async advisoryLockHeld(key: string, txId?: string): Promise<boolean> {
-      if (!pins.has(key)) return false;
+      const held = pins.get(key);
+      if (held === undefined) return false;
+      // A holder that passes its own lockId is asked about its own
+      // connection; any other id is a work transaction, used only where
+      // there is no reserved connection.
+      const on = txId !== undefined && held.includes(txId)
+        ? txId
+        : held.at(-1) ?? txId;
       const lit = lockLiteral(key);
       // Asked of the connection the statement runs on: a session that
       // replaced a closed one answers too, and does not hold the lock.
@@ -458,7 +486,7 @@ export function sqlExecutor(
             `WHERE locktype = 'advisory' AND pid = pg_backend_pid() ` +
             `AND objsubid = 1 AND ((classid::bigint << 32) | ` +
             `objid::bigint) = hashtext(${lit})::bigint) AS locked`,
-        transactionId: pins.get(key) ?? txId,
+        transactionId: on,
       });
       return Number(res.data[0]?.locked) === 1;
     },
