@@ -6,6 +6,8 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.17.0](#1170)
+  - [`verify()` checks primary keys and foreign-key actions](#verify-checks-primary-keys-and-foreign-key-actions)
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
 - [1.16.0](#1160)
@@ -36,6 +38,20 @@ changelog has those.
   - [A relation projection without the primary key keeps rows apart](#a-relation-projection-without-the-primary-key-keeps-rows-apart)
   - [A to-one relation that can match several rows returns each row once](#a-to-one-relation-that-can-match-several-rows-returns-each-row-once)
   - [A matched relation row whose projected columns are all NULL is kept](#a-matched-relation-row-whose-projected-columns-are-all-null-is-kept)
+
+## 1.17.0
+
+### `verify()` checks primary keys and foreign-key actions
+
+`verify()` now compares each table's primary key, in key order, and the
+`ON DELETE` and `ON UPDATE` actions of each foreign key, on PostgreSQL,
+MariaDB and SQLite. On MongoDB it compares the keys of the `_pk` index.
+A database that reported nothing can now report a `primaryKey` finding,
+or a `foreignKey` finding whose `expected` and `actual` name the
+actions. An action the snapshot leaves out is compared as the engine's
+own default: `RESTRICT` on MariaDB, `NO ACTION` elsewhere. `notChecked`
+no longer lists either. Code that switches over a finding's `object`
+meets a new value, `primaryKey`.
 
 ## 1.16.1
 

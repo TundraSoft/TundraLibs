@@ -2844,7 +2844,11 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
       engine.failAlterOf = null;
 
       // Non-transactional: statement 1 REALLY landed and stays.
-      asserts.assertEquals((await mig2.status()).dbVersion, 1);
+      const halfway = await mig2.status();
+      asserts.assertEquals(halfway.dbVersion, 1);
+      asserts.assertEquals(halfway.halfApplied, [
+        { version: 2, completed: 1, total: 2, direction: 'apply' },
+      ]);
       const checkpoint = await db2.raw(
         `SELECT "completed" FROM "_norm_migration_progress" ` +
           `WHERE "version" = 2`,
@@ -2878,6 +2882,16 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
         `SELECT COUNT(*) AS n FROM "_norm_migration_progress"`,
       );
       asserts.assertEquals(Number(left.data[0]!.n), 0);
+      asserts.assertEquals('halfApplied' in (await mig2.status()), false);
+
+      // A rollback that fails partway is reported the same way.
+      engine.failAlterOf = secondTable;
+      await asserts.assertRejects(() => mig2.rollback());
+      engine.failAlterOf = null;
+      asserts.assertEquals((await mig2.status()).halfApplied, [
+        { version: 2, completed: 1, total: 2, direction: 'rollback' },
+      ]);
+      asserts.assertEquals((await mig2.rollback()).reverted, [2]);
     } finally {
       await engine.disconnect();
       await removeDir(dir, { recursive: true });
@@ -2944,11 +2958,18 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
       // A checkpoint from before statements were counted: the hash of the
       // action list, one whole action done. `amount` had landed too, and
       // that format could not say so.
+      asserts.assertEquals((await mig2.status()).halfApplied, [
+        { version: 2, completed: 2, total: 3, direction: 'apply' },
+      ]);
       const actionsHash = fnv1a64(JSON.stringify(step!.queries));
       await db2.raw(
         `UPDATE "_norm_migration_progress" SET "completed" = 1, ` +
           `"planHash" = '${actionsHash}'`,
       );
+      // Reported in statements: the first action is one.
+      asserts.assertEquals((await mig2.status()).halfApplied, [
+        { version: 2, completed: 1, total: 3, direction: 'apply' },
+      ]);
       // The retry starts at the action's first statement and the engine
       // refuses the repeat: nothing is skipped, nothing recorded.
       const err = await asserts.assertRejects(() => mig2.apply());
@@ -3058,7 +3079,22 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
         NormMigrationError,
       );
       asserts.assertEquals(err.code, 'PLAN_CHANGED');
-      asserts.assertStringIncludes(err.message, '_norm_migration_progress');
+      asserts.assertStringIncludes(err.message, 'clearProgress(2)');
+      asserts.assertEquals((await mig2.status()).halfApplied, [
+        { version: 2, completed: 1 },
+      ]);
+
+      // Reconciled by hand: undo the statement that ran, then clear.
+      const first = step!.queries[0] as {
+        table: string;
+        addColumns: object;
+      };
+      const [column] = Object.keys(first.addColumns);
+      await db2.raw(`ALTER TABLE "${first.table}" DROP COLUMN "${column}"`);
+      asserts.assertEquals(await mig2.clearProgress(2), true);
+      asserts.assertEquals(await mig2.clearProgress(2), false);
+      asserts.assertEquals('halfApplied' in (await mig2.status()), false);
+      asserts.assertEquals((await mig2.apply()).applied, [2]);
     } finally {
       await engine.disconnect();
       await removeDir(dir, { recursive: true });

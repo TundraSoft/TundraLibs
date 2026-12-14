@@ -32,17 +32,15 @@ export function notCheckedOn(dialect: Catalog['dialect']): string[] {
   if (dialect === 'mongo') {
     return [
       'document fields',
-      'the keys of an index',
+      'the keys of an index other than the primary key',
       'view pipelines',
       'collections the snapshot does not name',
     ];
   }
   return [
     'column types and defaults',
-    'primary keys',
     'the columns of a view',
     'the columns of an index',
-    'foreign-key ON DELETE and ON UPDATE actions',
     'view queries',
     'tables and views the snapshot does not name',
     ...(dialect === 'sqlite' ? ['foreign-key constraint names'] : []),
@@ -93,6 +91,42 @@ function actualSignature(fk: CatalogForeignKey): string {
 
 function describeFk(fk: CatalogForeignKey): string {
   return `${fk.targetName} (${fk.pairs.join(', ')})`;
+}
+
+/** The action an engine gives a foreign key that names none. */
+const DEFAULT_ACTION: Record<Catalog['dialect'], string> = {
+  postgres: 'NO_ACTION',
+  maria: 'RESTRICT',
+  sqlite: 'NO_ACTION',
+  mongo: 'NO_ACTION',
+};
+
+/** `ON DELETE … ON UPDATE …` as SQL spells it. */
+function describeActions(onDelete: string, onUpdate: string): string {
+  const sql = (a: string) => a.replace('_', ' ');
+  return `ON DELETE ${sql(onDelete)}, ON UPDATE ${sql(onUpdate)}`;
+}
+
+/** A finding when `actual`'s actions are not what `fk` asks for; an
+ * action `fk` leaves out is the engine's default. */
+function actionsFinding(
+  cat: Catalog,
+  fk: SnapForeignKey,
+  actual: CatalogForeignKey,
+  at: Pick<VerifyFinding, 'entity' | 'name'>,
+): VerifyFinding | undefined {
+  const expected = describeActions(
+    fk.onDelete ?? DEFAULT_ACTION[cat.dialect],
+    fk.onUpdate ?? DEFAULT_ACTION[cat.dialect],
+  );
+  const got = describeActions(actual.onDelete, actual.onUpdate);
+  return expected === got ? undefined : {
+    kind: 'differs',
+    object: 'foreignKey',
+    ...at,
+    expected,
+    actual: got,
+  };
 }
 
 function describeExpected(fk: SnapForeignKey): string {
@@ -168,6 +202,7 @@ export function compare(
     }
     if (e.kind !== 'TABLE') continue;
 
+    primaryKey(cat, entity, e, rel, out);
     if (cat.dialect !== 'mongo') {
       const wanted = new Set<string>();
       for (const [col, c] of Object.entries(e.columns)) {
@@ -242,8 +277,12 @@ function foreignKeys(
     const left = [...actual];
     for (const w of wanted) {
       const i = left.findIndex((fk) => actualSignature(fk) === w.sig);
-      if (i >= 0) left.splice(i, 1);
-      else {
+      if (i >= 0) {
+        const name = `${e.name} → ${describeExpected(w.fk)}`;
+        const differs = actionsFinding(cat, w.fk, left[i]!, { entity, name });
+        if (differs !== undefined) out.push(differs);
+        left.splice(i, 1);
+      } else {
         // A rebuild under 1.15 re-pointed the key at the dropped copy.
         const [target, pairs] = w.sig.split('|');
         const aside = left.some((fk) =>
@@ -308,6 +347,9 @@ function foreignKeys(
         actual: describeFk(fk),
         ...(wrongDb ? { leftover: 'FK_WRONG_DATABASE' } : {}),
       });
+    } else {
+      const differs = actionsFinding(cat, w.fk, fk, { entity, name });
+      if (differs !== undefined) out.push(differs);
     }
   }
   for (const fk of actual) {
@@ -324,6 +366,48 @@ function foreignKeys(
       ...(leftover !== undefined ? { leftover } : {}),
     });
   }
+}
+
+/** Whether `rel` has the primary key `e` asks for, in key order. On
+ * MongoDB only the keys of an existing `_pk` index are compared: a
+ * missing one is reported as a missing index. */
+function primaryKey(
+  cat: Catalog,
+  entity: string,
+  e: SnapEntity,
+  rel: CatalogRelation,
+  out: VerifyFinding[],
+): void {
+  const expected = (e.primaryKeys ?? []).map((c) => cat.fold(c));
+  const actual = rel.primaryKey;
+  if (
+    cat.dialect === 'mongo' && (actual.length === 0 || expected.length === 0)
+  ) {
+    return;
+  }
+  if (expected.join(',') === actual.join(',')) return;
+  const name = shown(locationOf(e));
+  const cols = (keys: ReadonlyArray<string>) => `(${keys.join(', ')})`;
+  out.push(
+    actual.length === 0
+      ? { kind: 'missing', object: 'primaryKey', entity, name }
+      : expected.length === 0
+      ? {
+        kind: 'extra',
+        object: 'primaryKey',
+        entity,
+        name,
+        actual: cols(actual),
+      }
+      : {
+        kind: 'differs',
+        object: 'primaryKey',
+        entity,
+        name,
+        expected: cols(expected),
+        actual: cols(actual),
+      },
+  );
 }
 
 /** On MongoDB, the partial filter of each unique index of `e` as norm
