@@ -187,6 +187,9 @@ export class Guardian {
    * @param errorMessage - Mandatory error message describing what types are expected
    * @param metaData - Optional metadata for the validator
    * @returns New UnknownGuardian with oneOf validation logic
+   * @throws {Error} When `guardians` is empty or `errorMessage` is blank.
+   * @throws {GuardianError} When `metaData` sets `requiredMessage` or
+   *   `typeMessage`: the failure message is `errorMessage`.
    *
    * @example
    * ```ts
@@ -780,6 +783,8 @@ export class Guardian {
    * if you want a more readable identifier in generated docs.
    *
    * @template T - The output type of the resolved guardian.
+   * @throws {GuardianError} When `metaData` sets `requiredMessage` or
+   *   `typeMessage`: set them on the guardian the thunk returns.
    *
    * @example
    * ```ts
@@ -817,6 +822,9 @@ export class Guardian {
    *
    * Schema emit produces `allOf: [a, b]`, the standard JSON Schema /
    * OpenAPI keyword for intersection.
+   *
+   * @throws {GuardianError} When `metaData` sets `requiredMessage` or
+   *   `typeMessage`: set them on `a` and `b`.
    *
    * @example
    * ```ts
@@ -937,6 +945,8 @@ export class Guardian {
    * delegates to the inner schema — preprocess is runtime-only.
    *
    * @template T - Output type of `schema`.
+   * @throws {GuardianError} When `metaData` sets `requiredMessage` or
+   *   `typeMessage`: set them on `schema`.
    *
    * @example
    * ```ts
