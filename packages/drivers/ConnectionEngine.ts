@@ -511,7 +511,7 @@ export abstract class ConnectionEngine<
         }
         break;
       case 'pool':
-        if (!validatePoolOptions(value)) {
+        if (!validatePoolOptions(value, this._hasSocketPool())) {
           throw new EngineError('INVALID_CONFIG_VALUE', {
             instanceId: this.instanceId,
             option: optionKey,
