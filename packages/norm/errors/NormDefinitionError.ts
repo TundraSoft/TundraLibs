@@ -58,6 +58,9 @@ import type { NormErrorCode } from './NormErrorCodes.ts';
  * ```
  */
 export class NormDefinitionError extends NormError<DefinitionErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'NormDefinitionError';
+
   /**
    * Flattens every issue into one message, so a broken schema reports
    * all of its faults in a single throw rather than one per compile.
@@ -76,6 +79,5 @@ export class NormDefinitionError extends NormError<DefinitionErrorMeta> {
       code !== undefined ? { ...meta, code } : meta,
       cause,
     );
-    if (new.target === NormDefinitionError) this.name = 'NormDefinitionError';
   }
 }

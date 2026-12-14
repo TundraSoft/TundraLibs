@@ -34,8 +34,6 @@ import { BaseError } from '@tundralibs/utils/BaseError';
 export class DriverError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
-  /** `'DriverError'` for a DriverError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === DriverError
-    ? 'DriverError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'DriverError';
 }

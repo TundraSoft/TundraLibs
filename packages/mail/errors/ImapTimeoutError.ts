@@ -16,11 +16,13 @@ export class ImapTimeoutError extends MailError<{
   operation: string;
   timeoutMs: number;
 }> {
+  /** @ignore */
+  static override readonly errorName: string = 'ImapTimeoutError';
+
   constructor(operation: string, timeoutMs: number) {
     super('IMAP ${operation} timed out after ${timeoutMs}ms', {
       operation,
       timeoutMs,
     });
-    if (new.target === ImapTimeoutError) this.name = 'ImapTimeoutError';
   }
 }

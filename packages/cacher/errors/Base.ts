@@ -8,6 +8,9 @@ import { BaseError } from '@tundralibs/utils';
 export class CacherError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
+  /** @ignore */
+  static override readonly errorName: string = 'CacherError';
+
   /**
    * Passes the constructor's `message` through verbatim — Manager errors are
    * written as complete sentences at the throw site rather than assembled from
@@ -27,6 +30,5 @@ export class CacherError<
    */
   constructor(message: string, meta: M, cause?: Error) {
     super(message, meta, cause);
-    if (new.target === CacherError) this.name = 'CacherError';
   }
 }

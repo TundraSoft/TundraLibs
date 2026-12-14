@@ -75,6 +75,9 @@ export type JWTErrorMeta = {
  */
 export class JWTError<M extends JWTErrorMeta = JWTErrorMeta>
   extends BaseError<M> {
+  /** @ignore */
+  static override readonly errorName: string = 'JWTError';
+
   /**
    * Build the error from a {@link JWTErrorCodes} key, which selects the
    * message template. The resolved code and everything in `meta` are exposed
@@ -102,6 +105,5 @@ export class JWTError<M extends JWTErrorMeta = JWTErrorMeta>
     }
 
     super(message, context, cause);
-    if (new.target === JWTError) this.name = 'JWTError';
   }
 }

@@ -24,6 +24,9 @@ export type CBORErrorMeta = {
  */
 export class CBORError<M extends CBORErrorMeta = CBORErrorMeta>
   extends BaseError<M> {
+  /** @ignore */
+  static override readonly errorName: string = 'CBORError';
+
   /**
    * Build a CBOR/COSE decode error.
    *
@@ -34,6 +37,5 @@ export class CBORError<M extends CBORErrorMeta = CBORErrorMeta>
    */
   constructor(message: string, meta?: M, cause?: Error) {
     super(message, (meta ?? {}) as M, cause);
-    if (new.target === CBORError) this.name = 'CBORError';
   }
 }
