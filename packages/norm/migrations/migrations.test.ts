@@ -2154,6 +2154,44 @@ describe('norm.migrations drift check recomputes the hash', () => {
     });
   });
 
+  it('rollback() refuses a target whose snapshot is missing, and drops nothing', async () => {
+    await withDb('rollback-target', async (norm, dir) => {
+      const table = (name: string) =>
+        Entity(name, { id: Column.integer() }, { pk: ['id'] });
+      const entities: Record<string, ReturnType<typeof table>> = {};
+      let db!: object;
+      for (const name of ['one', 'two', 'three']) {
+        entities[name] = table(name);
+        db = norm.use(Schema('App', { ...entities }));
+        await new Migrator(db, { dir }).snapshot();
+      }
+      await new Migrator(db, { dir }).apply();
+      const tables = async () =>
+        (await runtimeOf(db).executor.raw(
+          `SELECT name FROM sqlite_master WHERE type = 'table' ` +
+            `AND name IN ('one', 'two', 'three') ORDER BY name`,
+        )).data.map((r) => r.name);
+      const before = await tables();
+
+      for (const [missing, to] of [[2, 2], [1, 1]] as const) {
+        await deleteFile(`${dir}/000${missing}.json`);
+        const err = await asserts.assertRejects(
+          () => new Migrator(db, { dir }).rollback({ to }),
+          NormMigrationError,
+        );
+        asserts.assertEquals([err.code, err.context.version], [
+          'MISSING_SNAPSHOT',
+          to,
+        ]);
+        asserts.assertEquals(await tables(), before);
+        asserts.assertEquals(
+          (await new Migrator(db, { dir }).history()).map((h) => h.version),
+          [3, 2, 1],
+        );
+      }
+    });
+  });
+
   it('an edited applied snapshot is drift and apply() refuses', async () => {
     await withDb('edited', async (norm, dir) => {
       const db = norm.use(Schema('App', { Users: UsersV1 }));
@@ -2861,6 +2899,31 @@ describe('norm.migrations advisory lock lost mid-run', () => {
       await lost(() => mig.rollback());
       asserts.assertEquals((await mig.status()).dbVersion, 1);
       asserts.assertEquals(await tableExists(db, 'ledger'), true);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('apply() asks about the connection its own advisory lock is on', async () => {
+    const { dir, use, cleanup } = await setup('lock-own');
+    try {
+      const db = use({ Ledger: LedgerV1 });
+      const rt = runtimeOf(db) as { executor: Executor };
+      const asked: Array<string | undefined> = [];
+      rt.executor = {
+        ...rt.executor,
+        capabilities: { ...rt.executor.capabilities, advisoryLock: true },
+        withAdvisoryLock: (_key, _timeoutMs, fn) => fn('own-lock'),
+        advisoryLockHeld: (_key, txId) => {
+          asked.push(txId);
+          return Promise.resolve(true);
+        },
+      };
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      await mig.apply();
+      asserts.assertNotEquals(asked.length, 0);
+      asserts.assertEquals(new Set(asked), new Set(['own-lock']));
     } finally {
       await cleanup();
     }

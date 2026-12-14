@@ -89,6 +89,19 @@ const REBUILD_CHUNK = 500;
 /** The longest delay a timer takes; past it a runtime fires at once. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
+/** The locks one apply()/rollback() holds, in the order taken, and the
+ * heartbeat that re-stamps them. */
+type LockHold = {
+  readonly locks: MigrationLock[];
+  timer: ReturnType<typeof setInterval> | undefined;
+  /** Each lock's re-stamp in flight, awaited before release. */
+  readonly beats: Map<MigrationLock, Promise<void>>;
+  /** Set when a re-stamp found a lock lost. */
+  lost: boolean;
+  /** The reserved connection holding the advisory lock, if any. */
+  advisoryLock?: string;
+};
+
 /** Serializes migrators against one database across processes —
  * {@link FileLock}, {@link TableLock}, or your own. */
 export type MigrationLock = {
@@ -248,15 +261,9 @@ export class Migrator {
   private readonly __lockStaleMs: number;
   /** Per-version transaction timeout in SECONDS (0 = disarmed). */
   private readonly __txTimeoutSec: number;
-  /** The locks held by the in-flight apply()/rollback(), so long
-   * single steps can re-stamp them mid-run (see __touchLock). */
-  private __activeLocks: MigrationLock[] = [];
-  /** Set when a touch of an active lock reported it lost. */
-  private __lockLost = false;
-  /** Re-stamps the active locks while a step runs (see __lock). */
-  private __heartbeat: ReturnType<typeof setInterval> | undefined;
-  /** Each lock's heartbeat touch in flight, awaited before release. */
-  private readonly __beats = new Map<MigrationLock, Promise<void>>();
+  /** The locks of the apply()/rollback() whose statements are running,
+   * so long single steps can re-stamp them mid-run (see __touchLock). */
+  private __hold: LockHold | undefined;
   private __historyEnsured = false;
   private __progressEnsured = false;
   /** Parsed snapshots by version — files are write-once per version, so
@@ -322,11 +329,12 @@ export class Migrator {
    *
    * @throws {NormMigrationError} `LOCK_LOST`. */
   private async __touchLock(txId?: string): Promise<void> {
+    const hold = this.__hold;
     const held = await Promise.all(
-      this.__activeLocks.map((lock) => lock.touch(txId)),
+      (hold?.locks ?? []).map((lock) => lock.touch(txId)),
     );
-    if (held.includes(false)) this.__lockLost = true;
-    if (this.__lockLost) {
+    if (hold !== undefined && held.includes(false)) hold.lost = true;
+    if (hold?.lost === true) {
       throw new NormMigrationError(
         `The migration lock was lost: another migrator found it not ` +
           `re-stamped for lockStaleMs (${this.__lockStaleMs}ms), took it ` +
@@ -346,54 +354,62 @@ export class Migrator {
   /** Take `locks` in order, each re-stamped on a timer about every
    * `lockStaleMs / 3` from the moment it is held, so only a stopped
    * process looks abandoned. When one cannot be taken, release the ones
-   * already held and rethrow. Each lock has its own touch in flight: a
-   * `TableLock` touch waiting on local SQLite's one connection does not
-   * hold back the file lock's. A re-stamp that finds a lock lost records
-   * it for the next {@link __touchLock} to throw; one that fails is left
-   * to the next. */
+   * this call took and rethrow: a second call on this Migrator that
+   * times out leaves the first one's locks alone. The hold becomes this
+   * Migrator's only once the advisory lock is held too (see
+   * {@link __withAdvisoryLock}). Each lock has its own
+   * touch in flight: a `TableLock` touch waiting on local SQLite's one
+   * connection does not hold back the file lock's. A re-stamp that finds
+   * a lock lost records it for the next {@link __touchLock} to throw;
+   * one that fails is left to the next.
+   * @returns The hold, which {@link __unlock} releases. */
   private async __lock(
     locks: MigrationLock[],
     timeoutMs: number | undefined,
-  ): Promise<void> {
-    this.__lockLost = false;
+  ): Promise<LockHold> {
+    const hold: LockHold = {
+      locks: [],
+      timer: undefined,
+      beats: new Map(),
+      lost: false,
+    };
     const every = this.__lockStaleMs / 3;
     if (locks.length > 0 && every > 0 && Number.isFinite(every)) {
-      this.__heartbeat = setInterval(() => {
-        for (const lock of this.__activeLocks) {
-          if (this.__beats.has(lock)) continue;
-          this.__beats.set(
+      hold.timer = setInterval(() => {
+        for (const lock of hold.locks) {
+          if (hold.beats.has(lock)) continue;
+          hold.beats.set(
             lock,
             Promise.resolve()
               .then(() => lock.touch())
               .then((held) => {
-                if (held === false) this.__lockLost = true;
+                if (held === false) hold.lost = true;
               }, () => {})
-              .finally(() => this.__beats.delete(lock)),
+              .finally(() => hold.beats.delete(lock)),
           );
         }
       }, Math.min(every, MAX_TIMER_MS));
-      unrefTimer(this.__heartbeat);
+      unrefTimer(hold.timer);
     }
     try {
       for (const lock of locks) {
         await lock.acquire(timeoutMs);
-        this.__activeLocks.push(lock);
+        hold.locks.push(lock);
       }
     } catch (error) {
-      await this.__unlock();
+      await this.__unlock(hold);
       throw error;
     }
+    return hold;
   }
 
-  /** Stop the heartbeat, wait out its touches in flight, and release the
-   * held locks, the last taken first. */
-  private async __unlock(): Promise<void> {
-    clearInterval(this.__heartbeat);
-    this.__heartbeat = undefined;
-    await Promise.all(this.__beats.values());
-    const held = this.__activeLocks;
-    this.__activeLocks = [];
-    for (const lock of held.reverse()) await lock.release();
+  /** Stop `hold`'s heartbeat, wait out its touches in flight, and
+   * release its locks, the last taken first. */
+  private async __unlock(hold: LockHold): Promise<void> {
+    if (this.__hold === hold) this.__hold = undefined;
+    clearInterval(hold.timer);
+    await Promise.all(hold.beats.values());
+    for (const lock of hold.locks.toReversed()) await lock.release();
   }
 
   /** Stop when the server-side advisory lock is gone. It dies with its
@@ -405,7 +421,10 @@ export class Migrator {
     const ex = this.__runtime.executor;
     if (!ex.capabilities.advisoryLock || !ex.advisoryLockHeld) return;
     let cause: Error | undefined;
-    const held = await ex.advisoryLockHeld(ADVISORY_LOCK_KEY, txId).catch(
+    const held = await ex.advisoryLockHeld(
+      ADVISORY_LOCK_KEY,
+      this.__hold?.advisoryLock ?? txId,
+    ).catch(
       (error: unknown) => {
         cause = error instanceof Error ? error : new Error(String(error));
         return false;
@@ -698,7 +717,7 @@ export class Migrator {
     // Status + plan are computed INSIDE the lock: a plan computed
     // before waiting on a concurrent apply would be stale by the time
     // it runs.
-    await this.__lock(this.__newLocks(), opts.lockTimeoutMs);
+    const hold = await this.__lock(this.__newLocks(), opts.lockTimeoutMs);
     const applied: number[] = [];
     const warnings: string[] = [];
     try {
@@ -707,7 +726,7 @@ export class Migrator {
       // outside would strand migrator.lock on this host forever. The
       // executor pins acquire+release to one connection and releases on
       // every exit path (see __withAdvisoryLock).
-      await this.__withAdvisoryLock(opts.lockTimeoutMs ?? 30_000, async () => {
+      await this.__withAdvisoryLock(hold, opts.lockTimeoutMs, async () => {
         await this.__refuseDrift();
         const steps = await this.plan({ allowDrop: opts.allowDrop });
         const blocked = steps.flatMap((s) =>
@@ -738,7 +757,7 @@ export class Migrator {
         }
       });
     } finally {
-      await this.__unlock();
+      await this.__unlock(hold);
     }
     return { applied, durationMs: Date.now() - started, warnings };
   }
@@ -838,8 +857,8 @@ export class Migrator {
    * reverse diffs read is checked before any statement runs.
    *
    * @throws {NormMigrationError} `INVALID_ROLLBACK` when `to` is not
-   *   below the applied head, `MISSING_SNAPSHOT` when a snapshot file
-   *   needed for the reverse diff is gone, `DRIFT` when one of them no
+   *   below the applied head, `MISSING_SNAPSHOT` when the target's or a
+   *   reverted version's snapshot file is gone, `DRIFT` when one of them no
    *   longer hashes to its own or its recorded hash, `LOCK_TIMEOUT` when
    *   either lock cannot be taken, or `LOCK_LOST` when the server closes
    *   the advisory lock's connection mid-run or another migrator
@@ -849,13 +868,13 @@ export class Migrator {
     opts: { to?: number; lockTimeoutMs?: number } = {},
   ): Promise<{ reverted: ReadonlyArray<number>; durationMs: number }> {
     const started = Date.now();
-    await this.__lock(this.__newLocks(), opts.lockTimeoutMs);
+    const hold = await this.__lock(this.__newLocks(), opts.lockTimeoutMs);
     const reverted: number[] = [];
     try {
       // Same reasoning as apply(): a LOCK_TIMEOUT from the advisory lock
       // must not strand migrator.lock on this host, and a head read
       // before the wait could revert what a concurrent apply left.
-      await this.__withAdvisoryLock(opts.lockTimeoutMs ?? 30_000, async () => {
+      await this.__withAdvisoryLock(hold, opts.lockTimeoutMs, async () => {
         const dbVersion = await this.__dbHeadVersion();
         if (dbVersion === 0) return;
         const target = opts.to ?? dbVersion - 1;
@@ -874,6 +893,20 @@ export class Migrator {
         const versions = await this.__fsVersions();
         const steps: Array<{ version: number; prev: number | undefined }> = [];
         const checked = new Set<number>();
+        // Without the target's snapshot the last reverse diff would run
+        // against an earlier one, or none, and drop what the target has.
+        if (target > 0 && !versions.includes(target)) {
+          throw new NormMigrationError(
+            `Cannot roll back to version ${target}: its snapshot file is ` +
+              `missing.`,
+            {
+              norm: this.__runtime.name,
+              dir: this.__source.location,
+              version: target,
+              code: 'MISSING_SNAPSHOT',
+            },
+          );
+        }
         for (let v = dbVersion; v > target; v--) {
           if (!versions.includes(v)) {
             throw new NormMigrationError(
@@ -919,7 +952,7 @@ export class Migrator {
         }
       });
     } finally {
-      await this.__unlock();
+      await this.__unlock(hold);
     }
     return { reverted, durationMs: Date.now() - started };
   }
@@ -995,38 +1028,47 @@ export class Migrator {
   /** Run `fn` under the server-side advisory lock when the dialect has
    * one — the file lock only serializes THIS host; CI/CD runs apply
    * from N replicas. Where the engine has no advisory lock, `fn` runs
-   * directly (the file lock alone guards it).
+   * directly (the file or table lock guards it).
    *
    * The executor pins the lock's ACQUIRE and RELEASE to one physical
    * connection so the release always reaches the backend that took the
    * lock — a pooled unlock can otherwise land on a different backend
-   * and leak the lock permanently. `fn`'s own errors propagate
+   * and leak the lock permanently. `hold` becomes this Migrator's when
+   * `fn` starts, every lock then held: a second call still waiting
+   * leaves the running call's hold alone. `fn`'s own errors propagate
    * unchanged; only an ACQUIRE failure is remapped to `LOCK_TIMEOUT`. */
   private __withAdvisoryLock<T>(
-    timeoutMs: number,
+    hold: LockHold,
+    timeoutMs: number | undefined,
     fn: () => Promise<T>,
   ): Promise<T> {
     const ex = this.__runtime.executor;
-    if (!ex.capabilities.advisoryLock) return fn();
-    return ex.withAdvisoryLock(ADVISORY_LOCK_KEY, timeoutMs, fn).catch(
-      (cause: unknown) => {
-        // Only a failure to TAKE the lock becomes LOCK_TIMEOUT; an error
-        // thrown by `fn` (a real migration failure) must surface as-is.
-        if (cause instanceof NormAdvisoryLockError) {
-          throw new NormMigrationError(
-            `Another process holds the migration advisory lock ` +
-              `('${ADVISORY_LOCK_KEY}') — is a deploy running elsewhere?`,
-            {
-              norm: this.__runtime.name,
-              dir: this.__source.location,
-              code: 'LOCK_TIMEOUT',
-            },
-            cause,
-          );
-        }
-        throw cause;
-      },
-    );
+    const run = (lockId?: string): Promise<T> => {
+      hold.advisoryLock = lockId;
+      this.__hold = hold;
+      return fn();
+    };
+    if (!ex.capabilities.advisoryLock) return run();
+    return ex.withAdvisoryLock(ADVISORY_LOCK_KEY, timeoutMs ?? 30_000, run)
+      .catch(
+        (cause: unknown) => {
+          // Only a failure to TAKE the lock becomes LOCK_TIMEOUT; an error
+          // thrown by `fn` (a real migration failure) must surface as-is.
+          if (cause instanceof NormAdvisoryLockError) {
+            throw new NormMigrationError(
+              `Another process holds the migration advisory lock ` +
+                `('${ADVISORY_LOCK_KEY}') — is a deploy running elsewhere?`,
+              {
+                norm: this.__runtime.name,
+                dir: this.__source.location,
+                code: 'LOCK_TIMEOUT',
+              },
+              cause,
+            );
+          }
+          throw cause;
+        },
+      );
   }
 
   /** SQLite only, and only when `actions` holds a rebuild: switch

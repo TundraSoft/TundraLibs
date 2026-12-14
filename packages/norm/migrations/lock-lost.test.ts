@@ -270,6 +270,52 @@ describe('norm.migrations lock loss', () => {
     }
   });
 
+  it('a second call on the same Migrator that times out leaves the first call its locks', async () => {
+    const { a, b, dir, close } = await open();
+    try {
+      await new Migrator(a.use(Schema('App', { Items: Items() })), { dir })
+        .snapshot();
+      const db = a.use(Schema('App', { Items: Items('a') }));
+      await new Migrator(db, { dir }).snapshot();
+      // Pause the first call between version 1 and version 2.
+      let paused!: () => void;
+      const stopped = new Promise<void>((r) => paused = r);
+      let resume!: () => void;
+      const resumed = new Promise<void>((r) => resume = r);
+      let txs = 0;
+      wrapExecutor(db, (real) => ({
+        ...real,
+        transaction: async (fn, opts) => {
+          const out = await real.transaction(fn, opts);
+          if (++txs === 1) {
+            paused();
+            await resumed;
+          }
+          return out;
+        },
+      }));
+      const mig = new Migrator(db, { dir });
+      const first = mig.apply();
+      await stopped;
+
+      const err = await asserts.assertRejects(
+        () => mig.apply({ lockTimeoutMs: 200 }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+      asserts.assertEquals(await pathExists(`${dir}/${LOCK}`), true);
+      const rows = await runtimeOf(b.use(Schema('App', { Items: Items() })))
+        .executor.raw('SELECT token FROM _norm_migration_lock');
+      asserts.assertEquals(rows.data.length, 1);
+      await asserts.assertRejects(() => new FileLock(dir).acquire(300));
+
+      resume();
+      asserts.assertEquals((await first).applied, [1, 2]);
+    } finally {
+      await close();
+    }
+  });
+
   it('two migrators with their own migrations folders, as on two hosts, exclude each other', async () => {
     const { a, b, dir, close } = await open();
     const other = await makeTempDir({ prefix: 'norm-lock-lost-host-b-' });

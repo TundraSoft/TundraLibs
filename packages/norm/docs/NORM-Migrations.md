@@ -483,7 +483,7 @@ await mig.rollback(); // default: one version back (dbVersion − 1)
 
 The target must be below the applied head. `rollback({ to: 5 })` when
 the head is `3` throws a `NormMigrationError`, as does a rollback whose
-intermediate snapshot file has gone missing.
+target or intermediate snapshot file has gone missing.
 
 Like `apply()`, `rollback()` reads the applied head inside its locks, so
 a version another migrator applied while it waited is the one reverted.

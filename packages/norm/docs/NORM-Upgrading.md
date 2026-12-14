@@ -73,7 +73,18 @@ locks are held, so it reverts a version another migrator applied while
 it waited. Before running anything it refuses with `DRIFT` when one of
 those snapshots no longer hashes to its own `hash` field or to its
 recorded hash, and with `MISSING_SNAPSHOT` when one is gone, where
-before it reverted the versions above the missing one first.
+before it reverted the versions above the missing one first. A missing
+target snapshot is refused too: before, the last version was reverted
+against an earlier snapshot, or none, which dropped tables the target
+has while the history said the target was applied.
+
+### `advisoryLockHeld()` answers for each holder of a key
+
+For a direct caller of `executor.withAdvisoryLock`: when a second
+caller holds the same key, the first one's exit no longer makes
+`advisoryLockHeld()` report the second one's lock gone. `fn` now
+receives the lock's connection id; pass it to `advisoryLockHeld()` to
+ask about that call's own lock, which the Migrator does.
 
 ## 1.16.0
 
