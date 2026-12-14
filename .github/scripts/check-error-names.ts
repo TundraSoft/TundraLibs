@@ -14,7 +14,8 @@
  * `keepNames`), loads the bundle, and checks each exported error class:
  * it declares its own `errorName`, equal to its export name; it keeps its
  * name in the bundle; an instance gets that name; and a subclass of it
- * gets the subclass's name.
+ * gets the subclass's name. A second, minified bundle renames every class,
+ * so an instance there keeps its name only if nothing but `errorName` set it.
  *
  * Run via `deno task check:error-names`.
  *
@@ -59,6 +60,67 @@ type ErrorClass = (new (...args: unknown[]) => Error) & {
 };
 
 /**
+ * Bundle `files` into one module with `deno bundle`, minified or not, load
+ * it, and map every error class it exports to its export name.
+ */
+async function load(
+  dir: string,
+  minify: boolean,
+): Promise<Map<ErrorClass, string>> {
+  const out = `${dir}/bundle${minify ? '.min' : ''}.js`;
+  const { code, stderr } = await new Deno.Command('deno', {
+    args: [
+      'bundle',
+      '--config',
+      decodeURIComponent(new URL('../../deno.json', import.meta.url).pathname),
+      '--platform',
+      'deno',
+      // Runtime-only SQLite bindings the drivers adapter imports on demand.
+      '--external=$sqlite_deno',
+      '--external=better-sqlite3',
+      ...(minify ? ['--minify'] : []),
+      `${dir}/entry.ts`,
+      '-o',
+      out,
+    ],
+    stdout: 'null',
+    stderr: 'piped',
+  }).output();
+  if (code !== 0) throw new Error(new TextDecoder().decode(stderr));
+  const classes = new Map<ErrorClass, string>();
+  const modules = await import(`file://${out}`);
+  for (const module of Object.values<Record<string, unknown>>(modules)) {
+    for (const [key, value] of Object.entries(module)) {
+      if (typeof value === 'function' && value.prototype instanceof Error) {
+        if (!classes.has(value as ErrorClass)) {
+          classes.set(value as ErrorClass, key);
+        }
+      }
+    }
+  }
+  return classes;
+}
+
+/** Problems with the `name` of an instance of `C`, and of a subclass's. */
+function instanceProblems(C: ErrorClass, key: string, when: string): string[] {
+  const args = ARGS[key] ?? Array(Math.max(C.length, 1)).fill(ANY);
+  try {
+    const problems: string[] = [];
+    const own = new C(...args).name;
+    if (own !== key) {
+      problems.push(`${key}: ${when}an instance is named ${own}`);
+    }
+    const sub = new (class Sub extends C {})(...args).name;
+    if (sub !== 'Sub') {
+      problems.push(`${key}: ${when}a subclass is named ${sub}`);
+    }
+    return problems;
+  } catch (e) {
+    return [`${key}: cannot build one (${e}); add it to ARGS`];
+  }
+}
+
+/**
  * Bundle `files` into one module, load it, and check every error class they
  * export: how many there were, and a line for each problem.
  */
@@ -73,39 +135,8 @@ export async function checkErrorNames(
       files.map((f, i) => `export * as m${i} from '${new URL(f, base)}';\n`)
         .join(''),
     );
-    const { code, stderr } = await new Deno.Command('deno', {
-      args: [
-        'bundle',
-        '--config',
-        decodeURIComponent(
-          new URL('../../deno.json', import.meta.url).pathname,
-        ),
-        '--platform',
-        'deno',
-        // Runtime-only SQLite bindings the drivers adapter imports on demand.
-        '--external=$sqlite_deno',
-        '--external=better-sqlite3',
-        `${dir}/entry.ts`,
-        '-o',
-        `${dir}/bundle.js`,
-      ],
-      stdout: 'null',
-      stderr: 'piped',
-    }).output();
-    if (code !== 0) throw new Error(new TextDecoder().decode(stderr));
-    const modules = await import(`file://${dir}/bundle.js`);
 
-    const classes = new Map<ErrorClass, string>();
-    for (const module of Object.values<Record<string, unknown>>(modules)) {
-      for (const [key, value] of Object.entries(module)) {
-        if (typeof value === 'function' && value.prototype instanceof Error) {
-          if (!classes.has(value as ErrorClass)) {
-            classes.set(value as ErrorClass, key);
-          }
-        }
-      }
-    }
-
+    const classes = await load(dir, false);
     const problems: string[] = [];
     for (const [C, key] of classes) {
       if (!Object.hasOwn(C, 'errorName')) {
@@ -122,14 +153,15 @@ export async function checkErrorNames(
           `${key}: keeps its name now; drop it from RENAMED_IN_BUNDLES`,
         );
       }
-      const args = ARGS[key] ?? Array(Math.max(C.length, 1)).fill(ANY);
-      try {
-        const own = new C(...args).name;
-        if (own !== key) problems.push(`${key}: an instance is named ${own}`);
-        const sub = new (class Sub extends C {})(...args).name;
-        if (sub !== 'Sub') problems.push(`${key}: a subclass is named ${sub}`);
-      } catch (e) {
-        problems.push(`${key}: cannot build one (${e}); add it to ARGS`);
+      problems.push(...instanceProblems(C, key, ''));
+    }
+
+    // Minifying renames every class, so a name taken from the class itself,
+    // such as `this.name = new.target.name`, no longer matches here.
+    const failed = new Set(problems.map((p) => p.slice(0, p.indexOf(':'))));
+    for (const [C, key] of await load(dir, true)) {
+      if (!failed.has(key)) {
+        problems.push(...instanceProblems(C, key, 'minified, '));
       }
     }
     return { checked: classes.size, problems };
