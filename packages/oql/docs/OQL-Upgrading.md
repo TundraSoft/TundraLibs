@@ -6,6 +6,9 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.7.1](#171)
+  - [MongoDB: the conditions on one join hold for one joined document](#mongodb-the-conditions-on-one-join-hold-for-one-joined-document)
+  - [MongoDB writes and filters that ran differently](#mongodb-writes-and-filters-that-ran-differently)
 - [1.7.0](#170)
   - [A MongoDB column rename moves the field in every document](#a-mongodb-column-rename-moves-the-field-in-every-document)
 - [1.6.0](#160)
@@ -23,6 +26,34 @@ changelog has those.
   - [An unknown `UNIX_TIMESTAMP` unit throws](#an-unknown-unix_timestamp-unit-throws)
   - [Errors that changed](#errors-that-changed)
   - [Equal values in a write bind separately](#equal-values-in-a-write-bind-separately)
+
+## 1.7.1
+
+### MongoDB: the conditions on one join hold for one joined document
+
+A filter on one join that mixed a condition comparing with a value and
+one comparing with a column or an expression, or held `$null: true`
+beside another operator on one column, let a different joined document
+meet each part. With rows `p(10)` and `a(pid 10, x 5, y 1)`,
+`a(pid 10, x 20, y 2)`, `{ '@A.@y': 1, '@A.@x': { $gt: '@id' } }`
+returned `10`, which no single joined row matches. Such a filter now
+runs every condition on the join in one expression per joined document,
+so it returns the rows SQL returns, which can be fewer. Conditions that
+all compare with values, or all with columns or expressions, were
+already met by one joined document and are unchanged.
+
+### MongoDB writes and filters that ran differently
+
+| Query on MongoDB                                                                                                                                      | oql 1.7.0                                                              | Now                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------ |
+| UPSERT whose conflict key holds a `LITERAL`                                                                                                           | failed on the server: `unknown operator: $$_expression`                | matches on the literal's value |
+| UPSERT whose conflict key holds another expression, such as `UUID` or `NOW`                                                                           | failed on the server                                                   | `DialectUnsupportedError`      |
+| a `unique` index with `nullable` and a `where` holding an `$or` beside another condition                                                              | failed on the server: `partialFilterExpression depth may not exceed 4` | created                        |
+| a filter on a column named `__proto__`, on Node and Bun                                                                                               | the condition was dropped, so a DELETE removed every document          | applied, as on Deno            |
+| an INSERT, UPDATE or UPSERT value for a column named `__proto__`, on Node and Bun                                                                     | the value was dropped                                                  | written                        |
+| an `@` value naming no column, such as `'@email.com'` beside a column `email`, in a CASE condition or in a condition that names a declared expression | compared with the field `email.com`                                    | compared as text               |
+| a grouped SELECT projecting a column named `__proto__`                                                                                                | every document fell into one group                                     | grouped by the column          |
+| a projected column, expression, aggregate or `JSON_ROW` key named `__proto__`, on Node and Bun                                                        | dropped: projecting only that column returned every field              | kept                           |
 
 ## 1.7.0
 
