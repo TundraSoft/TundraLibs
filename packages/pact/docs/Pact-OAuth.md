@@ -61,24 +61,24 @@ running (one per tenant, say), see
 
 ## Presets
 
-| Kind        | Required / key options            | Notes                                                                                                      |
-| ----------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `GOOGLE`    | —                                 | OIDC; nonce + id_token verification; `allowedDomains` also enforces the Workspace `hd` claim               |
-| `GITHUB`    | —                                 | Plain OAuth2; profile from `/user`, verified primary address from `/user/emails`                           |
-| `MICROSOFT` | `tenant?` (default `'common'`)    | OIDC; tenant-scoped endpoints, id_token verification, and v2.0 `end_session` logout URL                    |
-| `APPLE`     | —                                 | Identity from `id_token`; `response_mode=form_post`; supports a dynamic `clientSecret` callback            |
-| `DISCORD`   | —                                 | Plain OAuth2                                                                                               |
-| `FACEBOOK`  | —                                 | Plain OAuth2                                                                                               |
-| `GITLAB`    | `baseUrl?` (`https://gitlab.com`) | OIDC + JWKS; set `baseUrl` for self-hosted GitLab instances                                                |
-| `SLACK`     | —                                 | Sign in with Slack OIDC + JWKS; handles Slack's HTTP 200 `{ ok: false }` errors                            |
-| `LINKEDIN`  | —                                 | Sign in with LinkedIn OIDC + JWKS (`iss: 'https://www.linkedin.com'`)                                      |
-| `X`         | —                                 | OAuth 2.0 + PKCE; defaults to `clientAuth: 'BASIC'` and unwraps `/2/users/me` `data`                       |
-| `OKTA`      | `domain`, `authServer?`           | OIDC discovery; omit `authServer` for the org server (`https://{domain}`), or set e.g. `'default'`         |
-| `AUTH0`     | `domain`                          | OIDC discovery; pins Auth0's trailing-slash issuer (`https://{domain}/`)                                   |
-| `COGNITO`   | `region`, `userPoolId`, `domain`  | OIDC discovery; auto-trusts the Hosted UI `domain` in `discoveryHosts` and accepts `'true'` email_verified |
-| `KEYCLOAK`  | `baseUrl`, `realm`                | OIDC discovery against `{baseUrl}/realms/{realm}`                                                          |
-| `OIDC`      | `issuer`, `discoveryHosts?`       | Generic OIDC discovery from `<issuer>/.well-known/openid-configuration`                                    |
-| `CUSTOM`    | `endpoints`, `profile?`           | Plain OAuth2 with explicit `https://` `authorization`, `token`, and `userinfo` URLs                        |
+| Kind        | Required / key options            | Notes                                                                                                |
+| ----------- | --------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `GOOGLE`    | —                                 | OIDC; nonce + id_token verification; `allowedDomains` also enforces the Workspace `hd` claim         |
+| `GITHUB`    | —                                 | Plain OAuth2; profile from `/user`, verified primary address from `/user/emails`                     |
+| `MICROSOFT` | `tenant?` (default `'common'`)    | OIDC; tenant-scoped endpoints, id_token verification, and v2.0 `end_session` logout URL              |
+| `APPLE`     | —                                 | Identity from `id_token`; `response_mode=form_post`; supports a dynamic `clientSecret` callback      |
+| `DISCORD`   | —                                 | Plain OAuth2                                                                                         |
+| `FACEBOOK`  | —                                 | Plain OAuth2                                                                                         |
+| `GITLAB`    | `baseUrl?` (`https://gitlab.com`) | OIDC + JWKS; set `baseUrl` for self-hosted GitLab instances                                          |
+| `SLACK`     | —                                 | Sign in with Slack OIDC + JWKS; handles Slack's HTTP 200 `{ ok: false }` errors                      |
+| `LINKEDIN`  | —                                 | Sign in with LinkedIn OIDC + JWKS (`iss: 'https://www.linkedin.com/oauth'`)                          |
+| `X`         | —                                 | OAuth 2.0 + PKCE (`tweet.read users.read users.email`); defaults to `clientAuth: 'BASIC'`            |
+| `OKTA`      | `domain`, `authServer?`           | OIDC discovery; omit `authServer` for the org server (`https://{domain}`), or set e.g. `'default'`   |
+| `AUTH0`     | `domain`                          | OIDC discovery; pins Auth0's trailing-slash issuer (`https://{domain}/`)                             |
+| `COGNITO`   | `region`, `userPoolId`, `domain`  | OIDC discovery; auto-trusts Hosted UI `domain`, uses `logout_uri`, accepts `'true'` `email_verified` |
+| `KEYCLOAK`  | `baseUrl`, `realm`                | OIDC discovery against `{baseUrl}/realms/{realm}`                                                    |
+| `OIDC`      | `issuer`, `discoveryHosts?`       | Generic OIDC discovery from `<issuer>/.well-known/openid-configuration`                              |
+| `CUSTOM`    | `endpoints`, `profile?`           | Plain OAuth2 with explicit `https://` `authorization`, `token`, and `userinfo` URLs                  |
 
 `scopes` overrides a preset's defaults; `authParams` adds authorization-URL
 extras and never overrides the generated `state`, PKCE, nonce, or
@@ -170,12 +170,17 @@ console.log(redirect.url);
 
 ## Client authentication, custom fetch, and custom providers
 
-- **`clientAuth`:** `'AUTO'`, `'POST'`, or `'BASIC'`. Discovery-driven kinds
-  (`OIDC`, `OKTA`, `AUTH0`, `COGNITO`, `KEYCLOAK`) default to `'AUTO'`,
-  reading `token_endpoint_auth_methods_supported` from discovery per RFC 8414
-  §2 (`'BASIC'` when omitted or listed, else `'POST'`). `X` defaults to
-  `'BASIC'`; other presets default to `'POST'`. Public clients without
-  `clientSecret` always send `client_id` in the body.
+- **`clientAuth`:** `'POST'`, `'BASIC'`, or `'AUTO'`. Defaults to `'BASIC'`
+  for `X` and `'POST'` for every other kind (preserving backward compatibility
+  for existing `OIDC` setups). Pass `'AUTO'` on discovery-driven kinds (`OIDC`,
+  `OKTA`, `AUTH0`, `COGNITO`, `KEYCLOAK`) to negotiate
+  `token_endpoint_auth_methods_supported` per RFC 8414 §2 (`'BASIC'` when
+  omitted or listed, else `'POST'`). Public clients without `clientSecret`
+  always send `client_id` in the body.
+- **`X` email scope:** the `X` preset requests `users.email` and
+  `user.fields=profile_image_url,confirmed_email` by default (requiring
+  "Request email from users" in the X Developer Portal). Override `scopes` to
+  `['tweet.read', 'users.read']` to omit `confirmed_email`.
 - **Dynamic `clientSecret`:** pass `() => string | Promise<string>` when the
   secret rotates per exchange (such as Apple's ES256 client-secret JWT or a
   vault-backed secret). Failures or empty return values throw
@@ -220,7 +225,10 @@ Set `allowedDomains` (e.g. `['acme.com']`) to restrict a provider instance to
 verified addresses under those domains. Non-matching or unverified identities
 fail with `OAUTH_DOMAIN_NOT_ALLOWED`. On `GOOGLE`, `allowedDomains` also
 requires the Google Workspace `hd` hosted-domain claim to match, blocking
-consumer and unmanaged Google accounts even if they hold an org email.
+consumer and unmanaged Google accounts even if they hold an org email. On
+`MICROSOFT`, neither `emailTrust: 'ALWAYS'` nor `allowedDomains` is permitted
+on multi-tenant aliases (`common`, `organizations`, `consumers`) — pin a
+concrete tenant instead.
 
 `verifyOAuth` is the same resolution without the session: it returns the
 `profile`, the bound `principal` or `null` for an unlinked identity, and
@@ -244,9 +252,11 @@ userinfo response are present, pact enforces `userinfo.sub === id_token.sub`
 `GOOGLE` accepts both documented Google `iss` values
 (`https://accounts.google.com` and `accounts.google.com`). `MICROSOFT` requires
 a valid `tid` claim matching `iss === https://login.microsoftonline.com/{tid}/v2.0`;
-concrete tenant GUIDs pin both `iss` and `tid`, `organizations` rejects
-personal MSA accounts (`9188040d-6c67-4c5b-b112-36a304b66dad`), and
-`consumers` accepts personal MSA accounts only. The `idToken` option sets the
+concrete tenant GUIDs pin both `iss` and `tid`, domain-style tenants (such as
+`contoso.onmicrosoft.com`) verify `iss` against the token's tenant GUID,
+`organizations` rejects personal MSA accounts
+(`9188040d-6c67-4c5b-b112-36a304b66dad`), and `consumers` accepts personal MSA
+accounts only. The `idToken` option sets the
 availability policy: `'PREFERRED'` (default) degrades to claim-validated
 decoding when the key set is unreachable, emitting the `idTokenUnverified`
 event; `'REQUIRED'` fails the login instead. Signature and claim failures are
@@ -258,6 +268,8 @@ fatal under both policies, and the OIDC nonce is enforced whenever
 `oauthLogoutUrl(name, options?)` builds an OIDC RP-Initiated Logout redirect
 URL from the provider's `end_session_endpoint` (discovered for OIDC kinds and
 built-in for `MICROSOFT`), or returns `null` when the provider publishes none.
+For `COGNITO`, it targets `https://{domain}/logout` with `client_id` and
+`logout_uri` (omitting `id_token_hint`) per AWS Cognito's logout contract.
 
 ```typescript
 import { Pact } from '@tundralibs/pact';
@@ -269,7 +281,7 @@ const pact = Pact.create({
     oauth: {
       entra: {
         kind: 'MICROSOFT',
-        tenant: 'contoso',
+        tenant: '11111111-2222-3333-4444-555555555555',
         clientId: 'cid',
         redirectUri: 'https://app.example.com/auth/entra/callback',
       },

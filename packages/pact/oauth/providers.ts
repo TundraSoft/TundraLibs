@@ -29,9 +29,10 @@
  *   so self-hosted instances need no discovery round-trip.
  * - **SLACK** uses OIDC v2 and reports token/userinfo failures as HTTP
  *   200 `{ ok: false, error }` (`okFlag: true`).
- * - **LINKEDIN** uses OIDC with `iss: 'https://www.linkedin.com'`.
+ * - **LINKEDIN** uses OIDC with `iss: 'https://www.linkedin.com/oauth'`.
  * - **X** authenticates confidential clients with `Authorization: Basic`
- *   (`clientAuth: 'BASIC'`) and nests `/2/users/me` claims under `data`.
+ *   (`clientAuth: 'BASIC'`), requests `tweet.read users.read users.email`,
+ *   and nests `/2/users/me` claims under `data`.
  * - **CUSTOM** takes explicit `https://` `endpoints` for plain OAuth2.
  *
  * @module
@@ -213,7 +214,7 @@ export const PROVIDERS: Record<
     token: 'https://www.linkedin.com/oauth/v2/accessToken',
     userinfo: 'https://api.linkedin.com/v2/userinfo',
     jwks: 'https://www.linkedin.com/oauth/openid/jwks',
-    issuer: 'https://www.linkedin.com',
+    issuer: 'https://www.linkedin.com/oauth',
     scopes: ['openid', 'profile', 'email'],
     oidc: true,
     profile: oidcProfile,
@@ -222,8 +223,9 @@ export const PROVIDERS: Record<
   X: {
     authorization: 'https://x.com/i/oauth2/authorize',
     token: 'https://api.x.com/2/oauth2/token',
-    userinfo: 'https://api.x.com/2/users/me?user.fields=profile_image_url',
-    scopes: ['users.read'],
+    userinfo:
+      'https://api.x.com/2/users/me?user.fields=profile_image_url,confirmed_email',
+    scopes: ['tweet.read', 'users.read', 'users.email'],
     clientAuth: 'BASIC',
     profile: (raw) => {
       const data = raw.data !== null && typeof raw.data === 'object'

@@ -21,9 +21,10 @@ export type PactOAuthProviderConfig = {
   clientSecret?: string | (() => string | Promise<string>);
   /**
    * Token-endpoint client authentication method (RFC 6749 §2.3.1 / RFC
-   * 8414 §2). Overrides the preset default (`'AUTO'` for discovery-driven
-   * kinds, `'BASIC'` for `X`, `'POST'` for all others). Ignored for
-   * public clients without `clientSecret`.
+   * 8414 §2). Overrides the preset default (`'BASIC'` for `X`, `'POST'`
+   * for all others). Pass `'AUTO'` on discovery-driven kinds to negotiate
+   * `token_endpoint_auth_methods_supported`. Ignored for public clients
+   * without `clientSecret`.
    */
   clientAuth?: PactOAuthClientAuth;
   /**

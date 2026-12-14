@@ -56,6 +56,10 @@ const DEFAULT_USER_AGENT = 'tundralibs-pact';
 /** Microsoft personal account (MSA) tenant GUID in Entra ID v2.0 `tid` claims. */
 const MICROSOFT_MSA_TENANT_ID = '9188040d-6c67-4c5b-b112-36a304b66dad';
 
+/** Microsoft Entra ID tenant GUID (UUID) format. */
+const MICROSOFT_GUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** The `emailTrust` policies. */
 const EMAIL_TRUST: ReadonlySet<string> = new Set(['CLAIM', 'ALWAYS', 'NEVER']);
 
@@ -190,6 +194,13 @@ function splitUrl(
   };
 }
 
+/** Strip trailing `/` characters in linear time (avoids regex backtracking). */
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
+  return end === value.length ? value : value.slice(0, end);
+}
+
 /** Validate a URL is `https://` and (optionally) free of query/hash. */
 function requireHttpsUrl(
   url: string | undefined,
@@ -316,6 +327,25 @@ function resolveProvider(
         option: `oauth.${name}.tenant`,
         reason: 'must contain only A-Z, a-z, 0-9, dot, underscore, or hyphen',
       });
+    }
+  }
+  if (config.kind === 'MICROSOFT') {
+    const tenant = (config.tenant ?? 'common').toLowerCase();
+    if (MULTI_TENANT_ALIASES.has(tenant)) {
+      if (config.emailTrust === 'ALWAYS') {
+        throw new PactError('INVALID_OPTION', {
+          option: `oauth.${name}.emailTrust`,
+          reason:
+            "emailTrust 'ALWAYS' cannot be used on multi-tenant MICROSOFT aliases ('common', 'organizations', 'consumers') — pin a concrete tenant",
+        });
+      }
+      if (allowedDomains !== undefined) {
+        throw new PactError('INVALID_OPTION', {
+          option: `oauth.${name}.allowedDomains`,
+          reason:
+            "allowedDomains cannot be used on multi-tenant MICROSOFT aliases ('common', 'organizations', 'consumers') — pin a concrete tenant",
+        });
+      }
     }
   }
   if (config.issuer !== undefined && config.kind !== 'OIDC') {
@@ -495,12 +525,14 @@ function resolveProvider(
   }
 
   if (config.kind === 'KEYCLOAK') {
-    const base = requireHttpsUrl(
-      config.baseUrl,
-      `oauth.${name}.baseUrl`,
-      'the KEYCLOAK kind requires an https baseUrl',
-      true,
-    ).replace(/\/+$/, '');
+    const base = trimTrailingSlashes(
+      requireHttpsUrl(
+        config.baseUrl,
+        `oauth.${name}.baseUrl`,
+        'the KEYCLOAK kind requires an https baseUrl',
+        true,
+      ),
+    );
     if (config.realm === undefined || !PATH_SEGMENT.test(config.realm)) {
       throw new PactError('INVALID_OPTION', {
         option: `oauth.${name}.realm`,
@@ -517,13 +549,14 @@ function resolveProvider(
   }
 
   if (config.kind === 'GITLAB') {
-    const base =
-      (config.baseUrl === undefined ? DEFAULT_GITLAB_BASE_URL : requireHttpsUrl(
+    const base = trimTrailingSlashes(
+      config.baseUrl === undefined ? DEFAULT_GITLAB_BASE_URL : requireHttpsUrl(
         config.baseUrl,
         `oauth.${name}.baseUrl`,
         'GITLAB baseUrl must be an https URL',
         true,
-      )).replace(/\/+$/, '');
+      ),
+    );
     return {
       anchor: new URL(base).origin,
       discoveryHosts: [],
@@ -685,7 +718,9 @@ export class OAuthClient extends RESTler {
 
   /**
    * Build the OIDC RP-Initiated Logout redirect URL, or `null` when
-   * this provider publishes no `end_session_endpoint`.
+   * this provider publishes no `end_session_endpoint`. For `COGNITO`,
+   * uses `https://{domain}/logout` with `logout_uri` per AWS Cognito's
+   * managed-login logout contract.
    *
    * @throws {PactError} `OAUTH_EXCHANGE_FAILED` when OIDC discovery fails.
    */
@@ -693,9 +728,22 @@ export class OAuthClient extends RESTler {
     options: PactOAuthLogoutOptions = {},
   ): Promise<string | null> {
     const endpoints = await this.__endpoints();
-    if (endpoints.endSession === undefined) return null;
-    const url = new URL(endpoints.endSession);
+    const target = endpoints.endSession ??
+      (this.__config.kind === 'COGNITO'
+        ? `https://${this.__config.domain}/logout`
+        : undefined);
+    if (target === undefined) return null;
+    const url = new URL(target);
     url.searchParams.set('client_id', this.__config.clientId);
+    if (this.__config.kind === 'COGNITO') {
+      if (options.postLogoutRedirectUri !== undefined) {
+        url.searchParams.set('logout_uri', options.postLogoutRedirectUri);
+      }
+      if (options.state !== undefined) {
+        url.searchParams.set('state', options.state);
+      }
+      return url.toString();
+    }
     if (options.idTokenHint !== undefined) {
       url.searchParams.set('id_token_hint', options.idTokenHint);
     }
@@ -778,7 +826,10 @@ export class OAuthClient extends RESTler {
     const normalizer = this.__config.profile ?? this.__preset.profile;
     let profile = normalizer(raw);
     if (idTokenClaims !== undefined && raw !== idTokenClaims) {
-      const fallback = normalizer(idTokenClaims);
+      // Always use the defensive preset normalizer for id_token claim
+      // fallback: a custom `config.profile` is typically written for the
+      // userinfo response shape and may throw on raw JWT claims.
+      const fallback = this.__preset.profile(idTokenClaims);
       const email = profile.email ?? fallback.email;
       const emailVerified = profile.email !== undefined
         ? (profile.emailVerified === true
@@ -989,9 +1040,14 @@ export class OAuthClient extends RESTler {
     }
     if (!presetIssuer.includes('{tenant}')) return presetIssuer;
     const tenant = this.__config.tenant ?? 'common';
-    return MULTI_TENANT_ALIASES.has(tenant.toLowerCase())
-      ? undefined
-      : presetIssuer.replace('{tenant}', tenant);
+    // Real Microsoft Entra ID v2.0 tokens always carry the tenant GUID in
+    // `iss` and `tid` — never multi-tenant aliases ('common',
+    // 'organizations', 'consumers') or domain-style tenants
+    // ('contoso.onmicrosoft.com'). Pin `iss` only for a GUID;
+    // `__assertMicrosoftIssuer` always enforces `iss` ↔ `tid` binding.
+    return MICROSOFT_GUID.test(tenant)
+      ? presetIssuer.replace('{tenant}', tenant.toLowerCase())
+      : undefined;
   }
 
   /** Preset endpoints, custom endpoints, or cached OIDC discovery. */
@@ -1003,7 +1059,7 @@ export class OAuthClient extends RESTler {
         this.__discovered === undefined ||
         Date.now() - this.__discoveredAt > DISCOVERY_TTL_MS
       ) {
-        const issuer = this.__discoveryIssuer!.replace(/\/$/, '');
+        const issuer = trimTrailingSlashes(this.__discoveryIssuer!);
         let doc: Record<string, unknown>;
         try {
           doc = await this.__getJson(
@@ -1072,10 +1128,18 @@ export class OAuthClient extends RESTler {
     const baseUrl = this.__baseUrl ?? DEFAULT_GITLAB_BASE_URL;
     const expand = (s?: string): string | undefined =>
       s?.replace('{tenant}', tenant).replace('{baseUrl}', baseUrl);
+    let userinfo = expand(this.__preset.userinfo);
+    // X returns 403 if `confirmed_email` is requested without `users.email`.
+    if (
+      this.__config.kind === 'X' && userinfo !== undefined &&
+      !(this.__config.scopes ?? this.__preset.scopes).includes('users.email')
+    ) {
+      userinfo = 'https://api.x.com/2/users/me?user.fields=profile_image_url';
+    }
     return {
       authorization: expand(this.__preset.authorization)!,
       token: expand(this.__preset.token)!,
-      userinfo: expand(this.__preset.userinfo),
+      userinfo,
       jwks: expand(this.__preset.jwks),
       endSession: expand(this.__preset.endSession),
     };
@@ -1163,7 +1227,7 @@ export class OAuthClient extends RESTler {
     const target = splitUrl(endpoints.token);
     const secret = await this.__resolveClientSecret();
     const configured = this.__config.clientAuth ?? this.__preset.clientAuth ??
-      (this.__preset.discovery === true ? 'AUTO' : 'POST');
+      'POST';
     let authMethod: 'POST' | 'BASIC';
     if (configured === 'AUTO') {
       if (this.__preset.discovery === true) {

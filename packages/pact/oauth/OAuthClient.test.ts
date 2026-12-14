@@ -609,14 +609,16 @@ describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
       return { client, c, seenUrls };
     };
 
-    // Concrete tenant pins exact iss + tid and exposes idTokenClaims.
-    const single = makeClient('contoso-tid');
+    // Concrete tenant GUID pins exact iss + tid and exposes idTokenClaims.
+    const contosoGuid = '11111111-2222-3333-4444-555555555555';
+    const otherGuid = '22222222-3333-4444-5555-666666666666';
+    const single = makeClient(contosoGuid);
     const goodSingle = await issueJWT(
       'ES256',
       {
         sub: 'm-1',
-        iss: 'https://login.microsoftonline.com/contoso-tid/v2.0',
-        tid: 'contoso-tid',
+        iss: `https://login.microsoftonline.com/${contosoGuid}/v2.0`,
+        tid: contosoGuid,
         xms_edov: 1,
         preferred_username: 'ada@contoso.example',
         aud: 'ms-client',
@@ -639,7 +641,7 @@ describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
     });
     asserts.assertStrictEquals(singleProfile.id, 'm-1');
     asserts.assertFalse(singleProfile.emailVerified);
-    asserts.assertStrictEquals(singleProfile.idTokenClaims?.tid, 'contoso-tid');
+    asserts.assertStrictEquals(singleProfile.idTokenClaims?.tid, contosoGuid);
     asserts.assertStrictEquals(singleProfile.idTokenClaims?.xms_edov, 1);
     asserts.assertStrictEquals(
       singleProfile.idTokenClaims?.preferred_username,
@@ -647,15 +649,15 @@ describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
     );
     asserts.assertStrictEquals(
       single.seenUrls[0],
-      'https://login.microsoftonline.com/contoso-tid/discovery/v2.0/keys',
+      `https://login.microsoftonline.com/${contosoGuid}/discovery/v2.0/keys`,
     );
 
     const wrongTenant = await issueJWT(
       'ES256',
       {
         sub: 'm-1',
-        iss: 'https://login.microsoftonline.com/other-tid/v2.0',
-        tid: 'other-tid',
+        iss: `https://login.microsoftonline.com/${otherGuid}/v2.0`,
+        tid: otherGuid,
         aud: 'ms-client',
         exp: now + 300,
         nonce: 'n2',
@@ -678,6 +680,26 @@ describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
       'OAUTH_IDTOKEN_INVALID',
     );
 
+    // Domain-style tenant ('contoso.onmicrosoft.com') verifies iss against
+    // the token's tenant GUID in `tid` rather than pinning iss to the domain.
+    const domainTenant = makeClient('contoso.onmicrosoft.com');
+    domainTenant.c._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { access_token: 'at', id_token: goodSingle } }
+        : { status: 200, body: { sub: 'm-1', email: 'ada@contoso.example' } };
+    const domainProfile = await domainTenant.client.callback({
+      code: 'c',
+      state: 's',
+      expectedState: 's',
+      verifier: 'v',
+      expectedNonce: 'n2',
+    });
+    asserts.assertStrictEquals(domainProfile.idTokenClaims?.tid, contosoGuid);
+    asserts.assertStrictEquals(
+      domainTenant.seenUrls[0],
+      'https://login.microsoftonline.com/contoso.onmicrosoft.com/discovery/v2.0/keys',
+    );
+
     // Multi-tenant `common` verifies signature against /common/.../keys,
     // requires `tid`, and enforces `iss === https://login.microsoftonline.com/{tid}/v2.0`.
     const multi = makeClient();
@@ -693,7 +715,7 @@ describe('GOOGLE and MICROSOFT id_token JWKS verification', () => {
       expectedNonce: 'n2',
     });
     asserts.assertStrictEquals(multiProfile.id, 'm-1');
-    asserts.assertStrictEquals(multiProfile.idTokenClaims?.tid, 'other-tid');
+    asserts.assertStrictEquals(multiProfile.idTokenClaims?.tid, otherGuid);
     asserts.assertStrictEquals(
       multi.seenUrls[0],
       'https://login.microsoftonline.com/common/discovery/v2.0/keys',
@@ -1309,6 +1331,48 @@ describe('oauthLogoutUrl (OIDC RP-Initiated Logout)', () => {
     await expectCode(p.oauthLogoutUrl('missing'), 'UNKNOWN_PROVIDER');
   });
 
+  it('builds Cognito logout URL with logout_uri (omitting id_token_hint)', async () => {
+    const cognito = new OAuthClient('cog-out', {
+      kind: 'COGNITO',
+      region: 'eu-west-1',
+      userPoolId: 'eu-west-1_Ab12',
+      domain: 'acme.auth.eu-west-1.amazoncognito.com',
+      clientId: 'cog-cid',
+      redirectUri: 'https://app.example.dev/cb',
+      fetch: () =>
+        Promise.resolve(
+          Response.json({
+            authorization_endpoint:
+              'https://acme.auth.eu-west-1.amazoncognito.com/oauth2/authorize',
+            token_endpoint:
+              'https://acme.auth.eu-west-1.amazoncognito.com/oauth2/token',
+          }),
+        ),
+    });
+    const url = await cognito.logoutUrl({
+      idTokenHint: 'idt-ignored',
+      postLogoutRedirectUri: 'https://app.example.dev/signed-out',
+      state: 's1',
+    });
+    asserts.assertExists(url);
+    const parsed = new URL(url);
+    asserts.assertStrictEquals(
+      `${parsed.origin}${parsed.pathname}`,
+      'https://acme.auth.eu-west-1.amazoncognito.com/logout',
+    );
+    asserts.assertStrictEquals(parsed.searchParams.get('client_id'), 'cog-cid');
+    asserts.assertStrictEquals(
+      parsed.searchParams.get('logout_uri'),
+      'https://app.example.dev/signed-out',
+    );
+    asserts.assertStrictEquals(
+      parsed.searchParams.get('post_logout_redirect_uri'),
+      null,
+    );
+    asserts.assertStrictEquals(parsed.searchParams.get('id_token_hint'), null);
+    asserts.assertStrictEquals(parsed.searchParams.get('state'), 's1');
+  });
+
   it('rejects an untrusted end_session_endpoint in OIDC discovery', async () => {
     const client = new OAuthClient('evil-logout', {
       kind: 'OIDC',
@@ -1786,7 +1850,7 @@ describe('social and developer presets (GITLAB, SLACK, LINKEDIN, X)', () => {
     asserts.assertStrictEquals(uiErr.context.error, 'token_revoked');
   });
 
-  it('verifies LINKEDIN OIDC id_token against https://www.linkedin.com', async () => {
+  it('verifies LINKEDIN OIDC id_token against https://www.linkedin.com/oauth and rejects bare origin', async () => {
     const { privateKey, jwks } = await ecKeyset('li-1');
     const now = Math.floor(Date.now() / 1000);
     const li = new OAuthClient('li', {
@@ -1800,7 +1864,7 @@ describe('social and developer presets (GITLAB, SLACK, LINKEDIN, X)', () => {
       'ES256',
       {
         sub: 'li-sub',
-        iss: 'https://www.linkedin.com',
+        iss: 'https://www.linkedin.com/oauth',
         aud: 'li-cid',
         nonce: 'nl',
         exp: now + 300,
@@ -1840,9 +1904,31 @@ describe('social and developer presets (GITLAB, SLACK, LINKEDIN, X)', () => {
     );
     asserts.assertStrictEquals(profile.id, 'li-sub');
     asserts.assert(profile.emailVerified);
+
+    const wrongIss = await issueJWT(
+      'ES256',
+      {
+        sub: 'li-sub',
+        iss: 'https://www.linkedin.com',
+        aud: 'li-cid',
+        nonce: 'nl',
+        exp: now + 300,
+      },
+      privateKey,
+      { kid: 'li-1' },
+    );
+    // deno-lint-ignore no-explicit-any
+    (li as any)._makeRequest = (opts: { method: string }) =>
+      opts.method === 'POST'
+        ? { status: 200, body: { access_token: 'at', id_token: wrongIss } }
+        : { status: 200, body: { sub: 'li-sub' } };
+    await expectCode(
+      li.callback({ code: 'c', verifier: 'v', expectedNonce: 'nl' }),
+      'OAUTH_IDTOKEN_INVALID',
+    );
   });
 
-  it('configures X with Basic client auth and unwraps /2/users/me data payload', async () => {
+  it('configures X with Basic client auth, tweet.read/users.read/users.email scopes, and confirmed_email field', async () => {
     const x = new OAuthClient('x', {
       kind: 'X',
       clientId: 'x-cid',
@@ -1850,18 +1936,26 @@ describe('social and developer presets (GITLAB, SLACK, LINKEDIN, X)', () => {
       redirectUri: 'https://app.example.dev/cb',
     });
     const redirect = await x.authorizationUrl();
-    asserts.assert(
-      redirect.url.startsWith('https://x.com/i/oauth2/authorize?'),
+    const redirectUrl = new URL(redirect.url);
+    asserts.assertStrictEquals(
+      `${redirectUrl.origin}${redirectUrl.pathname}`,
+      'https://x.com/i/oauth2/authorize',
+    );
+    asserts.assertStrictEquals(
+      redirectUrl.searchParams.get('scope'),
+      'tweet.read users.read users.email',
     );
     asserts.assertStrictEquals(redirect.nonce, undefined);
 
     let seenAuthHeader: string | undefined;
     let seenUserinfoUrl = '';
+    let seenUserFields: string | undefined;
     // deno-lint-ignore no-explicit-any
     (x as any)._makeRequest = (opts: {
       method: string;
       baseURL: string;
       path: string;
+      query?: Record<string, string>;
       headers?: Record<string, string>;
     }) => {
       if (opts.method === 'POST') {
@@ -1869,6 +1963,7 @@ describe('social and developer presets (GITLAB, SLACK, LINKEDIN, X)', () => {
         return { status: 200, body: { access_token: 'at' } };
       }
       seenUserinfoUrl = `${opts.baseURL}${opts.path}`;
+      seenUserFields = opts.query?.['user.fields'];
       return {
         status: 200,
         body: {
@@ -1876,6 +1971,7 @@ describe('social and developer presets (GITLAB, SLACK, LINKEDIN, X)', () => {
             id: '987',
             name: 'Ada',
             username: 'ada_x',
+            confirmed_email: 'ada@x.example',
             profile_image_url: 'https://pbs.twimg.com/a.jpg',
           },
         },
@@ -1884,9 +1980,37 @@ describe('social and developer presets (GITLAB, SLACK, LINKEDIN, X)', () => {
     const profile = await x.callback({ code: 'c', verifier: 'v' });
     asserts.assertStrictEquals(seenAuthHeader, `Basic ${btoa('x-cid:x-sec')}`);
     asserts.assertStrictEquals(seenUserinfoUrl, 'https://api.x.com/2/users/me');
+    asserts.assertStrictEquals(
+      seenUserFields,
+      'profile_image_url,confirmed_email',
+    );
     asserts.assertStrictEquals(profile.id, '987');
+    asserts.assertStrictEquals(profile.email, 'ada@x.example');
     asserts.assertStrictEquals(profile.name, 'Ada');
     asserts.assertStrictEquals(profile.avatar, 'https://pbs.twimg.com/a.jpg');
+
+    // Dropping users.email from scopes omits confirmed_email from user.fields.
+    let noEmailFields: string | undefined;
+    const xNoEmail = new OAuthClient('x-no-email', {
+      kind: 'X',
+      clientId: 'x-cid',
+      clientSecret: 'x-sec',
+      scopes: ['tweet.read', 'users.read'],
+      redirectUri: 'https://app.example.dev/cb',
+    });
+    // deno-lint-ignore no-explicit-any
+    (xNoEmail as any)._makeRequest = (opts: {
+      method: string;
+      query?: Record<string, string>;
+    }) => {
+      if (opts.method === 'POST') {
+        return { status: 200, body: { access_token: 'at' } };
+      }
+      noEmailFields = opts.query?.['user.fields'];
+      return { status: 200, body: { data: { id: '987', username: 'ada_x' } } };
+    };
+    await xNoEmail.callback({ code: 'c', verifier: 'v' });
+    asserts.assertStrictEquals(noEmailFields, 'profile_image_url');
   });
 });
 
@@ -2054,6 +2178,40 @@ describe('extended provider config validation', () => {
         trustDiscoveryEndpoint: 'not-a-fn',
         redirectUri: 'https://a/cb',
       },
+      // Unsafe or unusable MICROSOFT multi-tenant combinations
+      {
+        kind: 'MICROSOFT',
+        clientId: 'x',
+        emailTrust: 'ALWAYS',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'MICROSOFT',
+        tenant: 'organizations',
+        clientId: 'x',
+        emailTrust: 'ALWAYS',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'MICROSOFT',
+        tenant: 'consumers',
+        clientId: 'x',
+        emailTrust: 'ALWAYS',
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'MICROSOFT',
+        clientId: 'x',
+        allowedDomains: ['corp.example'],
+        redirectUri: 'https://a/cb',
+      },
+      {
+        kind: 'MICROSOFT',
+        tenant: 'organizations',
+        clientId: 'x',
+        allowedDomains: ['corp.example'],
+        redirectUri: 'https://a/cb',
+      },
     ];
     for (const bad of cases) {
       const err = asserts.assertThrows(
@@ -2062,6 +2220,15 @@ describe('extended provider config validation', () => {
       );
       asserts.assertStrictEquals(err.code, 'INVALID_OPTION');
     }
+    // Single-tenant MICROSOFT GUID + emailTrust 'ALWAYS' + allowedDomains is valid.
+    new OAuthClient('ok-ms', {
+      kind: 'MICROSOFT',
+      tenant: '11111111-2222-3333-4444-555555555555',
+      clientId: 'x',
+      emailTrust: 'ALWAYS',
+      allowedDomains: ['corp.example'],
+      redirectUri: 'https://a/cb',
+    });
   });
 });
 
@@ -2167,8 +2334,8 @@ describe('custom fetch transport, User-Agent, extraParams, AUTO clientAuth, OIDC
         'https://sso.acme.example/userinfo',
       ],
     );
-    // RFC 8414 default on discovery: omitted token_endpoint_auth_methods_supported → BASIC.
-    asserts.assertStrictEquals(seen[1]!.auth, `Basic ${btoa('cid:sec')}`);
+    // Default OIDC preserves client_secret_post for backward compatibility.
+    asserts.assertStrictEquals(seen[1]!.auth, null);
     for (const req of seen) {
       asserts.assertStrictEquals(req.ua, 'tundralibs-pact');
     }
@@ -2291,17 +2458,85 @@ describe('custom fetch transport, User-Agent, extraParams, AUTO clientAuth, OIDC
       return { seenAuth, seenBody };
     };
 
-    const postOnly = await run(['client_secret_post']);
+    // Default OIDC (no clientAuth) keeps client_secret_post even if discovery lists Basic.
+    const defaultOidc = await run([
+      'client_secret_basic',
+      'client_secret_post',
+    ]);
+    asserts.assertStrictEquals(defaultOidc.seenAuth, null);
+    asserts.assertStringIncludes(defaultOidc.seenBody, 'client_secret=sec');
+
+    // Explicit clientAuth: 'AUTO' follows RFC 8414 §2 negotiation.
+    const autoOmitted = await run(undefined, 'AUTO');
+    asserts.assertStrictEquals(
+      autoOmitted.seenAuth,
+      `Basic ${btoa('cid:sec')}`,
+    );
+    asserts.assertFalse(autoOmitted.seenBody.includes('client_secret='));
+
+    const postOnly = await run(['client_secret_post'], 'AUTO');
     asserts.assertStrictEquals(postOnly.seenAuth, null);
     asserts.assertStringIncludes(postOnly.seenBody, 'client_secret=sec');
 
-    const both = await run(['client_secret_post', 'client_secret_basic']);
+    const both = await run(
+      ['client_secret_post', 'client_secret_basic'],
+      'AUTO',
+    );
     asserts.assertStrictEquals(both.seenAuth, `Basic ${btoa('cid:sec')}`);
     asserts.assertFalse(both.seenBody.includes('client_secret='));
 
     const forcedPost = await run(['client_secret_basic'], 'POST');
     asserts.assertStrictEquals(forcedPost.seenAuth, null);
     asserts.assertStringIncludes(forcedPost.seenBody, 'client_secret=sec');
+  });
+
+  it('does not invoke a custom profile normalizer on id_token claims during fallback', async () => {
+    const { privateKey, jwks } = await ecKeyset('cp-1');
+    const now = Math.floor(Date.now() / 1000);
+    const idToken = await issueJWT(
+      'ES256',
+      {
+        sub: 'u-custom',
+        iss: 'https://accounts.google.com',
+        aud: 'g-cid',
+        email: 'ada@acme.example',
+        email_verified: true,
+        exp: now + 300,
+      },
+      privateKey,
+      { kid: 'cp-1' },
+    );
+    const client = new OAuthClient('g-custom', {
+      kind: 'GOOGLE',
+      clientId: 'g-cid',
+      redirectUri: 'https://app.example.dev/cb',
+      idToken: 'REQUIRED',
+      // Expects a nested object present ONLY on userinfo — would throw
+      // TypeError if invoked on the raw id_token claims.
+      profile: (raw) => ({
+        id: typeof raw.sub === 'string' ? raw.sub : undefined,
+        name: (raw.nested as { display: string }).display,
+      }),
+      fetch: (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === 'https://oauth2.googleapis.com/token') {
+          return Promise.resolve(
+            Response.json({ access_token: 'at', id_token: idToken }),
+          );
+        }
+        if (url === 'https://www.googleapis.com/oauth2/v3/certs') {
+          return Promise.resolve(Response.json(jwks));
+        }
+        return Promise.resolve(
+          Response.json({ sub: 'u-custom', nested: { display: 'Ada L.' } }),
+        );
+      },
+    });
+    const profile = await client.callback({ code: 'c', verifier: 'v' });
+    asserts.assertStrictEquals(profile.id, 'u-custom');
+    asserts.assertStrictEquals(profile.name, 'Ada L.');
+    asserts.assertStrictEquals(profile.email, 'ada@acme.example');
+    asserts.assert(profile.emailVerified);
   });
 
   it('enforces OIDC Core §5.3.4 sub match and never copies id_token emailVerified onto a different userinfo email', async () => {
