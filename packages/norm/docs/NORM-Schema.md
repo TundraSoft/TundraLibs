@@ -215,20 +215,20 @@ to a written value, exported for code that needs the same result.
 These chain on every builder kind; a few are overridden on
 [masks](#masked-columns):
 
-| Modifier                | Effect                                                                                                                                                                                                                                             |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.nullable()`           | Column accepts `NULL`; also makes it omittable on insert. Adds `\| null` to the TS type.                                                                                                                                                           |
-| `.default(v)`           | Insert default; see [Defaults](#defaults).                                                                                                                                                                                                         |
-| `.defaultOnUpdate(v)`   | Auto-touch on every update (e.g. `updatedAt`).                                                                                                                                                                                                     |
-| `.comment(text)`        | Documentation only: kept on the definition, never sent to the database.                                                                                                                                                                            |
-| `.insertOnly()`         | Written on insert, then fixed: `update()` rejects it, `UpdateOf` omits it, and an upsert conflict never changes it. For authorship (`CreatedBy`). Cannot be combined with `.defaultOnUpdate()`: `Entity()` refuses the pair with `INVALID_COLUMN`. |
-| `.hidden()`             | Exclude from default projections. `ReadRowOf` drops it, but it stays explicitly projectable and stays writable.                                                                                                                                    |
-| `.unfilterable()`       | Reject the column in `WHERE` / `ORDER BY`.                                                                                                                                                                                                         |
-| `.renamedFrom(oldName)` | Migration hint: emit `RENAME COLUMN` instead of a data-losing drop+add. Inert everywhere else; delete it once applied everywhere.                                                                                                                  |
-| `.beforeWrite(fn)`      | [Transform](#transforms) before validate/encrypt/write.                                                                                                                                                                                            |
-| `.afterRead(fn)`        | [Transform](#transforms) on the way back out.                                                                                                                                                                                                      |
-| `.guard(g)`             | [Value validation + transforms](#validation-and-transforms) — an already-built Guardian, pinned to the column's own concrete class. One-shot.                                                                                                      |
-| `.encrypt()`            | [Encrypt at rest](#encryption-and-hashing).                                                                                                                                                                                                        |
+| Modifier                | Effect                                                                                                                                                                                                                                                                      |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.nullable()`           | Column accepts `NULL`; also makes it omittable on insert. Adds `\| null` to the TS type.                                                                                                                                                                                    |
+| `.default(v)`           | Insert default; see [Defaults](#defaults).                                                                                                                                                                                                                                  |
+| `.defaultOnUpdate(v)`   | Auto-touch on every update (e.g. `updatedAt`).                                                                                                                                                                                                                              |
+| `.comment(text)`        | Documentation only: kept on the definition, never sent to the database.                                                                                                                                                                                                     |
+| `.insertOnly()`         | Written on insert, then fixed: `update()` rejects it, `UpdateOf` omits it, and an upsert conflict never changes it. For authorship (`CreatedBy`). A `.defaultOnUpdate()` on it never runs: `Entity()` drops it, and `norm.use()` emits an `update-default-ignored` warning. |
+| `.hidden()`             | Exclude from default projections. `ReadRowOf` drops it, but it stays explicitly projectable and stays writable.                                                                                                                                                             |
+| `.unfilterable()`       | Reject the column in `WHERE` / `ORDER BY`.                                                                                                                                                                                                                                  |
+| `.renamedFrom(oldName)` | Migration hint: emit `RENAME COLUMN` instead of a data-losing drop+add. Inert everywhere else; delete it once applied everywhere.                                                                                                                                           |
+| `.beforeWrite(fn)`      | [Transform](#transforms) before validate/encrypt/write.                                                                                                                                                                                                                     |
+| `.afterRead(fn)`        | [Transform](#transforms) on the way back out.                                                                                                                                                                                                                               |
+| `.guard(g)`             | [Value validation + transforms](#validation-and-transforms) — an already-built Guardian, pinned to the column's own concrete class. One-shot.                                                                                                                               |
+| `.encrypt()`            | [Encrypt at rest](#encryption-and-hashing).                                                                                                                                                                                                                                 |
 
 ```typescript
 import { Column } from '@tundralibs/norm';
@@ -648,6 +648,9 @@ are compile errors and a few are guarded runtime throws:
 | `.default()` / `.beforeWrite()` / `.encrypt()` on a `mask`  | Runtime throw: masks are computed presentation.               |
 | A `_hash`-named column colliding with a synthesized sibling | Runtime throw at `Entity()`: norm owns `<column>_hash` names. |
 
+Each runtime throw is a `NormDefinitionError` with the code
+`INVALID_COLUMN`.
+
 ## Defining entities
 
 ```typescript ignore
@@ -665,8 +668,8 @@ lists several columns. `fk` aliases drive joins and reverse relations;
 and cannot name an `.encrypt()` column (name its
 [`<col>_hash` sibling](#hash-siblings) instead) or a salted `PBKDF2`
 column: those values differ on every write, so the index would never
-match. A [temporal](NORM-Temporal.md) table takes no `unique`. `Entity()`
-refuses each with `INVALID_INDEX`.
+match. A `unique` on a [temporal](NORM-Temporal.md) table must include
+its `EffectiveTo` column. `Entity()` refuses each with `INVALID_INDEX`.
 
 A `unique` group lets in any number of rows with a NULL in one of its
 `.nullable()` columns, and refuses a duplicate only among rows that hold

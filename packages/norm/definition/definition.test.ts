@@ -22,6 +22,7 @@ import {
   JsonColumnBuilder,
   type PrimaryKeyOf,
   type RowOf,
+  Schema,
   type UpdateOf,
 } from './mod.ts';
 
@@ -1057,6 +1058,30 @@ describe('norm.definition (builders + Entity)', () => {
     // Runtime anchor so the test body isn't empty at runtime.
     asserts.assertEquals(Users.primaryKeys.length, 1);
   });
+
+  it('insertOnly() drops defaultOnUpdate(), in either order', () => {
+    for (
+      const [by, kept] of [
+        [Column.varchar(9).insertOnly().defaultOnUpdate('x'), undefined],
+        [Column.varchar(9).defaultOnUpdate('x').insertOnly(), undefined],
+        [
+          Column.varchar(9).default('i').insertOnly().defaultOnUpdate('x'),
+          { insert: 'i' },
+        ],
+      ] as const
+    ) {
+      const def = Entity('t', { id: Column.integer(), by }, { pk: ['id'] });
+      asserts.assertEquals(def.columns.by.default, kept);
+      asserts.assertEquals(def.columns.by.disableUpdate, true);
+    }
+    // A column outside the update pick-list still auto-touches.
+    const def = Entity('t', {
+      id: Column.integer(),
+      note: Column.varchar(9),
+      at: Column.integer().defaultOnUpdate(1),
+    }, { pk: ['id'], update: ['note'] });
+    asserts.assertEquals(def.columns.at.default, { update: 1 });
+  });
 });
 
 describe('Entity() refuses definitions that can never work', () => {
@@ -1136,29 +1161,6 @@ describe('Entity() refuses definitions that can never work', () => {
     }
   });
 
-  it('insertOnly() with defaultOnUpdate(), in either order', () => {
-    for (
-      const by of [
-        Column.varchar(9).insertOnly().defaultOnUpdate('x'),
-        Column.varchar(9).defaultOnUpdate('x').insertOnly(),
-      ]
-    ) {
-      refused(
-        () => Entity('t', { id, by }, pk),
-        'INVALID_COLUMN',
-        'columns.by.default.update',
-        "Entity('t').columns.by: insertOnly() and defaultOnUpdate() contradict",
-      );
-    }
-    // A column outside the update pick-list still auto-touches.
-    const def = Entity('t', {
-      id,
-      note: Column.varchar(9),
-      at: Column.integer().defaultOnUpdate(1),
-    }, { ...pk, update: ['note'] });
-    asserts.assertEquals(def.columns.at.default, { update: 1 });
-  });
-
   it('SET_NULL on a foreign key whose local column is NOT NULL', () => {
     for (const slot of ['onDelete', 'onUpdate'] as const) {
       refused(
@@ -1234,6 +1236,26 @@ describe('Entity() refuses definitions that can never work', () => {
     asserts.assertEquals(own.columns.id.default, { insert: 'abcdefghij' });
   });
 
+  it('a cuid2 column draws no random value until a row needs one', () => {
+    // Cloudflare Workers refuse random values at global scope, where a
+    // schema module defines its entities.
+    const own = Object.getOwnPropertyDescriptor(crypto, 'getRandomValues');
+    Object.defineProperty(crypto, 'getRandomValues', {
+      configurable: true,
+      value: () => {
+        throw new Error('random values are not allowed here');
+      },
+    });
+    try {
+      const def = Entity('t', { id: Column.cuid2() }, pk);
+      asserts.assertEquals(def.columns.id.length, 24);
+    } finally {
+      if (own !== undefined) {
+        Object.defineProperty(crypto, 'getRandomValues', own);
+      } else delete (crypto as { getRandomValues?: unknown }).getRandomValues;
+    }
+  });
+
   it('a unique on a temporal table, keeping the one norm generates', () => {
     const cols = {
       id: Column.ulid(),
@@ -1241,7 +1263,7 @@ describe('Entity() refuses definitions that can never work', () => {
       email: Column.varchar(9),
     };
     const temporal = { key: ['k'] } as const;
-    for (const e of [['email'], ['email', 'EffectiveTo']]) {
+    for (const e of [['email'], ['email', 'EffectiveFrom']]) {
       refused(
         () => Entity('t', cols, { ...pk, temporal, unique: { e: e as never } }),
         'INVALID_INDEX',
@@ -1253,6 +1275,16 @@ describe('Entity() refuses definitions that can never work', () => {
     const def = Entity('t', cols, { ...pk, temporal, index: { e: ['email'] } });
     asserts.assertEquals(def.uniques as unknown, {
       t_temporal_current: ['k', 'EffectiveTo'],
+    });
+    // With the end column, a unique holds one current version per value.
+    const current = Entity('t', cols, {
+      ...pk,
+      temporal: { ...temporal, EffectiveToColumn: 'Until' },
+      unique: { e: ['email', 'Until'] as never },
+    });
+    asserts.assertEquals(current.uniques as unknown, {
+      e: ['email', 'Until'],
+      t_temporal_current: ['k', 'Until'],
     });
     // A salted key is named as the temporal key, not as the generated unique.
     refused(
@@ -1273,6 +1305,144 @@ describe('Entity() refuses definitions that can never work', () => {
     asserts.assertEquals(audited.audit.definition.uniques, {
       a_audit_current: ['id', 'EffectiveTo'],
     });
+  });
+
+  it('builder and option misuse throws NormDefinitionError with its code', () => {
+    const mask = () => Column.mask('id', (v) => v);
+    const t = (key: string[], more: Record<string, unknown> = {}) =>
+      Entity('t', { id, k: Column.varchar(9) }, {
+        ...pk,
+        temporal: { key, ...more } as never,
+      });
+    const a = (audit: Record<string, unknown>, pkCols: string[] = ['id']) =>
+      Entity('t', { id }, { pk: pkCols as never, audit: audit as never });
+    const audited = (name: string, auditName: string) =>
+      Entity(name, { id }, { ...pk, audit: { name: auditName } });
+    const cases: Array<[string, string, () => unknown]> = [
+      [
+        'INVALID_COLUMN',
+        'guard',
+        () =>
+          Column.varchar(9).guard(Guardian.string()).guard(Guardian.string()),
+      ],
+      ['INVALID_COLUMN', 'guard', () =>
+        Column.varchar(9).guard(
+          Guardian.string().refine(async () => true, 'x') as never,
+        )],
+      [
+        'INVALID_COLUMN',
+        'guard',
+        () => Column.varchar(9).guard(Guardian.string().nullable() as never),
+      ],
+      [
+        'INVALID_COLUMN',
+        'encrypt',
+        () => Column.varchar(9).encrypt().encrypt(),
+      ],
+      ['INVALID_COLUMN', 'encrypt', () => Column.hash().encrypt()],
+      ['INVALID_COLUMN', 'default', () => mask().default()],
+      ['INVALID_COLUMN', 'defaultOnUpdate', () => mask().defaultOnUpdate()],
+      ['INVALID_COLUMN', 'beforeWrite', () => mask().beforeWrite()],
+      ['INVALID_COLUMN', 'afterRead', () => mask().afterRead()],
+      ['INVALID_COLUMN', 'encrypt', () => mask().encrypt()],
+      [
+        'INVALID_COLUMN',
+        'guard',
+        () => Column.json(Guardian.object({ a: Guardian.string() })).guard(),
+      ],
+      ['INVALID_COLUMN', 'guard', () => Column.enum(['a']).guard()],
+      [
+        'INVALID_COLUMN',
+        'enum',
+        () => Column.enum(['a', 1] as unknown as string[]),
+      ],
+      ['INVALID_ENTITY', 'name', () => Entity(' ', { id }, pk)],
+      ['INVALID_ENTITY', 'columns', () => Entity('t', {}, pk as never)],
+      ['INVALID_COLUMN', 'columns.e_hash', () =>
+        Entity('t', {
+          id,
+          e: Column.varchar(9).encrypt().hash(),
+          e_hash: Column.varchar(9),
+        }, pk)],
+      [
+        'INVALID_COLUMN',
+        'update',
+        () => Entity('t', { id }, { ...pk, update: ['nope' as never] }),
+      ],
+      [
+        'INVALID_ENTITY',
+        'temporal',
+        () =>
+          Entity('t', { id, k: Column.varchar(9) }, {
+            ...pk,
+            temporal: { key: ['k'] },
+            audit: { name: 'TAudit' },
+          }),
+      ],
+      ['INVALID_INDEX', 'temporal.key', () => t([])],
+      ['INVALID_INDEX', 'temporal.key', () => t(['nope'])],
+      [
+        'INVALID_INDEX',
+        'temporal.key',
+        () =>
+          Entity('t', { id, k: Column.varchar(9).encrypt() }, {
+            ...pk,
+            temporal: { key: ['k'] },
+          }),
+      ],
+      [
+        'INVALID_COLUMN',
+        'temporal',
+        () => t(['k'], { EffectiveFromColumn: 'X', EffectiveToColumn: 'X' }),
+      ],
+      ['INVALID_COLUMN', 'temporal', () => t(['k'], { asOfColumn: 'k' })],
+      [
+        'INVALID_COLUMN',
+        'temporal.sentinel',
+        () => t(['k'], { sentinel: 'never' }),
+      ],
+      ['INVALID_ENTITY', 'audit.name', () => a({ name: ' ' })],
+      ['INVALID_ENTITY', 'audit', () => a({ name: 'TAudit' }, [])],
+      [
+        'INVALID_COLUMN',
+        'audit',
+        () => a({ name: 'TAudit', EffectiveFromColumn: 'X', asOfColumn: 'X' }),
+      ],
+      [
+        'INVALID_COLUMN',
+        'audit',
+        () => a({ name: 'TAudit', EffectiveToColumn: 'id' }),
+      ],
+      [
+        'INVALID_COLUMN',
+        'audit.sentinel',
+        () => a({ name: 'TAudit', sentinel: 'never' }),
+      ],
+      [
+        'INVALID_COLUMN',
+        'audit.AuditPK',
+        () => a({ name: 'TAudit', AuditPK: Column.varchar(26) }),
+      ],
+      ['INVALID_ENTITY', 'name', () => Schema(' ', {})],
+      [
+        'DUPLICATE_ENTITY',
+        'audit.name',
+        () => Schema('S', { A: audited('a', 'B'), B: Entity('b', { id }, pk) }),
+      ],
+      [
+        'DUPLICATE_ENTITY',
+        'audit.name',
+        () => Schema('S', { A: audited('a', 'X'), B: audited('b', 'X') }),
+      ],
+    ];
+    for (const [code, path, build] of cases) {
+      const err = asserts.assertThrows(build, NormDefinitionError);
+      asserts.assertEquals(
+        [err.code, err.context.issues[0]!.path],
+        [code, path],
+        err.message,
+      );
+    }
   });
 
   it('reports every finding at once, each with its code', () => {

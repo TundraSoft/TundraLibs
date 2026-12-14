@@ -97,11 +97,13 @@ export type NormErrorCode =
    * join over an encrypted column, or `SET_NULL` on a NOT NULL column. */
   | 'INVALID_FK'
   /** A column is declared in a way that can never work — a size no
-   * database accepts, an id generator length out of range, or
-   * `insertOnly()` together with `defaultOnUpdate()`. */
+   * database accepts, an id generator length out of range, a builder
+   * call the column kind refuses, or a temporal / audit column that
+   * collides with a declared one. */
   | 'INVALID_COLUMN'
   /** An `index` / `unique` can never work — it names no column, an
-   * encrypted or salted column, or is a `unique` on a temporal table. */
+   * encrypted or salted column, or is a `unique` on a temporal table
+   * without its end column. Also a temporal key with the same faults. */
   | 'INVALID_INDEX'
   /** A derived reverse-relation name collides with a column, a foreign-key
    * alias, or another reverse on the target entity. */
@@ -109,6 +111,10 @@ export type NormErrorCode =
   /** A stored SELECT reads from, or a foreign key targets, a terminal
    * QUERY entity (QUERYs cannot be joined or built upon). */
   | 'TERMINAL_JOIN'
+  /** An entity or schema is declared in a way that can never work — an
+   * empty name, no columns, `temporal` together with `audit`, or an
+   * `audit` with an empty name or no primary key to version by. */
+  | 'INVALID_ENTITY'
   // ── Migrations ({@link NormMigrationError}) ────────────────────────
   /** The applied head no longer matches its recorded snapshot hash —
    * the definitions or the snapshot file drifted after apply. */
@@ -129,6 +135,9 @@ export type NormErrorCode =
   /** `snapshot()` / `renderPlans()` on a Migrator whose source cannot
    * be written (e.g. a `memorySource`). */
   | 'READ_ONLY_SOURCE'
+  /** A `memorySource` was given a snapshot key that is not a positive
+   * integer. */
+  | 'INVALID_SOURCE'
   /** A migration lock (file or server-side advisory) could not be
    * acquired within the timeout. */
   | 'LOCK_TIMEOUT'

@@ -65,6 +65,25 @@ import type {
   UnknownGuardian,
 } from '@tundralibs/guardian';
 import type { HashAlgorithm } from '../crypto.ts';
+import { NormDefinitionError, type NormErrorCode } from '../errors/mod.ts';
+
+/**
+ * The error for a definition that can never work, raised where it is
+ * found. `model` is `'<anonymous>'` for a column no entity holds yet.
+ */
+export function definitionError(
+  model: string,
+  path: string,
+  code: NormErrorCode,
+  message: string,
+): NormDefinitionError {
+  return new NormDefinitionError({ issues: [{ model, path, message, code }] });
+}
+
+/** A column builder call that can never work. */
+function columnError(method: string, message: string): NormDefinitionError {
+  return definitionError('<anonymous>', method, 'INVALID_COLUMN', message);
+}
 
 /** Digest algorithms a `Column.hash()` column may declare — the SAME
  * set as {@link HashAlgorithm} (the canonical union). Encrypt SIBLINGS
@@ -397,12 +416,14 @@ export class ColumnBuilder<
    * those with `.nullable()`/`.default()` here instead. Async guardians
    * are rejected too — norm validates synchronously.
    *
-   * @throws {@link Error} If called twice, if `g` is already nullable/
-   *   optional, or if `g` has an async validation step.
+   * @throws {@link NormDefinitionError} `INVALID_COLUMN` if called twice,
+   *   if `g` is already nullable/optional, or if `g` has an async
+   *   validation step.
    */
   public guard(g: ConcreteGuardianOf<NonNullable<T>>): this {
     if (this.spec.guard !== undefined) {
-      throw new Error(
+      throw columnError(
+        'guard',
         'guard(): already set — compose everything into one Guardian ' +
           'before calling guard() once.',
       );
@@ -416,13 +437,15 @@ export class ColumnBuilder<
     })
       .metaData;
     if (meta?.isAsync === true) {
-      throw new Error(
+      throw columnError(
+        'guard',
         'guard(): norm validates synchronously — an async refine()/' +
           'process() step is not supported.',
       );
     }
     if (meta?.isNullable === true || meta?.isOptional === true) {
-      throw new Error(
+      throw columnError(
+        'guard',
         'guard(): declare nullable()/default() on the column, not on ' +
           'the guard.',
       );
@@ -487,9 +510,10 @@ export class EncryptedColumnBuilder<
   T = string,
   Opt extends boolean = false,
 > extends ColumnBuilder<T, Opt> {
-  /** Already encrypted — chaining `encrypt()` twice is a bug. */
+  /** Already encrypted — chaining `encrypt()` twice is a bug.
+   * @throws {@link NormDefinitionError} `INVALID_COLUMN`, always. */
   public override encrypt(): never {
-    throw new Error('encrypt(): column is already encrypted.');
+    throw columnError('encrypt', 'encrypt(): column is already encrypted.');
   }
 
   /** As {@linkcode ColumnBuilder.nullable}, keeping the encrypted
@@ -665,9 +689,11 @@ export class DigestColumnBuilder<
     })) as _KeepHidden<this, DigestColumnBuilder<T, true>>;
   }
 
-  /** A digest is already one-way — encrypting it is a bug. */
+  /** A digest is already one-way — encrypting it is a bug.
+   * @throws {@link NormDefinitionError} `INVALID_COLUMN`, always. */
   public override encrypt(): never {
-    throw new Error(
+    throw columnError(
+      'encrypt',
       'encrypt(): digest columns (Column.hash) are one-way already.',
     );
   }
@@ -715,32 +741,39 @@ export class MaskColumnBuilder<
   }
 
   /** Unavailable — a mask is computed from its source.
-   * @throws {@link Error} Always. */
+   * @throws {@link NormDefinitionError} `INVALID_COLUMN`, always. */
   public override default(): never {
-    throw new Error('mask columns are computed — no defaults.');
+    throw columnError('default', 'mask columns are computed — no defaults.');
   }
   /** Unavailable — a mask is computed from its source.
-   * @throws {@link Error} Always. */
+   * @throws {@link NormDefinitionError} `INVALID_COLUMN`, always. */
   public override defaultOnUpdate(): never {
-    throw new Error('mask columns are computed — no defaults.');
+    throw columnError(
+      'defaultOnUpdate',
+      'mask columns are computed — no defaults.',
+    );
   }
   /** Unavailable — a mask is never written.
-   * @throws {@link Error} Always. */
+   * @throws {@link NormDefinitionError} `INVALID_COLUMN`, always. */
   public override beforeWrite(): never {
-    throw new Error('mask columns are never written.');
+    throw columnError('beforeWrite', 'mask columns are never written.');
   }
   /** Unavailable — the mask fn already IS the read transform.
-   * @throws {@link Error} Always. */
+   * @throws {@link NormDefinitionError} `INVALID_COLUMN`, always. */
   public override afterRead(): never {
-    throw new Error(
+    throw columnError(
+      'afterRead',
       'mask columns ARE the read transform — put logic in the mask fn.',
     );
   }
   /** Unavailable — a mask is presentation over an already-decrypted
    * source, and is never stored.
-   * @throws {@link Error} Always. */
+   * @throws {@link NormDefinitionError} `INVALID_COLUMN`, always. */
   public override encrypt(): never {
-    throw new Error('mask columns are presentation — nothing to encrypt.');
+    throw columnError(
+      'encrypt',
+      'mask columns are presentation — nothing to encrypt.',
+    );
   }
 }
 
@@ -784,10 +817,11 @@ export class JsonColumnBuilder<
    * would not match this column's REAL runtime guardian (the schema
    * instance itself) — kept a hard error rather than a silently wrong
    * type.
-   * @throws {@link Error} Always.
+   * @throws {@link NormDefinitionError} `INVALID_COLUMN`, always.
    */
   public override guard(): never {
-    throw new Error(
+    throw columnError(
+      'guard',
       "Column.json(schema)'s Guardian is already yours to configure — " +
         'chain .strict()/.passthrough()/.catchall()/.refine() on the ' +
         'schema itself before passing it to Column.json(), not here.',
@@ -833,10 +867,11 @@ export class EnumColumnBuilder<
    * `.exclude()`, …), drop to `Column.varchar(n).guard(Guardian
    * .enum([...]).caseInsensitive())` instead — validated, just not
    * TS-narrowed.
-   * @throws {@link Error} Always.
+   * @throws {@link NormDefinitionError} `INVALID_COLUMN`, always.
    */
   public override guard(): never {
-    throw new Error(
+    throw columnError(
+      'guard',
       "Column.enum(values)'s Guardian is generated from the values you " +
         'passed — there is nothing to add via guard() here. For ' +
         'EnumGuardian methods like .caseInsensitive(), use ' +
@@ -861,8 +896,8 @@ export function hashSourceOf(sibling: string): string | null {
   return sibling.endsWith('_hash') ? sibling.slice(0, -'_hash'.length) : null;
 }
 
-/** Insert-default generators that throw on every call, with the reason
- * — `Column.cuid2(length)` outside what `cuid2` supports. */
+/** Insert-default generators that would throw on every call, with the
+ * reason — `Column.cuid2(length)` outside what `cuid2` supports. */
 const BROKEN_GENERATORS = new WeakMap<object, string>();
 
 /** Why the default `v` can never produce a value, when a `Column`
@@ -927,7 +962,8 @@ function columnEnum(
       guard: Guardian.enum(values) as never,
     });
   }
-  throw new Error(
+  throw columnError(
+    'enum',
     'Column.enum(): values must be all-string, all-number, or all-bigint.',
   );
 }
@@ -972,10 +1008,13 @@ export const Column = {
    * refuses a length `cuid2` cannot generate (it takes 24 to 32). */
   cuid2: (length: number = 24): StringColumnBuilder<string, true> => {
     const generate = () => cuid2(length);
-    try {
-      generate();
-    } catch (e) {
-      BROKEN_GENERATORS.set(generate, (e as Error).message);
+    // Checked, not tried: Workers refuse random values at global scope,
+    // where a schema module defines its columns.
+    if (!Number.isInteger(length) || length < 24 || length > 32) {
+      BROKEN_GENERATORS.set(
+        generate,
+        `cuid2 length must be an integer in 24..32 (got ${length})`,
+      );
     }
     return new StringColumnBuilder({ type: 'VARCHAR', length }).default(
       generate,

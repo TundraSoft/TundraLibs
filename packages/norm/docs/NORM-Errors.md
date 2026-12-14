@@ -26,8 +26,9 @@ parsing a message.
 
 ## The hierarchy
 
-Every error norm itself raises extends `NormError`, which extends `BaseError`
-from `@tundralibs/utils`. That shared base supplies the typed
+Every error norm raises for a definition, call or configuration it
+refuses extends `NormError`, which extends `BaseError` from
+`@tundralibs/utils`. That shared base supplies the typed
 `context`, the `cause` chain, and JSON serialization; `NormError` adds
 the `code` getter that reads `context.code`.
 
@@ -57,6 +58,14 @@ unchanged. norm re-exports the class and its `EngineErrorCode` type, so
 you can catch it without importing the drivers package; see
 [Handling errors](#handling-errors).
 
+A value that does not decrypt is not a `NormError` either on
+`db.decrypt()`, or in a migration that rebuilds a table holding
+encrypted cells: the decrypt step's own error reaches the caller. That
+is a plain `Error` for a value under another key or in no known format,
+and the runtime's `OperationError` for one that fails its
+authentication tag. A read wraps it in a `NormCryptoError`; see
+[Crypto codes](#crypto-codes).
+
 Classes and codes come from the `errors` sub-path:
 
 ```typescript
@@ -82,8 +91,8 @@ failures.
 | `NormError`             | The instance and configuration surface: `new Norm({...})`, dialect resolution, `runtimeOf()`; and the zoned date helpers. Also the base class.                                                                                                                                                       | Yes: four instance codes, two date helper codes.      |
 | `NormQueryError`        | The read/write surface, before any engine call: filters, projections, aggregates, upserts, scopes. An unknown local column is OQL's `TypeError`, not this; see [caveats](#guarantees-and-caveats).                                                                                                   | Yes: the ten query-surface codes, and `INVALID_DATE`. |
 | `NormCryptoError`       | The crypto path: a cell that would not decrypt or decode, or a request needing a `secret` that was never configured.                                                                                                                                                                                 | Only for `MISSING_SECRET`; read-path failures do not. |
-| `NormDefinitionError`   | `Entity()` / `Schema()` / `use()` and the compile pass. Aggregates every finding on `context.issues`.                                                                                                                                                                                                | Yes, the five definition codes.                       |
-| `NormMigrationError`    | The `Migrator`: drift, blocked drops, plan mismatches, lock contention, refused rewrites.                                                                                                                                                                                                            | Yes, the migration codes, plus `MISSING_SECRET`.      |
+| `NormDefinitionError`   | `Column` builders, `Entity()` / `Schema()` / `use()` and the compile pass. Aggregates every finding on `context.issues`.                                                                                                                                                                             | Yes, every definition code.                           |
+| `NormMigrationError`    | The `Migrator`: drift, blocked drops, plan mismatches, lock contention, refused rewrites. Also `memorySource()`, for a snapshot key that is not a version.                                                                                                                                           | Yes, the migration codes, plus `MISSING_SECRET`.      |
 | `NormAdvisoryLockError` | The executor seam when `pg_advisory_lock` / `GET_LOCK` times out. The migrator remaps it to a `NormMigrationError`.                                                                                                                                                                                  | Always `LOCK_TIMEOUT` (set by the constructor).       |
 | `NormValidationError`   | The write path when an insert, update, or upsert payload fails the column-derived Guardian, or an insert or upsert leaves a NOT NULL column with no value. Detail on `context.issues`.                                                                                                               | No; branch on the class.                              |
 | `NormHookError`         | The accessor pipeline when a model's `beforeInsert` / `beforeUpdate` / `beforeDelete` / `afterRead` hook throws.                                                                                                                                                                                     | No; `context.model` and `context.hook` identify it.   |
@@ -112,7 +121,7 @@ in one process are told apart without parsing anything. Definition
 errors from `Entity()` / `Schema()` are raised before any instance
 exists and carry no `norm`.
 
-There are 42 codes in the `NormErrorCode` union, grouped below by the
+There are 45 codes in the `NormErrorCode` union, grouped below by the
 surface that raises them.
 
 ## Query surface codes
@@ -201,22 +210,23 @@ time no calendar has, raises `INVALID_DATE` as a `NormQueryError`; see
 
 ## Definition and registry codes
 
-All seven are carried by `NormDefinitionError`, whose `context.issues`
+All eight are carried by `NormDefinitionError`, whose `context.issues`
 array holds one `{ model, path, message }` entry per finding. The code
 identifies the first structural violation that stopped the pass;
 `issues` is where the detail lives. `Entity()` reports every finding of
 one definition together, and there each issue of a coded rule carries
 its own `code`; `error.code` is the first of them.
 
-| Code                | Raised when                                                                                                                                                                       | What to do                                                                                                                                                             |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DUPLICATE_ENTITY`  | Two registry keys map to the same qualified database object, or a key is provided by more than one composed schema.                                                               | Rename one entity (or its `dbSchema`), or stop composing the duplicate schema.                                                                                         |
-| `UNRESOLVED_FK`     | A foreign key references an entity key that is not registered.                                                                                                                    | Compose the schema that provides the target, or fix the `model` on the FK.                                                                                             |
-| `INVALID_FK`        | A foreign key's target column does not exist, the join runs over an encrypted column, or `onDelete` / `onUpdate` is `SET_NULL` on a NOT NULL column.                              | Point at a real column; never join over `encrypt()`, since IV-randomized ciphertexts never compare equal. Make the local column `.nullable()`, or pick another action. |
-| `REVERSE_COLLISION` | A reverse-relation name (explicit `reverseAs` or the derived default) collides with a column, an FK alias, or another reverse.                                                    | Set an explicit `reverseAs` on the offending foreign key.                                                                                                              |
-| `TERMINAL_JOIN`     | A foreign key targets a `QUERY` entity, or a stored `SELECT` reads from / joins one. `QUERY` entities are terminal.                                                               | Reference a `TABLE` or `VIEW` instead.                                                                                                                                 |
-| `INVALID_COLUMN`    | A column can never work: a `length` / `precision` / `scale` no database accepts, a `Column.cuid2(length)` outside 24 to 32, or `.insertOnly()` chained with `.defaultOnUpdate()`. | Declare a valid size or length; keep only one of the two modifiers.                                                                                                    |
-| `INVALID_INDEX`     | An `index` / `unique` can never work: it lists no column, names an `.encrypt()` or salted `PBKDF2` column, or is a `unique` on a `temporal` table.                                | Name the `<col>_hash` sibling of an `.encrypt().hash()` column; drop the salted column; use `index` on a temporal table.                                               |
+| Code                | Raised when                                                                                                                                                                                                                                                                                                                                                                     | What to do                                                                                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DUPLICATE_ENTITY`  | Two registry keys map to the same qualified database object, or a key is provided by more than one composed schema.                                                                                                                                                                                                                                                             | Rename one entity (or its `dbSchema`), or stop composing the duplicate schema.                                                                                         |
+| `UNRESOLVED_FK`     | A foreign key references an entity key that is not registered.                                                                                                                                                                                                                                                                                                                  | Compose the schema that provides the target, or fix the `model` on the FK.                                                                                             |
+| `INVALID_FK`        | A foreign key's target column does not exist, the join runs over an encrypted column, or `onDelete` / `onUpdate` is `SET_NULL` on a NOT NULL column.                                                                                                                                                                                                                            | Point at a real column; never join over `encrypt()`, since IV-randomized ciphertexts never compare equal. Make the local column `.nullable()`, or pick another action. |
+| `REVERSE_COLLISION` | A reverse-relation name (explicit `reverseAs` or the derived default) collides with a column, an FK alias, or another reverse.                                                                                                                                                                                                                                                  | Set an explicit `reverseAs` on the offending foreign key.                                                                                                              |
+| `TERMINAL_JOIN`     | A foreign key targets a `QUERY` entity, or a stored `SELECT` reads from / joins one. `QUERY` entities are terminal.                                                                                                                                                                                                                                                             | Reference a `TABLE` or `VIEW` instead.                                                                                                                                 |
+| `INVALID_COLUMN`    | A column can never work: a `length` / `precision` / `scale` no database accepts, a `Column.cuid2(length)` outside 24 to 32, a builder call the column kind refuses (`.guard()` twice, `.encrypt().encrypt()`, `.default()` on a `mask`), an `insert` / `update` pick-list naming a column that does not exist, or a temporal or audit column that collides with a declared one. | Declare a valid size or length; drop the refused call; rename the column, or the temporal or audit column with its `…Column` option.                                   |
+| `INVALID_INDEX`     | An `index` / `unique` can never work: it lists no column, names an `.encrypt()` or salted `PBKDF2` column, or is a `unique` on a `temporal` table that leaves out its `EffectiveTo` column. A `temporal.key` with the same faults, or naming a column that does not exist.                                                                                                      | Name the `<col>_hash` sibling of an `.encrypt().hash()` column; drop the salted column; add `EffectiveTo` to a `unique` on a temporal table, or use `index`.           |
+| `INVALID_ENTITY`    | An entity or schema can never work: an empty name, no columns, `temporal` together with `audit`, or an `audit` with an empty `name` or on a table with no primary key.                                                                                                                                                                                                          | Name it, give it columns, keep one of `temporal` and `audit`, and give an audited table a primary key.                                                                 |
 
 ## Migration codes
 
@@ -233,6 +243,7 @@ snapshot chain.
 | `MISSING_ARTIFACT`       | Reserved for a missing reviewed `.sql` plan artifact. No throw site raises it today; see [Guarantees and caveats](#guarantees-and-caveats).                                        | Nothing; do not write a handler that expects it.                                                                      |
 | `MISSING_SNAPSHOT`       | A versioned snapshot file is missing or unreadable: the applied head is absent from the directory, or a rollback target's file is gone.                                            | Restore the file. Pending diffs would otherwise baseline against the wrong version.                                   |
 | `READ_ONLY_SOURCE`       | `snapshot()` or `renderPlans()` was called on a `Migrator` whose source cannot be written, such as a `memorySource`.                                                               | Author snapshots with a `{ dir }` source; see [Migration sources](NORM-Migrations.md#migration-sources).              |
+| `INVALID_SOURCE`         | `memorySource()` was given a snapshot key that is not a positive integer.                                                                                                          | Key each snapshot by its version number.                                                                              |
 | `LOCK_TIMEOUT`           | A migration lock could not be taken in time: the on-disk `migrator.lock`, or the server-side advisory lock another deploy holds.                                                   | Wait and retry; this is the one code that is genuinely transient. Check whether a deploy is running elsewhere.        |
 | `LOCK_LOST`              | `apply()` or `rollback()` lost its lock mid-run: the server closed the advisory lock's connection, or another migrator reclaimed a file or table lock unstamped for `lockStaleMs`. | See [Losing the advisory lock](NORM-Migrations.md#losing-the-advisory-lock). Check the schema, then apply again.      |
 | `INVALID_ROLLBACK`       | A `rollback({ to })` target is not below the applied head.                                                                                                                         | Pass a version lower than the current head (or omit `to` to step back one).                                           |

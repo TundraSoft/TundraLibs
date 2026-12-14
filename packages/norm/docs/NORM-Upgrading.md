@@ -8,6 +8,9 @@ changelog has those.
 
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
+  - [A temporal `unique` with `EffectiveTo` is accepted again](#a-temporal-unique-with-effectiveto-is-accepted-again)
+  - [An `insertOnly()` column is not stamped by `defaultOnUpdate()`](#an-insertonly-column-is-not-stamped-by-defaultonupdate)
+  - [A definition mistake throws `NormDefinitionError`](#a-definition-mistake-throws-normdefinitionerror)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
@@ -49,6 +52,57 @@ same. A `Buffer` method such as `.toString('hex')` is gone, `toString()`
 returns the bytes as numbers, such as `'1,2,3'`, and `JSON.stringify` writes
 `{"0":1,"1":2,"2":3}` instead of `{"type":"Buffer","data":[1,2,3]}`.
 Decode text with a `TextDecoder`.
+
+### A temporal `unique` with `EffectiveTo` is accepted again
+
+1.16.0 refused every `unique` on a temporal table. A unique that
+includes the table's `EffectiveTo` column holds one current version per
+value, as it did in 1.15, and `Entity()` accepts it again. A unique
+without it is still refused with `INVALID_INDEX`; see
+[Temporal](NORM-Temporal.md#defining-one).
+
+### An `insertOnly()` column is not stamped by `defaultOnUpdate()`
+
+1.15 stamped an `.insertOnly()` column that also declared
+`.defaultOnUpdate()` on every update, and 1.16.0 refused the pair with
+`INVALID_COLUMN`. `Entity()` now accepts it and drops the update
+default, so an update leaves the column as it is. `norm.use()` emits a
+`warning` event with the code `update-default-ignored` for each such
+column.
+
+To keep a column out of update payloads and still stamp it on every
+update, drop `.insertOnly()` and leave the column out of the entity's
+`update` pick-list:
+
+```typescript
+import { Column, Entity } from '@tundralibs/norm';
+
+const Posts = Entity('posts', {
+  id: Column.integer(),
+  title: Column.varchar(80),
+  touchedAt: Column.timestamp().defaultOnUpdate(() => new Date()),
+}, { pk: ['id'], update: ['title'] });
+```
+
+### A definition mistake throws `NormDefinitionError`
+
+A builder call the column kind refuses, such as `.guard()` twice,
+`.encrypt().encrypt()` or `.default()` on a `mask`, threw a plain
+`Error`, and so did an `Entity()` or `Schema()` option that cannot work,
+such as an empty name, an encrypted `temporal.key` or `temporal`
+together with `audit`. Each now throws `NormDefinitionError` with the
+code `INVALID_COLUMN`, `INVALID_INDEX`, `INVALID_ENTITY` or
+`DUPLICATE_ENTITY`; see
+[Definition and registry codes](NORM-Errors.md#definition-and-registry-codes).
+The old text is the issue's message, so `error.message` reads
+`Invalid model definition (1 issue):` and then
+`<model>.<path>: <old text>`. A check that the message contains the old
+text still matches.
+
+`memorySource()` threw a `TypeError` for a snapshot key that is not a
+positive integer. It now throws `NormMigrationError` with the code
+`INVALID_SOURCE` and the same message, so a `catch` that tests for
+`TypeError` no longer matches it.
 
 ## 1.16.0
 
@@ -316,9 +370,13 @@ key. On Postgres and MariaDB, 1.16 adds that key after the copy, with
 `Entity()` now throws `NormDefinitionError` for a definition that could
 never work, where 1.15 accepted it and failed later or did nothing: an
 index on an encrypted column, `SET_NULL` on a NOT NULL key column, and
-the other cases under `INVALID_COLUMN`, `INVALID_FK` and `INVALID_INDEX`
-in [Definition and registry codes](NORM-Errors.md#definition-and-registry-codes).
-Fix such a definition before you deploy 1.16.
+the other cases 1.15 accepted under `INVALID_COLUMN`, `INVALID_FK` and
+`INVALID_INDEX` in
+[Definition and registry codes](NORM-Errors.md#definition-and-registry-codes).
+Fix such a definition before you deploy 1.16. 1.16.0 also refused two
+definitions that worked in 1.15: a temporal `unique` that includes
+`EffectiveTo`, and `.insertOnly()` with `.defaultOnUpdate()`. 1.16.1
+accepts both; see [1.16.1](#1161).
 
 ### A number enum with a fraction is stored as DOUBLE
 

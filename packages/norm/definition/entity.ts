@@ -51,13 +51,13 @@
 
 import type { Query } from '@tundralibs/oql/types';
 import { assertDefinition } from '../asserts/definition.ts';
-import { NormDefinitionError } from '../errors/mod.ts';
 import { ulid } from '../result.ts';
 import {
   type AnyColumnBuilder,
   Column,
   type ColumnBuilder,
   type ColumnSpec,
+  definitionError,
   hashSiblingOf,
 } from './Column.ts';
 import type { InsertOf, ReadRowOf, UpdateOf } from './infer.ts';
@@ -804,6 +804,16 @@ function deepFreeze(v: unknown): void {
   }
 }
 
+/** Per definition, the `insertOnly()` columns whose `defaultOnUpdate()`
+ * `Entity()` dropped. */
+const DROPPED_UPDATE_DEFAULTS = new WeakMap<object, readonly string[]>();
+
+/** The `insertOnly()` columns of `def` whose `defaultOnUpdate()`
+ * `Entity()` dropped; `compileRuntime` warns about each. @internal */
+export function droppedUpdateDefaults(def: object): readonly string[] {
+  return DROPPED_UPDATE_DEFAULTS.get(def) ?? [];
+}
+
 /** Validate the emitted definition (every structural rule lives in
  * ONE place — ../asserts/definition.ts), then freeze it. */
 function validateAndFinalize<D extends object>(def: D): D {
@@ -836,18 +846,27 @@ function buildTemporal(
 ): { emitted: EmittedTemporal; unique: { name: string; cols: string[] } } {
   const key = [...t.key] as string[];
   if (key.length === 0) {
-    throw new Error(
+    throw definitionError(
+      name,
+      'temporal.key',
+      'INVALID_INDEX',
       `Entity('${name}'): temporal.key must name at least one column.`,
     );
   }
   for (const col of key) {
     if (!(col in columns)) {
-      throw new Error(
+      throw definitionError(
+        name,
+        'temporal.key',
+        'INVALID_INDEX',
         `Entity('${name}'): temporal.key column '${col}' does not exist.`,
       );
     }
     if ((specs[col] as ColumnSpec | undefined)?.encrypt === true) {
-      throw new Error(
+      throw definitionError(
+        name,
+        'temporal.key',
+        'INVALID_INDEX',
         `Entity('${name}'): temporal.key column '${col}' is encrypted — a ` +
           `temporal key must be matchable by value; use .hash() or a plain ` +
           `column.`,
@@ -858,7 +877,10 @@ function buildTemporal(
   const to = t.EffectiveToColumn ?? 'EffectiveTo';
   const asOf = t.asOfColumn ?? 'AsOf';
   if (new Set([from, to, asOf]).size !== 3) {
-    throw new Error(
+    throw definitionError(
+      name,
+      'temporal',
+      'INVALID_COLUMN',
       `Entity('${name}'): the temporal column names (EffectiveFromColumn, ` +
         `EffectiveToColumn, asOfColumn) must all differ.`,
     );
@@ -867,7 +889,10 @@ function buildTemporal(
   // surfaces as a filter key.
   for (const c of [from, to, asOf]) {
     if (c in columns || c in specs) {
-      throw new Error(
+      throw definitionError(
+        name,
+        'temporal',
+        'INVALID_COLUMN',
         `Entity('${name}'): temporal column '${c}' collides with a declared ` +
           `column — rename it via EffectiveFromColumn / EffectiveToColumn / ` +
           `asOfColumn.`,
@@ -876,7 +901,10 @@ function buildTemporal(
   }
   const sentinel = t.sentinel ?? '2099-12-31T23:59:59.999Z';
   if (Number.isNaN(Date.parse(sentinel))) {
-    throw new Error(
+    throw definitionError(
+      name,
+      'temporal.sentinel',
+      'INVALID_COLUMN',
       `Entity('${name}'): temporal.sentinel '${sentinel}' is not a valid ` +
         `ISO-8601 date.`,
     );
@@ -933,10 +961,18 @@ function buildAudit(
   a: AuditTableOptions,
 ): { emitted: { name: string; definition: AuditDefinition } } {
   if (a.name.trim() === '') {
-    throw new Error(`Entity('${name}'): audit.name must be non-empty.`);
+    throw definitionError(
+      name,
+      'audit.name',
+      'INVALID_ENTITY',
+      `Entity('${name}'): audit.name must be non-empty.`,
+    );
   }
   if (primaryKeys.length === 0) {
-    throw new Error(
+    throw definitionError(
+      name,
+      'audit',
+      'INVALID_ENTITY',
       `Entity('${name}'): audit requires a primary key to version by.`,
     );
   }
@@ -944,14 +980,20 @@ function buildAudit(
   const to = a.EffectiveToColumn ?? 'EffectiveTo';
   const asOf = a.asOfColumn ?? 'AsOf';
   if (new Set([from, to, asOf]).size !== 3) {
-    throw new Error(
+    throw definitionError(
+      name,
+      'audit',
+      'INVALID_COLUMN',
       `Entity('${name}'): the audit column names (EffectiveFromColumn, ` +
         `EffectiveToColumn, asOfColumn) must all differ.`,
     );
   }
   for (const c of [from, to, asOf]) {
     if (c in specs) {
-      throw new Error(
+      throw definitionError(
+        name,
+        'audit',
+        'INVALID_COLUMN',
         `Entity('${name}'): audit column '${c}' collides with a declared ` +
           `column — rename it via EffectiveFromColumn / EffectiveToColumn / ` +
           `asOfColumn.`,
@@ -960,7 +1002,10 @@ function buildAudit(
   }
   const sentinel = a.sentinel ?? '2099-12-31T23:59:59.999Z';
   if (Number.isNaN(Date.parse(sentinel))) {
-    throw new Error(
+    throw definitionError(
+      name,
+      'audit.sentinel',
+      'INVALID_COLUMN',
       `Entity('${name}'): audit.sentinel '${sentinel}' is not a valid ` +
         `ISO-8601 date.`,
     );
@@ -968,7 +1013,10 @@ function buildAudit(
   const pkBuilder = a.AuditPK ?? Column.varchar(26).default(() => ulid());
   const pkSpec = pkBuilder.spec;
   if (pkSpec.default?.insert === undefined) {
-    throw new Error(
+    throw definitionError(
+      name,
+      'audit.AuditPK',
+      'INVALID_COLUMN',
       `Entity('${name}'): audit.AuditPK must declare .default(...) — a ` +
         `version's pk is generated by norm, never supplied by a caller.`,
     );
@@ -1029,7 +1077,10 @@ function collectSpecs(
     if (kind === 'TABLE' && spec.hash === true) {
       const sibling = hashSiblingOf(colName);
       if (sibling in columns) {
-        throw new Error(
+        throw definitionError(
+          name,
+          `columns.${sibling}`,
+          'INVALID_COLUMN',
           `Entity('${name}'): column '${sibling}' collides with the ` +
             `hash sibling synthesised for '${colName}'. Rename it — ` +
             `norm owns '<column>_hash' names.`,
@@ -1096,12 +1147,12 @@ export function Entity<
 /**
  * Runtime constructor shared by all three {@link Entity} overloads.
  *
- * @throws {Error} When `name` is empty, when `columns` is empty, when an
- *   `insert`/`update` scope names a column that does not exist, or when a
- *   `hash` column collides with the `<column>_hash` sibling norm synthesises.
- * @throws {@link NormDefinitionError} When a column chains both
- *   `insertOnly()` and `defaultOnUpdate()`, or when the emitted definition
- *   fails structural validation (delegated to {@link assertDefinition}).
+ * @throws {@link NormDefinitionError} When `name` or `columns` is empty,
+ *   the `temporal` / `audit` options cannot work, an `insert`/`update`
+ *   scope names a column that does not exist, a `hash` column collides
+ *   with the `<column>_hash` sibling norm synthesises, or the emitted
+ *   definition fails structural validation (delegated to
+ *   {@link assertDefinition}).
  */
 export function Entity(
   name: string,
@@ -1112,10 +1163,20 @@ export function Entity(
     | EntityQueryOptions,
 ): unknown {
   if (name.trim() === '') {
-    throw new Error('Entity(): name must be a non-empty string');
+    throw definitionError(
+      '<anonymous>',
+      'name',
+      'INVALID_ENTITY',
+      'Entity(): name must be a non-empty string',
+    );
   }
   if (Object.keys(columns).length === 0) {
-    throw new Error(`Entity('${name}'): at least one column is required`);
+    throw definitionError(
+      name,
+      'columns',
+      'INVALID_ENTITY',
+      `Entity('${name}'): at least one column is required`,
+    );
   }
   const kind = options.type ?? 'TABLE';
 
@@ -1157,23 +1218,19 @@ export function Entity(
   // emitted result below — no separate early check.
   const specs = collectSpecs('TABLE', name, columns);
 
-  // Checked on the builders: the pick-list below stamps the same
-  // disableUpdate flag on columns a defaultOnUpdate may still touch.
-  const frozen = Object.entries(columns).filter(([, b]) =>
-    b.spec.disableUpdate === true && b.spec.default?.update !== undefined
+  // insertOnly() wins over defaultOnUpdate(): the update default is
+  // dropped, and a Norm using the entity warns. Checked on the builders:
+  // the pick-list below stamps the same disableUpdate flag on columns a
+  // defaultOnUpdate may still touch.
+  const frozen = Object.keys(columns).filter((col) =>
+    columns[col]!.spec.disableUpdate === true &&
+    columns[col]!.spec.default?.update !== undefined
   );
-  if (frozen.length > 0) {
-    throw new NormDefinitionError({
-      issues: frozen.map(([col]) => ({
-        model: name,
-        path: `columns.${col}.default.update`,
-        message: `Entity('${name}').columns.${col}: insertOnly() and ` +
-          `defaultOnUpdate() contradict each other — an insert-only ` +
-          `column is never rewritten, and defaultOnUpdate() rewrites it ` +
-          `on every update. Remove one of the two.`,
-        code: 'INVALID_COLUMN',
-      })),
-    });
+  for (const col of frozen) {
+    const { default: { update: _dropped, ...kept } = {}, ...spec } = specs[
+      col
+    ]!;
+    specs[col] = kept.insert === undefined ? spec : { ...spec, default: kept };
   }
 
   // Insert/update pick-lists: listed columns must be real author
@@ -1184,7 +1241,10 @@ export function Entity(
     if (list === undefined) continue;
     for (const col of list) {
       if (!(col in columns)) {
-        throw new Error(
+        throw definitionError(
+          name,
+          scope,
+          'INVALID_COLUMN',
           `Entity('${name}').${scope}: column '${col}' does not exist` +
             (col in specs ? ` — '<column>_hash' siblings are norm-owned` : ''),
         );
@@ -1199,7 +1259,10 @@ export function Entity(
   }
 
   if (o.temporal !== undefined && o.audit !== undefined) {
-    throw new Error(
+    throw definitionError(
+      name,
+      'temporal',
+      'INVALID_ENTITY',
       `Entity('${name}'): 'temporal' and 'audit' are mutually exclusive — ` +
         `a temporal table is already its own complete history.`,
     );
@@ -1239,7 +1302,7 @@ export function Entity(
     }
   }
 
-  return validateAndFinalize({
+  const def = validateAndFinalize({
     type: 'TABLE',
     name,
     ...(o.dbSchema !== undefined ? { dbSchema: o.dbSchema } : {}),
@@ -1268,4 +1331,6 @@ export function Entity(
     ...(temporal !== undefined ? { temporal } : {}),
     ...(audit !== undefined ? { audit } : {}),
   });
+  if (frozen.length > 0) DROPPED_UPDATE_DEFAULTS.set(def, frozen);
+  return def;
 }
