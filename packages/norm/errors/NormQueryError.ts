@@ -38,6 +38,9 @@ export type QueryErrorMeta = {
  * ```
  */
 export class NormQueryError extends NormError<QueryErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'NormQueryError';
+
   /**
    * Unlike the other norm errors this one takes its `message` verbatim
    * — the throw sites phrase the rejection themselves.
@@ -46,6 +49,5 @@ export class NormQueryError extends NormError<QueryErrorMeta> {
    */
   constructor(message: string, meta: QueryErrorMeta, cause?: Error) {
     super(message, meta, cause);
-    if (new.target === NormQueryError) this.name = 'NormQueryError';
   }
 }

@@ -21,6 +21,9 @@ import { RESTlerError, RESTlerErrorMeta } from './Base.ts';
  */
 export class RESTlerRequestError
   extends RESTlerError<RESTlerErrorMeta & { request: RESTlerRequest }> {
+  /** @ignore */
+  static override readonly errorName: string = 'RESTlerRequestError';
+
   /**
    * Build the error, recording the failed `request` from the metadata
    *
@@ -38,6 +41,5 @@ export class RESTlerRequestError
       meta,
       cause,
     );
-    if (new.target === RESTlerRequestError) this.name = 'RESTlerRequestError';
   }
 }

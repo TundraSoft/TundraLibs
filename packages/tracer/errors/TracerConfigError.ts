@@ -27,8 +27,6 @@ export type TracerConfigErrorMeta = {
  * it observes.
  */
 export class TracerConfigError extends TracerError<TracerConfigErrorMeta> {
-  /** `'TracerConfigError'` for a TracerConfigError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === TracerConfigError
-    ? 'TracerConfigError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'TracerConfigError';
 }

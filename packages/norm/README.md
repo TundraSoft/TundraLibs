@@ -62,7 +62,7 @@ norm derives:
   error.
 - **Migrations.** Snapshot-based, with a table-rebuild engine, drift
   detection, reviewable per-dialect SQL plans, and a multi-machine
-  advisory lock.
+  lock.
 - **At-rest security.** `.encrypt()` any column without changing its
   TypeScript type, filter encrypted columns through digest siblings, and
   mask sensitive values on read.
@@ -495,8 +495,9 @@ the reverse diff. A type, primary-key, or crypto change that no in-place
 copy, verify, drop), including per-row decrypt and re-encrypt when a
 crypto marker flips. Drops are gated behind `allowDrop` and surfaced as
 `blockedDrops`. `apply()` refuses a plan whose hash does not match the
-reviewed `.sql` artifact, and takes a server-side advisory lock so two
-CI runners cannot migrate at once.
+reviewed `.sql` artifact, and takes a lock in the database, a
+server-side advisory lock on PostgreSQL and MariaDB and a lock row
+elsewhere, so two CI runners cannot migrate at once.
 
 See [Migrations](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Migrations) for the full workflow, rename
 hints, the rebuild engine, and stored plans.
@@ -746,8 +747,8 @@ See [Dialect notes](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Migration
 ² MongoDB transactions require a replica set and are
 not exposed. ³ On MongoDB the lift runs as a `$lookup` stage.
 ⁴ MongoDB has no SQL surface; use `db.query()` with OQL IR. ⁵ Neon,
-Turso, and D1 migrate without the advisory lock and without transactional
-DDL, so a version that fails halfway resumes from its checkpoint, as on
+Turso, and D1 migrate under a lock row instead of the advisory lock, and
+without transactional DDL, so a version that fails halfway resumes from its checkpoint, as on
 MariaDB. ⁶ A fetch dialect sends one request per statement, so
 `db.transaction()` throws `NormUnsupportedError` and temporal and audit
 writes are best-effort. ⁷ MongoDB has no FK constraint concept at all — the constraint is
