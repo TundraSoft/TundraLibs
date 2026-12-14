@@ -552,7 +552,9 @@ const query: Query<'SELECT', Product> = {
 ### SQL Databases
 
 - **PostgreSQL** - Full support for all features including JSON path filters
-- **MariaDB/MySQL** - Full support with MariaDB-specific optimizations
+- **MariaDB/MySQL** - Full support with MariaDB-specific optimizations;
+  `new MariaTranslator({ flavour: 'mysql' })` writes MySQL's spelling where
+  the two differ
 - **SQLite** - Full support with SQLite-specific syntax
 
 ### NoSQL Databases

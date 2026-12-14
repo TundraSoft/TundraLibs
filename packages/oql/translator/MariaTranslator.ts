@@ -1,8 +1,10 @@
 /**
  * MariaDB / MySQL OQL translator. Targets MariaDB 10.5+ (RETURNING for
- * INSERT and INSERT … ON DUPLICATE KEY UPDATE, JSON functions). MySQL is
- * a near-superset for the OQL surface but doesn't have RETURNING — the
- * engine layer compensates.
+ * INSERT and INSERT … ON DUPLICATE KEY UPDATE, JSON functions) by default;
+ * `new MariaTranslator({ flavour: 'mysql' })` targets MySQL 8.0, which has
+ * no RETURNING (the engine reads the rows back), no `UUID` column type
+ * (`CHAR(36)`) and no `CREATE INDEX IF NOT EXISTS` (the engine skips an
+ * index that exists).
  *
  * Compatibility notes (full breakdown in `packages/oql/docs/OQL-Compatibility.md`):
  * - Schemas in MariaDB are databases; CREATE_SCHEMA emits `CREATE DATABASE`.
@@ -35,7 +37,9 @@ import type {
   ExpressionMap,
   FilterOperatorMap,
   IdentifierQuote,
+  MariaFlavour,
   ParameterStyle,
+  TranslatedQuery,
 } from './types/mod.ts';
 import { Parameters } from './Parameters.ts';
 
@@ -72,7 +76,7 @@ const SQL_TYPE_MAP: Record<string, string> = {
   BIT: 'BIT',
   JSON: 'JSON',
   JSONB: 'JSON', // MariaDB has no JSONB; alias to JSON
-  UUID: 'UUID', // MariaDB 10.7+; MySQL emits CHAR(36)
+  UUID: 'UUID', // MariaDB 10.7+; the mysql flavour emits CHAR(36)
   XML: 'TEXT',
 };
 
@@ -108,6 +112,9 @@ export class MariaTranslator extends AbstractTranslator {
   /** Dialect tag; `'maria'` covers MySQL too — there is no separate one. */
   public override readonly Dialect = 'maria';
 
+  /** The server the SQL is written for; see {@link MariaFlavour}. */
+  public readonly Flavour: MariaFlavour;
+
   /** Backticks, not the SQL-standard double quote; `` ` `` doubles to ` `` `. */
   protected override readonly _identifierQuote: IdentifierQuote = {
     open: '`',
@@ -130,16 +137,43 @@ export class MariaTranslator extends AbstractTranslator {
    * rather than being emulated with a UNION, since the emulation changes
    * the plan and the duplicate-row semantics.
    */
-  protected override readonly _support: DialectSupport = {
-    schema: true, // CREATE DATABASE
-    materializedView: false,
-    truncate: true,
-    rightJoin: true,
-    fullJoin: false,
+  protected override readonly _support: DialectSupport;
+
+  /**
+   * @param options.flavour `'mysql'` writes the MySQL spelling of the few
+   *   statements that differ; defaults to `'mariadb'`.
+   */
+  constructor(options: { flavour?: MariaFlavour } = {}) {
+    super();
+    this.Flavour = options.flavour ?? 'mariadb';
     // MariaDB 10.5+ supports RETURNING on both INSERT and INSERT … ON
-    // DUPLICATE KEY UPDATE.
-    returning: { insert: true, upsert: true },
-  };
+    // DUPLICATE KEY UPDATE; MySQL on neither.
+    const returning = this.Flavour === 'mariadb';
+    this._support = {
+      schema: true, // CREATE DATABASE
+      materializedView: false,
+      truncate: true,
+      rightJoin: true,
+      fullJoin: false,
+      returning: { insert: returning, upsert: returning },
+    };
+  }
+
+  /**
+   * `SELECT` each value of `row` under its key, as the server computes it:
+   * an expression becomes its SQL, any other value a parameter. MySQL has no
+   * RETURNING, so the engine computes an expression-valued key this way
+   * before an INSERT, to find the row afterwards.
+   */
+  public values(row: Record<string, unknown>): TranslatedQuery {
+    const params = new Parameters();
+    const list = Object.entries(row).map(([key, value]) =>
+      `${this._renderInsertValue(value, true, params)} AS ${
+        this._quoteIdentifier(key)
+      }`
+    );
+    return { sql: `SELECT ${list.join(', ')}`, params: params.asRecord() };
+  }
 
   /**
    * MariaDB / MySQL reject a bare `OFFSET` — it is only valid as part of a
@@ -528,7 +562,10 @@ export class MariaTranslator extends AbstractTranslator {
     void params;
     const tableSql = this._qualifiedTable(q.table, q.schema);
     const indexSql = this._quoteIdentifier(q.index);
-    const ifNotExists = q.ifNotExists ? 'IF NOT EXISTS ' : '';
+    // MySQL has no IF NOT EXISTS here.
+    const ifNotExists = q.ifNotExists && this.Flavour === 'mariadb'
+      ? 'IF NOT EXISTS '
+      : '';
     const unique = q.unique ? 'UNIQUE ' : '';
     const cols = q.columns
       .map((c) => this._quoteIdentifier(c.slice(1)))
@@ -696,7 +733,10 @@ export class MariaTranslator extends AbstractTranslator {
     name: string,
     def: ColumnDefinition,
   ): string {
-    const baseType = SQL_TYPE_MAP[(def as { type: string }).type] ?? 'TEXT';
+    const type = (def as { type: string }).type;
+    const baseType = type === 'UUID' && this.Flavour === 'mysql'
+      ? 'CHAR(36)'
+      : SQL_TYPE_MAP[type] ?? 'TEXT';
     const typeSql = this._renderTypeSuffix(baseType, def);
     let sql = `${this._quoteIdentifier(name)} ${typeSql}`;
     if (def.nullable === false) sql += ' NOT NULL';

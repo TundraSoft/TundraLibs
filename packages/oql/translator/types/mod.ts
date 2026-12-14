@@ -6,6 +6,7 @@ export type { ExpressionMap } from './ExpressionMap.ts';
 export type { FilterOperatorEmitter } from './FilterOperatorEmitter.ts';
 export type { FilterOperatorMap } from './FilterOperatorMap.ts';
 export type { IdentifierQuote } from './IdentifierQuote.ts';
+export type { MariaFlavour } from './MariaFlavour.ts';
 export type { ParameterStyle } from './ParameterStyle.ts';
 export type { TranslatedQuery } from './TranslatedQuery.ts';
 export type { ValueRenderer } from './ValueRenderer.ts';

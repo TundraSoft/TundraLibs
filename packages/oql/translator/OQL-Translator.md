@@ -192,6 +192,9 @@ const { sql, params } = translator.select(query);
   `JSON_UNQUOTE(JSON_EXTRACT(…))` — MariaDB has no MySQL-style `->>`)
 - LIMIT/OFFSET support
 - ON DUPLICATE KEY UPDATE for UPSERT
+- `new MariaTranslator({ flavour: 'mysql' })` writes for MySQL: no
+  `RETURNING`, `CHAR(36)` for a `UUID` column, and `CREATE INDEX` without
+  `IF NOT EXISTS`
 
 ### SQLiteTranslator
 
