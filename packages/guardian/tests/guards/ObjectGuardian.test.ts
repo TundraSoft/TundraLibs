@@ -157,6 +157,18 @@ describe('guardian.ObjectGuardian', () => {
       }
     });
 
+    it('Strict mode - strict(message) sets the unknown-key message, kept by describe() and extend()', () => {
+      const guard = new ObjectGuardian({ id: new NumberGuardian() })
+        .strict('Not a field of this form')
+        .describe({ title: 'Form' })
+        .extend({ name: new StringGuardian() });
+
+      const [error] = guard.safeParse({ id: 1, name: 'a', extra: 1 });
+      asserts.assertEquals(error?.listCauses(), {
+        extra: 'Not a field of this form',
+      });
+    });
+
     it(
       'Strict mode - should pass when no additional properties',
       () => {
