@@ -158,7 +158,9 @@ export type Executor = {
    * multi-connection pool the lock is pinned to a reserved connection
    * (the guarded `fn` runs on the others); a single-connection pool
    * already reuses the one backend, so the pooled pair is affine and
-   * no connection is held back.
+   * no connection is held back. There the server lets its one session
+   * take the lock again, so a second caller on the same engine waits
+   * for the first to leave, within the same `timeoutMs`.
    *
    * `fn` receives the id of the reserved connection that holds the
    * lock (`undefined` on a single-connection pool), for
@@ -242,6 +244,12 @@ function lockLiteral(key: string): string {
 
 const LOCK_POLL_MS = 250;
 
+/** Per engine, the advisory-lock keys a caller holds on a
+ * single-connection pool, each settled when its holder leaves. The
+ * server lets the one session take its own lock again, so only this
+ * keeps two callers of one engine apart there, even through two Norms. */
+const TURNS = new WeakMap<AnySQLEngine, Map<string, Promise<void>>>();
+
 /**
  * The engine's resolved pool ceiling. A multi-connection pool (> 1)
  * needs the advisory lock pinned to a reserved connection so it does
@@ -317,9 +325,37 @@ export function sqlExecutor(
   // Held advisory locks → the reserved connection of each caller that
   // holds the key, newest last (`undefined` on a single-connection pool,
   // which reserves none). More than one only after a closed connection
-  // let a second caller in, or on one connection, where a session takes
-  // its own lock again.
+  // let a second caller in.
   const pins = new Map<string, Array<string | undefined>>();
+  const turns = TURNS.get(engine) ?? new Map<string, Promise<void>>();
+  TURNS.set(engine, turns);
+  /** Wait until no caller of this engine holds `key` on its
+   * single-connection pool, failing at `deadline`.
+   * @returns The function that lets the next caller in. */
+  const takeTurn = async (
+    key: string,
+    deadline: number,
+    timeoutMs: number,
+  ): Promise<() => void> => {
+    for (let held = turns.get(key); held; held = turns.get(key)) {
+      const left = deadline - Date.now();
+      if (left <= 0) {
+        throw new NormAdvisoryLockError({ key, timeoutMs, dialect });
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        held,
+        new Promise((r) => timer = setTimeout(r, left)),
+      ]);
+      clearTimeout(timer);
+    }
+    let leave!: () => void;
+    turns.set(key, new Promise((r) => leave = r));
+    return () => {
+      turns.delete(key);
+      leave();
+    };
+  };
   /** Record a holder of `key`; the returned function removes it. */
   const pin = (key: string, id: string | undefined): () => void => {
     pins.set(key, [...pins.get(key) ?? [], id]);
@@ -367,7 +403,10 @@ export function sqlExecutor(
           sql,
           ...(txId !== undefined ? { transactionId: txId } : {}),
         });
-      const acquire = async (txId?: string): Promise<void> => {
+      const acquire = async (
+        txId?: string,
+        waitMs = timeoutMs,
+      ): Promise<void> => {
         if (dialect === 'maria') {
           // GET_LOCK blocks server-side up to the timeout; 1 = acquired.
           // Sub-second waits round UP to a second (the function's unit),
@@ -377,7 +416,7 @@ export function sqlExecutor(
           // a one-second block.
           const res = await run(
             `SELECT GET_LOCK(${lit}, ${
-              Math.max(0, Math.ceil(timeoutMs / 1000))
+              Math.max(0, Math.ceil(waitMs / 1000))
             }) AS locked`,
             txId,
           );
@@ -387,7 +426,7 @@ export function sqlExecutor(
         if (dialect === 'postgres') {
           // Poll try-lock: pg_advisory_lock would block WITHOUT a
           // timeout, hanging a stuck deploy forever.
-          const deadline = Date.now() + timeoutMs;
+          const deadline = Date.now() + waitMs;
           for (;;) {
             const res = await run(
               `SELECT pg_try_advisory_lock(hashtext(${lit})::bigint) AS locked`,
@@ -416,15 +455,21 @@ export function sqlExecutor(
       // backend, so a pooled acquire/release pair is already affine.
       // Pinning a connection here would only starve the guarded `fn`.
       if (effectivePoolMax(engine) <= 1) {
-        await acquire();
-        const unpin = pin(key, undefined);
+        const deadline = Date.now() + timeoutMs;
+        const leave = await takeTurn(key, deadline, timeoutMs);
         try {
-          return await fn();
+          await acquire(undefined, Math.max(0, deadline - Date.now()));
+          const unpin = pin(key, undefined);
+          try {
+            return await fn();
+          } finally {
+            unpin();
+            // Swallow release errors so they cannot mask `fn`'s own error;
+            // the single backend that holds the lock is the one released.
+            await release().catch(() => {});
+          }
         } finally {
-          unpin();
-          // Swallow release errors so they cannot mask `fn`'s own error;
-          // the single backend that holds the lock is the one released.
-          await release().catch(() => {});
+          leave();
         }
       }
 

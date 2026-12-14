@@ -22,7 +22,7 @@ import '@tundralibs/norm/engines/postgres';
 import { Column, Entity, Norm, Schema } from '../mod.ts';
 import { NormMigrationError } from '../errors/mod.ts';
 import type { Executor } from '../executor.ts';
-import { Migrator } from '../migrations/mod.ts';
+import { dirSource, Migrator } from '../migrations/mod.ts';
 import { runtimeOf } from '../Norm.ts';
 import { requireLive } from './requireLive.ts';
 
@@ -182,6 +182,57 @@ for (const fx of FIXTURES) {
 
         asserts.assertEquals((await mig.apply()).applied, [2]);
         asserts.assertEquals(await tables(), ['ll_a', 'll_b']);
+      } finally {
+        await norm.disconnect().catch(() => {});
+        await removeDir(dir, { recursive: true });
+      }
+    });
+
+    it('on a one-connection pool, a second migrator with no lock of its own waits for the advisory lock', async () => {
+      await admin.execute({ sql: `DROP DATABASE IF EXISTS ${DATABASE}` });
+      await admin.execute({ sql: `CREATE DATABASE ${DATABASE}` });
+      const dir = await makeTempDir({ prefix: 'norm-lock-one-conn-' });
+      const norm = new Norm({
+        database: {
+          dialect: fx.dialect,
+          ...fx.server,
+          database: DATABASE,
+          pool: { max: 1 },
+        },
+      });
+      try {
+        const db = norm.use(Schema('App', { A }));
+        await new Migrator(db, { dir }).snapshot();
+        // The first migrator stops at its first statement outside a
+        // transaction, with the one connection free.
+        let paused!: () => void;
+        const stopped = new Promise<void>((r) => paused = r);
+        let resume!: () => void;
+        const resumed = new Promise<void>((r) => resume = r);
+        const rt = runtimeOf(db) as { executor: Executor };
+        const real = rt.executor;
+        let first = true;
+        rt.executor = {
+          ...real,
+          ddl: async (q, txId) => {
+            if (first && txId === undefined) {
+              first = false;
+              paused();
+              await resumed;
+            }
+            return real.ddl(q, txId);
+          },
+        };
+        const source = () => ({ source: dirSource(dir) });
+        const applying = new Migrator(db, source()).apply();
+        await stopped;
+        const err = await asserts.assertRejects(
+          () => new Migrator(db, source()).apply({ lockTimeoutMs: 500 }),
+          NormMigrationError,
+        );
+        asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+        resume();
+        asserts.assertEquals((await applying).applied, [1]);
       } finally {
         await norm.disconnect().catch(() => {});
         await removeDir(dir, { recursive: true });

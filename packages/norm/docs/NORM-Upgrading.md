@@ -14,6 +14,7 @@ changelog has those.
   - [A migrator without an advisory lock also locks a row in the database](#a-migrator-without-an-advisory-lock-also-locks-a-row-in-the-database)
   - [`rollback()` reads the applied head inside its locks and refuses drift](#rollback-reads-the-applied-head-inside-its-locks-and-refuses-drift)
   - [`advisoryLockHeld()` answers for each holder of a key](#advisorylockheld-answers-for-each-holder-of-a-key)
+  - [On a one-connection pool a second advisory-lock caller waits](#on-a-one-connection-pool-a-second-advisory-lock-caller-waits)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
@@ -116,6 +117,17 @@ caller holds the same key, the first one's exit no longer makes
 `advisoryLockHeld()` report the second one's lock gone. `fn` now
 receives the lock's connection id; pass it to `advisoryLockHeld()` to
 ask about that call's own lock, which the Migrator does.
+
+### On a one-connection pool a second advisory-lock caller waits
+
+On PostgreSQL and MariaDB with `pool.max: 1`, the server lets the one
+connection take an advisory lock it already holds, so two
+`withAdvisoryLock` calls on that connection with the same key both ran,
+even from two `Norm` instances given one engine. Two
+`apply()` or `rollback()` calls of Migrators built with `source` and no
+`lock` could therefore migrate at once. The second caller now waits
+for the first to leave and fails with `NormAdvisoryLockError`, which
+the Migrator reports as `LOCK_TIMEOUT`, when `timeoutMs` runs out.
 
 ## 1.16.0
 
