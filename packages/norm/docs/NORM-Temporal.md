@@ -59,6 +59,23 @@ lets no two records be current with the same `Email`. `Entity()`
 refuses a `unique` without `EffectiveTo` with `INVALID_INDEX`. Use
 `index` for lookups.
 
+```typescript
+import { Column, Entity } from '@tundralibs/norm';
+
+const Members = Entity('members', {
+  Id: Column.uuid().default({ $$_expression: 'UUID' }),
+  Name: Column.varchar(30),
+  Email: Column.varchar(120),
+}, {
+  pk: ['Id'],
+  temporal: { key: ['Name'] },
+  unique: { members_email: ['Email', 'EffectiveTo'] },
+});
+```
+
+`index` and `unique` accept the end column under its default name or
+the `EffectiveToColumn` you declare.
+
 ## How the data looks
 
 After inserting the "Gold" template three times (100, then 120, then

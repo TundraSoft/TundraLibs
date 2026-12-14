@@ -1026,12 +1026,16 @@ export const Column = {
     new StringColumnBuilder({ type: 'VARCHAR', length: size }).default(
       () => nanoID(size),
     ),
-  /** `VARCHAR(26)` defaulted to {@link ObjectID}, instantiated ONCE
-   * here so every row shares the same counter/machine-id sequence. */
-  objectId: (): StringColumnBuilder<string, true> =>
-    new StringColumnBuilder({ type: 'VARCHAR', length: 26 }).default(
-      ObjectID(),
-    ),
+  /** `VARCHAR(26)` defaulted to {@link ObjectID}, instantiated once, on
+   * the first row, so every row shares the same counter/machine-id
+   * sequence. Not here: it draws random values, which Workers refuse at
+   * global scope. */
+  objectId: (): StringColumnBuilder<string, true> => {
+    let generate: (() => string) | undefined;
+    return new StringColumnBuilder({ type: 'VARCHAR', length: 26 }).default(
+      () => (generate ??= ObjectID())(),
+    );
+  },
   /** `BIGINT` defaulted to {@link simpleID}, instantiated ONCE here so
    * every row shares the same counter/seed. */
   simpleId: (): NumberColumnBuilder<bigint, true> =>

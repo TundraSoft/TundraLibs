@@ -8,6 +8,7 @@ changelog has those.
 
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
+  - [A `cuid2()` or `objectId()` column loads on Workers](#a-cuid2-or-objectid-column-loads-on-workers)
   - [A temporal `unique` with `EffectiveTo` is accepted again](#a-temporal-unique-with-effectiveto-is-accepted-again)
   - [An `insertOnly()` column is not stamped by `defaultOnUpdate()`](#an-insertonly-column-is-not-stamped-by-defaultonupdate)
   - [A definition mistake throws `NormDefinitionError`](#a-definition-mistake-throws-normdefinitionerror)
@@ -52,6 +53,15 @@ same. A `Buffer` method such as `.toString('hex')` is gone, `toString()`
 returns the bytes as numbers, such as `'1,2,3'`, and `JSON.stringify` writes
 `{"0":1,"1":2,"2":3}` instead of `{"type":"Buffer","data":[1,2,3]}`.
 Decode text with a `TextDecoder`.
+
+### A `cuid2()` or `objectId()` column loads on Workers
+
+1.16.0 drew a cuid2 id when a `Column.cuid2()` column was defined, to
+check its length, and `Column.objectId()` drew its machine id there.
+Cloudflare Workers refuse random values at global scope, so a schema
+module with either column failed to load on Workers. `cuid2()` now
+checks the length without drawing, and `objectId()` makes its generator
+on the first insert.
 
 ### A temporal `unique` with `EffectiveTo` is accepted again
 

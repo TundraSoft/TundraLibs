@@ -88,8 +88,9 @@ export type NormErrorCode =
    * filter value or `@AsOf` names a day or time no calendar has. */
   | 'INVALID_DATE'
   // ── Definition / registry ({@link NormDefinitionError}) ────────────
-  /** Two registry keys map to the same database object, or a key is
-   * provided by more than one composed schema. */
+  /** Two registry keys map to the same database object, a key is
+   * provided by more than one composed schema, or an `audit.name`
+   * collides with an entity or another replica. */
   | 'DUPLICATE_ENTITY'
   /** A foreign key references an entity key that is not registered. */
   | 'UNRESOLVED_FK'

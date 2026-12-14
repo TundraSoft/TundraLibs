@@ -1236,7 +1236,7 @@ describe('Entity() refuses definitions that can never work', () => {
     asserts.assertEquals(own.columns.id.default, { insert: 'abcdefghij' });
   });
 
-  it('a cuid2 column draws no random value until a row needs one', () => {
+  it('cuid2 and objectId columns draw no random value until a row needs one', () => {
     // Cloudflare Workers refuse random values at global scope, where a
     // schema module defines its entities.
     const own = Object.getOwnPropertyDescriptor(crypto, 'getRandomValues');
@@ -1246,14 +1246,21 @@ describe('Entity() refuses definitions that can never work', () => {
         throw new Error('random values are not allowed here');
       },
     });
+    let def;
     try {
-      const def = Entity('t', { id: Column.cuid2() }, pk);
-      asserts.assertEquals(def.columns.id.length, 24);
+      def = Entity('t', { id: Column.cuid2(), oid: Column.objectId() }, pk);
     } finally {
       if (own !== undefined) {
         Object.defineProperty(crypto, 'getRandomValues', own);
       } else delete (crypto as { getRandomValues?: unknown }).getRandomValues;
     }
+    asserts.assertEquals(def.columns.id.length, 24);
+    // Every row of the column shares one ObjectID sequence.
+    const next = def.columns.oid.default!.insert as () => string;
+    const [a, b] = [next(), next()];
+    asserts.assertEquals([a.length, b.length], [26, 26]);
+    asserts.assertEquals(a.slice(11, 20), b.slice(11, 20));
+    asserts.assertEquals(Number(b.slice(20)), Number(a.slice(20)) + 1);
   });
 
   it('a unique on a temporal table, keeping the one norm generates', () => {
@@ -1276,16 +1283,48 @@ describe('Entity() refuses definitions that can never work', () => {
     asserts.assertEquals(def.uniques as unknown, {
       t_temporal_current: ['k', 'EffectiveTo'],
     });
-    // With the end column, a unique holds one current version per value.
+    // With the end column, a unique holds one current version per value,
+    // and the types accept the column under its default or declared name.
     const current = Entity('t', cols, {
       ...pk,
-      temporal: { ...temporal, EffectiveToColumn: 'Until' },
-      unique: { e: ['email', 'Until'] as never },
+      temporal,
+      unique: { e: ['email', 'EffectiveTo'] },
+      index: { to: ['EffectiveTo'] },
     });
     asserts.assertEquals(current.uniques as unknown, {
+      e: ['email', 'EffectiveTo'],
+      t_temporal_current: ['k', 'EffectiveTo'],
+    });
+    const until = Entity('t', cols, {
+      ...pk,
+      temporal: { ...temporal, EffectiveToColumn: 'Until' },
+      unique: { e: ['email', 'Until'] },
+    });
+    asserts.assertEquals(until.uniques as unknown, {
       e: ['email', 'Until'],
       t_temporal_current: ['k', 'Until'],
     });
+    asserts.assertThrows(
+      () =>
+        // @ts-expect-error — the end column is named 'Until' here.
+        Entity('t', cols, {
+          ...pk,
+          temporal: { ...temporal, EffectiveToColumn: 'Until' },
+          unique: { e: ['email', 'EffectiveTo'] },
+        }),
+      NormDefinitionError,
+      "column 'EffectiveTo' does not exist",
+    );
+    asserts.assertThrows(
+      () =>
+        // @ts-expect-error — only a temporal table has an end column.
+        Entity('t', cols, {
+          ...pk,
+          index: { to: ['EffectiveTo'] },
+        }),
+      NormDefinitionError,
+      "column 'EffectiveTo' does not exist",
+    );
     // A salted key is named as the temporal key, not as the generated unique.
     refused(
       () =>

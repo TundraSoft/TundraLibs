@@ -196,9 +196,12 @@ export type EmittedReadHooks = {
   readonly afterRead?: (row: never) => unknown;
 };
 
-/** TABLE options — the default kind (`type` may be omitted). */
+/** TABLE options — the default kind (`type` may be omitted). `X` is
+ * a further name `index` and `unique` may list: `Entity()` sets it to a
+ * temporal table's `EffectiveTo` column. */
 export type EntityTableOptions<
   C extends Record<string, AnyColumnBuilder>,
+  X extends string = never,
 > = {
   readonly type?: 'TABLE';
   /** Primary key column tuple; composite keys list several. */
@@ -207,12 +210,12 @@ export type EntityTableOptions<
   readonly fk?: Record<string, ForeignKeyDef<C>>;
   /** Named indexes: name → column tuple (synthesized `<col>_hash`
    * siblings are indexable too). */
-  readonly index?: Record<string, ReadonlyArray<_IndexableOf<C>>>;
+  readonly index?: Record<string, ReadonlyArray<_IndexableOf<C> | X>>;
   /** Named UNIQUE constraints: name → column tuple. Emitted as
    * UNIQUE INDEXES (diffable on every dialect) — e.g. the
    * sibling-digest uniqueness pattern:
    * `unique: { email: ['email_hash'] }`. */
-  readonly unique?: Record<string, ReadonlyArray<_IndexableOf<C>>>;
+  readonly unique?: Record<string, ReadonlyArray<_IndexableOf<C> | X>>;
   /** MIGRATION HINT: this table's PREVIOUS physical name (optionally
    * `'dbSchema.name'`-qualified). Consumed only by the migration
    * diff — inert everywhere else, excluded from snapshot hashes;
@@ -564,7 +567,7 @@ export type TableDefinition<
     string,
     AnyColumnBuilder
   >,
-  O extends EntityTableOptions<C> = EntityTableOptions<C>,
+  O extends EntityTableOptions<C, string> = EntityTableOptions<C>,
   N extends string = string,
 > = {
   readonly type: 'TABLE';
@@ -629,7 +632,7 @@ export type EmittedAudit<
     string,
     AnyColumnBuilder
   >,
-  O extends EntityTableOptions<C> = EntityTableOptions<C>,
+  O extends EntityTableOptions<C, string> = EntityTableOptions<C>,
 > = {
   /** The literal registry name from `O['audit']['name']` when it infers
    * as one (the normal `const`-inferred inline-literal case); plain
@@ -699,7 +702,7 @@ export type AuditDefinition<
     string,
     AnyColumnBuilder
   >,
-  O extends EntityTableOptions<C> = EntityTableOptions<C>,
+  O extends EntityTableOptions<C, string> = EntityTableOptions<C>,
   N extends string = string,
 > = {
   readonly type: 'AUDIT';
@@ -1138,11 +1141,20 @@ export function Entity<
   columns: C,
   options: EntityQueryOptions<C>,
 ): QueryDefinition<C, N>;
-/** Define a TABLE (the default kind — `pk` required). */
+/** Define a TABLE (the default kind — `pk` required). A temporal
+ * table's `index` and `unique` may also name its `EffectiveTo` column,
+ * under the default name or a literal `EffectiveToColumn`. */
 export function Entity<
   N extends string,
   C extends Record<string, AnyColumnBuilder>,
-  const O extends EntityTableOptions<C>,
+  const O extends EntityTableOptions<
+    C,
+    O extends {
+      readonly temporal: { readonly EffectiveToColumn: infer E extends string };
+    } ? (string extends E ? never : E)
+      : O extends { readonly temporal: object } ? 'EffectiveTo'
+      : never
+  >,
 >(name: N, columns: C, options: O): TableDefinition<C, O, N>;
 /**
  * Runtime constructor shared by all three {@link Entity} overloads.
