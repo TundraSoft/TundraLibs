@@ -13,6 +13,7 @@ import * as asserts from '@std/asserts';
 import { envArgs } from '@tundralibs/utils';
 import '@tundralibs/norm/engines/sqlite';
 import { Column, type DatabaseConfig, Entity, Norm, Schema } from '../mod.ts';
+import { onMysql } from './onMysql.ts';
 import { requireLive } from './requireLive.ts';
 
 const env = envArgs('./packages/norm/');
@@ -29,9 +30,11 @@ const Keys = Entity('ucl_keys', {
   pk: ['id'],
   unique: Object.fromEntries(KEYS.map((key) => [key, [key]])),
 });
-const DDL = 'id INTEGER PRIMARY KEY, amount DECIMAL(10,2) NOT NULL UNIQUE, ' +
+/** MySQL has no UUID type: norm stores `Column.uuid()` there as CHAR(36). */
+const ddl = (uuid: string) =>
+  'id INTEGER PRIMARY KEY, amount DECIMAL(10,2) NOT NULL UNIQUE, ' +
   'born DATE NOT NULL UNIQUE, clock TIME NOT NULL UNIQUE, ' +
-  'code CHAR(5) NOT NULL UNIQUE, ref UUID NOT NULL UNIQUE';
+  `code CHAR(5) NOT NULL UNIQUE, ref ${uuid} NOT NULL UNIQUE`;
 const Tags = Entity('ucl_tags', {
   id: Column.integer(),
   tag: Column.varchar(10).nullable(),
@@ -105,13 +108,17 @@ for (const [i, fx] of FIXTURES.entries()) {
     const { norm, reason } = OPENED[i]!;
     let db: Db | undefined;
     let queries = 0;
+    let mysql = false;
 
     beforeAll(async () => {
       if (norm === undefined) return;
       norm.on('query', () => void queries++);
       db = open(norm);
       await db.raw('DROP TABLE IF EXISTS ucl_keys');
-      await db.raw(`CREATE TABLE ucl_keys (${DDL})`);
+      mysql = fx.name === 'maria' && await onMysql((sql) => db!.raw(sql));
+      await db.raw(
+        `CREATE TABLE ucl_keys (${ddl(mysql ? 'CHAR(36)' : 'UUID')})`,
+      );
       await db.raw('DROP TABLE IF EXISTS ucl_tags');
       await db.raw(
         'CREATE TABLE ucl_tags (id INTEGER PRIMARY KEY, tag VARCHAR(10) UNIQUE)',
@@ -181,8 +188,12 @@ for (const [i, fx] of FIXTURES.entries()) {
       asserts.assertEquals(batch.count, 0, 'nothing was written');
       asserts.assertEquals(batch.data.map((r) => r.id), [21, 22, 21]);
       // The conflict lookup, the upsert, and one read of the rows whose
-      // key no stored value equals as sent.
-      asserts.assert(queries - before <= 3, `${queries - before} queries`);
+      // key no stored value equals as sent. MySQL has no RETURNING: the
+      // engine also looks the table up and reads the rows back.
+      asserts.assert(
+        queries - before <= 3 + (mysql ? 2 : 0),
+        `${queries - before} queries`,
+      );
     });
 
     it('returns each row of a batch whose conflict key is null', async () => {

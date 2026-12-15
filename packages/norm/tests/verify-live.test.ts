@@ -23,6 +23,7 @@ import '@tundralibs/norm/engines/postgres';
 import { Column, Entity, Norm, Schema } from '../mod.ts';
 import { Migrator, type VerifyFinding } from '../migrations/mod.ts';
 import { runtimeOf } from '../Norm.ts';
+import { onMysql } from './onMysql.ts';
 import { requireLive } from './requireLive.ts';
 
 const env = envArgs('./packages/norm/');
@@ -221,11 +222,14 @@ for (const fx of sqlFixtures) {
               'FOREIGN KEY (baseId) REFERENCES vl_base (id) ON DELETE CASCADE',
           );
         }
-        // MariaDB gives a key that names no action RESTRICT, and shows
-        // names in lower case.
+        // MariaDB gives a key that names no action RESTRICT, MySQL NO
+        // ACTION, and both show names in lower case.
         const [none, pkCols, fk] = fx.dialect === 'postgres'
           ? ['NO ACTION', '(id, baseId)', 'fk_vl_people_Parent']
           : ['RESTRICT', '(id, baseid)', 'fk_vl_people_parent'];
+        const update = fx.dialect === 'maria' && await onMysql(db.raw)
+          ? 'NO ACTION'
+          : none;
         asserts.assertEquals(
           (await db.verify()).map((
             f,
@@ -235,8 +239,8 @@ for (const fx of sqlFixtures) {
             [
               'foreignKey',
               fk,
-              `ON DELETE ${none}, ON UPDATE ${none}`,
-              `ON DELETE CASCADE, ON UPDATE ${none}`,
+              `ON DELETE ${none}, ON UPDATE ${update}`,
+              `ON DELETE CASCADE, ON UPDATE ${update}`,
             ],
           ],
         );
@@ -308,10 +312,14 @@ for (const fx of sqlFixtures) {
         });
         try {
           asserts.assertEquals(await db.verify(), []);
-          await db.raw(
-            'ALTER TABLE vl_book ADD CONSTRAINT fk_vl_book_ByCode ' +
-              'FOREIGN KEY (code) REFERENCES vl_base (code)',
-          );
+          // MySQL 8.4 refuses a foreign key to columns that are not unique.
+          const mysql = fx.dialect === 'maria' && await onMysql(db.raw);
+          if (!mysql) {
+            await db.raw(
+              'ALTER TABLE vl_book ADD CONSTRAINT fk_vl_book_ByCode ' +
+                'FOREIGN KEY (code) REFERENCES vl_base (code)',
+            );
+          }
           // Two statements: MariaDB 11 refuses dropping and re-adding a
           // constraint of the same name in one ALTER (errno 121).
           await db.raw(
@@ -323,7 +331,9 @@ for (const fx of sqlFixtures) {
               `REFERENCES ${OTHER}.vl_users (id)`,
           );
           asserts.assertEquals(tagged(await db.verify()), [
-            ['extra', 'foreignKey', 'fk_vl_book_bycode', 'FK_NOT_UNIQUE'],
+            ...(mysql ? [] : [
+              ['extra', 'foreignKey', 'fk_vl_book_bycode', 'FK_NOT_UNIQUE'],
+            ]),
             [
               'differs',
               'foreignKey',

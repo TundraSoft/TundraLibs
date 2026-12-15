@@ -27,6 +27,7 @@ changelog has those.
   - [A SQLite rebuild runs after the version's other table changes](#a-sqlite-rebuild-runs-after-the-versions-other-table-changes)
   - [`status()` and `plan()` create no history table](#status-and-plan-create-no-history-table)
   - [On a one-connection pool a second advisory-lock caller waits](#on-a-one-connection-pool-a-second-advisory-lock-caller-waits)
+  - [The JSON-text repair query runs on MySQL](#the-json-text-repair-query-runs-on-mysql)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
@@ -294,6 +295,14 @@ even from two `Norm` instances given one engine. Two
 `lock` could therefore migrate at once. The second caller now waits
 for the first to leave and fails with `NormAdvisoryLockError`, which
 the Migrator reports as `LOCK_TIMEOUT`, when `timeoutMs` runs out.
+
+### The JSON-text repair query runs on MySQL
+
+The queries in
+[Bytes written to MariaDB as JSON text](#bytes-written-to-mariadb-as-json-text)
+failed on MySQL with `ERROR 3995`, which refuses to match stored bytes
+against a text pattern. They now read the bytes as `latin1` and run on
+MySQL 8.0 and later as well as on MariaDB.
 
 ## 1.16.0
 
@@ -704,14 +713,15 @@ This finds them, here in the column `tag` of the table `files`:
 
 ```sql
 SELECT id FROM files
-WHERE TRIM(TRAILING 0x00 FROM tag)
+WHERE CONVERT(TRIM(TRAILING 0x00 FROM tag) USING latin1)
   REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
 ```
 
 and this writes each one back as its bytes. `JSON_TABLE` needs MariaDB
-10.6 or later. `GROUP_CONCAT` cuts its result at `group_concat_max_len`,
-1 MiB by default, so raise it for the session first if a value can exceed
-512 KiB:
+10.6 or later, or MySQL 8.0. `GROUP_CONCAT` writes two characters per
+byte and no more than `group_concat_max_len`, 1 MiB by default on MariaDB
+and 1024 bytes on MySQL, so raise it for the session first if a value can
+exceed half of that:
 
 ```sql
 UPDATE files SET tag = (
@@ -721,15 +731,17 @@ UPDATE files SET tag = (
     COLUMNS (i FOR ORDINALITY, b INT PATH '$')
   ) AS j
 )
-WHERE TRIM(TRAILING 0x00 FROM tag)
+WHERE CONVERT(TRIM(TRAILING 0x00 FROM tag) USING latin1)
   REGEXP '^[{]"0":[0-9]{1,3}(,"[0-9]+":[0-9]{1,3})*[}]$';
 ```
 
-Both compare the stored bytes. Do not convert the column to text in the
-`WHERE`: under the default strict SQL mode the `UPDATE` then fails with
-`Invalid utf8mb4 character string` as soon as one row holds bytes that
-are not UTF-8. `TRIM` drops the zero bytes a `binary(n)` column pads the
-text with.
+Both match the pattern against the stored bytes read as `latin1`, which
+has a character for every byte. MySQL refuses to match the bytes
+themselves against a text pattern (`ERROR 3995`). Do not convert them to
+`utf8mb4` in the `WHERE`: under the default strict SQL mode the `UPDATE`
+then fails with `Invalid utf8mb4 character string` as soon as one row
+holds bytes that are not UTF-8. `TRIM` drops the zero bytes a `binary(n)`
+column pads the text with.
 
 An empty `Uint8Array` was stored as `{}`, the same two bytes as `0x7B7D`,
 so neither query touches it: check such values by hand.
