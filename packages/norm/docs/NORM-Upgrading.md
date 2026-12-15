@@ -27,6 +27,7 @@ changelog has those.
   - [A SQLite rebuild runs after the version's other table changes](#a-sqlite-rebuild-runs-after-the-versions-other-table-changes)
   - [`status()` and `plan()` create no history table](#status-and-plan-create-no-history-table)
   - [On a one-connection pool a second advisory-lock caller waits](#on-a-one-connection-pool-a-second-advisory-lock-caller-waits)
+  - [The JSON-text repair query runs on MySQL](#the-json-text-repair-query-runs-on-mysql)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
@@ -294,6 +295,14 @@ even from two `Norm` instances given one engine. Two
 `lock` could therefore migrate at once. The second caller now waits
 for the first to leave and fails with `NormAdvisoryLockError`, which
 the Migrator reports as `LOCK_TIMEOUT`, when `timeoutMs` runs out.
+
+### The JSON-text repair query runs on MySQL
+
+The queries in
+[Bytes written to MariaDB as JSON text](#bytes-written-to-mariadb-as-json-text)
+failed on MySQL with `ERROR 3995`, which refuses to match stored bytes
+against a text pattern. They now read the bytes as `latin1` and run on
+MySQL 8.0 and later as well as on MariaDB.
 
 ## 1.16.0
 
