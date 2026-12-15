@@ -158,7 +158,7 @@ both directions. `created_at` columns are app-only; pact never reads them.
 | `code`       | TEXT      | NULL     | `.code?` · `string`                  | Code-kind email verification only; returned verbatim           |
 | `attempts`   | INTEGER   | NULL     | `.attempts?` · `number`              | Code-kind email verification only; returned verbatim           |
 
-### magic_links _(optional — or back `saveMagicLink` / `consumeMagicLink` with Redis `SET EX` + `GETDEL`)_
+### magic_links _(optional — or back `saveMagicLink` / `consumeMagicLink` with Redis `SET … PXAT` + `GETDEL`, reviving `expiresAt` with `new Date(...)` and honoring `options?.ifAbsent` via `NX`)_
 
 | Column       | Type      | Null     | Hook field · TS type                     | Requirement                                                   |
 | ------------ | --------- | -------- | ---------------------------------------- | ------------------------------------------------------------- |

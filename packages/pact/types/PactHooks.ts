@@ -190,14 +190,23 @@ export type PactHooks<M extends string = string> = {
   /**
    * Persist a single-use magic-link or email-OTP verification record
    * (already keyed by sha-256). Store it wherever suits the deployment —
-   * Redis/KV with TTL (`SET … EX`) or a SQL table — without coupling to
-   * `users`.
+   * Redis/KV with TTL (`SET … PXAT …`) or a SQL table — without coupling
+   * to `users`. When `options?.ifAbsent` is `true` (retry write-back from
+   * `verifyMagicLinkCode`), write only if no record already exists for
+   * `record.id` (`SET … NX` in Redis, `INSERT … ON CONFLICT (id) DO
+   * NOTHING` in SQL) so an overlapping resend is never overwritten and
+   * never raises a duplicate-key error.
    */
-  saveMagicLink?: (record: PactStoredMagicLink) => void | Promise<void>;
+  saveMagicLink?: (
+    record: PactStoredMagicLink,
+    options?: { readonly ifAbsent?: boolean },
+  ) => void | Promise<void>;
   /**
    * Return AND delete a magic-link record in one atomic step — single use
    * by construction (e.g. Redis `GETDEL` or SQL `DELETE … WHERE id = $1
-   * RETURNING *`). Return `null` when absent or already consumed.
+   * RETURNING *`). Return `null` when absent or already consumed. When
+   * deserializing JSON (e.g. from Redis), revive `expiresAt` as a `Date`
+   * (`new Date(parsed.expiresAt)`).
    */
   consumeMagicLink?: (
     id: string,

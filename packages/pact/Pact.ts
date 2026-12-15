@@ -1434,8 +1434,10 @@ export class Pact<B extends PermissionBits, M extends string>
    * `kind: 'CODE'` mints a six-digit code to type instead of a link
    * token, checked by {@link verifyMagicLinkCode}. An identifier holds
    * one code at a time — a new one replaces the last — and each code
-   * survives five wrong guesses. `ttl` (minutes) overrides
-   * `magicLink.ttl` for this token.
+   * survives five wrong guesses. Every new code restores that budget and
+   * authenticates the identifier, so rate-limit how often your resend
+   * endpoint mints one (per identifier and per IP). `ttl` (minutes)
+   * overrides `magicLink.ttl` for this token.
    *
    * @throws {PactError} `MISSING_HOOK` without `saveMagicLink` (+
    *   `consumeMagicLink` for a code); `INVALID_OPTION` for an empty
@@ -1589,7 +1591,9 @@ export class Pact<B extends PermissionBits, M extends string>
       };
     }
     const attempts = (record.attempts ?? 0) + 1;
-    if (attempts < CODE_ATTEMPTS) await saveMagicLink({ ...record, attempts });
+    if (attempts < CODE_ATTEMPTS) {
+      await saveMagicLink({ ...record, attempts }, { ifAbsent: true });
+    }
     return null;
   }
 
@@ -3072,11 +3076,18 @@ export class Pact<B extends PermissionBits, M extends string>
   }
 
   /**
-   * A NaN expiry (tampered/corrupt Date) must count as expired, not
-   * immortal: `NaN <= now` is false, so the naive compare fails open.
+   * A NaN or non-Date expiry (tampered/corrupt record) must count as
+   * expired, not immortal or a raw TypeError: `NaN <= now` is false, so
+   * the naive compare fails open. ISO strings (e.g. unrevived JSON from
+   * Redis) are parsed defensively; anything unparseable fails closed.
    */
   private __sessionExpired(record: { expiresAt: Date }): boolean {
-    const at = record.expiresAt.getTime();
+    const raw: unknown = record.expiresAt;
+    const at = raw instanceof Date
+      ? raw.getTime()
+      : typeof raw === 'string'
+      ? Date.parse(raw)
+      : Number.NaN;
     return !Number.isFinite(at) || at <= Date.now();
   }
 

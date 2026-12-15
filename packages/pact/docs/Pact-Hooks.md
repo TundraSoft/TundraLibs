@@ -104,13 +104,19 @@ points:
   whatever its `purpose`: pact checks the purpose after consumption, so a
   reset token presented to `verifyEmail` (or the reverse) is rejected and
   burned in the same motion.
-- **`saveMagicLink(record)` / `consumeMagicLink(id)`** carry the same atomic
-  return-and-delete contract without coupling to `users`, so Redis/KV
-  (`SET ml:<id> <json> EX <ttl>` + `GETDEL ml:<id>`) or a SQL table
+- **`saveMagicLink(record, options?)` / `consumeMagicLink(id)`** carry the
+  same atomic return-and-delete contract without coupling to `users`, so
+  Redis/KV (`SET ml:<id> <json> PXAT <ms>` + `GETDEL ml:<id>`, reviving
+  `expiresAt: new Date(parsed.expiresAt)` on read) or a SQL table
   (`DELETE … WHERE id = $1 RETURNING *`) both work for existing users and
-  new signups alike. For link tokens, have your `GET` route render a
-  confirmation form and consume on `POST` so email link scanners cannot burn
-  single-use links (or use `kind: 'CODE'` for a 6-digit OTP).
+  new signups alike. When `options?.ifAbsent` is `true` (attempt write-back
+  from `verifyMagicLinkCode`), write only if the key is absent (`NX` in
+  Redis, `ON CONFLICT (id) DO NOTHING` in SQL) so a concurrent resend is
+  never overwritten or rejected. For link tokens, have your `GET` route
+  render a confirmation form and consume on `POST` so email link scanners
+  cannot burn single-use links; for `kind: 'CODE'`, rate-limit your resend
+  endpoint per identifier and per IP because every new code restores the
+  five-guess budget.
 - **`claimTotpStep(userId, step)`** atomically stores `step` as the user's
   last accepted TOTP step only if it is later than the stored one, and
   returns whether it did: `UPDATE users SET totp_step = $2 WHERE id = $1

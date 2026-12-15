@@ -2563,7 +2563,8 @@ describe('Pact magic links', () => {
     const pact = Pact.create({
       ...BASE,
       hooks: {
-        saveMagicLink: (record) => {
+        saveMagicLink: (record, opts) => {
+          if (opts?.ifAbsent && links.has(record.id)) return;
           links.set(record.id, record);
         },
         consumeMagicLink: (id) => {
@@ -2766,5 +2767,100 @@ describe('Pact magic links', () => {
       }),
       'INVALID_OPTION',
     );
+  });
+
+  it('passes ifAbsent on code retry write-back so a wrong guess never overwrites a concurrent resend', async () => {
+    const links = new Map<string, PactStoredMagicLink>();
+    let releaseVerifySave!: () => void;
+    const verifySavePaused = new Promise<void>((r) => {
+      releaseVerifySave = r;
+    });
+    let onVerifySaveReached!: () => void;
+    const verifySaveReached = new Promise<void>((r) => {
+      onVerifySaveReached = r;
+    });
+    let seenIfAbsent = false;
+
+    const pact = Pact.create({
+      ...BASE,
+      hooks: {
+        saveMagicLink: async (record, opts) => {
+          if (opts?.ifAbsent) {
+            seenIfAbsent = true;
+            onVerifySaveReached();
+            await verifySavePaused;
+            if (links.has(record.id)) return;
+          }
+          links.set(record.id, record);
+        },
+        consumeMagicLink: (id) => {
+          const record = links.get(id) ?? null;
+          links.delete(id);
+          return record;
+        },
+      },
+    });
+
+    const first = await pact.requestMagicLink('ada@example.dev', {
+      kind: 'CODE',
+    });
+    const wrong = first.token === '000000' ? '000001' : '000000';
+
+    // Start a wrong-guess verification; it consumes the first code and pauses before write-back.
+    const verifyPromise = pact.verifyMagicLinkCode('ada@example.dev', wrong);
+    await verifySaveReached;
+
+    // While the wrong guess is mid-flight, a resend stores a brand-new code.
+    const second = await pact.requestMagicLink('ada@example.dev', {
+      kind: 'CODE',
+    });
+
+    // Release the wrong guess's ifAbsent write-back; it must not clobber `second`.
+    releaseVerifySave();
+    asserts.assertEquals(await verifyPromise, null);
+    asserts.assert(seenIfAbsent);
+
+    // The newly emailed code still verifies cleanly.
+    asserts.assertEquals(
+      await pact.verifyMagicLinkCode('ada@example.dev', second.token),
+      { identifier: 'ada@example.dev' },
+    );
+  });
+
+  it('handles JSON-serialized ISO expiresAt defensively and fails closed on corrupt expiry values', async () => {
+    const rawStore = new Map<string, string>();
+    const pact = Pact.create({
+      ...BASE,
+      hooks: {
+        saveMagicLink: (record, opts) => {
+          if (opts?.ifAbsent && rawStore.has(record.id)) return;
+          rawStore.set(record.id, JSON.stringify(record));
+        },
+        consumeMagicLink: (id) => {
+          const raw = rawStore.get(id);
+          rawStore.delete(id);
+          // Simulates Redis JSON.parse without Date revival.
+          return raw ? JSON.parse(raw) as PactStoredMagicLink : null;
+        },
+      },
+    });
+
+    const { token } = await pact.requestMagicLink('redis@example.dev');
+    asserts.assertEquals(await pact.verifyMagicLink(token), {
+      identifier: 'redis@example.dev',
+    });
+
+    // Corrupt non-Date/non-ISO expiresAt fails closed as expired (no TypeError).
+    const bad = await pact.requestMagicLink('corrupt@example.dev');
+    const badId = await sha256(bad.token);
+    rawStore.set(
+      badId,
+      JSON.stringify({
+        id: badId,
+        identifier: 'corrupt@example.dev',
+        expiresAt: 12345,
+      }),
+    );
+    asserts.assertEquals(await pact.verifyMagicLink(bad.token), null);
   });
 });
