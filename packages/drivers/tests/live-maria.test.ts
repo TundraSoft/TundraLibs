@@ -21,6 +21,8 @@ const CONFIG = {
     : env.get('MARIA_DB') || 'mysql',
   username: env.get('MARIA_USER') || 'root',
   password: env.get('MARIA_PASSWORD') || undefined,
+  // A MySQL 8 account logs in over plain TCP only with the server's RSA key.
+  allowPublicKeyRetrieval: true,
 };
 
 await runLiveSuite('maria', () => new MariaEngine('oql-live', CONFIG));
