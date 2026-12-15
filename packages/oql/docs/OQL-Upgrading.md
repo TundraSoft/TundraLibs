@@ -8,7 +8,6 @@ changelog has those.
 
 - [1.8.0](#180)
   - [SQLite `ARRAY_AGG` keeps every digit of a REAL and holds a BLOB](#sqlite-array_agg-keeps-every-digit-of-a-real-and-holds-a-blob)
-- [1.7.1](#171)
   - [MongoDB: the conditions on one join hold for one joined document](#mongodb-the-conditions-on-one-join-hold-for-one-joined-document)
   - [MongoDB writes and filters that ran differently](#mongodb-writes-and-filters-that-ran-differently)
 - [1.7.0](#170)
@@ -51,8 +50,6 @@ written form, such as `0.3` and `'0.3'` on SQLite 3.54, are one, where
 they were two. The bytes `X'0102'` and the TEXT `'\x0102'` are one too.
 Which of a merged pair is listed depends on row order. See
 [JSON_ROW and ARRAY_AGG values](OQL-Compatibility.md#json_row-and-array_agg-values).
-
-## 1.7.1
 
 ### MongoDB: the conditions on one join hold for one joined document
 
