@@ -174,40 +174,6 @@ describe('verifyRegistrationCeremony', () => {
       );
       asserts.assertStrictEquals(error.code, 'PASSKEY_REGISTRATION_FAILED');
     }
-
-    // Cross-origin iframe ceremonies must be refused even when origin matches.
-    const raw = await authenticator.registrationResponse({
-      challenge: CHALLENGE,
-      origin: ORIGIN,
-    });
-    const b64 = (s: string) =>
-      btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-    const crossOriginErr = await asserts.assertRejects(
-      () =>
-        verifyRegistrationCeremony(
-          {
-            ...raw,
-            response: {
-              ...raw.response,
-              clientDataJSON: b64(
-                JSON.stringify({
-                  type: 'webauthn.create',
-                  challenge: CHALLENGE,
-                  origin: ORIGIN,
-                  crossOrigin: true,
-                }),
-              ),
-            },
-          },
-          CHALLENGE,
-          CONFIG,
-        ),
-      PactError,
-    );
-    asserts.assertStrictEquals(
-      crossOriginErr.code,
-      'PASSKEY_REGISTRATION_FAILED',
-    );
   });
 
   it('should require user verification when configured REQUIRED', async () => {

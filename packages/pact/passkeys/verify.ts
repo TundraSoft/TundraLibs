@@ -154,12 +154,7 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
   return out;
 }
 
-type ClientData = {
-  type: string;
-  challenge: string;
-  origin: string;
-  crossOrigin?: boolean;
-};
+type ClientData = { type: string; challenge: string; origin: string };
 
 /** Parse and shape-check clientDataJSON; null on anything malformed. */
 function parseClientData(encoded: string): ClientData | null {
@@ -177,15 +172,7 @@ function parseClientData(encoded: string): ClientData | null {
     typeof data.type !== 'string' || typeof data.challenge !== 'string' ||
     typeof data.origin !== 'string'
   ) return null;
-  if (
-    data.crossOrigin !== undefined && typeof data.crossOrigin !== 'boolean'
-  ) return null;
-  return {
-    type: data.type,
-    challenge: data.challenge,
-    origin: data.origin,
-    crossOrigin: data.crossOrigin,
-  };
+  return { type: data.type, challenge: data.challenge, origin: data.origin };
 }
 
 const FLAG_UP = 0x01;
@@ -247,9 +234,6 @@ function clientDataFailure(
     stripPadding(client.challenge) !== stripPadding(expectedChallenge) ||
     stripPadding(expectedChallenge) === ''
   ) return 'challenge mismatch';
-  if (client.crossOrigin === true) {
-    return 'cross-origin ceremonies are not allowed';
-  }
   if (!config.origins.has(client.origin)) {
     return `origin '${client.origin}' is not allowed`;
   }

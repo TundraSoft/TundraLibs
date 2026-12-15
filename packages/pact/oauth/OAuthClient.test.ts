@@ -2713,7 +2713,7 @@ describe('custom fetch transport, User-Agent, extraParams, AUTO clientAuth, OIDC
     await expectCode(throwsCb.authorizationUrl(), 'OAUTH_EXCHANGE_FAILED');
   });
 
-  it('hardens missing id_token, invalid idToken policy, empty expectedState, and dot path segments', async () => {
+  it('hardens missing id_token under REQUIRED, invalid idToken policy, empty expectedState, and dot path segments', async () => {
     asserts.assertThrows(
       () =>
         new OAuthClient('bad-policy', {
@@ -2795,28 +2795,33 @@ describe('custom fetch transport, User-Agent, extraParams, AUTO clientAuth, OIDC
     );
     asserts.assertStrictEquals(noIdErr.code, 'OAUTH_IDTOKEN_INVALID');
 
+    // Without REQUIRED, a nonce alone does not demand an id_token: the
+    // login falls back to userinfo (custom scopes may omit `openid`).
     const googlePref = new OAuthClient('g-nonce', {
       kind: 'GOOGLE',
       clientId: 'cid',
       clientSecret: 'sec',
       redirectUri: 'https://app.example.dev/cb',
-      fetch: () =>
+      fetch: (_input, init) =>
         Promise.resolve(
-          new Response(JSON.stringify({ access_token: 'at' }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          }),
+          new Response(
+            JSON.stringify(
+              init?.method === 'POST'
+                ? { access_token: 'at' }
+                : { sub: 'g-9', email: 'ada@gmail.test' },
+            ),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            },
+          ),
         ),
     });
-    const nonceErr = await asserts.assertRejects(
-      () =>
-        googlePref.callback({
-          code: 'c',
-          verifier: 'v',
-          expectedNonce: 'n-123',
-        }),
-      PactError,
-    );
-    asserts.assertStrictEquals(nonceErr.code, 'OAUTH_IDTOKEN_INVALID');
+    const profile = await googlePref.callback({
+      code: 'c',
+      verifier: 'v',
+      expectedNonce: 'n-123',
+    });
+    asserts.assertStrictEquals(profile.id, 'g-9');
   });
 });

@@ -814,11 +814,11 @@ export class OAuthClient extends RESTler {
     // Verify the id_token whenever an OIDC provider returns one (or the
     // caller supplied expectedNonce), retaining the verified claims so
     // callers can inspect provider-specific claims (Microsoft `tid` /
-    // `xms_edov`, Google `hd`) without re-decoding. Fail closed when the
-    // caller opted into nonce verification or `idToken: 'REQUIRED'` and
-    // the provider omitted `id_token`.
-    const requireIdToken = params.expectedNonce !== undefined ||
-      (this.__preset.oidc === true && this.__config.idToken === 'REQUIRED');
+    // `xms_edov`, Google `hd`) without re-decoding. Under
+    // `idToken: 'REQUIRED'` an OIDC provider that omits `id_token` fails
+    // the login; otherwise identity comes from userinfo.
+    const requireIdToken = this.__preset.oidc === true &&
+      this.__config.idToken === 'REQUIRED';
     let idTokenClaims: Record<string, unknown> | undefined;
     if (
       tokens.idToken !== undefined &&

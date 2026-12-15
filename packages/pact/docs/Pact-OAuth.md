@@ -266,9 +266,10 @@ concrete tenant GUIDs pin both `iss` and `tid`, domain-style tenants (such as
 accounts only. The `idToken` option sets the
 availability policy: `'PREFERRED'` (default) degrades to claim-validated
 decoding when the key set is unreachable, emitting the `idTokenUnverified`
-event; `'REQUIRED'` fails the login instead. Signature and claim failures are
-fatal under both policies, and the OIDC nonce is enforced whenever
-`expected.nonce` is supplied.
+event, and reads identity from userinfo when the provider returns no
+`id_token`; `'REQUIRED'` fails the login in both cases. Signature and claim
+failures are fatal under both policies, and the OIDC nonce is checked on every
+returned `id_token` whenever `expected.nonce` is supplied.
 
 ## RP-Initiated Logout
 
