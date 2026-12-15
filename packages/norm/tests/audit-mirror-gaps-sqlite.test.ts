@@ -1,7 +1,7 @@
 /**
  * The audit replica follows writes whose rows the write's own filter
  * cannot find again, and rows the database changes through a foreign
- * key.
+ * key, an upsert's conflict update included.
  *
  * @module
  */
@@ -16,7 +16,14 @@ import {
 import * as asserts from '@std/asserts';
 import { makeTempDir, removeDir } from '@tundralibs/compat/file';
 import '@tundralibs/norm/engines/sqlite';
-import { Column, Entity, Norm, type NormDb, Schema } from '../mod.ts';
+import {
+  Column,
+  Entity,
+  Norm,
+  type NormDb,
+  NormQueryError,
+  Schema,
+} from '../mod.ts';
 import { Migrator } from '../migrations/mod.ts';
 
 const Orgs = Entity('am_orgs', {
@@ -146,6 +153,34 @@ describe('norm audit mirrors every row a write changes (live sqlite)', () => {
     );
   });
 
+  it('a primary key set to a LITERAL closes the old key and opens the new one', async () => {
+    await db.repo('Tasks').updateByPK(
+      { id: { $$_expression: 'LITERAL', args: 200 } } as never,
+      { id: 100 },
+    );
+    asserts.assertEquals(
+      (await versions('am_task_audit', 'id')).filter((v) => v.id !== 101),
+      [{ id: 100, open: false }, { id: 200, open: true }],
+    );
+  });
+
+  it('refuses a primary key set from an expression, before any write', async () => {
+    const err = await asserts.assertRejects(
+      () =>
+        db.repo('Tasks').update(
+          { id: { $$_expression: 'ADD', args: ['@id', 100] } } as never,
+          { '@status': 'open' },
+        ),
+      NormQueryError,
+    );
+    asserts.assertEquals(err.context.code, 'AUDIT_KEY_EXPRESSION');
+    asserts.assertEquals(
+      (await db.repo('Tasks').find({}, { orderBy: { '@id': 'ASC' } })).data
+        .map((t) => t.id),
+      [100, 101],
+    );
+  });
+
   it('a cascading delete closes the removed rows, through a table that is not audited', async () => {
     await db.repo('Orgs').delete({ '@id': 1 });
     asserts.assertEquals(
@@ -187,6 +222,20 @@ describe('norm audit mirrors every row a write changes (live sqlite)', () => {
 
   it('ON UPDATE CASCADE is mirrored as a new version', async () => {
     await db.repo('Orgs').update({ code: 'z' }, { '@id': 2 });
+    asserts.assertEquals(
+      await versions('am_badge_audit', 'id, orgCode'),
+      [
+        { id: 1, orgCode: 'a', open: true },
+        { id: 2, orgCode: 'b', open: false },
+        { id: 2, orgCode: 'z', open: true },
+      ],
+    );
+  });
+
+  it('ON UPDATE CASCADE from an upsert conflict is mirrored as a new version', async () => {
+    await db.repo('Orgs').upsert([{ id: 2, code: 'z' }, { id: 3, code: 'c' }], {
+      conflictKeys: ['id'],
+    });
     asserts.assertEquals(
       await versions('am_badge_audit', 'id, orgCode'),
       [

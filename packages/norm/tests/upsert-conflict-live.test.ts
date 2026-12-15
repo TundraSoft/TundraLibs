@@ -1,8 +1,9 @@
 /**
  * `upsert(..., { updateOnConflict: [] })` against REAL databases —
  * SQLite, Postgres and MariaDB: the row a conflict left alone comes back
- * whatever form the engine holds its conflict key in. Engines that are
- * unreachable are skipped, not failed, unless `LIVE_DB_REQUIRED=true`.
+ * whatever form the engine holds its conflict key in, and one read finds
+ * every such row of a batch. Engines that are unreachable are skipped,
+ * not failed, unless `LIVE_DB_REQUIRED=true`.
  *
  * @module
  */
@@ -103,9 +104,11 @@ for (const [i, fx] of FIXTURES.entries()) {
   describe(`norm upsert that leaves a conflict alone — live ${fx.name}`, () => {
     const { norm, reason } = OPENED[i]!;
     let db: Db | undefined;
+    let queries = 0;
 
     beforeAll(async () => {
       if (norm === undefined) return;
+      norm.on('query', () => void queries++);
       db = open(norm);
       await db.raw('DROP TABLE IF EXISTS ucl_keys');
       await db.raw(`CREATE TABLE ucl_keys (${DDL})`);
@@ -151,6 +154,35 @@ for (const [i, fx] of FIXTURES.entries()) {
       );
       asserts.assertEquals(batch.count, 1, 'only the new row was written');
       asserts.assertEquals(batch.data.map((r) => r.id), [1, 9]);
+    });
+
+    it('reads every row a batch left alone in one query', async () => {
+      if (db === undefined) {
+        requireLive(reason);
+        console.warn(`  (skipped) ${reason}`);
+        return;
+      }
+      // Postgres and MariaDB read a UUID back in lower case.
+      const ref = (n: number) => `A0EEBC99-9C0B-4EF8-BB6D-6BB9BD3800${n}`;
+      const keyRow = (id: number, refOf: number) => ({
+        id,
+        amount: id + 0.25,
+        born: new Date(Date.UTC(2026, 4, id - 20)),
+        clock: `${String(id % 24).padStart(2, '0')}:45`,
+        code: `k${id}`,
+        ref: ref(refOf),
+      });
+      await db.repo('Keys').insert([keyRow(21, 21), keyRow(22, 22)]);
+      const before = queries;
+      const batch = await db.repo('Keys').upsert(
+        [keyRow(31, 21), keyRow(32, 22), keyRow(33, 21)],
+        { conflictKeys: ['ref'], updateOnConflict: [] },
+      );
+      asserts.assertEquals(batch.count, 0, 'nothing was written');
+      asserts.assertEquals(batch.data.map((r) => r.id), [21, 22, 21]);
+      // The conflict lookup, the upsert, and one read of the rows whose
+      // key no stored value equals as sent.
+      asserts.assert(queries - before <= 3, `${queries - before} queries`);
     });
 
     it('returns each row of a batch whose conflict key is null', async () => {

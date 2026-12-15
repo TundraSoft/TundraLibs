@@ -6,6 +6,10 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.17.0](#1170)
+  - [A `rotateKey` dry run with `skipUndecryptable` decrypts](#a-rotatekey-dry-run-with-skipundecryptable-decrypts)
+  - [`verify()` checks primary keys and foreign-key actions](#verify-checks-primary-keys-and-foreign-key-actions)
+  - [An upsert's foreign-key action reaches the audit replica](#an-upserts-foreign-key-action-reaches-the-audit-replica)
 - [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
   - [PostgreSQL refuses a cascading truncate that reaches a temporal table](#postgresql-refuses-a-cascading-truncate-that-reaches-a-temporal-table)
@@ -14,6 +18,15 @@ changelog has those.
   - [A migrator without an advisory lock also locks a row in the database](#a-migrator-without-an-advisory-lock-also-locks-a-row-in-the-database)
   - [`rollback()` reads the applied head inside its locks and refuses drift](#rollback-reads-the-applied-head-inside-its-locks-and-refuses-drift)
   - [`advisoryLockHeld()` answers for each holder of a key](#advisorylockheld-answers-for-each-holder-of-a-key)
+  - [A `cuid2()` or `objectId()` column loads on Workers](#a-cuid2-or-objectid-column-loads-on-workers)
+  - [A temporal `unique` with `EffectiveTo` is accepted again](#a-temporal-unique-with-effectiveto-is-accepted-again)
+  - [An `insertOnly()` column is not stamped by `defaultOnUpdate()`](#an-insertonly-column-is-not-stamped-by-defaultonupdate)
+  - [A definition mistake throws `NormDefinitionError`](#a-definition-mistake-throws-normdefinitionerror)
+  - [A JSON list through a to-many relation is met by one related row](#a-json-list-through-a-to-many-relation-is-met-by-one-related-row)
+  - [Audit tells timestamp keys apart to the millisecond](#audit-tells-timestamp-keys-apart-to-the-millisecond)
+  - [An audited update that sets the key from an expression is refused](#an-audited-update-that-sets-the-key-from-an-expression-is-refused)
+  - [A SQLite rebuild runs after the version's other table changes](#a-sqlite-rebuild-runs-after-the-versions-other-table-changes)
+  - [`status()` and `plan()` create no history table](#status-and-plan-create-no-history-table)
   - [On a one-connection pool a second advisory-lock caller waits](#on-a-one-connection-pool-a-second-advisory-lock-caller-waits)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
@@ -43,6 +56,39 @@ changelog has those.
   - [A relation projection without the primary key keeps rows apart](#a-relation-projection-without-the-primary-key-keeps-rows-apart)
   - [A to-one relation that can match several rows returns each row once](#a-to-one-relation-that-can-match-several-rows-returns-each-row-once)
   - [A matched relation row whose projected columns are all NULL is kept](#a-matched-relation-row-whose-projected-columns-are-all-null-is-kept)
+
+## 1.17.0
+
+### A `rotateKey` dry run with `skipUndecryptable` decrypts
+
+In 1.16 a `rotateKey()` dry run decrypted nothing, so with
+`skipUndecryptable: true` it reported no undecryptable cells and counted
+every cell as one to rotate. It now decrypts each cell the real run
+would, still writing nothing, and reports the same `undecryptable`
+entries and counts as the real run. Such a preview takes as long as the
+real run's decrypts. A dry run without `skipUndecryptable` is unchanged.
+
+### `verify()` checks primary keys and foreign-key actions
+
+`verify()` now compares each table's primary key, in key order, and the
+`ON DELETE` and `ON UPDATE` actions of each foreign key, on PostgreSQL,
+MariaDB and SQLite. On MongoDB it compares the keys of the `_pk` index.
+A database that reported nothing can now report a `primaryKey` finding,
+or a `foreignKey` finding whose `expected` and `actual` name the
+actions. An action the snapshot leaves out is compared as the engine's
+own default: `RESTRICT` or `NO ACTION` on MariaDB and MySQL, `NO ACTION`
+elsewhere. `notChecked` no longer lists either. Code that switches over a finding's `object`
+meets a new value, `primaryKey`.
+
+### An upsert's foreign-key action reaches the audit replica
+
+An `upsert()` whose conflict update sets a column that a foreign key
+with `onUpdate: 'CASCADE'` or `'SET_NULL'` references now mirrors each
+audited row the database changes through that key, as `update()` does:
+the row's open version closes and a version with its new state opens.
+Before, those rows kept their old version open. Such an upsert reads
+the affected rows before and after the write, and on a
+transaction-capable engine runs in one transaction.
 
 ## 1.16.1
 
@@ -117,6 +163,129 @@ caller holds the same key, the first one's exit no longer makes
 `advisoryLockHeld()` report the second one's lock gone. `fn` now
 receives the lock's connection id; pass it to `advisoryLockHeld()` to
 ask about that call's own lock, which the Migrator does.
+
+### A `cuid2()` or `objectId()` column loads on Workers
+
+1.16.0 drew a cuid2 id when a `Column.cuid2()` column was defined, to
+check its length, and `Column.objectId()` drew its machine id there.
+Cloudflare Workers refuse random values at global scope, so a schema
+module with either column failed to load on Workers. `cuid2()` now
+checks the length without drawing, and `objectId()` makes its generator
+on the first insert.
+
+### A temporal `unique` with `EffectiveTo` is accepted again
+
+1.16.0 refused every `unique` on a temporal table. A unique that
+includes the table's `EffectiveTo` column holds one current version per
+value, as it did in 1.15, and `Entity()` accepts it again. A unique
+without it is still refused with `INVALID_INDEX`; see
+[Temporal](NORM-Temporal.md#defining-one).
+
+### An `insertOnly()` column is not stamped by `defaultOnUpdate()`
+
+1.15 stamped an `.insertOnly()` column that also declared
+`.defaultOnUpdate()` on every update, and 1.16.0 refused the pair with
+`INVALID_COLUMN`. `Entity()` now accepts it and drops the update
+default, so an update leaves the column as it is. `norm.use()` emits a
+`warning` event with the code `update-default-ignored` for each such
+column.
+
+To keep a column out of update payloads and still stamp it on every
+update, drop `.insertOnly()` and leave the column out of the entity's
+`update` pick-list:
+
+```typescript
+import { Column, Entity } from '@tundralibs/norm';
+
+const Posts = Entity('posts', {
+  id: Column.integer(),
+  title: Column.varchar(80),
+  touchedAt: Column.timestamp().defaultOnUpdate(() => new Date()),
+}, { pk: ['id'], update: ['title'] });
+```
+
+### A definition mistake throws `NormDefinitionError`
+
+A builder call the column kind refuses, such as `.guard()` twice,
+`.encrypt().encrypt()` or `.default()` on a `mask`, threw a plain
+`Error`, and so did an `Entity()` or `Schema()` option that cannot work,
+such as an empty name, an encrypted `temporal.key` or `temporal`
+together with `audit`. Each now throws `NormDefinitionError` with the
+code `INVALID_COLUMN`, `INVALID_INDEX`, `INVALID_ENTITY` or
+`DUPLICATE_ENTITY`; see
+[Definition and registry codes](NORM-Errors.md#definition-and-registry-codes).
+The old text is the issue's message, so `error.message` reads
+`Invalid model definition (1 issue):` and then
+`<model>.<path>: <old text>`. A check that the message contains the old
+text still matches.
+
+`memorySource()` threw a `TypeError` for a snapshot key that is not a
+positive integer. It now throws `NormMigrationError` with the code
+`INVALID_SOURCE` and the same message, so a `catch` that tests for
+`TypeError` no longer matches it.
+
+### A JSON list through a to-many relation is met by one related row
+
+A filter through a relation the read does not project runs as an EXISTS
+subquery. A `$in`, `$nin` or list of JSON objects in it, such as
+`{ '@Items.@id': 2, '@Items.@meta': { $in: [{ a: 1 }] } }`, became a
+subquery of its own, so two different related rows could meet the
+filter. One related row must now meet the list and the relation's other
+conditions together, and such a filter returns fewer rows than before.
+A filter on a keyed digest in the `legacyHashes` window changes the same
+way.
+
+### Audit tells timestamp keys apart to the millisecond
+
+When a foreign-key action deleted or changed rows of an audited table,
+norm matched those rows by their primary key as text, which drops a
+timestamp's milliseconds. Two rows whose keys were less than a second
+apart were taken for one, so a cascading delete on Postgres or MariaDB
+left one of their replica versions open. Each row's version is now
+closed. A version an earlier release left open stays open.
+
+### An audited update that sets the key from an expression is refused
+
+An `update()` on an audited entity that sets a primary-key column from
+an expression, such as `{ id: { $$_expression: 'ADD', args: ['@id', 100] } }`,
+ran, but the replica did not follow the key change: the old key's
+version stayed open. It now throws a `NormQueryError` with code
+`AUDIT_KEY_EXPRESSION` before any write. A key set to bytes or to a
+`LITERAL` had the same gap; it is now mirrored like any other value, so
+the old key's version closes and the new key's opens.
+
+### A SQLite rebuild runs after the version's other table changes
+
+On SQLite, Turso and D1, a version that rebuilds one table and changes
+another now runs the rebuild after the other table's statements, such
+as an added column or an index change. Before, a rebuild could run
+first. On Turso and D1 that failed with `foreign key mismatch` when the
+rebuilt table gained a foreign key to a column made `unique` in the
+same version. It failed after the table was renamed aside, so
+`<name>__pre_migrate` holds every row. Before applying again, put the
+table back and drop the version's checkpoint, if it has one. `orders`
+and version `2` are placeholders:
+
+```sql
+DROP TABLE "orders";
+ALTER TABLE "orders__pre_migrate" RENAME TO "orders";
+DELETE FROM _norm_migration_progress WHERE version = 2;
+```
+
+Versions already applied are not affected. A pending version with such
+a plan has a new plan hash:
+
+- A `.sqlite.sql` plan artifact stored for it fails with
+  `PLAN_HASH_MISMATCH`. Run `renderPlans()` and review the new file.
+- On Turso and D1, a version that failed partway under the old plan
+  refuses with `PLAN_CHANGED`. Reconcile the schema by hand, then
+  delete its row from `_norm_migration_progress`.
+
+### `status()` and `plan()` create no history table
+
+`status()`, `plan()` and `apply({ dryRun: true })` created
+`_norm_migrations` when it was missing. They now read a missing table
+as version 0, as `verify()` does. `apply()` still creates it.
 
 ### On a one-connection pool a second advisory-lock caller waits
 
@@ -443,9 +612,13 @@ any other drift, restore the file from version control.
 `Entity()` now throws `NormDefinitionError` for a definition that could
 never work, where 1.15 accepted it and failed later or did nothing: an
 index on an encrypted column, `SET_NULL` on a NOT NULL key column, and
-the other cases under `INVALID_COLUMN`, `INVALID_FK` and `INVALID_INDEX`
-in [Definition and registry codes](NORM-Errors.md#definition-and-registry-codes).
-Fix such a definition before you deploy 1.16.
+the other cases 1.15 accepted under `INVALID_COLUMN`, `INVALID_FK` and
+`INVALID_INDEX` in
+[Definition and registry codes](NORM-Errors.md#definition-and-registry-codes).
+Fix such a definition before you deploy 1.16. 1.16.0 also refused two
+definitions that worked in 1.15: a temporal `unique` that includes
+`EffectiveTo`, and `.insertOnly()` with `.defaultOnUpdate()`. 1.16.1
+accepts both; see [1.16.1](#1161).
 
 ### A number enum with a fraction is stored as DOUBLE
 

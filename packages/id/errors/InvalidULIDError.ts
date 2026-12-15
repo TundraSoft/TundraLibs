@@ -48,6 +48,9 @@ export type InvalidULIDErrorMeta = {
  * ```
  */
 export class InvalidULIDError extends IDError<InvalidULIDErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'InvalidULIDError';
+
   /**
    * Construct directly only when writing your own ULID decoder;
    * {@link getTimestamp} raises it itself.
@@ -64,6 +67,5 @@ export class InvalidULIDError extends IDError<InvalidULIDErrorMeta> {
     cause?: Error,
   ) {
     super(message, meta, cause);
-    if (new.target === InvalidULIDError) this.name = 'InvalidULIDError';
   }
 }

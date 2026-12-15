@@ -17,6 +17,9 @@ import { RESTlerErrorMeta } from './Base.ts';
  * {@link RESTlerRequest}, whose `timeout` (in seconds) was exceeded.
  */
 export class RESTlerTimeoutError extends RESTlerRequestError {
+  /** @ignore */
+  static override readonly errorName: string = 'RESTlerTimeoutError';
+
   /**
    * Build the error with a fixed timeout message and the timed-out `request`
    *
@@ -32,6 +35,5 @@ export class RESTlerTimeoutError extends RESTlerRequestError {
       meta,
       cause,
     );
-    if (new.target === RESTlerTimeoutError) this.name = 'RESTlerTimeoutError';
   }
 }

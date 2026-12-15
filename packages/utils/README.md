@@ -90,6 +90,7 @@ npx jsr add @tundralibs/utils
 | [throttle](https://github.com/TundraSoft/TundraLibs/wiki/Utils-Throttle)                 | Function throttling for rate-limiting execution                       | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Utils-Throttle)         |
 | [Types](https://github.com/TundraSoft/TundraLibs/wiki/Utils-Types)                       | Advanced TypeScript utility types for type manipulation               | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Utils-Types)            |
 | [variableReplacer](https://github.com/TundraSoft/TundraLibs/wiki/Utils-VariableReplacer) | Template placeholder replacement with dot notation support            | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Utils-VariableReplacer) |
+| [Upgrade notes](https://github.com/TundraSoft/TundraLibs/wiki/Utils-Upgrading)           | Results and errors that changed between releases                      | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Utils-Upgrading)        |
 
 ## Quick Examples
 

@@ -194,9 +194,9 @@ export type Executor = {
   advisoryLockHeld?(key: string, txId?: string): Promise<boolean>;
   /**
    * MongoDB only, where `raw` has no SQL to run: every collection and
-   * view of the database, with the name, uniqueness and any partial
-   * filter of each index of a collection. Reads the catalog and changes
-   * nothing.
+   * view of the database, with the name, uniqueness, keys and any
+   * partial filter of each index of a collection. Reads the catalog and
+   * changes nothing.
    *
    * @since 1.16.0
    */
@@ -207,6 +207,8 @@ export type Executor = {
       readonly indexes: ReadonlyArray<{
         name: string;
         unique: boolean;
+        /** The indexed fields in order, as MongoDB lists them. */
+        key?: Record<string, unknown>;
         partialFilterExpression?: Record<string, unknown>;
       }>;
     }>
@@ -742,6 +744,7 @@ export function mongoExecutor(engine: MongoEngine): Executor {
           : (await db.collection(c.name).indexes()).map((ix) => ({
             name: String(ix.name),
             unique: ix.unique === true,
+            key: ix.key,
             ...(ix.partialFilterExpression !== undefined
               ? { partialFilterExpression: ix.partialFilterExpression }
               : {}),

@@ -166,8 +166,9 @@ definitions and move on.
 ### `status()`
 
 Compares the filesystem against the database: what is applied, what is
-pending, whether the applied head still matches its recorded hash, and
-which pending snapshots were edited.
+pending, whether the applied head still matches its recorded hash,
+which pending snapshots were edited, and which version a failed run
+left partway.
 
 ```typescript ignore
 const st = await mig.status();
@@ -185,6 +186,17 @@ const st = await mig.status();
 - `editedPending`: pending versions whose content, hashed again on every
   call, no longer matches the file's own `hash` field, ascending.
   `apply()` refuses while it is not empty.
+- `halfApplied`: present only when a failed `apply()` or `rollback()`
+  left a version partway, on an engine whose DDL does not roll back
+  (see [What happens when a statement fails halfway](#what-happens-when-a-statement-fails-halfway)).
+  Each entry has the `version`, the statements that ran (`completed`)
+  and, while the snapshots still produce that plan, the plan's `total`
+  and the `direction` (`apply` or `rollback`) of the run. Without
+  `total`, the next run refuses with `PLAN_CHANGED`.
+
+```typescript ignore
+// { …, halfApplied: [{ version: 3, completed: 2, total: 5, direction: 'apply' }] }
+```
 
 ### `verify()`
 
@@ -204,9 +216,9 @@ const { version, findings, notChecked } = await mig.verify();
 - `version`: the applied version compared with; `0` when nothing is
   applied, and then `findings` is empty.
 - `findings`: each has a `kind` (`missing`, `extra` or `differs`), the
-  `object` (`table`, `view`, `column`, `foreignKey` or `index`), the
-  `entity` key, the physical `name`, and for `differs` the `expected`
-  and `actual` values. On MariaDB and SQLite, which compare names
+  `object` (`table`, `view`, `column`, `primaryKey`, `foreignKey` or
+  `index`), the `entity` key, the physical `name`, and for `differs` the
+  `expected` and `actual` values. On MariaDB and SQLite, which compare names
   without case, names the database supplies are shown in lower case.
 - `leftover`: set when the finding is what a migration by norm 1.15 or
   earlier left, which a later version does not repair:
@@ -223,7 +235,9 @@ What it checks:
 | Each table and view exists, and is that kind  | ✅         | ✅      | ✅            | ✅      |
 | A view is materialized or plain               | ✅         | —¹      | —¹            | —¹      |
 | Columns missing or extra, and nullability     | ✅         | ✅      | ✅            | —       |
+| Primary key columns, in key order             | ✅         | ✅      | ✅            | ✅⁴     |
 | Foreign keys by name, and what they reference | ✅         | ✅      | by reference² | —       |
+| Foreign-key `ON DELETE` and `ON UPDATE`       | ✅⁵        | ✅⁵     | ✅⁵           | —       |
 | Indexes by name, and uniqueness               | ✅         | ✅      | ✅            | ✅      |
 | A unique's partial filter and lookup index    | —          | —       | —             | ✅³     |
 
@@ -232,13 +246,15 @@ plain view. ² SQLite keeps no constraint names, so its foreign keys are
 matched by the table and columns they reference. ³ The filter norm
 builds for a unique index over a `.nullable()` column, compared
 exactly, and the `ul_` lookup index beside it
-([TABLE](NORM-Schema.md#table)).
+([TABLE](NORM-Schema.md#table)). ⁴ The keys of the `_pk` index, when it
+exists; a missing one is reported as a missing index. ⁵ An action the
+snapshot leaves out is compared as the engine's own default: `RESTRICT`
+or `NO ACTION` on MariaDB and MySQL, `NO ACTION` elsewhere.
 
-Never checked: column types and defaults, primary keys, the columns of a
-view or an index, foreign-key `ON DELETE` and `ON UPDATE` actions, and
-view queries. Tables and views the snapshot does not name are never
-reported, nor is an index the engine adds itself, such as for a primary
-key. A column an audit replica retired is not reported as extra. Neon
+Never checked: column types and defaults, the columns of a view or an
+index, and view queries. Tables and views the snapshot does not name are
+never reported, nor is an index the engine adds itself, such as for a
+primary key. A column an audit replica retired is not reported as extra. Neon
 runs the Postgres queries, and Turso and D1 the SQLite ones.
 
 ### `plan()`
@@ -364,8 +380,8 @@ hand and apply again.
 The checkpoint is fingerprinted with a hash of the statement list. If the
 snapshots change while a version sits half-applied, the resume would
 skip the wrong statements, so `apply()` refuses with `PLAN_CHANGED`
-instead of guessing. Reconcile the schema by hand, delete the row from
-`_norm_migration_progress`, and re-run. Checkpoint rows are deleted the
+instead of guessing. Reconcile the schema by hand, call
+`clearProgress(version)` to delete the checkpoint, and re-run. Checkpoint rows are deleted the
 moment a version is recorded, so the table is empty on a healthy
 database and is never created at all on Postgres and SQLite.
 
@@ -961,6 +977,9 @@ Two more rules keep a rebuild from breaking what depends on the table:
 - When a version drops a table that a rebuilt table still references,
   the drop runs after the rebuild, so the old foreign key cannot delete
   the rebuilt table's rows or block the drop.
+- On SQLite, Turso and D1 the rebuilds run after the version's changes
+  to other tables, so a rebuilt table's new foreign key finds the
+  column and unique index it references.
 
 ### Caveats
 
@@ -1150,6 +1169,12 @@ status(): Promise<{
   pending: ReadonlyArray<number>;
   hashOk: boolean;
   editedPending: ReadonlyArray<number>;
+  halfApplied?: ReadonlyArray<{
+    version: number;
+    completed: number;
+    total?: number;
+    direction?: 'apply' | 'rollback';
+  }>;
 }>;
 
 verify(): Promise<VerifyResult>; // { version, findings, notChecked }
@@ -1177,6 +1202,9 @@ rollback(opts?: { to?: number; lockTimeoutMs?: number }): Promise<{
   reverted: ReadonlyArray<number>;
   durationMs: number;
 }>;
+
+// Delete a failed run's checkpoint; true when there was one.
+clearProgress(version: number, opts?: { lockTimeoutMs?: number }): Promise<boolean>;
 
 history(): Promise<Array<{
   version: number;

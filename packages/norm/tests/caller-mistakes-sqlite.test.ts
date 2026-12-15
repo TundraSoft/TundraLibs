@@ -165,6 +165,11 @@ describe('norm caller mistakes (live sqlite)', () => {
         'INVALID_PAGING',
         () => orders().findOne(undefined, { offset: 0.5 }),
       ],
+      [
+        'an offset given as text',
+        'INVALID_PAGING',
+        () => orders().find(undefined, { offset: '1' as never }),
+      ],
     ] as Array<[string, string, () => Promise<unknown>]>
   ) {
     it(`refuses ${what} as ${code}, before any query is sent`, async () => {

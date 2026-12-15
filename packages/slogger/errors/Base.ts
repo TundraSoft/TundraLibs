@@ -22,8 +22,6 @@ import { BaseError } from '@tundralibs/utils';
 export class SloggerError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
-  /** `'SloggerError'` for a SloggerError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === SloggerError
-    ? 'SloggerError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'SloggerError';
 }

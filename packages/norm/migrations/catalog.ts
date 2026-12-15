@@ -2,8 +2,8 @@
  * @module
  *
  * Reads what `Migrator.verify()` compares from the database's own
- * catalog: the tables and views, and of each table its columns, foreign
- * keys and indexes. Every statement here is a read. Each dialect's
+ * catalog: the tables and views, and of each table its columns, primary
+ * key, foreign keys and indexes. Every statement here is a read. Each dialect's
  * catalog SQL runs through `Executor.raw`, as the rebuild's `PRAGMA`s
  * do; MongoDB, which has no SQL, through `Executor.collections`.
  */
@@ -22,6 +22,10 @@ export type CatalogForeignKey = {
   readonly targetName: string;
   /** `column>referenced column` per pair, sorted. */
   readonly pairs: ReadonlyArray<string>;
+  /** The `ON DELETE` action, as OQL spells it (`SET_NULL`). */
+  readonly onDelete: string;
+  /** The `ON UPDATE` action, as OQL spells it. */
+  readonly onUpdate: string;
 };
 
 /** One table or view. Columns, keys and indexes are read for tables. */
@@ -29,6 +33,9 @@ export type CatalogRelation = {
   readonly kind: 'table' | 'view' | 'materialized';
   /** Column name → nullable. */
   readonly columns: ReadonlyMap<string, boolean>;
+  /** The primary key's columns in key order; empty when there is none.
+   * On MongoDB, the keys of the `_pk` index. */
+  readonly primaryKey: ReadonlyArray<string>;
   readonly foreignKeys: ReadonlyArray<CatalogForeignKey>;
   /** Index name → unique. */
   readonly indexes: ReadonlyMap<string, boolean>;
@@ -73,16 +80,31 @@ function pairsOf(rows: ReadonlyArray<{ col: string; ref: string }>): string[] {
   return rows.map((r) => `${r.col}>${r.ref}`).sort();
 }
 
+/** Postgres' one-letter `confdeltype` / `confupdtype` codes. */
+const PG_ACTIONS: Record<string, string> = {
+  a: 'NO_ACTION',
+  r: 'RESTRICT',
+  c: 'CASCADE',
+  n: 'SET_NULL',
+  d: 'SET_DEFAULT',
+};
+
+/** A catalog's spelled-out action (`SET NULL`) as OQL spells it. */
+const action = (v: unknown): string => str(v).toUpperCase().replace(' ', '_');
+
 /** Collects rows into relations, then freezes them. */
 class Builder {
   readonly rels = new Map<string, {
     kind: CatalogRelation['kind'];
     columns: Map<string, boolean>;
+    primaryKey: { col: string; ord: number }[];
     fks: Map<string, {
       name?: string;
       target: string;
       targetName: string;
       pairs: { col: string; ref: string }[];
+      onDelete: string;
+      onUpdate: string;
     }>;
     indexes: Map<string, boolean>;
     filters: Map<string, string>;
@@ -92,6 +114,7 @@ class Builder {
     this.rels.set(key, {
       kind,
       columns: new Map(),
+      primaryKey: [],
       fks: new Map(),
       indexes: new Map(),
       filters: new Map(),
@@ -109,6 +132,8 @@ class Builder {
       out.set(key, {
         kind: r.kind,
         columns: r.columns,
+        primaryKey: r.primaryKey.toSorted((a, b) => a.ord - b.ord)
+          .map((k) => k.col),
         indexes: r.indexes,
         filters: r.filters,
         foreignKeys: [...r.fks.values()].map((fk) => ({
@@ -116,6 +141,8 @@ class Builder {
           target: fk.target,
           targetName: fk.targetName,
           pairs: pairsOf(fk.pairs),
+          onDelete: fk.onDelete,
+          onUpdate: fk.onUpdate,
         })),
       });
     }
@@ -179,8 +206,25 @@ async function postgres(
   }
   for (
     const r of await rows(
+      `SELECT n.nspname AS sch, c.relname AS tbl, a.attname AS col, ` +
+        `k.ord AS ord ` +
+        `FROM pg_catalog.pg_constraint con ` +
+        `JOIN pg_catalog.pg_class c ON c.oid = con.conrelid ` +
+        `JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ` +
+        `CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(col, ord) ` +
+        `JOIN pg_catalog.pg_attribute a ` +
+        `ON a.attrelid = con.conrelid AND a.attnum = k.col ` +
+        `WHERE con.contype = 'p' AND n.nspname IN ${inSchemas}`,
+    )
+  ) {
+    b.table(key({ schema: str(r.sch), name: str(r.tbl) }))?.primaryKey
+      .push({ col: str(r.col), ord: Number(r.ord) });
+  }
+  for (
+    const r of await rows(
       `SELECT n.nspname AS sch, c.relname AS tbl, con.conname AS nm, ` +
         `rn.nspname AS refsch, r.relname AS reftbl, ` +
+        `con.confdeltype AS del, con.confupdtype AS upd, ` +
         `a.attname AS col, ra.attname AS refcol ` +
         `FROM pg_catalog.pg_constraint con ` +
         `JOIN pg_catalog.pg_class c ON c.oid = con.conrelid ` +
@@ -205,6 +249,8 @@ async function postgres(
       target: key(target),
       targetName: `${target.schema}.${target.name}`,
       pairs: [],
+      onDelete: PG_ACTIONS[str(r.del)] ?? str(r.del),
+      onUpdate: PG_ACTIONS[str(r.upd)] ?? str(r.upd),
     };
     fk.pairs.push({ col: str(r.col), ref: str(r.refcol) });
     t.fks.set(name, fk);
@@ -266,6 +312,31 @@ async function maria(
   }
   for (
     const r of await rows(
+      `SELECT TABLE_SCHEMA AS sch, TABLE_NAME AS tbl, COLUMN_NAME AS col, ` +
+        `ORDINAL_POSITION AS ord ` +
+        `FROM information_schema.KEY_COLUMN_USAGE ` +
+        `WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA IN ${inSchemas}`,
+    )
+  ) {
+    b.table(key({ schema: str(r.sch), name: str(r.tbl) }))?.primaryKey
+      .push({ col: fold(str(r.col)), ord: Number(r.ord) });
+  }
+  const actions = new Map<string, { del: string; upd: string }>();
+  for (
+    const r of await rows(
+      `SELECT CONSTRAINT_SCHEMA AS sch, TABLE_NAME AS tbl, ` +
+        `CONSTRAINT_NAME AS nm, DELETE_RULE AS del, UPDATE_RULE AS upd ` +
+        `FROM information_schema.REFERENTIAL_CONSTRAINTS ` +
+        `WHERE CONSTRAINT_SCHEMA IN ${inSchemas}`,
+    )
+  ) {
+    actions.set(
+      `${key({ schema: str(r.sch), name: str(r.tbl) })}|${fold(str(r.nm))}`,
+      { del: action(r.del), upd: action(r.upd) },
+    );
+  }
+  for (
+    const r of await rows(
       `SELECT TABLE_SCHEMA AS sch, TABLE_NAME AS tbl, ` +
         `CONSTRAINT_NAME AS nm, ` +
         `COLUMN_NAME AS col, REFERENCED_TABLE_SCHEMA AS refsch, ` +
@@ -276,15 +347,19 @@ async function maria(
         `AND TABLE_SCHEMA IN ${inSchemas}`,
     )
   ) {
-    const t = b.table(key({ schema: str(r.sch), name: str(r.tbl) }));
+    const tableKey = key({ schema: str(r.sch), name: str(r.tbl) });
+    const t = b.table(tableKey);
     if (t === undefined) continue;
     const name = fold(str(r.nm));
     const target = { schema: str(r.refsch), name: str(r.reftbl) };
+    const rules = actions.get(`${tableKey}|${name}`);
     const fk = t.fks.get(name) ?? {
       name,
       target: key(target),
       targetName: `${target.schema}.${target.name}`,
       pairs: [],
+      onDelete: rules?.del ?? '',
+      onUpdate: rules?.upd ?? '',
     };
     fk.pairs.push({ col: fold(str(r.col)), ref: fold(str(r.refcol)) });
     t.fks.set(name, fk);
@@ -335,6 +410,9 @@ async function sqlite(
     const table = quoted(names.get(k)!);
     for (const r of (await ex.raw<Row>(`PRAGMA table_info(${table})`)).data) {
       t.columns.set(fold(str(r.name)), !truthy(r.notnull));
+      // `pk` is the column's place in the primary key, from 1; 0 if none.
+      const ord = Number(r.pk);
+      if (ord > 0) t.primaryKey.push({ col: fold(str(r.name)), ord });
     }
     for (
       const r of (await ex.raw<Row>(`PRAGMA foreign_key_list(${table})`)).data
@@ -345,6 +423,8 @@ async function sqlite(
         target: fold(target),
         targetName: target,
         pairs: [],
+        onDelete: action(r.on_delete),
+        onUpdate: action(r.on_update),
       };
       fk.pairs.push({ col: fold(str(r.from)), ref: fold(str(r.to)) });
       t.fks.set(id, fk);
@@ -364,6 +444,10 @@ async function mongo(ex: Executor): Promise<Catalog> {
     b.relation(c.name, c.view ? 'view' : 'table');
     for (const ix of c.indexes) {
       b.table(c.name)?.indexes.set(ix.name, ix.unique);
+      const t = b.table(c.name);
+      if (ix.name === '_pk' && ix.key !== undefined && t !== undefined) {
+        t.primaryKey = Object.keys(ix.key).map((col, ord) => ({ col, ord }));
+      }
       if (ix.partialFilterExpression !== undefined) {
         b.table(c.name)?.filters.set(
           ix.name,
@@ -377,8 +461,8 @@ async function mongo(ex: Executor): Promise<Catalog> {
 
 /**
  * Read the catalog for `locations`: every table and view in their
- * schemas, and the columns, foreign keys and indexes of the tables among
- * them. Reads only.
+ * schemas, and the columns, primary key, foreign keys and indexes of the
+ * tables among them. Reads only.
  */
 export function readCatalog(
   ex: Executor,
