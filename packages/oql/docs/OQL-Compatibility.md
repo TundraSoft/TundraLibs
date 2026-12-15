@@ -302,6 +302,15 @@ visible under heavy throughput. If you don't need the rows back,
 prefer the lower-level `engine.insertOne(...)` / `engine.insertMany(...)`
 helpers, which skip the re-fetch.
 
+**MySQL specifics**: MySQL has no `RETURNING`.
+`new MariaTranslator({ flavour: 'mysql' })` leaves it out, and the
+`@tundralibs/drivers` maria engine, which picks that flavour on a MySQL
+server, reads the rows back by key after the write. The same flavour
+writes a `UUID` column as `CHAR(36)` and `CREATE INDEX` without
+`IF NOT EXISTS`, which MySQL does not have either, and casts a `LITERAL`
+JSON value to `JSON`: MySQL compares a JSON column with text as a JSON
+string, which no object equals.
+
 ### UPSERT semantics
 
 - **Postgres / SQLite**: `INSERT … ON CONFLICT (keys) DO UPDATE SET …`, or
