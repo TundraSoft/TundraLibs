@@ -19,4 +19,12 @@ export type MariaEngineOptions = SQLEngineOptions & EngineConnectOptions & {
    * engine's `Name`.
    */
   applicationName?: string;
+  /**
+   * Let the connector fetch a MySQL server's RSA public key, which MySQL
+   * 8's default `caching_sha2_password` login needs to send the password
+   * on a connection without TLS. The key arrives unauthenticated, so set
+   * it only on a network you trust; with `ssl` it is not needed. Defaults
+   * to `false`.
+   */
+  allowPublicKeyRetrieval?: boolean;
 };

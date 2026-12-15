@@ -8,6 +8,7 @@ not listed; the changelog has those.
 
 - [1.12.0](#1120)
   - [A MongoDB TLS failure fails the connect at once](#a-mongodb-tls-failure-fails-the-connect-at-once)
+  - [The maria engine writes MySQL's SQL to a MySQL server](#the-maria-engine-writes-mysqls-sql-to-a-mysql-server)
   - [A Postgres `SELECT … INTO` counts as a write in a nested block](#a-postgres-select--into-counts-as-a-write-in-a-nested-block)
 - [1.11.0](#1110)
   - [A Postgres number of more than 15 significant digits is sent as `numeric`](#a-postgres-number-of-more-than-15-significant-digits-is-sent-as-numeric)
@@ -34,6 +35,18 @@ fail at the TLS layer (a server without TLS, a refused certificate)
 rejected when server selection gave up, 30 s by default. It now rejects as
 soon as the driver reports the failure, within milliseconds, with the same
 `OPERATION_FAILED` code and reason.
+
+### The maria engine writes MySQL's SQL to a MySQL server
+
+On MySQL, `insert()` and `upsert()` failed with a syntax error at
+`RETURNING`, `createTable()` and `alterTable()` at a `UUID` column, and
+`createIndex()` with `ifNotExists` at `IF NOT EXISTS`. They now run, with
+MySQL's spelling ([MySQL](../engines/maria/Drivers-Maria.md#mysql)). An
+`insert()` or `upsert()` takes two to five statements in one transaction,
+and one more for every 500 rows past the first 500, which a `query` listener
+counts. A failed CHECK on MySQL was
+`QUERY_EXECUTION_FAILED` and is now `CHECK_VIOLATION`, with the
+constraint's name. MariaDB is unchanged.
 
 ### A Postgres `SELECT … INTO` counts as a write in a nested block
 
