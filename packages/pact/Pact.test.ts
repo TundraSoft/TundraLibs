@@ -124,7 +124,11 @@ function makeStore() {
         const user = byId.get(userId)!;
         byId.set(userId, { ...user, passwordHash: hash });
       },
-      saveResetToken: (r: PactStoredResetToken) => {
+      saveResetToken: (
+        r: PactStoredResetToken,
+        opts?: { readonly ifAbsent?: boolean },
+      ) => {
+        if (opts?.ifAbsent && resets.has(r.id)) return;
         resets.set(r.id, r);
       },
       consumeResetToken: (id: string) => {
@@ -2916,5 +2920,220 @@ describe('Pact magic links', () => {
       }),
     );
     asserts.assertEquals(await pact.verifyMagicLink(bad.token), null);
+  });
+
+  it('passes ifAbsent on verifyEmailCode retry write-back so a wrong guess never overwrites a concurrent resend', async () => {
+    const store = makeStore();
+    store.byId.set('u1', {
+      id: 'u1',
+      status: 'ACTIVE',
+      passwordHash: HASH,
+      grants: serializeGrants({ Post: 1n }),
+    });
+    store.byIdentifier.set('ada@example.dev', 'u1');
+    let releaseVerifySave!: () => void;
+    const verifySavePaused = new Promise<void>((r) => {
+      releaseVerifySave = r;
+    });
+    let onVerifySaveReached!: () => void;
+    const verifySaveReached = new Promise<void>((r) => {
+      onVerifySaveReached = r;
+    });
+    let seenIfAbsent = false;
+
+    const pact = Pact.create({
+      ...BASE,
+      hooks: {
+        ...store.hooks,
+        saveResetToken: async (record, opts) => {
+          if (opts?.ifAbsent) {
+            seenIfAbsent = true;
+            onVerifySaveReached();
+            await verifySavePaused;
+            if (store.resets.has(record.id)) return;
+          }
+          store.resets.set(record.id, record);
+        },
+      },
+    });
+
+    const first = (await pact.requestEmailVerification('ada@example.dev', {
+      kind: 'CODE',
+    }))!;
+    const wrong = first.token === '000000' ? '000001' : '000000';
+
+    const verifyPromise = pact.verifyEmailCode('ada@example.dev', wrong);
+    await verifySaveReached;
+
+    const second = (await pact.requestEmailVerification('ada@example.dev', {
+      kind: 'CODE',
+    }))!;
+
+    releaseVerifySave();
+    asserts.assertEquals(await verifyPromise, null);
+    asserts.assert(seenIfAbsent);
+    asserts.assertEquals(
+      await pact.verifyEmailCode('ada@example.dev', second.token),
+      'u1',
+    );
+  });
+
+  it('rejects whitespace-padded keyId even when warm in apiKey cache and revokes cached APIKEY principals on owner suspension', async () => {
+    const store = makeStore();
+    store.byId.set('u-owner', {
+      id: 'u-owner',
+      status: 'ACTIVE',
+      passwordHash: HASH,
+      grants: serializeGrants({ Post: 1n }),
+    });
+    store.keys.set('pact_ak_1', {
+      id: 'pact_ak_1',
+      userId: 'u-owner',
+      status: 'ACTIVE',
+      secret: 'sec-1',
+      grants: serializeGrants({ Post: 1n }),
+    });
+
+    const pact = Pact.create({
+      ...BASE,
+      hooks: store.hooks,
+      options: { cache: { ttl: { apiKey: 5, principal: 5 } } },
+    });
+
+    // Warm both apiKey and principal caches.
+    const ok = await pact.authenticate({
+      scheme: 'APIKEY',
+      keyId: 'pact_ak_1',
+      secret: 'sec-1',
+    });
+    asserts.assertEquals(ok.principal.id, 'pact_ak_1');
+    asserts.assert(await pact.hasPermission('pact_ak_1', 'Post', 'READ'));
+
+    // Padded keyId must NOT hit the warm apiKey cache.
+    await expectCode(
+      pact.authenticate({
+        scheme: 'APIKEY',
+        keyId: ' pact_ak_1',
+        secret: 'sec-1',
+      }),
+      'INVALID_CREDENTIALS',
+    );
+
+    // Suspending the owner + invalidating only the owner must immediately
+    // revoke the cached APIKEY principal.
+    store.byId.set('u-owner', {
+      ...store.byId.get('u-owner')!,
+      status: 'SUSPENDED',
+    });
+    await pact.invalidatePrincipal('u-owner');
+    asserts.assertFalse(await pact.hasPermission('pact_ak_1', 'Post', 'READ'));
+    asserts.assertEquals(await pact.principalOf('pact_ak_1'), null);
+    asserts.assertEquals(
+      (await pact.principalsOf(['pact_ak_1'])).get('pact_ak_1'),
+      null,
+    );
+  });
+
+  it('does not link OAuth onto an inactive account when linkVerifiedEmail is enabled', async () => {
+    const store = makeStore();
+    store.byId.set('u-pending', {
+      id: 'u-pending',
+      status: 'PENDING',
+      passwordHash: HASH,
+      grants: serializeGrants({}),
+    });
+    store.byIdentifier.set('victim@example.dev', 'u-pending');
+    let linkCalled = false;
+
+    const pact = Pact.create({
+      ...BASE,
+      hooks: {
+        ...store.hooks,
+        linkOAuth: () => {
+          linkCalled = true;
+        },
+      },
+      options: {
+        oauth: {
+          gh: {
+            kind: 'GITHUB',
+            clientId: 'cid',
+            clientSecret: 'csec',
+            redirectUri: 'https://app.example.dev/cb',
+            linkVerifiedEmail: true,
+            emailTrust: 'ALWAYS',
+            fetch: (input) => {
+              const url = String(input);
+              if (url.includes('access_token')) {
+                return Promise.resolve(
+                  new Response(JSON.stringify({ access_token: 'at' }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                  }),
+                );
+              }
+              return Promise.resolve(
+                new Response(
+                  JSON.stringify({ id: 42, email: 'victim@example.dev' }),
+                  {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                  },
+                ),
+              );
+            },
+          },
+        },
+      },
+    });
+
+    await expectCode(
+      pact.verifyOAuth('gh', { code: 'c', state: 's' }, {
+        state: 's',
+        codeVerifier: 'v',
+      }),
+      'NOT_ACTIVE',
+    );
+    asserts.assertFalse(linkCalled);
+  });
+
+  it('refresh handles ISO-string session dates without corrupting generation', async () => {
+    const store = makeStore();
+    store.byId.set('u1', {
+      id: 'u1',
+      status: 'ACTIVE',
+      passwordHash: HASH,
+      grants: serializeGrants({ Post: 1n }),
+    });
+    const rawSessions = new Map<string, string>();
+    const pact = Pact.create({
+      ...BASE,
+      hooks: {
+        ...store.hooks,
+        saveSession: (s) => {
+          rawSessions.set(s.id, JSON.stringify(s));
+        },
+        getSession: (id) => {
+          const raw = rawSessions.get(id);
+          return raw ? JSON.parse(raw) as PactStoredSession : null;
+        },
+        deleteSession: (id) => {
+          rawSessions.delete(id);
+        },
+      },
+      options: {
+        session: {
+          strategy: 'JWT',
+          secret: '0123456789abcdef0123456789abcdef',
+        },
+      },
+    });
+
+    const first = await pact.createSession('u1');
+    const rotated = await pact.refresh(first.session.refreshToken!);
+    asserts.assert(rotated.session.refreshToken);
+    // Grace-window concurrent refresh with ISO-string rotatedAt also works.
+    const graced = await pact.refresh(first.session.refreshToken!);
+    asserts.assert(graced.session.refreshToken);
   });
 });

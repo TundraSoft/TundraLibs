@@ -30,6 +30,7 @@ the shipped [middleware](../middleware/Pact-Middleware.md) does via
 | `PERMISSION_DENIED`                                                                                 | 403                                              |
 | `USER_EXISTS`                                                                                       | 409                                              |
 | `ENCRYPTION_INVALID`                                                                                | 400                                              |
+| `MFA_LOCKED`                                                                                        | 429                                              |
 | Everything else (`MISSING_HOOK`, `INVALID_GRANTS`, ...)                                             | 500 — config/storage faults, never auth verdicts |
 
 ## Enumeration resistance

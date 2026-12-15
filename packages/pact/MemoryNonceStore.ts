@@ -20,11 +20,21 @@ export class MemoryNonceStore {
     if (until !== undefined && until > now) return false;
     this.__expiry.delete(key);
     this.__expiry.set(key, now + ttl * 1000);
-    // Insertion order is expiry order for one TTL, so the sweep stops at
-    // the first live entry once the map is back within its bound.
+    // Sweep expired head entries first; if mixed TTLs leave expired entries
+    // behind a long-TTL head when over capacity, sweep all expired entries
+    // before evicting any live entry.
     for (const [entry, expires] of this.__expiry) {
-      if (expires > now && this.__expiry.size <= MAX_ENTRIES) break;
+      if (expires > now) break;
       this.__expiry.delete(entry);
+    }
+    if (this.__expiry.size > MAX_ENTRIES) {
+      for (const [entry, expires] of this.__expiry) {
+        if (expires <= now) this.__expiry.delete(entry);
+      }
+      for (const entry of this.__expiry.keys()) {
+        if (this.__expiry.size <= MAX_ENTRIES) break;
+        this.__expiry.delete(entry);
+      }
     }
     return true;
   }

@@ -111,7 +111,11 @@ export function compileTemplate(
   parts.push(source.slice(cursor));
   if (keys.length === 0) fail('template names no component');
   for (const required of MANDATORY[kind]) {
-    if (!keys.includes(required)) {
+    const satisfied = required === '@path'
+      ? keys.includes('@path') || keys.includes('@request-target') ||
+        keys.includes('@target-uri')
+      : keys.includes(required);
+    if (!satisfied) {
       fail(`template must include '\${${required}}'`);
     }
   }

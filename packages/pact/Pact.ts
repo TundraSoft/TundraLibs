@@ -554,7 +554,17 @@ export class Pact<B extends PermissionBits, M extends string>
         );
       }
     }
-    return ids.map((id, i) => cached[i] ?? found.get(id) ?? null);
+    const resolvedCached = await Promise.all(
+      cached.map(async (entry) =>
+        entry !== undefined && entry !== null &&
+          await this.__isKeyOwnerActive(entry)
+          ? entry
+          : entry === undefined
+          ? undefined
+          : null
+      ),
+    );
+    return ids.map((id, i) => resolvedCached[i] ?? found.get(id) ?? null);
   }
 
   /**
@@ -942,6 +952,7 @@ export class Pact<B extends PermissionBits, M extends string>
     }
     const existing = await getUser({ by: 'IDENTIFIER', identifier });
     if (existing !== null && verified && client.linkVerifiedEmail) {
+      if (!this.__activeStatusSet.has(existing.status)) return existing;
       const link = this._hooks.linkOAuth;
       if (link === undefined) {
         throw new PactError('MISSING_HOOK', { hook: 'linkOAuth' });
@@ -1142,10 +1153,14 @@ export class Pact<B extends PermissionBits, M extends string>
     // current-generation token look like theft).
     const session = await this.__getSessionAuthoritative(payload.sid);
     if (session === null) throw new PactError('INVALID_CREDENTIALS');
-    if (this.__sessionExpired(session)) {
+    const expiresAt = this.__parseDate(session.expiresAt);
+    if (expiresAt === null || expiresAt.getTime() <= Date.now()) {
       await this.__dropSession(payload.sid);
       throw new PactError('SESSION_EXPIRED');
     }
+    const rotatedAt = session.rotatedAt === undefined
+      ? null
+      : this.__parseDate(session.rotatedAt);
     const presented = payload.gen ?? -1;
     const current = session.generation ?? 0;
     const graceMs = (cfg.refresh?.grace ?? 30) * 1000;
@@ -1154,13 +1169,14 @@ export class Pact<B extends PermissionBits, M extends string>
       issueAt = current + 1;
       await this.__storeSession({
         ...session,
+        expiresAt,
         generation: issueAt,
         rotatedAt: new Date(),
       });
     } else if (
       presented === current - 1 && graceMs > 0 &&
-      session.rotatedAt !== undefined &&
-      Date.now() - session.rotatedAt.getTime() <= graceMs
+      rotatedAt !== null &&
+      Date.now() - rotatedAt.getTime() <= graceMs
     ) {
       // Concurrent-refresh race: both callers end up on the CURRENT
       // generation; no rotation, no reuse verdict.
@@ -1181,7 +1197,7 @@ export class Pact<B extends PermissionBits, M extends string>
         session.userId,
         payload.sid,
         issueAt,
-        session.expiresAt,
+        expiresAt,
       ),
     };
   }
@@ -1291,6 +1307,23 @@ export class Pact<B extends PermissionBits, M extends string>
         hook: 'getUser and saveResetToken',
       });
     }
+    if (
+      options === null || typeof options !== 'object' || Array.isArray(options)
+    ) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'requestEmailVerification',
+        reason: 'options must be an object',
+      });
+    }
+    if (
+      options.kind !== undefined && options.kind !== 'LINK' &&
+      options.kind !== 'CODE'
+    ) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'requestEmailVerification.kind',
+        reason: "must be 'LINK' or 'CODE'",
+      });
+    }
     const code = options.kind === 'CODE';
     if (code && consumeResetToken === undefined) {
       throw new PactError('MISSING_HOOK', { hook: 'consumeResetToken' });
@@ -1353,6 +1386,12 @@ export class Pact<B extends PermissionBits, M extends string>
         hook: 'getUser, saveResetToken and consumeResetToken',
       });
     }
+    if (
+      typeof identifier !== 'string' || identifier.length === 0 ||
+      typeof code !== 'string'
+    ) {
+      return null;
+    }
     const user = await getUser({ by: 'IDENTIFIER', identifier });
     if (user === null) return null;
     const record = await consumeResetToken(await this.__codeRecordId(user.id));
@@ -1362,10 +1401,18 @@ export class Pact<B extends PermissionBits, M extends string>
     ) {
       return null;
     }
-    const presented = await sha256(`${user.id}:${String(code).trim()}`);
+    const presented = await sha256(`${user.id}:${code.trim()}`);
     if (constantTimeEqual(presented, record.code)) return user.id;
     const attempts = (record.attempts ?? 0) + 1;
-    if (attempts < CODE_ATTEMPTS) await saveResetToken({ ...record, attempts });
+    if (attempts < CODE_ATTEMPTS) {
+      const expiresAt = record.expiresAt instanceof Date
+        ? record.expiresAt
+        : new Date(record.expiresAt);
+      await saveResetToken(
+        { ...record, expiresAt, attempts },
+        { ifAbsent: true },
+      );
+    }
     return null;
   }
 
@@ -2348,7 +2395,9 @@ export class Pact<B extends PermissionBits, M extends string>
       });
     }
     const cached = await this._cacheGet<PactPrincipal<M>>('principal', id);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) {
+      return await this.__isKeyOwnerActive(cached) ? cached : null;
+    }
     const epoch = this.__revocationEpoch;
     // Actor ids share one namespace, so an id that is not a user may be
     // an API key — without this fallback, id-based authz would silently
@@ -2935,6 +2984,7 @@ export class Pact<B extends PermissionBits, M extends string>
    * Read-through API-key lookup: cache first, then the getApiKey hook.
    */
   private async __getApiKey(keyId: string): Promise<PactStoredApiKey | null> {
+    if (typeof keyId !== 'string' || !PACT_ID.test(keyId)) return null;
     const cached = await this._cacheGet<PactStoredApiKey>('apiKey', keyId);
     if (cached !== undefined) return cached;
     const hook = this._hooks.getApiKey;
@@ -3094,6 +3144,35 @@ export class Pact<B extends PermissionBits, M extends string>
   }
 
   /**
+   * Re-check owner liveness for a cached API-key principal so suspending
+   * a user (`invalidatePrincipal(ownerId)`) immediately revokes their
+   * keys even while the key's own principal cache entry is still warm.
+   */
+  private async __isKeyOwnerActive(
+    principal: PactPrincipal<M>,
+  ): Promise<boolean> {
+    if (principal.kind !== 'APIKEY' || principal.userId === undefined) {
+      return true;
+    }
+    const { getPrincipal, getUser } = this._hooks;
+    if (getPrincipal === undefined && getUser === undefined) return true;
+    return (await this.__ownerPrincipal(principal.userId)) !== null;
+  }
+
+  /**
+   * Parse a `Date` or explicit-timezone ISO-8601 string into a valid
+   * `Date`, or `null` for NaN, timezone-less strings, or corrupt values.
+   */
+  private __parseDate(raw: unknown): Date | null {
+    const at = raw instanceof Date
+      ? raw.getTime()
+      : typeof raw === 'string' && ISO_TZ_DATE.test(raw)
+      ? Date.parse(raw)
+      : Number.NaN;
+    return Number.isFinite(at) ? new Date(at) : null;
+  }
+
+  /**
    * A NaN or non-Date expiry (tampered/corrupt record) must count as
    * expired, not immortal or a raw TypeError: `NaN <= now` is false, so
    * the naive compare fails open. ISO-8601 strings with an explicit
@@ -3102,13 +3181,8 @@ export class Pact<B extends PermissionBits, M extends string>
    * and unparseable values fail closed as expired.
    */
   private __sessionExpired(record: { expiresAt: Date }): boolean {
-    const raw: unknown = record.expiresAt;
-    const at = raw instanceof Date
-      ? raw.getTime()
-      : typeof raw === 'string' && ISO_TZ_DATE.test(raw)
-      ? Date.parse(raw)
-      : Number.NaN;
-    return !Number.isFinite(at) || at <= Date.now();
+    const parsed = this.__parseDate(record.expiresAt);
+    return parsed === null || parsed.getTime() <= Date.now();
   }
 
   /**

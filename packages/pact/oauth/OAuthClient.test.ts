@@ -1843,7 +1843,10 @@ describe('social and developer presets (GITLAB, SLACK, LINKEDIN, X)', () => {
     // deno-lint-ignore no-explicit-any
     (slack as any)._makeRequest = (opts: { method: string }) =>
       opts.method === 'POST'
-        ? { status: 200, body: { ok: true, access_token: 'at' } }
+        ? {
+          status: 200,
+          body: { ok: true, access_token: 'at', id_token: idToken },
+        }
         : { status: 200, body: { ok: false, error: 'token_revoked' } };
     const uiErr = await asserts.assertRejects(
       () => slack.callback({ code: 'c', verifier: 'v' }),
@@ -2708,5 +2711,112 @@ describe('custom fetch transport, User-Agent, extraParams, AUTO clientAuth, OIDC
         ),
     });
     await expectCode(throwsCb.authorizationUrl(), 'OAUTH_EXCHANGE_FAILED');
+  });
+
+  it('hardens missing id_token, invalid idToken policy, empty expectedState, and dot path segments', async () => {
+    asserts.assertThrows(
+      () =>
+        new OAuthClient('bad-policy', {
+          kind: 'GOOGLE',
+          clientId: 'cid',
+          redirectUri: 'https://app.example.dev/cb',
+          idToken: 'required' as unknown as 'REQUIRED',
+        }),
+      PactError,
+    );
+
+    asserts.assertThrows(
+      () =>
+        new OAuthClient('bad-ms', {
+          kind: 'MICROSOFT',
+          tenant: '..',
+          clientId: 'cid',
+          redirectUri: 'https://app.example.dev/cb',
+        }),
+      PactError,
+    );
+    asserts.assertThrows(
+      () =>
+        new OAuthClient('bad-okta', {
+          kind: 'OKTA',
+          domain: 'acme.okta.com',
+          authServer: '..',
+          clientId: 'cid',
+          redirectUri: 'https://app.example.dev/cb',
+        }),
+      PactError,
+    );
+    asserts.assertThrows(
+      () =>
+        new OAuthClient('bad-kc', {
+          kind: 'KEYCLOAK',
+          baseUrl: 'https://sso.example.dev',
+          realm: '.',
+          clientId: 'cid',
+          redirectUri: 'https://app.example.dev/cb',
+        }),
+      PactError,
+    );
+
+    const gh = new OAuthClient('gh-state', {
+      kind: 'GITHUB',
+      clientId: 'cid',
+      redirectUri: 'https://app.example.dev/cb',
+    });
+    const stateErr = await asserts.assertRejects(
+      () =>
+        gh.callback({
+          code: 'c',
+          state: '',
+          expectedState: '',
+          verifier: 'v',
+        }),
+      PactError,
+    );
+    asserts.assertStrictEquals(stateErr.code, 'OAUTH_STATE_MISMATCH');
+
+    const google = new OAuthClient('g-noid', {
+      kind: 'GOOGLE',
+      clientId: 'cid',
+      clientSecret: 'sec',
+      redirectUri: 'https://app.example.dev/cb',
+      idToken: 'REQUIRED',
+      fetch: () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ access_token: 'at' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+    });
+    const noIdErr = await asserts.assertRejects(
+      () => google.callback({ code: 'c', verifier: 'v' }),
+      PactError,
+    );
+    asserts.assertStrictEquals(noIdErr.code, 'OAUTH_IDTOKEN_INVALID');
+
+    const googlePref = new OAuthClient('g-nonce', {
+      kind: 'GOOGLE',
+      clientId: 'cid',
+      clientSecret: 'sec',
+      redirectUri: 'https://app.example.dev/cb',
+      fetch: () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ access_token: 'at' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+    });
+    const nonceErr = await asserts.assertRejects(
+      () =>
+        googlePref.callback({
+          code: 'c',
+          verifier: 'v',
+          expectedNonce: 'n-123',
+        }),
+      PactError,
+    );
+    asserts.assertStrictEquals(nonceErr.code, 'OAUTH_IDTOKEN_INVALID');
   });
 });

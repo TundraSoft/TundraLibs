@@ -157,6 +157,18 @@ describe('oakPact().authenticate', () => {
     await oakPact(pact, { hmac: {} }).authenticate(stale.ctx, stale.next);
     asserts.assertStrictEquals(stale.nextCalls(), 0);
     asserts.assertEquals(stale.ctx.response.body, { error: 'STALE_TIMESTAMP' });
+
+    // Plain JSON objects with a `readable` property must still be sealed.
+    const dto = run(await signedHeaders('GET', '/x', null), {
+      method: 'GET',
+      respond: { id: 'doc_1', readable: true },
+    });
+    await oakPact(pact, { hmac: {} }).authenticate(dto.ctx, dto.next);
+    asserts.assertStrictEquals(
+      dto.ctx.response.body,
+      '{"id":"doc_1","readable":true}',
+    );
+    asserts.assert(dto.sentHeaders.has('x-signature'));
   });
 
   it('should decrypt a JWE request into state and encrypt the response', async () => {

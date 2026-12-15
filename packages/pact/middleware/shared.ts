@@ -413,9 +413,9 @@ export async function extractCredential(
  * Map a thrown error to the HTTP response an auth boundary should send:
  * authentication failures (`PACT_AUTH_FAILURE_CODES`) are 401,
  * `PERMISSION_DENIED` is 403, `USER_EXISTS` is 409, `ENCRYPTION_INVALID`
- * is 400, any other PactError is 500 with the code hidden. Returns null
- * for non-pact errors — the adapter rethrows those to the framework's
- * own error handling.
+ * is 400, `MFA_LOCKED` is 429, any other PactError is 500 with the code
+ * hidden. Returns null for non-pact errors — the adapter rethrows those
+ * to the framework's own error handling.
  */
 export function failureResponse(
   error: unknown,
@@ -432,6 +432,9 @@ export function failureResponse(
   }
   if (error.code === 'ENCRYPTION_INVALID') {
     return { status: 400, body: { error: error.code } };
+  }
+  if (error.code === 'MFA_LOCKED') {
+    return { status: 429, body: { error: error.code } };
   }
   return { status: 500, body: { error: 'INTERNAL' } };
 }

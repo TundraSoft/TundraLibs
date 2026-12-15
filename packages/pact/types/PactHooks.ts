@@ -173,9 +173,20 @@ export type PactHooks<M extends string = string> = {
     nonce: string,
     ttl: number,
   ) => boolean | Promise<boolean>;
-  /** Persist a single-use action token — password reset or email
-   * verification, told apart by `purpose` (already keyed by sha-256). */
-  saveResetToken?: (record: PactStoredResetToken) => void | Promise<void>;
+  /**
+   * Persist a single-use action token — password reset or email
+   * verification, told apart by `purpose` (already keyed by sha-256). For
+   * code-kind email verification, upsert on `id` (`INSERT … ON CONFLICT
+   * (id) DO UPDATE …`) so concurrent resends replace cleanly, and when
+   * `options?.ifAbsent` is `true` (retry write-back from
+   * `verifyEmailCode`), write only if no record already exists (`ON
+   * CONFLICT (id) DO NOTHING` / Redis `NX`) so an overlapping resend is
+   * never overwritten or rejected.
+   */
+  saveResetToken?: (
+    record: PactStoredResetToken,
+    options?: { readonly ifAbsent?: boolean },
+  ) => void | Promise<void>;
   /**
    * Return AND delete the action token in one motion — single use by
    * construction. `null` when absent or already consumed. It must be

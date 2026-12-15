@@ -138,14 +138,18 @@ export class BoundPrincipal<B extends PermissionBits, M extends string> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const epochBefore = kernel.epoch();
       const resolved = await kernel.resolve(this.id);
-      this.__grants = Object.freeze(
-        resolved === null ? {} : { ...resolved.grants },
-      );
-      // Re-stamp even on null so a revoked actor costs one resolution per
-      // window (not per check) and a reactivated one recovers next window.
-      this.__mintedAt = Date.now();
-      this.__epoch = epochBefore;
-      if (kernel.epoch() === epochBefore) return;
+      if (epochBefore >= this.__epoch) {
+        this.__grants = Object.freeze(
+          resolved === null ? {} : { ...resolved.grants },
+        );
+        // Re-stamp even on null so a revoked actor costs one resolution per
+        // window (not per check) and a reactivated one recovers next window.
+        this.__mintedAt = Date.now();
+        this.__epoch = epochBefore;
+      }
+      if (kernel.epoch() === epochBefore || this.__epoch === kernel.epoch()) {
+        return;
+      }
     }
   }
 }

@@ -97,13 +97,16 @@ points:
   conditional/keyed write), not a blind upsert of arbitrary ids: session ids
   are pact-minted, and a blind upsert lets a deleted session be resurrected
   by a late write racing a logout.
-- **`consumeResetToken(id)`** returns and deletes in one motion, which is
-  what makes action tokens single-use even under concurrent attempts. It
-  must be atomic, e.g. `DELETE … WHERE id = $1 RETURNING *`; a read then a
-  delete lets two concurrent resets both succeed. Return the record
-  whatever its `purpose`: pact checks the purpose after consumption, so a
-  reset token presented to `verifyEmail` (or the reverse) is rejected and
-  burned in the same motion.
+- **`saveResetToken(record, options?)` / `consumeResetToken(id)`** carry the
+  atomic single-use contract: `consumeResetToken` returns and deletes in one
+  motion (e.g. `DELETE … WHERE id = $1 RETURNING *`; a read then a delete
+  lets two concurrent resets both succeed). Return the record whatever its
+  `purpose`: pact checks the purpose after consumption, so a reset token
+  presented to `verifyEmail` (or the reverse) is rejected and burned in the
+  same motion. When `options?.ifAbsent` is `true` (attempt write-back from
+  `verifyEmailCode`), write only if the key is absent (`ON CONFLICT (id) DO
+  NOTHING` in SQL, `NX` in Redis) so a concurrent resend is never
+  overwritten or rejected.
 - **`saveMagicLink(record, options?)` / `consumeMagicLink(id)`** carry the
   same atomic return-and-delete contract without coupling to `users`, so
   Redis/KV (`SET ml:<id> <json> PXAT <ms>` + `GETDEL ml:<id>`, reviving

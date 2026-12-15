@@ -408,8 +408,8 @@ the timestamp window — pair it with `isFreshTimestamp(value, maxSkew)`;
 `compileTemplate`/`contentDigest` are the template engine;
 `failureResponse` is the complete PactError → status mapping (401 for the
 auth-failure codes, 403 `PERMISSION_DENIED`, 409 `USER_EXISTS`, 400
-`ENCRYPTION_INVALID`, 500 otherwise) and doubles as an app-level error
-boundary.
+`ENCRYPTION_INVALID`, 429 `MFA_LOCKED`, 500 otherwise) and doubles as an
+app-level error boundary.
 
 ---
 
