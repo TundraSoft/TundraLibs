@@ -15,6 +15,8 @@ export type FakeMariaServer = {
   port: number;
   /** The text of every statement received, in order. */
   statements: string[];
+  /** The command byte of every packet after the login, in order. */
+  commands: number[];
   /** Close every open connection from the server side, as `KILL` does. */
   drop(): void;
   /** Close the listener and every connection. */
@@ -108,6 +110,7 @@ export async function fakeMariaServer(
   version = '5.5.5-10.11.0-MariaDB',
 ): Promise<FakeMariaServer> {
   const statements: string[] = [];
+  const commands: number[] = [];
   const open = new Set<Connection>();
   const server = await fakeServer(async (conn) => {
     open.add(conn);
@@ -126,6 +129,7 @@ export async function fakeMariaServer(
           const sequence = buffered[3]!;
           const payload = buffered.slice(4, 4 + size);
           buffered = buffered.slice(4 + size);
+          if (loggedIn) commands.push(payload[0]!);
           if (loggedIn && payload[0] === COM_QUERY) {
             const sql = new TextDecoder().decode(payload.slice(1));
             statements.push(sql);
@@ -146,6 +150,7 @@ export async function fakeMariaServer(
   return {
     port: server.port,
     statements,
+    commands,
     drop() {
       for (const conn of open) {
         try {

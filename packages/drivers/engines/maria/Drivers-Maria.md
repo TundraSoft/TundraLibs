@@ -61,14 +61,29 @@ handshake. On MySQL, which lacks a few statements MariaDB has, the OQL
 methods write MySQL's spelling:
 
 - `insert()` and `upsert()` return the written rows without `RETURNING`: the
-  write and a `SELECT` of the rows by key run in one transaction, the
-  caller's when a `transactionId` is given. The key is an upsert's conflict
-  keys, else the table's primary key. An `AUTO_INCREMENT` key the row leaves
-  out comes from `LAST_INSERT_ID()`; a key given as an expression, such as
-  `UUID()`, is computed by a `SELECT` before the write. A table with no
-  primary key returns `data: []`. A row that leaves another primary key
-  column to its default is refused with `UNSUPPORTED_OPERATION` before
-  anything is written, as the engine could not find it again.
+  write and a `SELECT … FOR SHARE` of each row by a unique key run in one
+  transaction, the caller's when a `transactionId` is given. The server
+  compares the key with the column's collation, and the read sees rows other
+  sessions committed since the transaction began. An `AUTO_INCREMENT` key the
+  row leaves out, or sets to 0, comes from `LAST_INSERT_ID()`; a key given as
+  an expression, such as `UUID()`, is computed by a `SELECT` before the
+  write. An INSERT row with nothing to find it by, in a table with no unique
+  key or with NULL in each, makes `data` `[]`. A row that sets no unique key
+  and leaves one to the server some other way is refused with
+  `UNSUPPORTED_OPERATION` before anything is written.
+- `ON DUPLICATE KEY UPDATE` updates the row that any unique key hits, not
+  only the conflict keys, so `upsert()` reads a row back by every unique key
+  it sets. It refuses with `UNSUPPORTED_OPERATION`, before anything is
+  written, a row that leaves part of a unique key to a column default, a
+  generated column or an index expression, and fails with
+  `QUERY_EXECUTION_FAILED` when a row's keys find two stored rows, since
+  MySQL does not say which one it updated. MariaDB's `RETURNING` returns the
+  row it updated.
+- A trigger that changes a key on INSERT makes the read-back return the row
+  stored at the key sent, if there is one, and fail with
+  `QUERY_EXECUTION_FAILED` if not.
+- A failed read-back rolls the write back, unless it runs in the caller's
+  transaction.
 - `createTable()` and `alterTable()` write a `UUID` column as `CHAR(36)`.
 - `createIndex()` with `ifNotExists` looks the index up in
   `information_schema.STATISTICS` and sends nothing when it exists.
@@ -77,8 +92,8 @@ MySQL 8's default `caching_sha2_password` login sends the password over TLS
 (`ssl`), or encrypted with the server's RSA key when
 `allowPublicKeyRetrieval` is `true`. The key arrives unauthenticated, so
 prefer TLS on a network you do not trust. With neither, a connect fails with
-`CONNECTION_FAILED` until the account has logged in once over TLS since the
-server started.
+`CONNECTION_FAILED` until the account has logged in once since the server
+started, over TLS or with `allowPublicKeyRetrieval`.
 
 Values are the server's own: on MySQL an integer literal such as `SELECT 1`
 is a `BIGINT` and reads as a `bigint`, and the default `sql_mode` turns

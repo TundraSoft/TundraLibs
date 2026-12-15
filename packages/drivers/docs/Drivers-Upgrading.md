@@ -43,7 +43,8 @@ On MySQL, `insert()` and `upsert()` failed with a syntax error at
 `createIndex()` with `ifNotExists` at `IF NOT EXISTS`. They now run, with
 MySQL's spelling ([MySQL](../engines/maria/Drivers-Maria.md#mysql)). An
 `insert()` or `upsert()` takes two to five statements in one transaction,
-which a `query` listener counts. A failed CHECK on MySQL was
+and one more for every 500 rows past the first 500, which a `query` listener
+counts. A failed CHECK on MySQL was
 `QUERY_EXECUTION_FAILED` and is now `CHECK_VIOLATION`, with the
 constraint's name. MariaDB is unchanged.
 

@@ -74,17 +74,25 @@ const DATE_COLUMN_TYPES: ReadonlySet<string> = new Set([
   'TIMESTAMP',
 ]);
 
-/** The table's columns: type, primary key position, `AUTO_INCREMENT`. */
-const COLUMNS_SQL = 'SELECT c.COLUMN_NAME AS name, c.DATA_TYPE AS type, ' +
-  'c.NUMERIC_PRECISION AS p, c.NUMERIC_SCALE AS s, ' +
-  'c.DATETIME_PRECISION AS dp, c.CHARACTER_MAXIMUM_LENGTH AS len, ' +
-  'c.EXTRA AS extra, k.ORDINAL_POSITION AS pk ' +
-  'FROM information_schema.COLUMNS c ' +
-  'LEFT JOIN information_schema.KEY_COLUMN_USAGE k ' +
-  'ON k.TABLE_SCHEMA = c.TABLE_SCHEMA AND k.TABLE_NAME = c.TABLE_NAME ' +
-  "AND k.COLUMN_NAME = c.COLUMN_NAME AND k.CONSTRAINT_NAME = 'PRIMARY' " +
-  'WHERE c.TABLE_SCHEMA = COALESCE(:schema:, DATABASE()) ' +
-  'AND c.TABLE_NAME = :table:';
+/**
+ * What a read-back needs to know of a table: a row per column, with its
+ * type, `AUTO_INCREMENT` and whether the server fills it with a value
+ * other than NULL when an INSERT leaves it out; a row per part of each
+ * unique key, whose column is NULL for an expression; and the session's
+ * `sql_mode`.
+ */
+const TABLE_SQL = "SELECT 'c' AS kind, COLUMN_NAME AS name, " +
+  'DATA_TYPE AS type, NUMERIC_PRECISION AS p, NUMERIC_SCALE AS s, ' +
+  'DATETIME_PRECISION AS dp, CHARACTER_MAXIMUM_LENGTH AS len, ' +
+  "EXTRA AS extra, (IS_NULLABLE = 'NO' OR COLUMN_DEFAULT IS NOT NULL " +
+  "OR EXTRA LIKE '%GENERATED') AS filled, NULL AS idx, NULL AS seq, " +
+  '@@SESSION.sql_mode AS mode FROM information_schema.COLUMNS ' +
+  'WHERE TABLE_SCHEMA = COALESCE(:schema:, DATABASE()) ' +
+  "AND TABLE_NAME = :table: UNION ALL SELECT 'k', COLUMN_NAME, NULL, " +
+  'NULL, NULL, NULL, NULL, NULL, NULL, INDEX_NAME, SEQ_IN_INDEX, NULL ' +
+  'FROM information_schema.STATISTICS ' +
+  'WHERE TABLE_SCHEMA = COALESCE(:schema:, DATABASE()) ' +
+  'AND TABLE_NAME = :table: AND NON_UNIQUE = 0';
 
 /**
  * The `CAST` that turns a value into what a column of this type stores,
@@ -123,21 +131,24 @@ const isExpression = (v: unknown): boolean =>
   typeof v === 'object' && v !== null && !(v instanceof Date) &&
   '$$_expression' in v;
 
+/** The most rows one read-back statement finds; a longer one is slower per row. */
+const READ_BACK_ROWS = 500;
+
+/** A MySQL identifier, quoted. */
+const quote = (name: string): string => `\`${name.replaceAll('`', '``')}\``;
+
 /**
- * A row's key values as one string. With `fold`, text is compared as a
- * `_ci` collation and a `CHAR` column read it: case and trailing spaces
- * aside.
+ * Values the server returned, as one string. Two reads of one stored row
+ * give the same string; it is never compared with a value sent.
  */
-function keyText(values: readonly unknown[], fold: boolean): string {
+function storedText(values: readonly unknown[]): string {
   return values.map((v) => {
     if (v === null || v === undefined) return '\u0000';
     if (v instanceof Date) return v.toISOString();
     if (v instanceof Uint8Array) {
       return [...v].map((b) => b.toString(16).padStart(2, '0')).join('');
     }
-    if (typeof v === 'boolean') return v ? '1' : '0';
-    const text = String(v);
-    return fold ? text.trimEnd().toLowerCase() : text;
+    return String(v);
   }).join('\u0001');
 }
 
@@ -236,13 +247,15 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
 
   /**
    * Run an `INSERT` Query. MySQL has no RETURNING: there the rows are read
-   * back by their primary key, in one transaction with the INSERT (the
+   * back by a unique key, in one transaction with the INSERT (the
    * caller's, when `transactionId` is given). See
    * {@link MariaEngine.__writeAndReadBack}.
    *
-   * @throws {EngineError} `UNSUPPORTED_OPERATION` on MySQL when a row's
-   *   primary key is left to a column default other than
+   * @throws {EngineError} `UNSUPPORTED_OPERATION` on MySQL when a row sets
+   *   no unique key and leaves one to the server some way other than
    *   `AUTO_INCREMENT`, before anything runs.
+   * @throws {EngineError} `QUERY_EXECUTION_FAILED` on MySQL when a row
+   *   written is not found again.
    */
   public override insert<
     R extends Record<string, unknown> = Record<string, unknown>,
@@ -255,13 +268,15 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
   }
 
   /**
-   * Run an `UPSERT` Query. On MySQL the rows are read back by their
-   * conflict keys, as for {@link MariaEngine.insert}; a row whose conflict
-   * key is NULL by its primary key.
+   * Run an `UPSERT` Query. On MySQL each row is read back by every unique
+   * key it sets, since `ON DUPLICATE KEY UPDATE` updates the row any of
+   * them hits, as for {@link MariaEngine.insert}.
    *
-   * @throws {EngineError} `UNSUPPORTED_OPERATION` on MySQL when a row whose
-   *   conflict key is NULL leaves its primary key to the server, before
-   *   anything runs.
+   * @throws {EngineError} `UNSUPPORTED_OPERATION` on MySQL, before
+   *   anything runs, when a row sets no unique key, or leaves part of one
+   *   to the server some way other than `AUTO_INCREMENT`.
+   * @throws {EngineError} `QUERY_EXECUTION_FAILED` on MySQL when a row is
+   *   not found again, or matches two stored rows by different keys.
    */
   public override upsert<
     R extends Record<string, unknown> = Record<string, unknown>,
@@ -655,31 +670,43 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
     validate();
     return (async () => {
       if (this._status !== 'READY') await this.connect();
-      if (this.__flavour === undefined) await this.ping();
+      if (this.__flavour === undefined) {
+        // Opening a connection reads the flavour from its handshake, with
+        // no round trip of its own, and leaves it idle for the statement.
+        try {
+          this._release(await this._acquire());
+        } catch { /* the statement fails on its own */ }
+      }
       return await run();
     })();
   }
 
   /**
-   * MySQL's stand-in for `INSERT … RETURNING`. Each row is found again by
-   * its key: the conflict keys of an UPSERT, the primary key of an INSERT
-   * and of an UPSERT row whose conflict key is NULL, which never conflicts.
-   * A key the server computes from an expression (`UUID()`) is computed
-   * first, with {@link MariaTranslator.values}, and written as that value,
-   * and a key of a type that stores another value than the one sent
-   * ({@link storedAs}) is cast to it there; an `AUTO_INCREMENT` key the
-   * INSERT left out is counted on from `LAST_INSERT_ID()`. The INSERT and
-   * the `SELECT` that reads the rows back run in one transaction, so the
-   * rows read are the rows written.
-   * A table with no primary key has nothing to find its rows by: the
-   * INSERT runs and `data` is empty.
+   * MySQL's stand-in for `INSERT … RETURNING`: each row is read back by a
+   * unique key it sets, and the server compares the values, with the
+   * column's collation, after a `CAST` to what a column of a type in
+   * {@link storedAs} stores. A key the server computes from an expression
+   * (`UUID()`) is computed first, with {@link MariaTranslator.values}, and
+   * written as that value; an `AUTO_INCREMENT` key an INSERT leaves to the
+   * server is counted on from `LAST_INSERT_ID()`. The write and the
+   * `SELECT … FOR SHARE` that reads the rows back run in one transaction,
+   * and the read sees the latest committed rows, not the transaction's
+   * snapshot.
+   * `ON DUPLICATE KEY UPDATE` updates the row that any unique key hits, so
+   * an UPSERT row is read back by every unique key it sets, and one that
+   * finds two stored rows is refused: which of them the write changed is
+   * unknown. A trigger that changes a key makes the read-back return the
+   * row at the key sent.
+   * An INSERT row with nothing to find it by, in a table with no unique
+   * key or with NULL in each, leaves `data` empty: the INSERT runs as sent.
    *
-   * @throws {EngineError} `UNSUPPORTED_OPERATION` when a row's key is left
-   *   to the server some other way, or to `AUTO_INCREMENT` by an UPSERT,
-   *   before anything runs.
-   * @throws {EngineError} `QUERY_EXECUTION_FAILED` when a written row is not
-   *   found again; the INSERT is rolled back unless the caller's
-   *   transaction holds it.
+   * @throws {EngineError} `UNSUPPORTED_OPERATION` before anything runs,
+   *   when a row's key is left to the server some other way, or to
+   *   `AUTO_INCREMENT` by an UPSERT, or when an UPSERT row leaves part of
+   *   a unique key to the server, which could conflict on it.
+   * @throws {EngineError} `QUERY_EXECUTION_FAILED` when a written row is
+   *   not found again, or two rows are found for it; the write is rolled
+   *   back unless the caller's transaction holds it.
    */
   private async __writeAndReadBack<R extends Record<string, unknown>>(
     q: Query<'INSERT'> | Query<'UPSERT'>,
@@ -709,11 +736,9 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
     const rows = (Array.isArray(q.data) ? q.data : [q.data]).map((row) => ({
       ...(row as Record<string, unknown>),
     }));
-    const unset = (v: unknown) => v === undefined || v === null;
-    const conflict = q.type === 'UPSERT'
-      ? q.conflictKeys.map((k) => k.slice(1))
-      : undefined;
-    const table = await this.__columns(q.table, q.schema, tx);
+    const table = await this.__table(q.table, q.schema, tx);
+    // No such table: the write fails as it would anyway.
+    if (table.columns.size === 0) return await write(rows);
     let time = table.time;
     let isSlow = table.isSlow;
     const spend = (r: EngineQueryResult<Record<string, unknown>>) => {
@@ -721,73 +746,111 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
       isSlow ||= r.isSlow;
       return r;
     };
-    const keysOf = rows.map((row) =>
-      conflict !== undefined && !conflict.some((c) => unset(row[c]))
-        ? conflict
-        : table.pk
-    );
-    if (keysOf.some((keys) => keys.length === 0)) {
-      if (q.type === 'INSERT') return await write(rows);
-      throw new EngineError('UNSUPPORTED_OPERATION', {
-        instanceId: this.instanceId,
-        operation: `UPSERT into \`${q.table}\` on MySQL of a row whose ` +
-          'conflict key is NULL, in a table with no primary key: MySQL ' +
-          'has no RETURNING, and a row is read back by its key',
+    const insert = q.type === 'INSERT';
+    const auto = table.autoIncrement;
+
+    // AUTO_INCREMENT draws a number for NULL, and for 0 or DEFAULT unless
+    // sql_mode has NO_AUTO_VALUE_ON_ZERO, where they store 0. A row that
+    // leaves the column out, while another row sets it, writes DEFAULT.
+    const drawn = new Set<number>();
+    if (auto !== undefined) {
+      const listed = rows.some((row) => auto in row);
+      rows.forEach((row, i) => {
+        const v = row[auto];
+        const zero = v === 0 || v === 0n || v === '0' ||
+          (listed && !(auto in row));
+        if (zero && !table.zeroIsAuto) row[auto] = 0;
+        else if (zero || v === undefined || v === null) drawn.add(i);
       });
     }
 
-    // The server computes an expression key, and casts a key whose stored
-    // value can differ from the one sent, so the rows are found by what
-    // the table holds.
+    // The server computes an expression in a unique key once, here, and
+    // the row writes the value computed.
+    const keyCols = [
+      ...new Set(table.unique.flat().filter((c): c is string => c !== null)),
+    ];
     const sent: Record<string, unknown> = {};
-    const numbered: number[] = [];
-    rows.forEach((row, i) => {
-      keysOf[i]!.forEach((col, j) => {
-        const v = row[col];
-        if (isExpression(v) || (!unset(v) && table.casts.has(col))) {
-          sent[`k${i}_${j}`] = v;
-        } else if (!unset(v)) return;
-        else if (col === table.autoIncrement && q.type === 'INSERT') {
-          numbered.push(i);
-        } else {
-          throw new EngineError('UNSUPPORTED_OPERATION', {
-            instanceId: this.instanceId,
-            operation: `${q.type} into \`${q.table}\` on MySQL with no value ` +
-              `for key column \`${col}\`: MySQL has no RETURNING, and a ` +
-              'row is read back by its key',
-          });
-        }
-      });
-    });
-    let stored: Record<string, unknown> = {};
+    rows.forEach((row, i) =>
+      keyCols.forEach((col, j) => {
+        if (isExpression(row[col])) sent[`k${i}_${j}`] = row[col];
+      })
+    );
     if (Object.keys(sent).length > 0) {
-      const inner = this._translator.values(sent);
-      const list = Object.keys(sent).map((name) => {
-        const [i, j] = name.slice(1).split('_').map(Number);
-        const cast = table.casts.get(keysOf[i!]![j!]!);
-        return `${
-          cast !== undefined ? `CAST(v.${name} AS ${cast})` : `v.${name}`
-        } AS ${name}`;
-      });
-      stored = spend(
+      const computed = spend(
         await this.execute({
-          sql: `SELECT ${list.join(', ')} FROM (${inner.sql}) AS v`,
-          params: inner.params,
+          ...this._translator.values(sent),
           transactionId: tx,
         }),
       ).data[0]!;
-      // An expression is written as the value computed, not computed again.
       rows.forEach((row, i) =>
-        keysOf[i]!.forEach((col, j) => {
-          if (isExpression(row[col])) row[col] = stored[`k${i}_${j}`];
+        keyCols.forEach((col, j) => {
+          if (`k${i}_${j}` in sent) row[col] = computed[`k${i}_${j}`];
         })
       );
+    }
+
+    // A unique key a row sets in full, holds NULL in (and so never
+    // matches), leaves to a fresh AUTO_INCREMENT number, or leaves to the
+    // server some other way: a column default, a generated column, an
+    // expression part.
+    type Hold = 'set' | 'null' | 'fresh' | 'server';
+    const holdOf = (key: Array<string | null>, i: number): Hold => {
+      const row = rows[i]!;
+      let hold: Hold = 'set';
+      for (const col of key) {
+        const part: Hold = col === null
+          ? 'server'
+          : col === auto && drawn.has(i)
+          ? (insert ? 'set' : 'fresh')
+          : !(col in row)
+          ? (table.columns.get(col)?.filled ? 'server' : 'null')
+          : row[col] === null || row[col] === undefined
+          ? 'null'
+          : 'set';
+        if (part === 'null') return 'null';
+        if (part === 'fresh' || hold === 'fresh') hold = 'fresh';
+        else if (part === 'server') hold = 'server';
+      }
+      return hold;
+    };
+    const refuse = (operation: string) =>
+      new EngineError('UNSUPPORTED_OPERATION', {
+        instanceId: this.instanceId,
+        operation: `${q.type} into \`${q.table}\` on MySQL ${operation}: ` +
+          'MySQL has no RETURNING, and a row is read back by its key',
+      });
+    const leftOut = (key: Array<string | null>, i: number) => {
+      const col = key.find((c) => c === null || !(c in rows[i]!));
+      return col === undefined || col === null ? 'an expression' : `\`${col}\``;
+    };
+    const keysOf = rows.map((_, i) => {
+      const holds = table.unique.map((key) => holdOf(key, i));
+      const set = table.unique.filter((_, k) => holds[k] === 'set');
+      const server = table.unique.find((_, k) => holds[k] === 'server');
+      if (server !== undefined && (!insert || set.length === 0)) {
+        throw refuse(
+          insert
+            ? `with no value for key column ${leftOut(server, i)}`
+            : `of a row that leaves ${leftOut(server, i)} of a unique key ` +
+              'to the server, which could update a row by it',
+        );
+      }
+      // An INSERT row is found by one key, best one it gave a value.
+      if (!insert) return set as string[][];
+      const given = set.find((key) => !drawn.has(i) || !key.includes(auto!));
+      return [(given ?? set[0]) as string[]].filter(Boolean);
+    });
+    if (keysOf.some((keys) => keys.length === 0)) {
+      if (insert) return await write(rows);
+      throw refuse('of a row that sets no unique key');
     }
 
     const written = await write(rows);
     spend(written);
 
-    if (numbered.length > 0) {
+    if (
+      insert && [...drawn].some((i) => keysOf[i]![0]!.includes(auto!))
+    ) {
       // The first number the INSERT drew is LAST_INSERT_ID(). Each next one
       // follows the counter, which a given value at or past it moves on to
       // the next number of the series.
@@ -801,16 +864,14 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
       ).data[0]!;
       const step = BigInt(last.step as bigint);
       const start = BigInt(last.start as bigint);
-      const auto = table.autoIncrement!;
       let next = BigInt(last.id as bigint);
-      const drawn = new Set(numbered);
       rows.forEach((row, i) => {
         if (drawn.has(i)) {
-          row[auto] = next;
+          row[auto!] = next;
           next += step;
           return;
         }
-        const given = String(row[auto]);
+        const given = String(row[auto!]);
         if (!/^-?\d+$/.test(given) || BigInt(given) < next) return;
         next = BigInt(given) < start
           ? start
@@ -818,58 +879,67 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
       });
     }
 
+    // One SELECT per row and key, each a locking read of one index entry,
+    // READ_BACK_ROWS rows to a statement.
     const returned = (q.projection as ReadonlyArray<string> | undefined) ??
       (q.columns as string[]);
-    const match = rows.map((row, i) =>
-      keysOf[i]!.map((col, j) =>
-        `k${i}_${j}` in stored ? stored[`k${i}_${j}`] : row[col]
-      )
-    );
-    const sets = [...new Map(keysOf.map((keys) => [keys.join(), keys]))
-      .values()];
-    const keyCols = [...new Set(sets.flat())];
-    const found = spend(
-      await this.execute({
-        ...this._translator.select({
-          type: 'SELECT',
-          table: q.table,
-          ...(q.schema !== undefined ? { schema: q.schema } : {}),
-          columns: [...new Set([...(q.columns as string[]), ...keyCols])],
-          projection: Object.fromEntries(
-            [...new Set([...returned, ...keyCols])].map((c) => [`@${c}`, true]),
-          ),
-          where: sets.length === 1 && sets[0]!.length === 1
-            ? { [`@${sets[0]![0]}`]: { $in: match.map((values) => values[0]) } }
-            : {
-              $or: match.map((values, i) =>
-                Object.fromEntries(
-                  keysOf[i]!.map((c, j) => [`@${c}`, values[j]]),
-                )
-              ),
-            },
-        } as Query<'SELECT'>),
-        transactionId: tx,
-      }),
-    );
-    // Each key set's rows by their key text, exact and with MySQL's
-    // default case- and trailing-space-insensitive comparison.
-    const index = new Map<string, Record<string, unknown>>();
-    for (const keys of sets) {
-      for (const row of found.data) {
-        const values = keys.map((c) => row[c]);
-        index.set(`${keys}|${keyText(values, false)}`, row);
-        index.set(`${keys}|~${keyText(values, true)}`, row);
+    const selected = [...new Set([...returned, ...keyCols])];
+    const from = `${selected.map(quote).join(', ')} FROM ${
+      q.schema !== undefined ? `${quote(q.schema)}.` : ''
+    }${quote(q.table)}`;
+    const hits = rows.map(() => new Map<string, Record<string, unknown>>());
+    for (let first = 0; first < rows.length; first += READ_BACK_ROWS) {
+      const params: Record<string, unknown> = {};
+      const reads = rows.slice(first, first + READ_BACK_ROWS).flatMap((
+        row,
+        at,
+      ) =>
+        keysOf[first + at]!.map((key) => {
+          const where = key.map((col) => {
+            const name = `r${at}_${keyCols.indexOf(col)}`;
+            params[name] = row[col];
+            const cast = table.columns.get(col)?.cast;
+            return `${quote(col)} = ${
+              cast !== undefined ? `CAST(:${name}: AS ${cast})` : `:${name}:`
+            }`;
+          });
+          return `SELECT ${first + at} AS \`__tundra_row\`, ${from} WHERE ${
+            where.join(' AND ')
+          } FOR SHARE`;
+        })
+      );
+      const found = spend(
+        await this.execute({
+          sql: reads.length === 1
+            ? reads[0]!
+            : reads.map((read) => `(${read})`).join(' UNION ALL '),
+          params,
+          transactionId: tx,
+        }),
+      );
+      // A stored row read by two keys is one row.
+      for (const hit of found.data) {
+        hits[Number(hit.__tundra_row)]!.set(
+          storedText(selected.map((c) => hit[c])),
+          hit,
+        );
       }
     }
     const data = rows.map((_, i) => {
-      const keys = keysOf[i]!;
-      const hit = index.get(`${keys}|${keyText(match[i]!, false)}`) ??
-        index.get(`${keys}|~${keyText(match[i]!, true)}`);
-      if (hit === undefined) {
+      const [hit, ...more] = hits[i]!.values();
+      if (hit === undefined || more.length > 0) {
+        const keys = keysOf[i]!.map((key) => `(${key.join(', ')})`).join(
+          ', ',
+        );
         throw new EngineError('QUERY_EXECUTION_FAILED', {
           instanceId: this.instanceId,
-          reason: `a row written to \`${q.table}\` was not found again by ` +
-            `its key (${keys.join(', ')})`,
+          reason: hit === undefined
+            ? `a row written to \`${q.table}\` was not found again by its ` +
+              `key ${keys}`
+            : `a row upserted into \`${q.table}\` matches ${
+              more.length + 1
+            } rows by its unique keys ${keys}, and MySQL does not say ` +
+              'which one the write changed',
           sql: written.query.sql,
         });
       }
@@ -878,36 +948,57 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
     return { ...written, data, count: data.length, time, isSlow };
   }
 
-  /** The table's primary key columns, which of them is `AUTO_INCREMENT`,
-   * and the `CAST` to what each column stores ({@link storedAs}). */
-  private async __columns(
+  /**
+   * The table's columns and unique keys, `PRIMARY` first, as
+   * {@link TABLE_SQL} reads them, and whether a 0 draws an
+   * `AUTO_INCREMENT` number.
+   */
+  private async __table(
     table: string,
     schema: string | undefined,
     tx: string,
   ): Promise<{
-    pk: string[];
+    columns: Map<string, { cast: string | undefined; filled: boolean }>;
+    unique: Array<Array<string | null>>;
     autoIncrement?: string;
-    casts: Map<string, string>;
+    zeroIsAuto: boolean;
     time: number;
     isSlow: boolean;
   }> {
     const r = await this.execute<Record<string, unknown>>({
-      sql: COLUMNS_SQL,
+      sql: TABLE_SQL,
       params: { schema: schema ?? null, table },
       transactionId: tx,
     });
-    const pk = r.data.filter((c) => c.pk !== null)
-      .sort((a, b) => Number(a.pk) - Number(b.pk));
-    const auto = r.data.find((c) => /auto_increment/i.test(String(c.extra)));
-    const casts = new Map<string, string>();
-    for (const c of r.data) {
-      const cast = storedAs(c);
-      if (cast !== undefined) casts.set(String(c.name), cast);
+    const columns = new Map<
+      string,
+      { cast: string | undefined; filled: boolean }
+    >();
+    const keys = new Map<string, Array<string | null>>();
+    let autoIncrement: string | undefined;
+    let mode = '';
+    for (const row of r.data) {
+      if (row.kind === 'c') {
+        const name = String(row.name);
+        columns.set(name, {
+          cast: storedAs(row),
+          filled: Number(row.filled) === 1,
+        });
+        if (/auto_increment/i.test(String(row.extra))) autoIncrement = name;
+        mode = String(row.mode);
+        continue;
+      }
+      const parts = keys.get(String(row.idx)) ?? [];
+      parts[Number(row.seq) - 1] = row.name === null ? null : String(row.name);
+      keys.set(String(row.idx), parts);
     }
     return {
-      pk: pk.map((c) => String(c.name)),
-      ...(auto !== undefined ? { autoIncrement: String(auto.name) } : {}),
-      casts,
+      columns,
+      unique: [...keys]
+        .sort(([a], [b]) => Number(b === 'PRIMARY') - Number(a === 'PRIMARY'))
+        .map(([, parts]) => parts),
+      ...(autoIncrement !== undefined ? { autoIncrement } : {}),
+      zeroIsAuto: !mode.split(',').includes('NO_AUTO_VALUE_ON_ZERO'),
       time: r.time,
       isSlow: r.isSlow,
     };
