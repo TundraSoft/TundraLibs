@@ -1456,6 +1456,14 @@ export class Pact<B extends PermissionBits, M extends string>
       throw new PactError('MISSING_HOOK', { hook: 'saveMagicLink' });
     }
     if (
+      options === null || typeof options !== 'object' || Array.isArray(options)
+    ) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'requestMagicLink',
+        reason: 'options must be an object',
+      });
+    }
+    if (
       options.kind !== undefined && options.kind !== 'LINK' &&
       options.kind !== 'CODE'
     ) {
@@ -1592,7 +1600,13 @@ export class Pact<B extends PermissionBits, M extends string>
     }
     const attempts = (record.attempts ?? 0) + 1;
     if (attempts < CODE_ATTEMPTS) {
-      await saveMagicLink({ ...record, attempts }, { ifAbsent: true });
+      const expiresAt = record.expiresAt instanceof Date
+        ? record.expiresAt
+        : new Date(record.expiresAt);
+      await saveMagicLink(
+        { ...record, expiresAt, attempts },
+        { ifAbsent: true },
+      );
     }
     return null;
   }

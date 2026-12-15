@@ -2767,6 +2767,13 @@ describe('Pact magic links', () => {
       }),
       'INVALID_OPTION',
     );
+    await expectCode(
+      pact.requestMagicLink(
+        'ada@example.dev',
+        null as unknown as Record<string, unknown>,
+      ),
+      'INVALID_OPTION',
+    );
   });
 
   it('passes ifAbsent on code retry write-back so a wrong guess never overwrites a concurrent resend', async () => {
@@ -2849,6 +2856,37 @@ describe('Pact magic links', () => {
     asserts.assertEquals(await pact.verifyMagicLink(token), {
       identifier: 'redis@example.dev',
     });
+
+    // Wrong-guess retry on an unrevived JSON code still passes a Date to saveMagicLink.
+    let retryExpiresAt: unknown;
+    const pactWithCheck = Pact.create({
+      ...BASE,
+      hooks: {
+        saveMagicLink: (record, opts) => {
+          if (opts?.ifAbsent) {
+            retryExpiresAt = record.expiresAt;
+            if (rawStore.has(record.id)) return;
+          }
+          // Calling .getTime() mirrors a Redis hook computing PXAT.
+          asserts.assert(Number.isFinite(record.expiresAt.getTime()));
+          rawStore.set(record.id, JSON.stringify(record));
+        },
+        consumeMagicLink: (id) => {
+          const raw = rawStore.get(id);
+          rawStore.delete(id);
+          return raw ? JSON.parse(raw) as PactStoredMagicLink : null;
+        },
+      },
+    });
+    const codeReq = await pactWithCheck.requestMagicLink('redis@example.dev', {
+      kind: 'CODE',
+    });
+    const wrong = codeReq.token === '000000' ? '000001' : '000000';
+    asserts.assertEquals(
+      await pactWithCheck.verifyMagicLinkCode('redis@example.dev', wrong),
+      null,
+    );
+    asserts.assert(retryExpiresAt instanceof Date);
 
     // Corrupt non-Date/non-ISO expiresAt fails closed as expired (no TypeError).
     const bad = await pact.requestMagicLink('corrupt@example.dev');

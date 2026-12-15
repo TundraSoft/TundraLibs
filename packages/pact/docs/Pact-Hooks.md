@@ -108,11 +108,12 @@ points:
   same atomic return-and-delete contract without coupling to `users`, so
   Redis/KV (`SET ml:<id> <json> PXAT <ms>` + `GETDEL ml:<id>`, reviving
   `expiresAt: new Date(parsed.expiresAt)` on read) or a SQL table
-  (`DELETE … WHERE id = $1 RETURNING *`) both work for existing users and
-  new signups alike. When `options?.ifAbsent` is `true` (attempt write-back
-  from `verifyMagicLinkCode`), write only if the key is absent (`NX` in
-  Redis, `ON CONFLICT (id) DO NOTHING` in SQL) so a concurrent resend is
-  never overwritten or rejected. For link tokens, have your `GET` route
+  (`DELETE … WHERE id = $1 RETURNING *` and `INSERT … ON CONFLICT (id) DO
+  UPDATE` on save) both work for existing users and new signups alike. When
+  `options?.ifAbsent` is `true` (attempt write-back from
+  `verifyMagicLinkCode`), write only if the key is absent (`NX` in Redis,
+  `ON CONFLICT (id) DO NOTHING` in SQL) so a concurrent resend is never
+  overwritten or rejected. For link tokens, have your `GET` route
   render a confirmation form and consume on `POST` so email link scanners
   cannot burn single-use links; for `kind: 'CODE'`, rate-limit your resend
   endpoint per identifier and per IP because every new code restores the

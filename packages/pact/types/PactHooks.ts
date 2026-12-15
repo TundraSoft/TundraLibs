@@ -190,12 +190,13 @@ export type PactHooks<M extends string = string> = {
   /**
    * Persist a single-use magic-link or email-OTP verification record
    * (already keyed by sha-256). Store it wherever suits the deployment —
-   * Redis/KV with TTL (`SET … PXAT …`) or a SQL table — without coupling
-   * to `users`. When `options?.ifAbsent` is `true` (retry write-back from
-   * `verifyMagicLinkCode`), write only if no record already exists for
-   * `record.id` (`SET … NX` in Redis, `INSERT … ON CONFLICT (id) DO
-   * NOTHING` in SQL) so an overlapping resend is never overwritten and
-   * never raises a duplicate-key error.
+   * Redis/KV with TTL (`SET … PXAT …`) or a SQL table (`INSERT … ON
+   * CONFLICT (id) DO UPDATE …` so concurrent code resends replace cleanly)
+   * — without coupling to `users`. When `options?.ifAbsent` is `true`
+   * (retry write-back from `verifyMagicLinkCode`), write only if no record
+   * already exists for `record.id` (`SET … NX` in Redis, `INSERT … ON
+   * CONFLICT (id) DO NOTHING` in SQL) so an overlapping resend is never
+   * overwritten and never raises a duplicate-key error.
    */
   saveMagicLink?: (
     record: PactStoredMagicLink,
