@@ -86,6 +86,10 @@ const PACT_ID = /^\S(.*\S)?$/s;
 /** Wrong guesses a verification code survives before it is burned. */
 const CODE_ATTEMPTS = 5;
 
+/** ISO-8601 timestamp with an explicit timezone (never local-time ambiguous). */
+const ISO_TZ_DATE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 /** Separates a tenant from a module in a grant key (`acme::POST`). */
 const TENANT_SEP = '::';
 
@@ -3092,14 +3096,16 @@ export class Pact<B extends PermissionBits, M extends string>
   /**
    * A NaN or non-Date expiry (tampered/corrupt record) must count as
    * expired, not immortal or a raw TypeError: `NaN <= now` is false, so
-   * the naive compare fails open. ISO strings (e.g. unrevived JSON from
-   * Redis) are parsed defensively; anything unparseable fails closed.
+   * the naive compare fails open. ISO-8601 strings with an explicit
+   * timezone (`Z` or `±HH:MM`, e.g. from `JSON.stringify(Date)`) are
+   * parsed defensively; timezone-less strings (such as SQL timestamps)
+   * and unparseable values fail closed as expired.
    */
   private __sessionExpired(record: { expiresAt: Date }): boolean {
     const raw: unknown = record.expiresAt;
     const at = raw instanceof Date
       ? raw.getTime()
-      : typeof raw === 'string'
+      : typeof raw === 'string' && ISO_TZ_DATE.test(raw)
       ? Date.parse(raw)
       : Number.NaN;
     return !Number.isFinite(at) || at <= Date.now();

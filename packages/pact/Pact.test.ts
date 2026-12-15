@@ -2888,6 +2888,22 @@ describe('Pact magic links', () => {
     );
     asserts.assert(retryExpiresAt instanceof Date);
 
+    // Timezone-less strings (e.g. SQL timestamps) fail closed as expired so
+    // local server timezones can never extend an expired token's window.
+    for (const ambiguous of ['2099-12-31 23:59:59', '2099-12-31T23:59:59']) {
+      const tzless = await pact.requestMagicLink('tzless@example.dev');
+      const tzId = await sha256(tzless.token);
+      rawStore.set(
+        tzId,
+        JSON.stringify({
+          id: tzId,
+          identifier: 'tzless@example.dev',
+          expiresAt: ambiguous,
+        }),
+      );
+      asserts.assertEquals(await pact.verifyMagicLink(tzless.token), null);
+    }
+
     // Corrupt non-Date/non-ISO expiresAt fails closed as expired (no TypeError).
     const bad = await pact.requestMagicLink('corrupt@example.dev');
     const badId = await sha256(bad.token);

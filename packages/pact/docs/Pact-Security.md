@@ -11,6 +11,7 @@ where the trust boundaries sit.
 - [Bound principals](#bound-principals)
 - [HMAC requests](#hmac-requests)
 - [TOTP](#totp)
+- [Magic links & email OTP](#magic-links--email-otp)
 - [Password hashing](#password-hashing)
 - [Content signing](#content-signing)
 - [Trust boundaries](#trust-boundaries)
@@ -126,6 +127,26 @@ works once:
 
 Run more than one process? Implement all three hooks, or the protections
 hold per process only.
+
+## Magic links & email OTP
+
+`requestMagicLink` / `verifyMagicLink` / `verifyMagicLinkCode` authenticate
+an identifier without touching `users`; login, signup, status checks, MFA,
+and `createSession` stay in application code:
+
+- **Single use.** `consumeMagicLink` must return and delete atomically
+  (Redis `GETDEL` or SQL `DELETE … WHERE id = $1 RETURNING *`). Link tokens
+  carry a `<prefix>_ml_` shape guard checked before storage so code-record
+  preimages cannot burn a live 6-digit code.
+- **Link scanners.** Email security scanners prefetch `GET` URLs and can
+  burn single-use links before the user clicks. Render a confirmation button
+  on `GET` and consume the token on `POST`, or use `kind: 'CODE'` for a
+  6-digit OTP.
+- **Code guessing and resends.** Each 6-digit code survives five wrong
+  guesses before burning, and retry write-backs pass `{ ifAbsent: true }` so
+  an overlapping wrong guess cannot overwrite a fresh code. Because every
+  new code restores the five-guess budget and authenticates the identifier,
+  rate-limit your resend endpoint per identifier and per IP.
 
 ## Password hashing
 
