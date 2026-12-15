@@ -10,7 +10,6 @@ changelog has those.
   - [A `rotateKey` dry run with `skipUndecryptable` decrypts](#a-rotatekey-dry-run-with-skipundecryptable-decrypts)
   - [`verify()` checks primary keys and foreign-key actions](#verify-checks-primary-keys-and-foreign-key-actions)
   - [An upsert's foreign-key action reaches the audit replica](#an-upserts-foreign-key-action-reaches-the-audit-replica)
-- [1.16.1](#1161)
   - [A MariaDB binary column reads as a plain `Uint8Array`](#a-mariadb-binary-column-reads-as-a-plain-uint8array)
   - [PostgreSQL refuses a cascading truncate that reaches a temporal table](#postgresql-refuses-a-cascading-truncate-that-reaches-a-temporal-table)
   - [A SQLite truncate mirrors the audited rows its foreign keys change](#a-sqlite-truncate-mirrors-the-audited-rows-its-foreign-keys-change)
@@ -89,8 +88,6 @@ the row's open version closes and a version with its new state opens.
 Before, those rows kept their old version open. Such an upsert reads
 the affected rows before and after the write, and on a
 transaction-capable engine runs in one transaction.
-
-## 1.16.1
 
 ### A MariaDB binary column reads as a plain `Uint8Array`
 
@@ -617,8 +614,8 @@ the other cases 1.15 accepted under `INVALID_COLUMN`, `INVALID_FK` and
 [Definition and registry codes](NORM-Errors.md#definition-and-registry-codes).
 Fix such a definition before you deploy 1.16. 1.16.0 also refused two
 definitions that worked in 1.15: a temporal `unique` that includes
-`EffectiveTo`, and `.insertOnly()` with `.defaultOnUpdate()`. 1.16.1
-accepts both; see [1.16.1](#1161).
+`EffectiveTo`, and `.insertOnly()` with `.defaultOnUpdate()`. 1.17.0
+accepts both; see [1.17.0](#1170).
 
 ### A number enum with a fraction is stored as DOUBLE
 
