@@ -52,8 +52,8 @@ a token minted for one flow is rejected — and consumed — by the other.
 `requestEmailVerification(identifier, { kind: 'CODE' })` mints a six-digit
 code to type instead of a link, checked by `verifyEmailCode(identifier,
 code)`. A million codes is guessable without a budget, so a user holds one
-code at a time, a new one replaces the last, and each survives five wrong
-guesses before it is burned. A new code restores the budget, so rate-limit
+code at a time, a new one replaces the last, and each allows five guesses:
+the fifth wrong one burns it. A new code restores the budget, so rate-limit
 the endpoint that sends one: five sends allow 25 guesses at a million codes.
 The stored row keeps the code's sha-256 and the guess count in `code` and
 `attempts` ([Storage](Pact-Storage.md)). A short `ttl` suits a code better
@@ -143,8 +143,8 @@ and `createSession` stay in application code:
   burn single-use links before the user clicks. Render a confirmation button
   on `GET` and consume the token on `POST`, or use `kind: 'CODE'` for a
   6-digit OTP.
-- **Code guessing and resends.** Each 6-digit code survives five wrong
-  guesses before burning, and retry write-backs pass `{ ifAbsent: true }` so
+- **Code guessing and resends.** Each 6-digit code allows five guesses —
+  the fifth wrong one burns it — and retry write-backs pass `{ ifAbsent: true }` so
   an overlapping wrong guess cannot overwrite a fresh code. Because every
   new code restores the five-guess budget and authenticates the identifier,
   rate-limit your resend endpoint per identifier and per IP.

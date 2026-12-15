@@ -83,7 +83,7 @@ const TOTP_PERIOD_MS = 30_000;
  */
 const PACT_ID = /^\S(.*\S)?$/s;
 
-/** Wrong guesses a verification code survives before it is burned. */
+/** Guesses a verification code allows; the last wrong one burns it. */
 const CODE_ATTEMPTS = 5;
 
 /** ISO-8601 timestamp with an explicit timezone (never local-time ambiguous). */
@@ -1287,15 +1287,17 @@ export class Pact<B extends PermissionBits, M extends string>
    *
    * `kind: 'CODE'` mints a six-digit code to type instead of a link
    * token, checked by {@link verifyEmailCode}. A user holds one code at a
-   * time — a new one replaces the last — and each code survives five
-   * wrong guesses. Every new code restores that budget, so bound how
+   * time — a new one replaces the last — and each code allows five
+   * guesses: the fifth wrong one burns it. Every new code restores that
+   * budget, so bound how
    * often your resend endpoint mints one. `ttl` (minutes) overrides
    * `verification.ttl` for this token.
    *
    * @throws {PactError} `MISSING_HOOK` without `getUser` +
    *   `saveResetToken` (+ `consumeResetToken` for a code);
-   *   `INVALID_OPTION` for a `ttl` that is not a whole number of minutes
-   *   up to 30 days.
+   *   `INVALID_OPTION` for options that are not an object, a `kind`
+   *   other than `'LINK'` or `'CODE'`, or a `ttl` that is not a whole
+   *   number of minutes up to 30 days.
    */
   public async requestEmailVerification(
     identifier: string,
@@ -1367,8 +1369,9 @@ export class Pact<B extends PermissionBits, M extends string>
    * `code` is the live one for `identifier`, else `null` — an unknown
    * identifier, no code, an expired code, or a wrong guess. A right code
    * is spent; a wrong guess spends one of the code's five attempts, and
-   * the fifth burns it. As with {@link verifyEmail}, the status change is
-   * the application's write.
+   * the fifth burns it. `code` must be a string — any other type returns
+   * `null`. As with {@link verifyEmail}, the status change is the
+   * application's write.
    *
    * @throws {PactError} `MISSING_HOOK` without `getUser` +
    *   `saveResetToken` + `consumeResetToken`.
@@ -1485,10 +1488,13 @@ export class Pact<B extends PermissionBits, M extends string>
    * `kind: 'CODE'` mints a six-digit code to type instead of a link
    * token, checked by {@link verifyMagicLinkCode}. An identifier holds
    * one code at a time — a new one replaces the last — and each code
-   * survives five wrong guesses. Every new code restores that budget and
+   * allows five guesses: the fifth wrong one burns it. Every new code
+   * restores that budget and
    * authenticates the identifier, so rate-limit how often your resend
    * endpoint mints one (per identifier and per IP). `ttl` (minutes)
-   * overrides `magicLink.ttl` for this token.
+   * overrides `magicLink.ttl` for this token. `identifier` is stored as
+   * passed and matched exactly: normalise it (trim, lowercase an email)
+   * before this call and {@link verifyMagicLinkCode}.
    *
    * @throws {PactError} `MISSING_HOOK` without `saveMagicLink` (+
    *   `consumeMagicLink` for a code); `INVALID_OPTION` for an empty
@@ -1612,7 +1618,8 @@ export class Pact<B extends PermissionBits, M extends string>
    * {@link requestMagicLink}): returns `{ identifier, metadata? }` when
    * `code` matches the live code for `identifier`, else `null`. A right
    * code is spent; a wrong guess spends one of the code's five attempts,
-   * and the fifth burns it.
+   * and the fifth burns it. `code` must be a string — any other type
+   * returns `null`.
    *
    * @throws {PactError} `MISSING_HOOK` without `saveMagicLink` +
    *   `consumeMagicLink`.

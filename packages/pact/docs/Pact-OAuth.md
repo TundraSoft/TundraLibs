@@ -206,7 +206,8 @@ account ([Tenants](Pact-Tenants.md#one-account-per-tenant)). Then:
 
 - With `linkVerifiedEmail` and a verified email that matches an existing
   identifier: the `linkOAuth` hook stores the link on that account, and the
-  login proceeds as that user.
+  login proceeds as that user. An inactive account is not linked; the login
+  fails with `NOT_ACTIVE`.
 - With `autoProvision`: `createUser` runs with the link and normalized
   profile. An existing user with that identifier makes provisioning throw
   `USER_EXISTS`, so a first OAuth login never claims an established account

@@ -82,6 +82,15 @@ CREATE TABLE reset_tokens (                 -- password reset AND email verifica
   code           TEXT,                      -- verification codes only: sha-256 of the code
   attempts       INTEGER                    -- verification codes only: wrong guesses so far
 );
+
+CREATE TABLE magic_links (                  -- optional: magic links and email OTP
+  id             TEXT PRIMARY KEY,          -- sha-256 of the token or code key
+  identifier     TEXT NOT NULL,             -- usually an email; not a users FK
+  expires_at     TIMESTAMP NOT NULL,
+  code           TEXT,                      -- codes only: sha-256 of the code
+  attempts       INTEGER,                   -- codes only: wrong guesses so far
+  metadata       JSON
+);
 ```
 
 ## Exact requirements
@@ -226,9 +235,11 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
   deleteSessions: (userId) =>
     db.run('DELETE FROM sessions WHERE user_id = $1', [userId]),
   // createUser, saveApiKey, revokeApiKey, setPassword,
-  // saveResetToken, consumeResetToken: single-statement writes on the
-  // tables above. consumeResetToken is DELETE ... RETURNING (or a
-  // SELECT + DELETE in one transaction) — return-and-delete is what
+  // saveResetToken, consumeResetToken, saveMagicLink, consumeMagicLink:
+  // single-statement writes on the tables above. The save hooks upsert
+  // on id (INSERT ... ON CONFLICT (id) DO UPDATE), or DO NOTHING when
+  // options?.ifAbsent is true. The consume hooks are DELETE ... RETURNING
+  // (or a SELECT + DELETE in one transaction) — return-and-delete is what
   // makes action tokens single-use.
 };
 ```
@@ -263,6 +274,11 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
 - **reset_tokens** — rows are short-lived (default 15-minute reset window,
   24-hour verification window) and deleted on consumption; the same expiry
   sweep applies.
+- **magic_links** — rows live for `magicLink.ttl` (default 15 minutes) and
+  are deleted on consumption; links and codes nobody redeems stay until the
+  same expiry sweep removes them. `identifier` is stored as passed and
+  matched exactly, so normalise it (trim, lowercase an email) before both
+  `requestMagicLink` and `verifyMagicLinkCode`.
 
 ---
 

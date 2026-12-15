@@ -232,7 +232,7 @@ pairs whose boundary is self-evident — `${@path}${@query}`,
 | Key                  | Request   | Response  | Value                                                                         |
 | -------------------- | --------- | --------- | ----------------------------------------------------------------------------- |
 | `${@method}`         | mandatory | optional  | Uppercase method                                                              |
-| `${@path}`           | mandatory | optional  | Path, byte-exact, no query                                                    |
+| `${@path}`           | mandatory | optional  | Path, byte-exact, no query; or use `${@request-target}` / `${@target-uri}`    |
 | `${@query}`          | optional  | optional  | Raw query with its leading `?`, or empty — no sorting, no re-encoding         |
 | `${@request-target}` | optional  | —         | `${@path}${@query}`                                                           |
 | `${@authority}`      | optional  | —         | `host[:port]`, lowercased                                                     |
