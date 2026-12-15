@@ -36,6 +36,7 @@ export type { PactPasskeyRegistrationResponse } from './PactPasskeyRegistrationR
 export type { PactPasskeyRequestOptions } from './PactPasskeyRequestOptions.ts';
 export type { PactPrincipal } from './PactPrincipal.ts';
 export type { PactStoredApiKey } from './PactStoredApiKey.ts';
+export type { PactStoredMagicLink } from './PactStoredMagicLink.ts';
 export type { PactStoredPasskey } from './PactStoredPasskey.ts';
 export type { PactStoredResetToken } from './PactStoredResetToken.ts';
 export type { PactStoredSession } from './PactStoredSession.ts';
@@ -43,6 +44,7 @@ export type { PactStoredUser } from './PactStoredUser.ts';
 export type { PactTokenPurpose } from './PactTokenPurpose.ts';
 export type { PactUserQuery } from './PactUserQuery.ts';
 export type { PactVerifiedCredentials } from './PactVerifiedCredentials.ts';
+export type { PactVerifiedMagicLink } from './PactVerifiedMagicLink.ts';
 export type { PactVerifiedOAuth } from './PactVerifiedOAuth.ts';
 export type { PermissionBits } from './PermissionBits.ts';
 export type { PactHmacAlgorithm } from './PactHmacAlgorithm.ts';

@@ -16,8 +16,10 @@ import { Pact } from './mod.ts';
 import { PactError } from './errors/mod.ts';
 import { deserializeGrants, serializeGrants } from './grants.ts';
 import type {
+  PactOptions,
   PactPrincipal,
   PactStoredApiKey,
+  PactStoredMagicLink,
   PactStoredPasskey,
   PactStoredResetToken,
   PactStoredSession,
@@ -2548,6 +2550,221 @@ describe('Pact boundary and cache-race hardening', () => {
     await expectCode(
       cached.authenticate({ scheme: 'BEARER', token: session.token }),
       'INVALID_CREDENTIALS',
+    );
+  });
+});
+
+describe('Pact magic links', () => {
+  const makeHarness = (
+    options?: PactOptions,
+  ) => {
+    const links = new Map<string, PactStoredMagicLink>();
+    let consumeCalls = 0;
+    const pact = Pact.create({
+      ...BASE,
+      hooks: {
+        saveMagicLink: (record) => {
+          links.set(record.id, record);
+        },
+        consumeMagicLink: (id) => {
+          consumeCalls++;
+          const record = links.get(id) ?? null;
+          links.delete(id);
+          return record;
+        },
+      },
+      options,
+    });
+    return { pact, links, getConsumeCalls: () => consumeCalls };
+  };
+
+  it('mints single-use link tokens without user hooks, carries metadata, and enforces expiry', async () => {
+    const { pact, links } = makeHarness({
+      secretPrefix: 'app',
+      magicLink: { ttl: 10 },
+    });
+    const meta = { org: 'acme', redirect: '/home' };
+    const { token, expiresAt } = await pact.requestMagicLink(
+      'new@example.dev',
+      { metadata: meta },
+    );
+    meta.org = 'mutated';
+
+    asserts.assertMatch(token, /^app_ml_/);
+    const ttlMs = expiresAt.getTime() - Date.now();
+    asserts.assert(ttlMs > 9 * 60_000 && ttlMs <= 10 * 60_000 + 1_000);
+    // Stored under sha-256 of the raw token, never plaintext.
+    const hashed = await sha256(token);
+    asserts.assert(links.has(hashed));
+    asserts.assertFalse(links.has(token));
+
+    const verified = await pact.verifyMagicLink(token);
+    asserts.assertEquals(verified, {
+      identifier: 'new@example.dev',
+      metadata: { org: 'acme', redirect: '/home' },
+    });
+    // Single-use: second verification returns null.
+    asserts.assertEquals(await pact.verifyMagicLink(token), null);
+
+    // Without metadata, the key is omitted from the result.
+    const plain = await pact.requestMagicLink('plain@example.dev', { ttl: 5 });
+    asserts.assertEquals(await pact.verifyMagicLink(plain.token), {
+      identifier: 'plain@example.dev',
+    });
+
+    // Expired token is rejected and burned.
+    const expired = await pact.requestMagicLink('old@example.dev');
+    const expId = await sha256(expired.token);
+    const stored = links.get(expId)!;
+    links.set(expId, { ...stored, expiresAt: new Date(Date.now() - 1_000) });
+    asserts.assertEquals(await pact.verifyMagicLink(expired.token), null);
+    asserts.assertFalse(links.has(expId));
+  });
+
+  it('rejects non-magic-link shapes without consuming live code records', async () => {
+    const { pact, getConsumeCalls } = makeHarness();
+    const { token: code } = await pact.requestMagicLink('ada@example.dev', {
+      kind: 'CODE',
+    });
+    const callsBefore = getConsumeCalls();
+
+    asserts.assertEquals(
+      await pact.verifyMagicLink('magic-link-code:ada@example.dev'),
+      null,
+    );
+    asserts.assertEquals(
+      await pact.verifyMagicLink(pact.generateEmailVerificationToken()),
+      null,
+    );
+    asserts.assertEquals(
+      await pact.verifyMagicLink(pact.generatePasswordResetToken()),
+      null,
+    );
+    asserts.assertEquals(await pact.verifyMagicLink('pact_ml_'), null);
+    asserts.assertEquals(getConsumeCalls(), callsBefore);
+
+    // The live 6-digit code was never burned by those probes.
+    asserts.assertEquals(
+      await pact.verifyMagicLinkCode('ada@example.dev', code),
+      { identifier: 'ada@example.dev' },
+    );
+  });
+
+  it('enforces single-code replacement, 5-attempt lockout, and expiry for CODE kind', async () => {
+    const { pact, links } = makeHarness();
+
+    const first = await pact.requestMagicLink('ada@example.dev', {
+      kind: 'CODE',
+      metadata: { flow: 'invite' },
+    });
+    asserts.assertMatch(first.token, /^\d{6}$/);
+
+    // Issuing a second code replaces the first.
+    const second = await pact.requestMagicLink('ada@example.dev', {
+      kind: 'CODE',
+      metadata: { flow: 'login' },
+    });
+    const wrong = second.token === '000000' ? '000001' : '000000';
+
+    // Four wrong guesses leave the 5th attempt alive with original expiry.
+    for (let i = 0; i < 4; i++) {
+      asserts.assertEquals(
+        await pact.verifyMagicLinkCode('ada@example.dev', wrong),
+        null,
+      );
+    }
+    asserts.assertEquals(
+      await pact.verifyMagicLinkCode('ada@example.dev', ` ${second.token} `),
+      { identifier: 'ada@example.dev', metadata: { flow: 'login' } },
+    );
+    // Single-use: already consumed.
+    asserts.assertEquals(
+      await pact.verifyMagicLinkCode('ada@example.dev', second.token),
+      null,
+    );
+
+    // Five wrong guesses burn the code permanently.
+    const burned = await pact.requestMagicLink('ada@example.dev', {
+      kind: 'CODE',
+    });
+    const off = burned.token === '999999' ? '999998' : '999999';
+    for (let i = 0; i < 5; i++) {
+      asserts.assertEquals(
+        await pact.verifyMagicLinkCode('ada@example.dev', off),
+        null,
+      );
+    }
+    asserts.assertEquals(
+      await pact.verifyMagicLinkCode('ada@example.dev', burned.token),
+      null,
+    );
+
+    // Expired code is rejected.
+    const exp = await pact.requestMagicLink('ada@example.dev', {
+      kind: 'CODE',
+    });
+    const codeId = await sha256('magic-link-code:ada@example.dev');
+    const rec = links.get(codeId)!;
+    links.set(codeId, { ...rec, expiresAt: new Date(Date.now() - 1_000) });
+    asserts.assertEquals(
+      await pact.verifyMagicLinkCode('ada@example.dev', exp.token),
+      null,
+    );
+
+    // Empty identifier or non-string code returns null cleanly.
+    asserts.assertEquals(await pact.verifyMagicLinkCode('', '123456'), null);
+    asserts.assertEquals(
+      await pact.verifyMagicLinkCode(
+        'ada@example.dev',
+        null as unknown as string,
+      ),
+      null,
+    );
+  });
+
+  it('validates options, inputs, and required hooks', async () => {
+    asserts.assertThrows(
+      () => Pact.create({ ...BASE, options: { magicLink: { ttl: 0 } } }),
+      PactError,
+    );
+
+    const noHooks = Pact.create({ ...BASE });
+    await expectCode(
+      noHooks.requestMagicLink('ada@example.dev'),
+      'MISSING_HOOK',
+    );
+    await expectCode(noHooks.verifyMagicLink('pact_ml_abc'), 'MISSING_HOOK');
+    await expectCode(
+      noHooks.verifyMagicLinkCode('ada@example.dev', '123456'),
+      'MISSING_HOOK',
+    );
+
+    const saveOnly = Pact.create({
+      ...BASE,
+      hooks: { saveMagicLink: () => {} },
+    });
+    await expectCode(
+      saveOnly.requestMagicLink('ada@example.dev', { kind: 'CODE' }),
+      'MISSING_HOOK',
+    );
+
+    const { pact } = makeHarness();
+    await expectCode(pact.requestMagicLink('   '), 'INVALID_OPTION');
+    await expectCode(
+      pact.requestMagicLink('ada@example.dev', {
+        kind: 'SMS' as unknown as 'LINK',
+      }),
+      'INVALID_OPTION',
+    );
+    await expectCode(
+      pact.requestMagicLink('ada@example.dev', { ttl: 0 }),
+      'INVALID_OPTION',
+    );
+    await expectCode(
+      pact.requestMagicLink('ada@example.dev', {
+        metadata: ['bad'] as unknown as Record<string, unknown>,
+      }),
+      'INVALID_OPTION',
     );
   });
 });

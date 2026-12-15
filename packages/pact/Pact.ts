@@ -45,6 +45,7 @@ import type {
   PactStoredSession,
   PactStoredUser,
   PactVerifiedCredentials,
+  PactVerifiedMagicLink,
   PactVerifiedOAuth,
   PermissionBits,
 } from './types/mod.ts';
@@ -281,6 +282,7 @@ export class Pact<B extends PermissionBits, M extends string>
       },
       reset: { ttl: 15 },
       verification: { ttl: 1440 },
+      magicLink: { ttl: 15 },
       mfa: { maxAttempts: 5, window: 15 },
     });
     this.bits = Object.freeze({ ...bits });
@@ -1421,6 +1423,176 @@ export class Pact<B extends PermissionBits, M extends string>
     return true;
   }
 
+  /**
+   * Begin a magic-link (or 6-digit email-OTP) authentication: mint a
+   * single-use token (stored by sha-256, shown once) for the application
+   * to deliver out-of-band. Pact never queries `users` or mints a session
+   * here — {@link verifyMagicLink} / {@link verifyMagicLinkCode} simply
+   * confirm the identifier (and any `metadata`), leaving login, signup,
+   * invite handling, MFA, and {@link createSession} to the application.
+   *
+   * `kind: 'CODE'` mints a six-digit code to type instead of a link
+   * token, checked by {@link verifyMagicLinkCode}. An identifier holds
+   * one code at a time — a new one replaces the last — and each code
+   * survives five wrong guesses. `ttl` (minutes) overrides
+   * `magicLink.ttl` for this token.
+   *
+   * @throws {PactError} `MISSING_HOOK` without `saveMagicLink` (+
+   *   `consumeMagicLink` for a code); `INVALID_OPTION` for an empty
+   *   identifier, bad `kind`, bad `metadata`, or out-of-range `ttl`.
+   */
+  public async requestMagicLink(
+    identifier: string,
+    options: {
+      kind?: 'LINK' | 'CODE';
+      ttl?: number;
+      metadata?: Readonly<Record<string, unknown>>;
+    } = {},
+  ): Promise<{ token: string; expiresAt: Date }> {
+    const { saveMagicLink, consumeMagicLink } = this._hooks;
+    if (saveMagicLink === undefined) {
+      throw new PactError('MISSING_HOOK', { hook: 'saveMagicLink' });
+    }
+    if (
+      options.kind !== undefined && options.kind !== 'LINK' &&
+      options.kind !== 'CODE'
+    ) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'requestMagicLink.kind',
+        reason: "must be 'LINK' or 'CODE'",
+      });
+    }
+    const code = options.kind === 'CODE';
+    if (code && consumeMagicLink === undefined) {
+      throw new PactError('MISSING_HOOK', { hook: 'consumeMagicLink' });
+    }
+    if (typeof identifier !== 'string' || identifier.trim().length === 0) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'identifier',
+        reason: 'must be a non-empty string',
+      });
+    }
+    if (options.ttl !== undefined) {
+      this.__validateTtlGroup('requestMagicLink', options);
+    }
+    if (
+      options.metadata !== undefined &&
+      (options.metadata === null || typeof options.metadata !== 'object' ||
+        Array.isArray(options.metadata))
+    ) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'requestMagicLink.metadata',
+        reason: 'must be an object',
+      });
+    }
+    const ttl = options.ttl ?? this._getOption('magicLink')?.ttl ?? 15;
+    const expiresAt = new Date(Date.now() + ttl * 60_000);
+    const metadata = options.metadata !== undefined
+      ? { ...options.metadata }
+      : undefined;
+    if (!code) {
+      const token = this.generateMagicLinkToken();
+      await saveMagicLink({
+        id: await sha256(token),
+        identifier,
+        expiresAt,
+        ...(metadata !== undefined ? { metadata } : {}),
+      });
+      return { token, expiresAt };
+    }
+    const token = String(randomInt(0, 999_999)).padStart(6, '0');
+    const id = await this.__magicLinkCodeRecordId(identifier);
+    // Through the single-use contract, not an upsert: the old code is
+    // consumed, then the new one stored.
+    await consumeMagicLink!(id);
+    await saveMagicLink({
+      id,
+      identifier,
+      expiresAt,
+      code: await sha256(`${identifier}:${token}`),
+      attempts: 0,
+      ...(metadata !== undefined ? { metadata } : {}),
+    });
+    return { token, expiresAt };
+  }
+
+  /**
+   * Complete a link-kind magic-link verification: consume the token
+   * (single-use) and return the authenticated `{ identifier, metadata? }`,
+   * or `null` on an invalid, malformed, expired, or already-used token.
+   * Non-link inputs (including code-record preimages) are rejected before
+   * touching storage.
+   *
+   * @throws {PactError} `MISSING_HOOK` without `consumeMagicLink`.
+   */
+  public async verifyMagicLink(
+    token: string,
+  ): Promise<PactVerifiedMagicLink | null> {
+    const { consumeMagicLink } = this._hooks;
+    if (consumeMagicLink === undefined) {
+      throw new PactError('MISSING_HOOK', { hook: 'consumeMagicLink' });
+    }
+    if (!this.__isMagicLinkToken(token)) return null;
+    const record = await consumeMagicLink(await sha256(token));
+    if (
+      record === null || record.code !== undefined ||
+      this.__sessionExpired(record)
+    ) {
+      return null;
+    }
+    return {
+      identifier: record.identifier,
+      ...(record.metadata !== undefined ? { metadata: record.metadata } : {}),
+    };
+  }
+
+  /**
+   * Complete a code-kind magic-link verification (see
+   * {@link requestMagicLink}): returns `{ identifier, metadata? }` when
+   * `code` matches the live code for `identifier`, else `null`. A right
+   * code is spent; a wrong guess spends one of the code's five attempts,
+   * and the fifth burns it.
+   *
+   * @throws {PactError} `MISSING_HOOK` without `saveMagicLink` +
+   *   `consumeMagicLink`.
+   */
+  public async verifyMagicLinkCode(
+    identifier: string,
+    code: string,
+  ): Promise<PactVerifiedMagicLink | null> {
+    const { saveMagicLink, consumeMagicLink } = this._hooks;
+    if (saveMagicLink === undefined || consumeMagicLink === undefined) {
+      throw new PactError('MISSING_HOOK', {
+        hook: 'saveMagicLink and consumeMagicLink',
+      });
+    }
+    if (
+      typeof identifier !== 'string' || identifier.length === 0 ||
+      typeof code !== 'string'
+    ) {
+      return null;
+    }
+    const record = await consumeMagicLink(
+      await this.__magicLinkCodeRecordId(identifier),
+    );
+    if (
+      record === null || record.code === undefined ||
+      record.identifier !== identifier || this.__sessionExpired(record)
+    ) {
+      return null;
+    }
+    const presented = await sha256(`${identifier}:${code.trim()}`);
+    if (constantTimeEqual(presented, record.code)) {
+      return {
+        identifier: record.identifier,
+        ...(record.metadata !== undefined ? { metadata: record.metadata } : {}),
+      };
+    }
+    const attempts = (record.attempts ?? 0) + 1;
+    if (attempts < CODE_ATTEMPTS) await saveMagicLink({ ...record, attempts });
+    return null;
+  }
+
   /** Generate one API key pair: `<prefix>_ak_` id + `<prefix>_as_`
    * secret. {@link issueApiKey} calls this; use it directly when the app
    * owns persistence. */
@@ -1443,9 +1615,33 @@ export class Pact<B extends PermissionBits, M extends string>
     return this._generateSecret('ev', 32);
   }
 
+  /** Generate one `<prefix>_ml_` magic-link token (store only its
+   * sha-256 — see {@link requestMagicLink}). */
+  public generateMagicLinkToken(): string {
+    return this._generateSecret('ml', 32);
+  }
+
   /** The one code record a user holds: keyed by the user, not the code. */
   private async __codeRecordId(userId: string): Promise<string> {
     return await sha256(`email-verification-code:${userId}`);
+  }
+
+  /** The one magic-link code record an identifier holds. */
+  private async __magicLinkCodeRecordId(identifier: string): Promise<string> {
+    return await sha256(`magic-link-code:${identifier}`);
+  }
+
+  /**
+   * Magic-link token shape guard (`<prefix>_ml_...`): checked before
+   * `consumeMagicLink` so non-link inputs (notably the deterministic
+   * preimage `magic-link-code:<identifier>` or reset/verification tokens)
+   * can never consume or burn a live code.
+   */
+  private __isMagicLinkToken(token: string): boolean {
+    if (typeof token !== 'string') return false;
+    const prefix = this._getOption('secretPrefix') ?? 'pact';
+    const minLength = prefix.length + 5;
+    return token.length >= minLength && token.startsWith(`${prefix}_ml_`);
   }
 
   /**
@@ -2062,6 +2258,7 @@ export class Pact<B extends PermissionBits, M extends string>
           break;
         case 'reset':
         case 'verification':
+        case 'magicLink':
           this.__validateTtlGroup(key, value as { ttl?: number });
           break;
         case 'mfa':

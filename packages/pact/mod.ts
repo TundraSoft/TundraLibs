@@ -42,6 +42,7 @@ export type {
   PactPasskeyRequestOptions,
   PactPrincipal,
   PactStoredApiKey,
+  PactStoredMagicLink,
   PactStoredPasskey,
   PactStoredResetToken,
   PactStoredSession,
@@ -49,6 +50,7 @@ export type {
   PactTokenPurpose,
   PactUserQuery,
   PactVerifiedCredentials,
+  PactVerifiedMagicLink,
   PactVerifiedOAuth,
   PermissionBits,
 } from './types/mod.ts';

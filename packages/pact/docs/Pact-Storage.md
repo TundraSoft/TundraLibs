@@ -158,6 +158,17 @@ both directions. `created_at` columns are app-only; pact never reads them.
 | `code`       | TEXT      | NULL     | `.code?` · `string`                  | Code-kind email verification only; returned verbatim           |
 | `attempts`   | INTEGER   | NULL     | `.attempts?` · `number`              | Code-kind email verification only; returned verbatim           |
 
+### magic_links _(optional — or back `saveMagicLink` / `consumeMagicLink` with Redis `SET EX` + `GETDEL`)_
+
+| Column       | Type      | Null     | Hook field · TS type                     | Requirement                                                   |
+| ------------ | --------- | -------- | ---------------------------------------- | ------------------------------------------------------------- |
+| `id`         | TEXT      | NOT NULL | `PactStoredMagicLink.id` · `string`      | Primary key; 64 hex chars (sha-256 of token or code key)      |
+| `identifier` | TEXT      | NOT NULL | `.identifier` · `string`                 | Identifier (typically email) being authenticated              |
+| `expires_at` | TIMESTAMP | NOT NULL | `.expiresAt` · `Date`                    | Absolute window end; `consumeMagicLink` deletes on first read |
+| `code`       | TEXT      | NULL     | `.code?` · `string`                      | Code-kind magic link only; returned verbatim                  |
+| `attempts`   | INTEGER   | NULL     | `.attempts?` · `number`                  | Code-kind magic link only; returned verbatim                  |
+| `metadata`   | JSON      | NULL     | `.metadata?` · `Record<string, unknown>` | Optional app context echoed back by `verifyMagicLink*`        |
+
 ## Hook implementation sketch
 
 ```ts ignore

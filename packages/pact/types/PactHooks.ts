@@ -2,6 +2,7 @@ import type { PactCreateUserInput } from './PactCreateUserInput.ts';
 import type { PactOAuthProfile } from './PactOAuthProfile.ts';
 import type { PactPrincipal } from './PactPrincipal.ts';
 import type { PactStoredApiKey } from './PactStoredApiKey.ts';
+import type { PactStoredMagicLink } from './PactStoredMagicLink.ts';
 import type { PactStoredPasskey } from './PactStoredPasskey.ts';
 import type { PactStoredResetToken } from './PactStoredResetToken.ts';
 import type { PactStoredSession } from './PactStoredSession.ts';
@@ -186,6 +187,21 @@ export type PactHooks<M extends string = string> = {
   consumeResetToken?: (
     id: string,
   ) => PactStoredResetToken | null | Promise<PactStoredResetToken | null>;
+  /**
+   * Persist a single-use magic-link or email-OTP verification record
+   * (already keyed by sha-256). Store it wherever suits the deployment —
+   * Redis/KV with TTL (`SET … EX`) or a SQL table — without coupling to
+   * `users`.
+   */
+  saveMagicLink?: (record: PactStoredMagicLink) => void | Promise<void>;
+  /**
+   * Return AND delete a magic-link record in one atomic step — single use
+   * by construction (e.g. Redis `GETDEL` or SQL `DELETE … WHERE id = $1
+   * RETURNING *`). Return `null` when absent or already consumed.
+   */
+  consumeMagicLink?: (
+    id: string,
+  ) => PactStoredMagicLink | null | Promise<PactStoredMagicLink | null>;
   /**
    * Fetch one passkey by credential id (base64url). Return `null` for
    * no match — never throw for absence. Required, with the other three

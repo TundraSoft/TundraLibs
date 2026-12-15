@@ -80,6 +80,12 @@ export type PactOptions = {
    */
   verification?: { ttl?: number };
   /**
+   * Magic-link behavior; `ttl` is the validity window in minutes for
+   * `requestMagicLink` (both link tokens and 6-digit codes).
+   * @default { ttl: 15 }
+   */
+  magicLink?: { ttl?: number };
+  /**
    * TOTP brute-force limit for `verifyMFA`: at most `maxAttempts` attempts
    * per user per `window` minutes, after which it throws `MFA_LOCKED`
    * until the window ends. A successful verification resets the count.

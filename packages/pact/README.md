@@ -198,8 +198,14 @@ See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
   [Security](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Security).
 - **A login seam you can compose** — `verifyCredentials` proves identity
   (and reports MFA enrollment), `createSession` mints by id; `login` is the
-  two glued together. MFA-gated logins, magic links, and impersonation are
-  app flows, not framework features.
+  two glued together. MFA-gated logins, magic-link flows, and impersonation
+  stay in app code, not framework magic.
+- **Magic links & email OTP** — `requestMagicLink()` mints a single-use
+  `<prefix>_ml_` token or 6-digit code (`kind: 'CODE'`, 5-attempt cap) stored
+  through optional `saveMagicLink` / `consumeMagicLink` hooks (Redis `GETDEL`
+  or SQL); `verifyMagicLink()` / `verifyMagicLinkCode()` confirm the
+  identifier and optional `metadata` without touching `users`, leaving login,
+  signup, and `createSession()` to the app.
 - **Two session strategies, one surface** — store-backed `OPAQUE` (instantly
   revocable) or `JWT` with a rotating refresh family: every refresh bumps a
   generation, a `grace` window absorbs concurrent refreshes, and replaying a
