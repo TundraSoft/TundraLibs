@@ -96,6 +96,7 @@ export type {
   FilterOperatorEmitter,
   FilterOperatorMap,
   IdentifierQuote,
+  MariaFlavour,
   ParameterStyle,
   TranslatedQuery,
 } from './types/mod.ts';

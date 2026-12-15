@@ -15,6 +15,8 @@ export type FakeMariaServer = {
   port: number;
   /** The text of every statement received, in order. */
   statements: string[];
+  /** The command byte of every packet after the login, in order. */
+  commands: number[];
   /** Close every open connection from the server side, as `KILL` does. */
   drop(): void;
   /** Close the listener and every connection. */
@@ -38,24 +40,25 @@ function packet(sequence: number, payload: number[]): Uint8Array {
 const text = (value: string): number[] => [...new TextEncoder().encode(value)];
 
 /** Protocol 10 greeting offering `mysql_native_password`. */
-const GREETING = packet(0, [
-  10,
-  ...text('5.5.5-10.11.0-MariaDB'),
-  0,
-  ...[1, 0, 0, 0], // thread id
-  ...text('12345678'), // scramble, first part
-  0,
-  ...[0x09, 0x82], // LONG_PASSWORD, CONNECT_WITH_DB, PROTOCOL_41, SECURE_CONNECTION
-  33, // utf8
-  ...[2, 0], // autocommit
-  ...[0x18, 0x00], // PLUGIN_AUTH, CONNECT_ATTRS
-  21,
-  ...new Array(10).fill(0),
-  ...text('123456789012'), // scramble, second part
-  0,
-  ...text('mysql_native_password'),
-  0,
-]);
+const greeting = (version: string) =>
+  packet(0, [
+    10,
+    ...text(version),
+    0,
+    ...[1, 0, 0, 0], // thread id
+    ...text('12345678'), // scramble, first part
+    0,
+    ...[0x09, 0x82], // LONG_PASSWORD, CONNECT_WITH_DB, PROTOCOL_41, SECURE_CONNECTION
+    33, // utf8
+    ...[2, 0], // autocommit
+    ...[0x18, 0x00], // PLUGIN_AUTH, CONNECT_ATTRS
+    21,
+    ...new Array(10).fill(0),
+    ...text('123456789012'), // scramble, second part
+    0,
+    ...text('mysql_native_password'),
+    0,
+  ]);
 
 /** OK: no rows affected, no insert id, autocommit, no warnings. */
 const ok = (sequence: number) => packet(sequence, [0, 0, 0, 2, 0, 0, 0]);
@@ -98,18 +101,21 @@ function jsonRow(sequence: number, value: string): Uint8Array {
  * Start the server on a free port. A statement matching `silent` is never
  * answered, like one the database is still running. A statement that is a
  * key of `json` returns one row whose `JSON` column `j` holds that key's
- * text, which need not be valid JSON.
+ * text, which need not be valid JSON. `version` is the server version the
+ * greeting announces: a MariaDB one by default.
  */
 export async function fakeMariaServer(
   silent?: RegExp,
   json: Record<string, string> = {},
+  version = '5.5.5-10.11.0-MariaDB',
 ): Promise<FakeMariaServer> {
   const statements: string[] = [];
+  const commands: number[] = [];
   const open = new Set<Connection>();
   const server = await fakeServer(async (conn) => {
     open.add(conn);
     try {
-      await conn.write(GREETING);
+      await conn.write(greeting(version));
       let buffered = new Uint8Array(0);
       let loggedIn = false;
       for (;;) {
@@ -123,6 +129,7 @@ export async function fakeMariaServer(
           const sequence = buffered[3]!;
           const payload = buffered.slice(4, 4 + size);
           buffered = buffered.slice(4 + size);
+          if (loggedIn) commands.push(payload[0]!);
           if (loggedIn && payload[0] === COM_QUERY) {
             const sql = new TextDecoder().decode(payload.slice(1));
             statements.push(sql);
@@ -143,6 +150,7 @@ export async function fakeMariaServer(
   return {
     port: server.port,
     statements,
+    commands,
     drop() {
       for (const conn of open) {
         try {

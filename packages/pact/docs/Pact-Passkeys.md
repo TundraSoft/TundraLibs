@@ -143,7 +143,7 @@ clone detection matters to your deployment.
 Attestation runs under policy `'none'`: the attestation statement is
 parsed but certificate chains are not verified, which is the standard
 posture unless you allowlist device models. Full attestation and
-Ed25519 credentials are on the [roadmap](Pact-Roadmap.md); passkey
+Ed25519 credentials are on the [roadmap](../ROADMAP.md); passkey
 management (listing and deleting a user's credentials) is app UI over
 your own storage.
 

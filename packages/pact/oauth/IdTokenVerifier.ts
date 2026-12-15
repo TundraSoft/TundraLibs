@@ -48,8 +48,8 @@ export type IdTokenVerifierOptions = {
 export type IdTokenContext = {
   /** The provider's JWKS endpoint (https), when it publishes one. */
   jwksUri?: string;
-  /** Expected `iss` claim. */
-  issuer?: string;
+  /** Expected `iss` claim(s). */
+  issuer?: string | readonly string[];
   /** Expected `aud` claim (the client id). */
   audience: string;
   /** Expected `nonce` claim — fail-closed once supplied. */
@@ -248,7 +248,13 @@ export class IdTokenVerifier {
         // the allow-list and let crypt's key-shape binding refuse any
         // algorithm this key cannot carry.
         algorithm: keyAlgorithm ?? [...ALLOWED_ALGORITHMS],
-        ...(context.issuer !== undefined ? { iss: context.issuer } : {}),
+        ...(context.issuer !== undefined
+          ? {
+            iss: typeof context.issuer === 'string'
+              ? context.issuer
+              : [...context.issuer],
+          }
+          : {}),
         aud: context.audience,
         clockTolerance: CLOCK_TOLERANCE_SECONDS,
       });
@@ -322,7 +328,10 @@ export class IdTokenVerifier {
       // Bound the fetch: a stalling host must not hang login forever,
       // and an unbounded body must not OOM.
       const res = await this.__fetchRef()(uri, {
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'tundralibs-pact',
+        },
         signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
       });
       if (!res.ok) {
@@ -404,13 +413,18 @@ export class IdTokenVerifier {
       throw this.__reject(reason, meta);
     };
 
-    if (context.issuer !== undefined && payload.iss !== context.issuer) {
-      fail(
-        `issuer mismatch (expected '${context.issuer}', got '${
-          String(payload.iss)
-        }')`,
-        { expectedIssuer: context.issuer, issuer: payload.iss },
-      );
+    if (context.issuer !== undefined) {
+      const expected = typeof context.issuer === 'string'
+        ? [context.issuer]
+        : context.issuer;
+      if (typeof payload.iss !== 'string' || !expected.includes(payload.iss)) {
+        fail(
+          `issuer mismatch (expected '${expected.join("' or '")}', got '${
+            String(payload.iss)
+          }')`,
+          { expectedIssuer: context.issuer, issuer: payload.iss },
+        );
+      }
     }
 
     const audiences = Array.isArray(payload.aud)

@@ -17,6 +17,9 @@ type PgServerErrorMeta = {
 
 /** Errors raised by `PgConnection` carrying the server's ErrorResponse fields. */
 export class PgServerError extends DriverError<PgServerErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'PgServerError';
+
   /** SQLSTATE code from the server ErrorResponse. */
   public readonly code: string;
   /** Full server ErrorResponse field map. */
@@ -29,7 +32,6 @@ export class PgServerError extends DriverError<PgServerErrorMeta> {
    */
   constructor(code: string, fields: Map<string, string>) {
     super(fields.get('M') ?? 'Postgres server error', { code, fields });
-    if (new.target === PgServerError) this.name = 'PgServerError';
     this.code = code;
     this.fields = fields;
   }

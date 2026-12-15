@@ -43,6 +43,9 @@ export type NeonHttpErrorMeta = {
  * inspect.
  */
 export class NeonHttpError extends DriverError<NeonHttpErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'NeonHttpError';
+
   /** HTTP status of the failed response. */
   public readonly status: number;
 
@@ -56,7 +59,6 @@ export class NeonHttpError extends DriverError<NeonHttpErrorMeta> {
    */
   constructor(message: string, meta: NeonHttpErrorMeta, cause?: Error) {
     super(message, meta, cause);
-    if (new.target === NeonHttpError) this.name = 'NeonHttpError';
     this.status = meta.status;
     this.code = meta.code;
   }

@@ -54,7 +54,7 @@ or better-auth. All cryptography is delegated to
 | [Security](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Security)                   | The error contract, enumeration resistance, bound principals, threat notes                       |
 | [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware)               | express / fastify / oak / hono adapters and the neutral core                                     |
 | [Passkeys](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Passkeys)                   | WebAuthn registration and login, usernameless sign-in, clone detection                           |
-| [Roadmap](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Roadmap)                     | Known limitations and planned work                                                               |
+| [Roadmap](https://github.com/TundraSoft/TundraLibs/blob/main/packages/pact/ROADMAP.md)    | Known limitations and planned work                                                               |
 
 ## Installation
 
@@ -212,10 +212,16 @@ See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
   principal's `acme::Post` grant or its global `Post` grant, so one grant
   map covers tenant users and platform admins. See
   [Tenants](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Tenants).
-- **OAuth as helpers, not a framework** — `oauthRedirect()` (URL, state,
-  PKCE verifier, nonce) and `oauthLogin()` feeding the standard session
-  pipeline. Seven presets plus generic OIDC discovery; inbound `id_token`s
-  are JWKS-verified with the algorithm pinned to the key. See
+- **OAuth as helpers, not a framework** — `oauthRedirect()`, `oauthLogin()`,
+  and `oauthLogoutUrl()` feeding the standard session pipeline, plus a
+  standalone `OAuthClient` at `@tundralibs/pact/oauth`. Ten built-in
+  presets (`GOOGLE`, `GITHUB`, `MICROSOFT`, `APPLE`, `DISCORD`, `FACEBOOK`,
+  `GITLAB`, `SLACK`, `LINKEDIN`, `X`), enterprise OIDC wrappers (`OKTA`,
+  `AUTH0`, `COGNITO`, `KEYCLOAK`), generic `OIDC` discovery, and `CUSTOM`
+  plain OAuth2; supports RFC 8414 `clientAuth` negotiation (`AUTO`/`BASIC`/`POST`),
+  custom `fetch` transport, dynamic `clientSecret` callbacks, per-request
+  `extraParams`, `allowedDomains` (with Google Workspace `hd` checks),
+  Microsoft `{tid}` issuer binding, and verified `idTokenClaims`. See
   [OAuth](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuth).
 - **Opt-in caching with a named namespace** — no config means every check
   hits your hooks; per-type TTLs opt in, and the instance `name` keys the
@@ -246,6 +252,7 @@ See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
 | `@tundralibs/pact`                    | `Pact`, the grants codec, errors, all types              |
 | `@tundralibs/pact/middleware`         | The neutral core + every framework adapter               |
 | `@tundralibs/pact/middleware/express` | express adapter only (same for `fastify`, `oak`, `hono`) |
+| `@tundralibs/pact/oauth`              | Standalone `OAuthClient`, `PROVIDERS`, and OAuth types   |
 | `@tundralibs/pact/types`              | The type surface                                         |
 | `@tundralibs/pact/errors`             | `PactError`, codes, `PACT_AUTH_FAILURE_CODES`            |
 
@@ -274,7 +281,7 @@ authorization ("edit this post" is app
 logic); group/role membership resolution (compose effective grants in your
 `getUser`).
 
-See the [Roadmap](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Roadmap) for known limitations and planned
+See the [Roadmap](https://github.com/TundraSoft/TundraLibs/blob/main/packages/pact/ROADMAP.md) for known limitations and planned
 work.
 
 ## License

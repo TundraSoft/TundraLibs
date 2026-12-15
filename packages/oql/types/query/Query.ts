@@ -365,8 +365,11 @@ export type Query<
             table: string;
             /** Optional schema/namespace for the table. */
             schema?: string;
-            /** Columns to index. `@`-prefixed identifiers. */
-            columns: ColumnIdentifier[];
+            /**
+             * Columns to index. `@`-prefixed identifiers. Read-only, so
+             * an `as const` list fits.
+             */
+            columns: ReadonlyArray<ColumnIdentifier>;
             /**
              * Index method (`BTREE`, `HASH`, `GIN`, `GIST`,
              * `BRIN`, `FULLTEXT`). Defaults to `BTREE`.
@@ -383,7 +386,7 @@ export type Query<
              * the documents where each of these fields holds a value
              * of another type.
              */
-            nullable?: ColumnIdentifier[];
+            nullable?: ReadonlyArray<ColumnIdentifier>;
             /**
              * Optional `WHERE` for partial indexes — only rows
              * matching this filter are included. A bare `'@name'`

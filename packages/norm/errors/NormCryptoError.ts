@@ -75,6 +75,9 @@ function cryptoMessage(meta: CryptoErrorMeta): string {
  * ```
  */
 export class NormCryptoError extends NormError<CryptoErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'NormCryptoError';
+
   /**
    * The message is derived from `meta.reason`; identifiers only, so it
    * is safe to log.
@@ -84,6 +87,5 @@ export class NormCryptoError extends NormError<CryptoErrorMeta> {
    */
   constructor(meta: CryptoErrorMeta, cause?: Error) {
     super(cryptoMessage(meta), meta, cause);
-    if (new.target === NormCryptoError) this.name = 'NormCryptoError';
   }
 }

@@ -29,8 +29,6 @@ export type InvalidLabelContext = {
  * malformed exposition (a space, dash, quote, …).
  */
 export class InvalidLabelError extends MetroManError<InvalidLabelContext> {
-  /** `'InvalidLabelError'` for a InvalidLabelError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === InvalidLabelError
-    ? 'InvalidLabelError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'InvalidLabelError';
 }

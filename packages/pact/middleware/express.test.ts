@@ -246,6 +246,25 @@ describe('expressPact().authenticate', () => {
       '{"b":2}',
     );
   });
+
+  it('should handle res.json(undefined) without throwing when response signing or encryption is active', async () => {
+    const m = run(await signedHeaders('GET', '/x?q=1', null));
+    await expressPact(pact, { hmac: {}, encryption: { required: true } })
+      .authenticate(m.req, m.res, m.next);
+    m.res.json!(undefined);
+    await m.whenSent;
+    asserts.assertStrictEquals(m.nextError(), undefined);
+    asserts.assertStrictEquals(m.sent.body, '');
+    asserts.assert(
+      await verifyHMAC(
+        `200\n${m.sentHeaders.get('x-timestamp')}\n${await contentDigest(
+          null,
+        )}`,
+        m.sentHeaders.get('x-signature')!,
+        's1',
+      ),
+    );
+  });
 });
 
 describe('expressPact().authorize', () => {

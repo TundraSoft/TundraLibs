@@ -30,6 +30,7 @@ import type {
   PactJweEncryption,
   PactLoginResult,
   PactMfaAttempt,
+  PactOAuthLogoutOptions,
   PactOAuthProfile,
   PactOAuthProviderConfig,
   PactOAuthRedirect,
@@ -176,8 +177,14 @@ export class Pact<B extends PermissionBits, M extends string>
   private readonly __principalFreshnessMs: number;
 
   /** Bumped by the revocation APIs; every outstanding bound principal
-   * born under an older epoch re-resolves at its next check. */
+   * born under an older epoch re-resolves at its next check, and
+   * in-flight principal/apiKey lookups skip writing back to the cache. */
   private __revocationEpoch = 0;
+
+  /** Bumped when sessions are deleted or cleared, so an in-flight
+   * `getSession` hook lookup never writes a revoked session back into
+   * the session cache. */
+  private __sessionEpoch = 0;
 
   /** Validated passkey configuration; undefined = feature off. */
   private readonly __passkeys?: NormalizedPasskeyConfig;
@@ -476,8 +483,9 @@ export class Pact<B extends PermissionBits, M extends string>
   public async principalOf(
     id: string,
   ): Promise<PactBoundPrincipal<M, B> | null> {
+    const epoch = this.__revocationEpoch;
     const principal = await this._resolvePrincipal(id);
-    return principal === null ? null : this.__bind(principal);
+    return principal === null ? null : this.__bind(principal, epoch);
   }
 
   /**
@@ -494,12 +502,13 @@ export class Pact<B extends PermissionBits, M extends string>
     ids: readonly string[],
   ): Promise<Map<string, PactBoundPrincipal<M, B> | null>> {
     const unique = [...new Set(ids)];
+    const epoch = this.__revocationEpoch;
     const resolved = this._hooks.getPrincipals === undefined
       ? await Promise.all(unique.map((id) => this._resolvePrincipal(id)))
       : await this.__resolveBatch(unique);
     return new Map(unique.map((id, i) => {
       const principal = resolved[i] ?? null;
-      return [id, principal === null ? null : this.__bind(principal)];
+      return [id, principal === null ? null : this.__bind(principal, epoch)];
     }));
   }
 
@@ -521,6 +530,7 @@ export class Pact<B extends PermissionBits, M extends string>
     const misses = ids.filter((_, i) => cached[i] === undefined);
     const found = new Map<string, PactPrincipal<M>>();
     if (misses.length > 0) {
+      const epoch = this.__revocationEpoch;
       const wanted = new Set(misses);
       for (const principal of await this._hooks.getPrincipals!(misses)) {
         // Only what was asked, once: a stray row must not resolve an id.
@@ -530,11 +540,13 @@ export class Pact<B extends PermissionBits, M extends string>
         const key = await this.__resolveKeyActor(id);
         if (key !== null) found.set(id, key);
       }));
-      await Promise.all(
-        [...found].map(([id, principal]) =>
-          this._cacheSet('principal', id, principal)
-        ),
-      );
+      if (this.__revocationEpoch === epoch) {
+        await Promise.all(
+          [...found].map(([id, principal]) =>
+            this._cacheSet('principal', id, principal)
+          ),
+        );
+      }
     }
     return ids.map((id, i) => cached[i] ?? found.get(id) ?? null);
   }
@@ -545,16 +557,23 @@ export class Pact<B extends PermissionBits, M extends string>
    * userland data never becomes a bound principal. The kernel closes
    * over this instance's evaluation, resolution, and epoch.
    */
-  private __bind(principal: PactPrincipal<M>): PactBoundPrincipal<M, B> {
+  private __bind(
+    principal: PactPrincipal<M>,
+    epoch = this.__revocationEpoch,
+  ): PactBoundPrincipal<M, B> {
     // One class carries either union arm, so it cannot BE the
     // discriminated union — the mint seam vouches for the shape.
-    return new BoundPrincipal<B, M>(principal, {
-      evaluate: (module, permission, grants) =>
-        this.__check(module, permission, grants),
-      resolve: (id) => this._resolvePrincipal(id),
-      epoch: () => this.__revocationEpoch,
-      freshnessMs: this.__principalFreshnessMs,
-    }) as unknown as PactBoundPrincipal<M, B>;
+    return new BoundPrincipal<B, M>(
+      principal,
+      {
+        evaluate: (module, permission, grants) =>
+          this.__check(module, permission, grants),
+        resolve: (id) => this._resolvePrincipal(id),
+        epoch: () => this.__revocationEpoch,
+        freshnessMs: this.__principalFreshnessMs,
+      },
+      epoch,
+    ) as unknown as PactBoundPrincipal<M, B>;
   }
 
   /**
@@ -699,6 +718,7 @@ export class Pact<B extends PermissionBits, M extends string>
     identifier: string,
     password: string,
   ): Promise<PactVerifiedCredentials<M, B>> {
+    const epoch = this.__revocationEpoch;
     let user: PactStoredUser;
     try {
       user = await this.__verifyPassword(identifier, password);
@@ -710,9 +730,9 @@ export class Pact<B extends PermissionBits, M extends string>
       }
       throw error;
     }
-    const principal = await this.__resolveUserPrincipal(user);
+    const principal = await this.__resolveUserPrincipal(user, epoch);
     return {
-      principal: this.__bind(principal),
+      principal: this.__bind(principal, epoch),
       mfaRequired: user.mfaSecret !== undefined,
     };
   }
@@ -744,6 +764,7 @@ export class Pact<B extends PermissionBits, M extends string>
     if (options?.ttl !== undefined) {
       this.__validateTtlGroup('createSession', { ttl: options.ttl });
     }
+    const epoch = this.__revocationEpoch;
     const principal = await this._resolvePrincipal(userId);
     if (principal === null || principal.kind !== 'USER') {
       throw new PactError('INVALID_CREDENTIALS');
@@ -753,7 +774,7 @@ export class Pact<B extends PermissionBits, M extends string>
       options?.metadata,
       options?.ttl,
     );
-    const bound = this.__bind(principal);
+    const bound = this.__bind(principal, epoch);
     this._emit('login', bound, options?.method ?? 'DIRECT');
     return { principal: bound, session };
   }
@@ -763,15 +784,38 @@ export class Pact<B extends PermissionBits, M extends string>
    * The application must stow the returned `state`/`codeVerifier`/
    * `nonce` (cookie or server-side session) and hand them back to
    * {@link oauthLogin} as `expected` — pact holds no state between the
-   * two calls.
+   * two calls. Optional `extraParams` (e.g. `login_hint`, `hd`, `prompt`)
+   * are added per request without overriding pact's generated security
+   * parameters.
    *
    * @throws {PactError} `UNKNOWN_PROVIDER` for an unconfigured instance;
    *   `OAUTH_EXCHANGE_FAILED` when OIDC discovery fails.
    */
-  public async oauthRedirect(provider: string): Promise<PactOAuthRedirect> {
+  public async oauthRedirect(
+    provider: string,
+    extraParams?: Readonly<Record<string, string>>,
+  ): Promise<PactOAuthRedirect> {
     const { url, state, verifier, nonce } = await this.__oauthClient(provider)
-      .authorizationUrl();
+      .authorizationUrl(extraParams);
     return { url, state, codeVerifier: verifier, nonce };
+  }
+
+  /**
+   * Build the OIDC RP-Initiated Logout redirect URL for a configured
+   * OAuth instance, or `null` when the provider publishes no
+   * `end_session_endpoint`. Call after {@link logout} when the app also
+   * wants to end the upstream IdP session. For `COGNITO`,
+   * `options.postLogoutRedirectUri` is required (mapped to `logout_uri`).
+   *
+   * @throws {PactError} `UNKNOWN_PROVIDER` for an unconfigured instance;
+   *   `OAUTH_EXCHANGE_FAILED` when OIDC discovery fails; `INVALID_OPTION`
+   *   when `COGNITO` logout omits `postLogoutRedirectUri`.
+   */
+  public async oauthLogoutUrl(
+    provider: string,
+    options?: PactOAuthLogoutOptions,
+  ): Promise<string | null> {
+    return await this.__oauthClient(provider).logoutUrl(options);
   }
 
   /**
@@ -816,7 +860,8 @@ export class Pact<B extends PermissionBits, M extends string>
    *
    * @throws {PactError} `UNKNOWN_PROVIDER` / `OAUTH_STATE_MISMATCH` /
    *   `OAUTH_EXCHANGE_FAILED` / `OAUTH_PROFILE_FAILED` /
-   *   `OAUTH_IDTOKEN_INVALID` / `OAUTH_JWKS_UNAVAILABLE` from the flow;
+   *   `OAUTH_IDTOKEN_INVALID` / `OAUTH_JWKS_UNAVAILABLE` /
+   *   `OAUTH_DOMAIN_NOT_ALLOWED` from the flow;
    *   `NOT_ACTIVE` / `INVALID_GRANTS` as in {@link login};
    *   `MISSING_HOOK` without `getUser`, or without `linkOAuth` /
    *   `createUser` when linking / provisioning fires;
@@ -841,6 +886,7 @@ export class Pact<B extends PermissionBits, M extends string>
       verifier: expected.codeVerifier,
       expectedNonce: expected.nonce,
     });
+    const epoch = this.__revocationEpoch;
     const user =
       await getUser({ by: 'OAUTH', provider, subject: profile.id }) ??
         await this.__firstOAuthLogin(client, profile);
@@ -852,9 +898,9 @@ export class Pact<B extends PermissionBits, M extends string>
         userId: user.id,
       });
     }
-    const principal = await this.__resolveUserPrincipal(user);
+    const principal = await this.__resolveUserPrincipal(user, epoch);
     return {
-      principal: this.__bind(principal),
+      principal: this.__bind(principal, epoch),
       profile,
       mfaRequired: user.mfaSecret !== undefined,
     };
@@ -1058,6 +1104,7 @@ export class Pact<B extends PermissionBits, M extends string>
       id = await sha256(token);
     }
     await this._hooks.deleteSession?.(id);
+    this.__sessionEpoch++;
     await this._cacheInvalidate('session', id);
     this._emit('logout', id);
   }
@@ -1105,7 +1152,8 @@ export class Pact<B extends PermissionBits, M extends string>
         rotatedAt: new Date(),
       });
     } else if (
-      presented === current - 1 && session.rotatedAt !== undefined &&
+      presented === current - 1 && graceMs > 0 &&
+      session.rotatedAt !== undefined &&
       Date.now() - session.rotatedAt.getTime() <= graceMs
     ) {
       // Concurrent-refresh race: both callers end up on the CURRENT
@@ -1123,7 +1171,12 @@ export class Pact<B extends PermissionBits, M extends string>
     if (principal === null) throw new PactError('INVALID_CREDENTIALS');
     return {
       principal,
-      session: await this.__issueJwtPair(session.userId, payload.sid, issueAt),
+      session: await this.__issueJwtPair(
+        session.userId,
+        payload.sid,
+        issueAt,
+        session.expiresAt,
+      ),
     };
   }
 
@@ -1141,6 +1194,7 @@ export class Pact<B extends PermissionBits, M extends string>
       throw new PactError('MISSING_HOOK', { hook: 'deleteSessions' });
     }
     await deleteSessions(userId);
+    this.__sessionEpoch++;
     await this._cacheClear('session');
   }
 
@@ -1164,6 +1218,7 @@ export class Pact<B extends PermissionBits, M extends string>
     const deleteSessions = this._hooks.deleteSessions;
     if (deleteSessions !== undefined) {
       await deleteSessions(userId);
+      this.__sessionEpoch++;
       await this._cacheClear('session');
     }
   }
@@ -1322,10 +1377,11 @@ export class Pact<B extends PermissionBits, M extends string>
     if (consumeResetToken === undefined) {
       throw new PactError('MISSING_HOOK', { hook: 'consumeResetToken' });
     }
+    if (!this.__isActionToken(token)) return null;
     const record = await consumeResetToken(await sha256(token));
     if (
       record === null || record.purpose !== 'EMAIL_VERIFICATION' ||
-      this.__sessionExpired(record)
+      record.code !== undefined || this.__sessionExpired(record)
     ) {
       return null;
     }
@@ -1353,6 +1409,7 @@ export class Pact<B extends PermissionBits, M extends string>
         hook: 'consumeResetToken and setPassword',
       });
     }
+    if (!this.__isActionToken(token)) return false;
     const record = await consumeResetToken(await sha256(token));
     if (
       record === null || record.purpose !== 'PASSWORD_RESET' ||
@@ -1389,6 +1446,22 @@ export class Pact<B extends PermissionBits, M extends string>
   /** The one code record a user holds: keyed by the user, not the code. */
   private async __codeRecordId(userId: string): Promise<string> {
     return await sha256(`email-verification-code:${userId}`);
+  }
+
+  /**
+   * Link-token shape guard (`<prefix>_ev_...` or `<prefix>_pr_...`):
+   * checked before `consumeResetToken` so non-link inputs (notably the
+   * deterministic preimage `email-verification-code:<userId>`) can
+   * neither verify an email nor burn a live code, while keeping
+   * cross-purpose burn between real link tokens intact.
+   */
+  private __isActionToken(token: string): boolean {
+    if (typeof token !== 'string') return false;
+    const prefix = this._getOption('secretPrefix') ?? 'pact';
+    const minLength = prefix.length + 5;
+    return token.length >= minLength && (
+      token.startsWith(`${prefix}_ev_`) || token.startsWith(`${prefix}_pr_`)
+    );
   }
 
   /** Generate one `<prefix>_st_` opaque session token (stored by
@@ -1645,11 +1718,12 @@ export class Pact<B extends PermissionBits, M extends string>
       if (verdict.signCount > passkey.signCount) {
         await this._hooks.updatePasskeyCounter!(passkey.id, verdict.signCount);
       }
+      const epoch = this.__revocationEpoch;
       const principal = await this._resolvePrincipal(passkey.userId);
       if (principal === null || principal.kind !== 'USER') {
         throw new PactError('INVALID_CREDENTIALS');
       }
-      return this.__bind(principal);
+      return this.__bind(principal, epoch);
     } catch (error) {
       if (
         error instanceof PactError && PACT_AUTH_FAILURE_CODES.has(error.code)
@@ -1954,6 +2028,7 @@ export class Pact<B extends PermissionBits, M extends string>
    */
   public async clearCache(): Promise<void> {
     this.__revocationEpoch++;
+    this.__sessionEpoch++;
     await Promise.all(
       [...this.__caches.keys()].map((type) => this._cacheClear(type)),
     );
@@ -2055,13 +2130,16 @@ export class Pact<B extends PermissionBits, M extends string>
     }
     const cached = await this._cacheGet<PactPrincipal<M>>('principal', id);
     if (cached !== undefined) return cached;
+    const epoch = this.__revocationEpoch;
     // Actor ids share one namespace, so an id that is not a user may be
     // an API key — without this fallback, id-based authz would silently
     // be user-only and every key-authenticated request would 403.
     const principal = await this.__resolveUserActor(id) ??
       await this.__resolveKeyActor(id);
     if (principal === null) return null;
-    await this._cacheSet('principal', id, principal);
+    if (this.__revocationEpoch === epoch) {
+      await this._cacheSet('principal', id, principal);
+    }
     return principal;
   }
 
@@ -2111,9 +2189,12 @@ export class Pact<B extends PermissionBits, M extends string>
     userId: string,
   ): Promise<PactPrincipal<M> | null> {
     const cached = await this._cacheGet<PactPrincipal<M>>('principal', userId);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) return cached.kind === 'USER' ? cached : null;
+    const epoch = this.__revocationEpoch;
     const owner = await this.__resolveUserActor(userId);
-    if (owner !== null) await this._cacheSet('principal', userId, owner);
+    if (owner !== null && this.__revocationEpoch === epoch) {
+      await this._cacheSet('principal', userId, owner);
+    }
     return owner;
   }
 
@@ -2290,15 +2371,16 @@ export class Pact<B extends PermissionBits, M extends string>
     if (cfg?.strategy === 'JWT') {
       const familyTtl = lifetime ?? cfg.refresh?.ttl ?? 10_080;
       const sid = generateHexSecret(16);
+      const expiresAt = new Date(Date.now() + familyTtl * 60_000);
       await this.__storeSession({
         id: sid,
         userId,
-        expiresAt: new Date(Date.now() + familyTtl * 60_000),
+        expiresAt,
         generation: 0,
         rotatedAt: new Date(),
         metadata,
       });
-      return await this.__issueJwtPair(userId, sid, 0);
+      return await this.__issueJwtPair(userId, sid, 0, expiresAt);
     }
     const ttl = lifetime ?? cfg?.ttl ?? 480;
     const expiresAt = new Date(Date.now() + ttl * 60_000);
@@ -2319,6 +2401,7 @@ export class Pact<B extends PermissionBits, M extends string>
     userId: string,
     sid: string,
     gen: number,
+    familyExpiresAt: Date,
   ): Promise<{ token: string; expiresAt: Date; refreshToken: string }> {
     const cfg = this._getOption('session');
     const secret = cfg?.secret;
@@ -2329,9 +2412,6 @@ export class Pact<B extends PermissionBits, M extends string>
       });
     }
     const expiresAt = new Date(Date.now() + (cfg?.ttl ?? 480) * 60_000);
-    const refreshExpiry = new Date(
-      Date.now() + (cfg?.refresh?.ttl ?? 10_080) * 60_000,
-    );
     const token = await issueJWT('HS256', {
       sub: userId,
       sid,
@@ -2343,7 +2423,7 @@ export class Pact<B extends PermissionBits, M extends string>
       sid,
       use: 'REFRESH',
       gen,
-      exp: Math.floor(refreshExpiry.getTime() / 1000),
+      exp: Math.floor(familyExpiresAt.getTime() / 1000),
     }, secret);
     return { token, expiresAt, refreshToken };
   }
@@ -2402,6 +2482,7 @@ export class Pact<B extends PermissionBits, M extends string>
     } catch {
       // best-effort — the caller's verdict stands on its own
     }
+    this.__sessionEpoch++;
     await this._cacheInvalidate('session', sid);
   }
 
@@ -2498,6 +2579,7 @@ export class Pact<B extends PermissionBits, M extends string>
    */
   private async __resolveUserPrincipal(
     user: PactStoredUser,
+    epoch = this.__revocationEpoch,
   ): Promise<PactPrincipal<M>> {
     const principal = this.__toPrincipal(user);
     if (principal === null) {
@@ -2505,7 +2587,9 @@ export class Pact<B extends PermissionBits, M extends string>
         reason: `stored grants for user '${user.id}' are malformed`,
       });
     }
-    await this._cacheSet('principal', principal.id, principal);
+    if (this.__revocationEpoch === epoch) {
+      await this._cacheSet('principal', principal.id, principal);
+    }
     return principal;
   }
 
@@ -2521,10 +2605,11 @@ export class Pact<B extends PermissionBits, M extends string>
         await this.__dropSession(payload.sid);
         throw new PactError('SESSION_EXPIRED');
       }
+      const epoch = this.__revocationEpoch;
       const principal = await this._resolvePrincipal(payload.sub);
       if (principal === null) throw new PactError('INVALID_CREDENTIALS');
       return {
-        principal: this.__bind(principal),
+        principal: this.__bind(principal, epoch),
         via: 'SESSION',
         sessionId: payload.sid,
         session,
@@ -2534,19 +2619,14 @@ export class Pact<B extends PermissionBits, M extends string>
     const session = await this.__getSession(sessionId);
     if (session === null) throw new PactError('INVALID_CREDENTIALS');
     if (this.__sessionExpired(session)) {
-      // Best-effort cleanup — the expiry verdict must not depend on it.
-      try {
-        await this._hooks.deleteSession?.(sessionId);
-      } catch {
-        // ignore: the throw below stands on its own
-      }
-      await this._cacheInvalidate('session', sessionId);
+      await this.__dropSession(sessionId);
       throw new PactError('SESSION_EXPIRED');
     }
+    const epoch = this.__revocationEpoch;
     const principal = await this._resolvePrincipal(session.userId);
     if (principal === null) throw new PactError('INVALID_CREDENTIALS');
     return {
-      principal: this.__bind(principal),
+      principal: this.__bind(principal, epoch),
       via: 'SESSION',
       sessionId,
       session,
@@ -2559,9 +2639,10 @@ export class Pact<B extends PermissionBits, M extends string>
     identifier: string,
     password: string,
   ): Promise<PactAuthContext<M, B>> {
+    const epoch = this.__revocationEpoch;
     const user = await this.__verifyPassword(identifier, password);
-    const principal = await this.__resolveUserPrincipal(user);
-    return { principal: this.__bind(principal), via: 'BASIC' };
+    const principal = await this.__resolveUserPrincipal(user, epoch);
+    return { principal: this.__bind(principal, epoch), via: 'BASIC' };
   }
 
   /** APIKEY scheme: constant-time secret comparison against the stored
@@ -2570,13 +2651,14 @@ export class Pact<B extends PermissionBits, M extends string>
     keyId: string,
     secret: string,
   ): Promise<PactAuthContext<M, B>> {
+    const epoch = this.__revocationEpoch;
     const key = await this.__getApiKey(keyId);
     if (key === null || !constantTimeEqual(secret, key.secret)) {
       throw new PactError('INVALID_CREDENTIALS');
     }
     const principal = this.__keyPrincipal(key);
     await this.__requireActiveOwner(key);
-    return { principal: this.__bind(principal), via: 'APIKEY' };
+    return { principal: this.__bind(principal, epoch), via: 'APIKEY' };
   }
 
   /** HMAC scheme: recompute the signature over the caller-canonicalized
@@ -2585,6 +2667,7 @@ export class Pact<B extends PermissionBits, M extends string>
   private async __authHmac(
     credential: Extract<PactCredential, { scheme: 'HMAC' }>,
   ): Promise<PactAuthContext<M, B>> {
+    const epoch = this.__revocationEpoch;
     const key = await this.__getApiKey(credential.keyId);
     if (key === null) throw new PactError('INVALID_CREDENTIALS');
     let valid = false;
@@ -2601,7 +2684,7 @@ export class Pact<B extends PermissionBits, M extends string>
     if (!valid) throw new PactError('INVALID_CREDENTIALS');
     const principal = this.__keyPrincipal(key);
     await this.__requireActiveOwner(key);
-    return { principal: this.__bind(principal), via: 'HMAC' };
+    return { principal: this.__bind(principal, epoch), via: 'HMAC' };
   }
 
   /**
@@ -2614,8 +2697,11 @@ export class Pact<B extends PermissionBits, M extends string>
     if (cached !== undefined) return cached;
     const hook = this._hooks.getSession;
     if (hook !== undefined) {
+      const epoch = this.__sessionEpoch;
       const session = await hook(id);
-      if (session !== null) await this._cacheSet('session', id, session);
+      if (session !== null && this.__sessionEpoch === epoch) {
+        await this._cacheSet('session', id, session);
+      }
       return session;
     }
     if (this.__caches.get('session') === undefined) {
@@ -2636,8 +2722,11 @@ export class Pact<B extends PermissionBits, M extends string>
     if (hook === undefined) {
       throw new PactError('MISSING_HOOK', { hook: 'getApiKey' });
     }
+    const epoch = this.__revocationEpoch;
     const key = await hook(keyId);
-    if (key !== null) await this._cacheSet('apiKey', keyId, key);
+    if (key !== null && this.__revocationEpoch === epoch) {
+      await this._cacheSet('apiKey', keyId, key);
+    }
     return key;
   }
 
@@ -3127,7 +3216,9 @@ export class Pact<B extends PermissionBits, M extends string>
       }
       let mask = 0n;
       for (const permission of permissions) {
-        const bit = this.bits[permission];
+        const bit = Object.hasOwn(this.bits, permission)
+          ? this.bits[permission]
+          : undefined;
         if (bit === undefined) {
           throw new PactError('UNKNOWN_PERMISSION', {
             permission: String(permission),

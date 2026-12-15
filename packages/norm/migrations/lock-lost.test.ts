@@ -89,6 +89,27 @@ describe('norm.migrations lock loss', () => {
     }
   });
 
+  it('FileLock.touch looks again for a file a contender moved aside for a moment', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-lock-lost-aside-' });
+    try {
+      const holder = new FileLock(dir, 60_000);
+      await holder.acquire();
+      // A contender's reclaim renames the file aside, reads it, and puts
+      // back one that changed.
+      const path = `${dir}/${LOCK}`;
+      const text = await readTextFile(path);
+      await deleteFile(path);
+      const touched = holder.touch();
+      await new Promise((r) => setTimeout(r, 20));
+      await writeTextFile(path, text);
+      asserts.assertEquals(await touched, true);
+      asserts.assertEquals(holder.held, true);
+      await holder.release();
+    } finally {
+      await removeDir(dir, { recursive: true });
+    }
+  });
+
   it('FileLock does not reclaim a lock that changed after it was judged stale', async () => {
     const dir = await makeTempDir({ prefix: 'norm-lock-lost-judge-' });
     try {
@@ -209,6 +230,166 @@ describe('norm.migrations lock loss', () => {
       asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
       asserts.assertEquals((await applying).applied, [1]);
     } finally {
+      await close();
+    }
+  });
+
+  it('a lockStaleMs past the timer maximum does not re-stamp the lock every millisecond', async () => {
+    const { a, close } = await open();
+    try {
+      const db = a.use(Schema('App', { Items: Items() }));
+      const source = memorySource({
+        snapshots: {
+          1: buildSnapshot(runtimeOf(db).registry, '2026-01-01T00:00:00.000Z'),
+        },
+      });
+      let touches = 0;
+      const lock: MigrationLock = {
+        acquire: () => Promise.resolve(),
+        touch: () => {
+          touches++;
+          return Promise.resolve(true);
+        },
+        release: () => Promise.resolve(),
+      };
+      wrapExecutor(db, (real) => ({
+        ...real,
+        ddl: async (q, txId) => {
+          await new Promise((r) => setTimeout(r, 100));
+          return real.ddl(q, txId);
+        },
+      }));
+      // A third of it is 2^32 ms, past the 2^31 - 1 a timer takes.
+      const mig = new Migrator(db, { source, lock, lockStaleMs: 3 * 2 ** 32 });
+      asserts.assertEquals((await mig.apply()).applied, [1]);
+      // One touch before the version, one before its statement and one
+      // before its history row.
+      asserts.assertEquals(touches, 3);
+    } finally {
+      await close();
+    }
+  });
+
+  it('a second call on the same Migrator that times out leaves the first call its locks', async () => {
+    const { a, b, dir, close } = await open();
+    try {
+      await new Migrator(a.use(Schema('App', { Items: Items() })), { dir })
+        .snapshot();
+      const db = a.use(Schema('App', { Items: Items('a') }));
+      await new Migrator(db, { dir }).snapshot();
+      // Pause the first call between version 1 and version 2.
+      let paused!: () => void;
+      const stopped = new Promise<void>((r) => paused = r);
+      let resume!: () => void;
+      const resumed = new Promise<void>((r) => resume = r);
+      let txs = 0;
+      wrapExecutor(db, (real) => ({
+        ...real,
+        transaction: async (fn, opts) => {
+          const out = await real.transaction(fn, opts);
+          if (++txs === 1) {
+            paused();
+            await resumed;
+          }
+          return out;
+        },
+      }));
+      const mig = new Migrator(db, { dir });
+      const first = mig.apply();
+      await stopped;
+
+      const err = await asserts.assertRejects(
+        () => mig.apply({ lockTimeoutMs: 200 }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+      asserts.assertEquals(await pathExists(`${dir}/${LOCK}`), true);
+      const rows = await runtimeOf(b.use(Schema('App', { Items: Items() })))
+        .executor.raw('SELECT token FROM _norm_migration_lock');
+      asserts.assertEquals(rows.data.length, 1);
+      await asserts.assertRejects(() => new FileLock(dir).acquire(300));
+
+      resume();
+      asserts.assertEquals((await first).applied, [1, 2]);
+    } finally {
+      await close();
+    }
+  });
+
+  it('clearProgress() waits for the locks of a running apply()', async () => {
+    const { a, b, dir, close } = await open();
+    try {
+      const db = a.use(Schema('App', { Items: Items() }));
+      await new Migrator(db, { dir }).snapshot();
+      let paused!: () => void;
+      const stopped = new Promise<void>((r) => paused = r);
+      let resume!: () => void;
+      const resumed = new Promise<void>((r) => resume = r);
+      wrapExecutor(db, (real) => ({
+        ...real,
+        transaction: async (fn, opts) => {
+          paused();
+          await resumed;
+          return real.transaction(fn, opts);
+        },
+      }));
+      const applying = new Migrator(db, { dir }).apply();
+      await stopped;
+      const other = new Migrator(b.use(Schema('App', { Items: Items() })), {
+        dir,
+      });
+      const err = await asserts.assertRejects(
+        () => other.clearProgress(1, { lockTimeoutMs: 200 }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+      asserts.assertEquals(await pathExists(`${dir}/${LOCK}`), true);
+      resume();
+      asserts.assertEquals((await applying).applied, [1]);
+      asserts.assertEquals(await other.clearProgress(1), false);
+    } finally {
+      await close();
+    }
+  });
+
+  it('two migrators with their own migrations folders, as on two hosts, exclude each other', async () => {
+    const { a, b, dir, close } = await open();
+    const other = await makeTempDir({ prefix: 'norm-lock-lost-host-b-' });
+    try {
+      const dbA = a.use(Schema('App', { Items: Items() }));
+      await new Migrator(dbA, { dir }).snapshot();
+      await writeTextFile(
+        `${other}/0001.json`,
+        await readTextFile(`${dir}/0001.json`),
+      );
+      let paused!: () => void;
+      const stopped = new Promise<void>((r) => paused = r);
+      let resume!: () => void;
+      const resumed = new Promise<void>((r) => resume = r);
+      wrapExecutor(dbA, (real) => ({
+        ...real,
+        transaction: async (fn, opts) => {
+          paused();
+          await resumed;
+          return real.transaction(fn, opts);
+        },
+      }));
+      const applying = new Migrator(dbA, { dir }).apply();
+      await stopped;
+      const dbB = b.use(Schema('App', { Items: Items() }));
+      const err = await asserts.assertRejects(
+        () => new Migrator(dbB, { dir: other }).apply({ lockTimeoutMs: 300 }),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
+      resume();
+      asserts.assertEquals((await applying).applied, [1]);
+      asserts.assertEquals(
+        (await new Migrator(dbB, { dir: other }).apply()).applied,
+        [],
+      );
+    } finally {
+      await removeDir(other, { recursive: true });
       await close();
     }
   });

@@ -51,6 +51,9 @@ export type D1HttpErrorMeta = {
  * so the engine can inspect them without reaching into metadata.
  */
 export class D1HttpError extends DriverError<D1HttpErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'D1HttpError';
+
   /** Cloudflare numeric API/D1 error code, when the server supplied one. */
   public readonly code?: number;
 
@@ -64,7 +67,6 @@ export class D1HttpError extends DriverError<D1HttpErrorMeta> {
    */
   constructor(message: string, meta: D1HttpErrorMeta = {}, cause?: Error) {
     super(message, meta, cause);
-    if (new.target === D1HttpError) this.name = 'D1HttpError';
     this.code = meta.code;
     this.status = meta.status;
   }

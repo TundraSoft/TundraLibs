@@ -29,6 +29,7 @@ import {
   isRebuild,
   memorySource,
   type MigrationAction,
+  type MigrationLock,
   type MigrationSnapshot,
   Migrator,
   renderPlan,
@@ -1128,6 +1129,62 @@ describe('norm.migrations (real SQLite end to end)', () => {
     }
   });
 
+  it('an engine with no session rebuilds a child after the unique index its new foreign key needs', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-mig-late-rebuild-' });
+    const dbDir2 = await makeTempDir({ prefix: 'norm-mig-late-rebuild-db-' });
+    const engine2 = new SQLiteEngine('mig-late-rebuild', { path: dbDir2 });
+    await engine2.connect();
+    // Turso and D1 report no transactions and keep foreign keys on.
+    const stateless = Object.create(engine2, {
+      Capabilities: {
+        value: { ...engine2.Capabilities, transactions: false },
+      },
+    });
+    // `Orders` sorts before `Users`, so pass 4 meets the child first.
+    const Orders = Entity('orders', {
+      id: Column.integer(),
+      userCode: Column.varchar(10),
+    }, {
+      pk: ['id'],
+      fk: { User: { model: 'Users', on: { userCode: 'code' } } },
+    });
+    const users = (unique: boolean) =>
+      Entity('users', {
+        id: Column.integer(),
+        code: Column.varchar(10),
+      }, { pk: ['id'], ...(unique ? { unique: { code: ['code'] } } : {}) });
+    try {
+      const norm = normOn(stateless, SECRET);
+      const v1 = norm.use(Schema('App', { Orders, Users: users(false) }));
+      const m1 = new Migrator(v1, { dir });
+      await m1.snapshot();
+      await m1.apply();
+      await v1.repo('Users').insert({ id: 1, code: 'u1' });
+      await v1.repo('Orders').insert({ id: 1, userCode: 'u1' });
+
+      const v2 = norm.use(Schema('App', { Orders, Users: users(true) }));
+      const m2 = new Migrator(v2, { dir });
+      await m2.snapshot();
+      const plan = (await m2.plan())[0]!.queries;
+      const rebuildAt = plan.findIndex((q) => 'kind' in q);
+      const indexAt = plan.findIndex((q) =>
+        !('kind' in q) && q.type === 'CREATE_INDEX'
+      );
+      asserts.assert(indexAt >= 0 && indexAt < rebuildAt);
+      asserts.assertEquals((await m2.apply()).applied, [2]);
+      asserts.assertEquals(
+        (await engine2.execute({ sql: 'PRAGMA foreign_key_list(orders)' }))
+          .data.map((r) => r.to),
+        ['code'],
+      );
+      asserts.assertEquals((await v2.repo('Orders').find()).data.length, 1);
+    } finally {
+      await engine2.disconnect();
+      await removeDir(dir, { recursive: true });
+      await removeDir(dbDir2, { recursive: true });
+    }
+  });
+
   it('an engine with no session drops a parent table without deleting the child rows', async () => {
     const dir = await makeTempDir({ prefix: 'norm-mig-drop-parent-' });
     const dbDir2 = await makeTempDir({ prefix: 'norm-mig-drop-parent-db-' });
@@ -2085,6 +2142,112 @@ describe('norm.migrations drift check recomputes the hash', () => {
     asserts.assertEquals(snap.hash, 'fa74bc2f95fbec41');
   });
 
+  it('rollback() refuses a snapshot its reverse diff reads that drifted, and reverts nothing', async () => {
+    // The applied head, then the version the rollback goes back to.
+    for (const edited of [2, 1]) {
+      await withDb(`rollback-drift-${edited}`, async (norm, dir) => {
+        await new Migrator(norm.use(Schema('App', { Users: UsersV1 })), {
+          dir,
+        }).snapshot();
+        const db = norm.use(Schema('App', { Users: UsersV2 }));
+        const mig = new Migrator(db, { dir });
+        await mig.snapshot();
+        await mig.apply();
+        const path = `${dir}/000${edited}.json`;
+        const snap = JSON.parse(await readTextFile(path)) as MigrationSnapshot;
+        (snap.entities.Users as unknown as Record<string, unknown>).note = 1;
+        await writeTextFile(path, JSON.stringify(snap, null, 2));
+
+        const err = await asserts.assertRejects(
+          () => new Migrator(db, { dir }).rollback(),
+          NormMigrationError,
+        );
+        asserts.assertEquals(err.code, 'DRIFT');
+        asserts.assertStringIncludes(err.message, `snapshot ${edited} `);
+        asserts.assertEquals((await mig.history()).map((h) => h.version), [
+          2,
+          1,
+        ]);
+      });
+    }
+  });
+
+  it('rollback() reads the applied head after it takes its locks', async () => {
+    await withDb('rollback-race', async (norm, dir) => {
+      const table = (name: string) =>
+        Entity(name, { id: Column.integer() }, { pk: ['id'] });
+      const v1 = norm.use(Schema('App', { One: table('one') }));
+      const v2 = norm.use(
+        Schema('App', { One: table('one'), Two: table('two') }),
+      );
+      const v3 = norm.use(Schema('App', {
+        One: table('one'),
+        Two: table('two'),
+        Three: table('three'),
+      }));
+      for (const db of [v1, v2]) {
+        await new Migrator(db, { dir }).snapshot();
+        await new Migrator(db, { dir }).apply();
+      }
+      await new Migrator(v3, { dir }).snapshot();
+      // Another migrator applies v3 while this rollback waits for its lock.
+      let raced = false;
+      const lock: MigrationLock = {
+        acquire: async () => {
+          if (raced) return;
+          raced = true;
+          await new Migrator(v3, { dir }).apply();
+        },
+        touch: () => Promise.resolve(true),
+        release: () => Promise.resolve(),
+      };
+      const mig = new Migrator(v3, { source: dirSource(dir), lock });
+      asserts.assertEquals((await mig.rollback()).reverted, [3]);
+      asserts.assertEquals((await mig.history()).map((h) => h.version), [
+        2,
+        1,
+      ]);
+    });
+  });
+
+  it('rollback() refuses a target whose snapshot is missing, and drops nothing', async () => {
+    await withDb('rollback-target', async (norm, dir) => {
+      const table = (name: string) =>
+        Entity(name, { id: Column.integer() }, { pk: ['id'] });
+      const entities: Record<string, ReturnType<typeof table>> = {};
+      let db!: object;
+      for (const name of ['one', 'two', 'three']) {
+        entities[name] = table(name);
+        db = norm.use(Schema('App', { ...entities }));
+        await new Migrator(db, { dir }).snapshot();
+      }
+      await new Migrator(db, { dir }).apply();
+      const tables = async () =>
+        (await runtimeOf(db).executor.raw(
+          `SELECT name FROM sqlite_master WHERE type = 'table' ` +
+            `AND name IN ('one', 'two', 'three') ORDER BY name`,
+        )).data.map((r) => r.name);
+      const before = await tables();
+
+      for (const [missing, to] of [[2, 2], [1, 1]] as const) {
+        await deleteFile(`${dir}/000${missing}.json`);
+        const err = await asserts.assertRejects(
+          () => new Migrator(db, { dir }).rollback({ to }),
+          NormMigrationError,
+        );
+        asserts.assertEquals([err.code, err.context.version], [
+          'MISSING_SNAPSHOT',
+          to,
+        ]);
+        asserts.assertEquals(await tables(), before);
+        asserts.assertEquals(
+          (await new Migrator(db, { dir }).history()).map((h) => h.version),
+          [3, 2, 1],
+        );
+      }
+    });
+  });
+
   it('an edited applied snapshot is drift and apply() refuses', async () => {
     await withDb('edited', async (norm, dir) => {
       const db = norm.use(Schema('App', { Users: UsersV1 }));
@@ -2179,6 +2342,100 @@ describe('norm.migrations drift check recomputes the hash', () => {
         (await new Migrator(next, { dir }).apply()).applied,
         [2],
       );
+    });
+  });
+
+  it('one long-lived Migrator sees a snapshot edited after its last call', async () => {
+    await withDb('longlived', async (norm, dir) => {
+      const db = norm.use(Schema('App', { Users: UsersV1, Events }));
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      await mig.apply();
+      asserts.assertEquals((await mig.status()).hashOk, true);
+
+      const path = `${dir}/0001.json`;
+      const edited = JSON.parse(await readTextFile(path)) as MigrationSnapshot;
+      (edited.entities.Events!.columns.at as { length: number }).length = 64;
+      await writeTextFile(path, JSON.stringify(edited, null, 2));
+
+      asserts.assertEquals((await mig.status()).hashOk, false);
+      const err = await asserts.assertRejects(
+        () => mig.apply(),
+        NormMigrationError,
+      );
+      asserts.assertEquals(err.code, 'DRIFT');
+    });
+  });
+
+  for (const call of ['apply', 'rollback'] as const) {
+    it(`${call}() reads snapshots again after waiting for a call on the same Migrator`, async () => {
+      await withDb(`waited-${call}`, async (norm, dir) => {
+        await new Migrator(norm.use(Schema('App', { Users: UsersV1 })), {
+          dir,
+        }).snapshot();
+        const db = norm.use(Schema('App', { Users: UsersV1, Events }));
+        await new Migrator(db, { dir }).snapshot();
+        // The first call stops after each version's transaction.
+        let pausing = true;
+        const stops: Array<() => void> = [];
+        let stopped!: () => void;
+        let atStop = new Promise<void>((r) => stopped = r);
+        const rt = runtimeOf(db) as { executor: Executor };
+        const real = rt.executor;
+        rt.executor = {
+          ...real,
+          transaction: async (fn, opts) => {
+            const out = await real.transaction(fn, opts);
+            if (pausing) {
+              await new Promise<void>((r) => {
+                stops.push(r);
+                stopped();
+              });
+            }
+            return out;
+          },
+        };
+        const resume = () => {
+          atStop = new Promise<void>((r) => stopped = r);
+          stops.shift()!();
+        };
+        const mig = new Migrator(db, { dir });
+        const first = mig.apply();
+        await atStop;
+        // The second call waits for the lock while the first reads
+        // snapshot 2 again for version 2, which is then edited.
+        const second = mig[call]().then(() => undefined, (e) => e);
+        resume();
+        await atStop;
+        const path = `${dir}/0002.json`;
+        const edited = JSON.parse(
+          await readTextFile(path),
+        ) as MigrationSnapshot;
+        (edited.entities.Events!.columns.at as { length: number }).length = 64;
+        await writeTextFile(path, JSON.stringify(edited, null, 2));
+        pausing = false;
+        resume();
+        asserts.assertEquals((await first).applied, [1, 2]);
+        const err = await second;
+        asserts.assertInstanceOf(err, NormMigrationError);
+        asserts.assertEquals([err.code, err.context.version], ['DRIFT', 2]);
+      });
+    });
+  }
+
+  it('status() and plan() on a fresh database create no history table', async () => {
+    await withDb('readonly', async (norm, dir) => {
+      const db = norm.use(Schema('App', { Users: UsersV1 }));
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      asserts.assertEquals((await mig.status()).pending, [1]);
+      asserts.assertEquals((await mig.plan()).length, 1);
+      const tables = await db.raw(
+        `SELECT name FROM sqlite_master WHERE name = '_norm_migrations'`,
+      );
+      asserts.assertEquals(tables.data, []);
+      asserts.assertEquals((await mig.apply()).applied, [1]);
+      asserts.assertEquals((await mig.status()).dbVersion, 1);
     });
   });
 
@@ -2796,6 +3053,31 @@ describe('norm.migrations advisory lock lost mid-run', () => {
       await cleanup();
     }
   });
+
+  it('apply() asks about the connection its own advisory lock is on', async () => {
+    const { dir, use, cleanup } = await setup('lock-own');
+    try {
+      const db = use({ Ledger: LedgerV1 });
+      const rt = runtimeOf(db) as { executor: Executor };
+      const asked: Array<string | undefined> = [];
+      rt.executor = {
+        ...rt.executor,
+        capabilities: { ...rt.executor.capabilities, advisoryLock: true },
+        withAdvisoryLock: (_key, _timeoutMs, fn) => fn('own-lock'),
+        advisoryLockHeld: (_key, txId) => {
+          asked.push(txId);
+          return Promise.resolve(true);
+        },
+      };
+      const mig = new Migrator(db, { dir });
+      await mig.snapshot();
+      await mig.apply();
+      asserts.assertNotEquals(asked.length, 0);
+      asserts.assertEquals(new Set(asked), new Set(['own-lock']));
+    } finally {
+      await cleanup();
+    }
+  });
 });
 
 describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
@@ -2844,7 +3126,11 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
       engine.failAlterOf = null;
 
       // Non-transactional: statement 1 REALLY landed and stays.
-      asserts.assertEquals((await mig2.status()).dbVersion, 1);
+      const halfway = await mig2.status();
+      asserts.assertEquals(halfway.dbVersion, 1);
+      asserts.assertEquals(halfway.halfApplied, [
+        { version: 2, completed: 1, total: 2, direction: 'apply' },
+      ]);
       const checkpoint = await db2.raw(
         `SELECT "completed" FROM "_norm_migration_progress" ` +
           `WHERE "version" = 2`,
@@ -2878,6 +3164,16 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
         `SELECT COUNT(*) AS n FROM "_norm_migration_progress"`,
       );
       asserts.assertEquals(Number(left.data[0]!.n), 0);
+      asserts.assertEquals('halfApplied' in (await mig2.status()), false);
+
+      // A rollback that fails partway is reported the same way.
+      engine.failAlterOf = secondTable;
+      await asserts.assertRejects(() => mig2.rollback());
+      engine.failAlterOf = null;
+      asserts.assertEquals((await mig2.status()).halfApplied, [
+        { version: 2, completed: 1, total: 2, direction: 'rollback' },
+      ]);
+      asserts.assertEquals((await mig2.rollback()).reverted, [2]);
     } finally {
       await engine.disconnect();
       await removeDir(dir, { recursive: true });
@@ -2944,11 +3240,18 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
       // A checkpoint from before statements were counted: the hash of the
       // action list, one whole action done. `amount` had landed too, and
       // that format could not say so.
+      asserts.assertEquals((await mig2.status()).halfApplied, [
+        { version: 2, completed: 2, total: 3, direction: 'apply' },
+      ]);
       const actionsHash = fnv1a64(JSON.stringify(step!.queries));
       await db2.raw(
         `UPDATE "_norm_migration_progress" SET "completed" = 1, ` +
           `"planHash" = '${actionsHash}'`,
       );
+      // Reported in statements: the first action is one.
+      asserts.assertEquals((await mig2.status()).halfApplied, [
+        { version: 2, completed: 1, total: 3, direction: 'apply' },
+      ]);
       // The retry starts at the action's first statement and the engine
       // refuses the repeat: nothing is skipped, nothing recorded.
       const err = await asserts.assertRejects(() => mig2.apply());
@@ -3058,7 +3361,22 @@ describe('norm.migrations mid-plan failure (NON-transactional DDL)', () => {
         NormMigrationError,
       );
       asserts.assertEquals(err.code, 'PLAN_CHANGED');
-      asserts.assertStringIncludes(err.message, '_norm_migration_progress');
+      asserts.assertStringIncludes(err.message, 'clearProgress(2)');
+      asserts.assertEquals((await mig2.status()).halfApplied, [
+        { version: 2, completed: 1 },
+      ]);
+
+      // Reconciled by hand: undo the statement that ran, then clear.
+      const first = step!.queries[0] as {
+        table: string;
+        addColumns: object;
+      };
+      const [column] = Object.keys(first.addColumns);
+      await db2.raw(`ALTER TABLE "${first.table}" DROP COLUMN "${column}"`);
+      asserts.assertEquals(await mig2.clearProgress(2), true);
+      asserts.assertEquals(await mig2.clearProgress(2), false);
+      asserts.assertEquals('halfApplied' in (await mig2.status()), false);
+      asserts.assertEquals((await mig2.apply()).applied, [2]);
     } finally {
       await engine.disconnect();
       await removeDir(dir, { recursive: true });

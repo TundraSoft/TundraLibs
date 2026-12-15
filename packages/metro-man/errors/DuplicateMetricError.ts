@@ -25,8 +25,6 @@ export type DuplicateMetricContext = {
  */
 export class DuplicateMetricError
   extends MetroManError<DuplicateMetricContext> {
-  /** `'DuplicateMetricError'` for a DuplicateMetricError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === DuplicateMetricError
-    ? 'DuplicateMetricError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'DuplicateMetricError';
 }
