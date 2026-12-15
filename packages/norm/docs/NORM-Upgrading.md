@@ -26,6 +26,7 @@ changelog has those.
   - [An audited update that sets the key from an expression is refused](#an-audited-update-that-sets-the-key-from-an-expression-is-refused)
   - [A SQLite rebuild runs after the version's other table changes](#a-sqlite-rebuild-runs-after-the-versions-other-table-changes)
   - [`status()` and `plan()` create no history table](#status-and-plan-create-no-history-table)
+  - [On a one-connection pool a second advisory-lock caller waits](#on-a-one-connection-pool-a-second-advisory-lock-caller-waits)
 - [1.16.0](#1160)
   - [A database migrated by 1.15 or earlier is not repaired](#a-database-migrated-by-115-or-earlier-is-not-repaired)
   - [A number enum with a fraction is stored as DOUBLE](#a-number-enum-with-a-fraction-is-stored-as-double)
@@ -282,6 +283,17 @@ a plan has a new plan hash:
 `status()`, `plan()` and `apply({ dryRun: true })` created
 `_norm_migrations` when it was missing. They now read a missing table
 as version 0, as `verify()` does. `apply()` still creates it.
+
+### On a one-connection pool a second advisory-lock caller waits
+
+On PostgreSQL and MariaDB with `pool.max: 1`, the server lets the one
+connection take an advisory lock it already holds, so two
+`withAdvisoryLock` calls on that connection with the same key both ran,
+even from two `Norm` instances given one engine. Two
+`apply()` or `rollback()` calls of Migrators built with `source` and no
+`lock` could therefore migrate at once. The second caller now waits
+for the first to leave and fails with `NormAdvisoryLockError`, which
+the Migrator reports as `LOCK_TIMEOUT`, when `timeoutMs` runs out.
 
 ## 1.16.0
 

@@ -693,7 +693,10 @@ whose advisory lock times out does not leave its `migrator.lock` behind.
 An advisory lock belongs to one connection. When `pool.max` is above 1,
 norm reserves one connection for the lock (an open transaction that
 runs only the lock and unlock statements) until apply or rollback
-returns, and the migration runs on the remaining `max - 1`.
+returns, and the migration runs on the remaining `max - 1`. With
+`pool.max: 1` the server lets that one connection take the lock again,
+so a second migrator on the same connection waits in this process for
+the first, within its `lockTimeoutMs`.
 
 #### Losing the advisory lock
 
