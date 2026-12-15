@@ -108,13 +108,14 @@ for (const [i, fx] of FIXTURES.entries()) {
     const { norm, reason } = OPENED[i]!;
     let db: Db | undefined;
     let queries = 0;
+    let mysql = false;
 
     beforeAll(async () => {
       if (norm === undefined) return;
       norm.on('query', () => void queries++);
       db = open(norm);
       await db.raw('DROP TABLE IF EXISTS ucl_keys');
-      const mysql = fx.name === 'maria' && await onMysql((sql) => db!.raw(sql));
+      mysql = fx.name === 'maria' && await onMysql((sql) => db!.raw(sql));
       await db.raw(
         `CREATE TABLE ucl_keys (${ddl(mysql ? 'CHAR(36)' : 'UUID')})`,
       );
@@ -187,8 +188,12 @@ for (const [i, fx] of FIXTURES.entries()) {
       asserts.assertEquals(batch.count, 0, 'nothing was written');
       asserts.assertEquals(batch.data.map((r) => r.id), [21, 22, 21]);
       // The conflict lookup, the upsert, and one read of the rows whose
-      // key no stored value equals as sent.
-      asserts.assert(queries - before <= 3, `${queries - before} queries`);
+      // key no stored value equals as sent. MySQL has no RETURNING: the
+      // engine also looks the table up and reads the rows back.
+      asserts.assert(
+        queries - before <= 3 + (mysql ? 2 : 0),
+        `${queries - before} queries`,
+      );
     });
 
     it('returns each row of a batch whose conflict key is null', async () => {

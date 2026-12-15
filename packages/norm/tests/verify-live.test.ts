@@ -222,11 +222,14 @@ for (const fx of sqlFixtures) {
               'FOREIGN KEY (baseId) REFERENCES vl_base (id) ON DELETE CASCADE',
           );
         }
-        // MariaDB gives a key that names no action RESTRICT, and shows
-        // names in lower case.
+        // MariaDB gives a key that names no action RESTRICT, MySQL NO
+        // ACTION, and both show names in lower case.
         const [none, pkCols, fk] = fx.dialect === 'postgres'
           ? ['NO ACTION', '(id, baseId)', 'fk_vl_people_Parent']
           : ['RESTRICT', '(id, baseid)', 'fk_vl_people_parent'];
+        const update = fx.dialect === 'maria' && await onMysql(db.raw)
+          ? 'NO ACTION'
+          : none;
         asserts.assertEquals(
           (await db.verify()).map((
             f,
@@ -236,8 +239,8 @@ for (const fx of sqlFixtures) {
             [
               'foreignKey',
               fk,
-              `ON DELETE ${none}, ON UPDATE ${none}`,
-              `ON DELETE CASCADE, ON UPDATE ${none}`,
+              `ON DELETE ${none}, ON UPDATE ${update}`,
+              `ON DELETE CASCADE, ON UPDATE ${update}`,
             ],
           ],
         );
