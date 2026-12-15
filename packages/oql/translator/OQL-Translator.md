@@ -193,8 +193,8 @@ const { sql, params } = translator.select(query);
 - LIMIT/OFFSET support
 - ON DUPLICATE KEY UPDATE for UPSERT
 - `new MariaTranslator({ flavour: 'mysql' })` writes for MySQL: no
-  `RETURNING`, `CHAR(36)` for a `UUID` column, and `CREATE INDEX` without
-  `IF NOT EXISTS`
+  `RETURNING`, `CHAR(36)` for a `UUID` column, `CREATE INDEX` without
+  `IF NOT EXISTS`, and a `LITERAL` JSON value cast to `JSON`
 
 ### SQLiteTranslator
 

@@ -368,6 +368,29 @@ export class MariaTranslator extends AbstractTranslator {
     return `${left} <=> ${right}`;
   }
 
+  /**
+   * A `LITERAL` JSON object or array is bound as its text. MySQL has a
+   * JSON type and compares a JSON column with text as a JSON string, which
+   * no object equals, so flavour `'mysql'` casts the text to JSON and the
+   * server compares the values.
+   */
+  protected override _translateExpression(
+    expr: Expressions,
+    scope: string[],
+    params: Parameters,
+    hasJoins: boolean,
+  ): string {
+    const sql = super._translateExpression(expr, scope, params, hasJoins);
+    const value: unknown = expr.$$_expression === 'LITERAL'
+      ? expr.args
+      : undefined;
+    return this.Flavour === 'mysql' && typeof value === 'object' &&
+        value !== null && !(value instanceof Date) &&
+        !(value instanceof Uint8Array)
+      ? `CAST(${sql} AS JSON)`
+      : sql;
+  }
+
   // ---------------------------------------------------------------------------
   // DML: UPSERT — MariaDB uses `INSERT ... ON DUPLICATE KEY UPDATE`.
   // ---------------------------------------------------------------------------

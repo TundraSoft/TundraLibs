@@ -587,7 +587,8 @@ write binds it. That compares a JSON column with a value, and each
 engine compares in its own way: PostgreSQL `jsonb` by value, whatever
 the key order or spacing (its `json` type has no equality and the
 statement fails); MariaDB and SQLite, which hold JSON as text, by the
-text the driver serialises, so key order counts; MongoDB by document,
+text the driver serialises, so key order counts; MySQL, with flavour
+`'mysql'`, by value, as the value is cast to `JSON`; MongoDB by document,
 key order included.
 
 ```typescript ignore

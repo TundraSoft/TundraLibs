@@ -85,6 +85,28 @@ describe('oql.MariaTranslator flavour', () => {
     );
   });
 
+  it('casts a LITERAL JSON value to JSON for mysql, so a JSON column compares by value', () => {
+    const q = {
+      type: 'SELECT',
+      table: 'items',
+      columns: ['id', 'meta'],
+      projection: { '@id': true },
+      where: {
+        '@meta': { $eq: { $$_expression: 'LITERAL', args: { a: 2 } } },
+        '@id': { $eq: { $$_expression: 'LITERAL', args: 2 } },
+      },
+    } satisfies Query<'SELECT'>;
+    const where = (sql: string) => sql.slice(sql.indexOf(' WHERE '));
+    asserts.assertEquals(
+      where(mariadb.select(q).sql),
+      ' WHERE `meta` = :p_0: AND `id` = :p_1:',
+    );
+    asserts.assertEquals(
+      where(mysql.select(q).sql),
+      ' WHERE `meta` = CAST(:p_0: AS JSON) AND `id` = :p_1:',
+    );
+  });
+
   it('values() selects each value under its key, an expression as its SQL', () => {
     asserts.assertEquals(
       mysql.values({ id: { $$_expression: 'UUID' }, name: 'Ada' }),

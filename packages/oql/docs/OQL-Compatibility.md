@@ -307,7 +307,9 @@ helpers, which skip the re-fetch.
 `@tundralibs/drivers` maria engine, which picks that flavour on a MySQL
 server, reads the rows back by key after the write. The same flavour
 writes a `UUID` column as `CHAR(36)` and `CREATE INDEX` without
-`IF NOT EXISTS`, which MySQL does not have either.
+`IF NOT EXISTS`, which MySQL does not have either, and casts a `LITERAL`
+JSON value to `JSON`: MySQL compares a JSON column with text as a JSON
+string, which no object equals.
 
 ### UPSERT semantics
 
