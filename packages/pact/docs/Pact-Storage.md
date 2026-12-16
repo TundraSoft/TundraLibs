@@ -66,7 +66,7 @@ CREATE TABLE passkeys (
   id             TEXT PRIMARY KEY,          -- WebAuthn credential id, base64url
   user_id        TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   public_key     TEXT NOT NULL,             -- JWK JSON from registration; not secret
-  algorithm      TEXT NOT NULL,             -- 'ES256' | 'RS256'
+  algorithm      TEXT NOT NULL,             -- 'ES256', 'RS256', ... (6 values)
   sign_count     INTEGER NOT NULL,
   transports     JSON,                      -- ['internal', 'hybrid', ...]
   metadata       JSON,                      -- device label etc.
@@ -142,7 +142,7 @@ both directions. `created_at` columns are app-only; pact never reads them.
 | `id`         | TEXT    | NOT NULL | `PactStoredPasskey.id` · `string`        | Primary key; base64url WebAuthn credential id, at most 1364 chars (1023 bytes) |
 | `user_id`    | TEXT    | NOT NULL | `.userId` · `string`                     | FK; index required — `getPasskeys(userId)` selects by it                       |
 | `public_key` | TEXT    | NOT NULL | `.publicKey` · `string`                  | JSON-serialized JWK, stored verbatim; verification key, not a secret           |
-| `algorithm`  | TEXT    | NOT NULL | `.algorithm` · `'ES256' \| 'RS256'`      | Exactly one of the two values                                                  |
+| `algorithm`  | TEXT    | NOT NULL | `.algorithm` · `PactPasskeyAlgorithm`    | One of `ES256`, `ES384`, `ES512`, `RS256`, `RS384`, `RS512`                    |
 | `sign_count` | INTEGER | NOT NULL | `.signCount` · `number`                  | 0 to 2^32-1; write via `updatePasskeyCounter` guarded `WHERE sign_count < ?`   |
 | `transports` | JSON    | NULL     | `.transports?` · `readonly string[]`     | Echoed into `allowCredentials`; store what registration reported               |
 | `metadata`   | JSON    | NULL     | `.metadata?` · `Record<string, unknown>` | App-owned (device label etc.)                                                  |

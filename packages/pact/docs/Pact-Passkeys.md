@@ -43,7 +43,9 @@ Option values follow pact's uppercase convention; pact maps them to the
 lowercase wire values WebAuthn expects. `userVerification` defaults to
 `'REQUIRED'`: a passkey login replaces the password and the second factor,
 so presence alone (an unlocked key without a PIN) is refused. Set
-`'PREFERRED'` to accept authenticators that cannot verify the user. Configuring `passkeys` makes
+`'PREFERRED'` to accept authenticators that cannot verify the user.
+`algorithms` also takes `'ES384'`, `'ES512'`, `'RS384'` and `'RS512'`;
+registration offers the listed algorithms in that order. Configuring `passkeys` makes
 `getPasskey`, `getPasskeys`, `savePasskey`, `updatePasskeyCounter`, and
 `getUser` required — checked at construction, so a missing hook fails at
 boot rather than surfacing mid-request. The stored shape is
@@ -112,7 +114,8 @@ refresh, and logout all apply unchanged.
 Every ceremony verifies the full checklist: clientData type, challenge,
 and origin; `rpIdHash` against the configured `rpId`; user presence, and
 user verification when `'REQUIRED'`; the assertion signature against the
-stored public key (ES256 and RS256).
+stored public key (ECDSA on P-256, P-384 or P-521, or RSASSA-PKCS1-v1_5
+with SHA-256, SHA-384 or SHA-512).
 
 | Path                                        | Failure                                                                                                                                        |
 | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |

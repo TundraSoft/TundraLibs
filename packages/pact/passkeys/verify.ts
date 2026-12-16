@@ -14,9 +14,16 @@
  */
 import { decodeBase64Url, encodeBase64, encodeBase64Url } from '@std/encoding';
 import { coseToJwk, decodeCBOR, decodeCBORItem } from '@tundralibs/crypt/cbor';
-import { ecdsaDerToRaw, verifyEC, verifyRSA } from '@tundralibs/crypt/sign';
+import {
+  type ECCurve,
+  ecdsaDerToRaw,
+  type RSAHashAlgorithm,
+  verifyEC,
+  verifyRSA,
+} from '@tundralibs/crypt/sign';
 import { PactError } from '../errors/mod.ts';
 import type {
+  PactPasskeyAlgorithm,
   PactPasskeyAssertionResponse,
   PactPasskeyConfig,
   PactPasskeyRegistrationResponse,
@@ -29,19 +36,46 @@ export type NormalizedPasskeyConfig = {
   readonly rpName: string;
   readonly origins: ReadonlySet<string>;
   readonly userVerification: 'REQUIRED' | 'PREFERRED' | 'DISCOURAGED';
-  readonly algorithms: ReadonlySet<'ES256' | 'RS256'>;
+  readonly algorithms: ReadonlySet<PactPasskeyAlgorithm>;
   readonly timeout: number;
 };
 
 const USER_VERIFICATION_VALUES: ReadonlySet<string> = new Set(
   ['REQUIRED', 'PREFERRED', 'DISCOURAGED'],
 );
-const ALGORITHM_VALUES: ReadonlySet<string> = new Set(['ES256', 'RS256']);
-
 /** JWS name → COSE identifier for `pubKeyCredParams`. */
-export const COSE_BY_ALGORITHM: Readonly<Record<'ES256' | 'RS256', number>> = {
+export const COSE_BY_ALGORITHM: Readonly<
+  Record<PactPasskeyAlgorithm, number>
+> = {
   ES256: -7,
+  ES384: -35,
+  ES512: -36,
   RS256: -257,
+  RS384: -258,
+  RS512: -259,
+};
+const ALGORITHM_VALUES: ReadonlySet<string> = new Set(
+  Object.keys(COSE_BY_ALGORITHM),
+);
+
+function isAlgorithm(value: string): value is PactPasskeyAlgorithm {
+  return ALGORITHM_VALUES.has(value);
+}
+
+/** ECDSA algorithm → its curve and that curve's coordinate size in bytes. */
+const EC_CURVES: Readonly<
+  Record<string, { readonly curve: ECCurve; readonly bytes: number }>
+> = {
+  ES256: { curve: 'P-256', bytes: 32 },
+  ES384: { curve: 'P-384', bytes: 48 },
+  ES512: { curve: 'P-521', bytes: 66 },
+};
+
+/** RSASSA-PKCS1-v1_5 algorithm → its hash. */
+const RSA_HASHES: Readonly<Record<string, RSAHashAlgorithm>> = {
+  RS256: 'SHA-256',
+  RS384: 'SHA-384',
+  RS512: 'SHA-512',
 };
 
 function invalid(reason: string): PactError {
@@ -119,7 +153,7 @@ export function normalizePasskeyConfig(
     rpName: config.rpName,
     origins,
     userVerification,
-    algorithms: algorithms as ReadonlySet<'ES256' | 'RS256'>,
+    algorithms: algorithms as ReadonlySet<PactPasskeyAlgorithm>,
     timeout,
   };
 }
@@ -334,8 +368,7 @@ export async function verifyRegistrationCeremony(
     );
   }
   if (
-    (algorithm !== 'ES256' && algorithm !== 'RS256') ||
-    !config.algorithms.has(algorithm)
+    !isAlgorithm(algorithm) || !config.algorithms.has(algorithm)
   ) {
     throw registrationFailed(`algorithm '${algorithm}' is not enabled`);
   }
@@ -355,18 +388,20 @@ export async function verifyRegistrationCeremony(
   };
 }
 
-/** The key material must actually be what the algorithm claims: P-256
- * coordinates of exactly 32 bytes for ES256; a 2048-bit-or-larger
- * modulus with a standard exponent (65537 or 3) for RS256. */
+/** The key material must actually be what the algorithm claims: the
+ * algorithm's curve with coordinates of exactly its size for `ES*`; a
+ * 2048-bit-or-larger modulus with a standard exponent (65537 or 3) for
+ * `RS*`. */
 function keyMatchesAlgorithm(
   jwk: JsonWebKey,
-  algorithm: 'ES256' | 'RS256',
+  algorithm: string,
 ): boolean {
   const fieldLength = (value: string | undefined): number =>
     value === undefined ? -1 : b64urlDecode(value)?.length ?? -1;
-  if (algorithm === 'ES256') {
-    return jwk.kty === 'EC' && jwk.crv === 'P-256' &&
-      fieldLength(jwk.x) === 32 && fieldLength(jwk.y) === 32;
+  const ec = EC_CURVES[algorithm];
+  if (ec !== undefined) {
+    return jwk.kty === 'EC' && jwk.crv === ec.curve &&
+      fieldLength(jwk.x) === ec.bytes && fieldLength(jwk.y) === ec.bytes;
   }
   return jwk.kty === 'RSA' && (jwk.e === 'AQAB' || jwk.e === 'Aw') &&
     fieldLength(jwk.n) >= 256;
@@ -452,20 +487,23 @@ export async function verifyAssertionCeremony(
   const signedData = concat(authDataBytes, await sha256Bytes(clientDataBytes));
   let signatureValid = false;
   try {
-    if (passkey.algorithm === 'ES256') {
+    const ec = EC_CURVES[passkey.algorithm];
+    const rsaHash = RSA_HASHES[passkey.algorithm];
+    if (ec !== undefined) {
+      // The curve pins the key, and crypt pairs it with its JOSE hash.
       signatureValid = await verifyEC(
         signedData,
-        ecdsaDerToRaw(signatureBytes, 'P-256'),
+        ecdsaDerToRaw(signatureBytes, ec.curve),
         jwk,
-        { curve: 'P-256' },
+        { curve: ec.curve },
       );
-    } else if (passkey.algorithm === 'RS256') {
-      // WebAuthn RS256 is RSASSA-PKCS1-v1_5 — crypt defaults to PSS.
+    } else if (rsaHash !== undefined) {
+      // WebAuthn RS* is RSASSA-PKCS1-v1_5 — crypt defaults to PSS.
       signatureValid = await verifyRSA(
         signedData,
         encodeBase64(signatureBytes),
         jwk,
-        { scheme: 'PKCS1' },
+        { scheme: 'PKCS1', hashAlgorithm: rsaHash },
       );
     }
   } catch {

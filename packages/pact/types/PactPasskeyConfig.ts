@@ -1,3 +1,5 @@
+import type { PactPasskeyAlgorithm } from './PactPasskeyAlgorithm.ts';
+
 /**
  * The `options.passkeys` block — configuring it enables the four passkey
  * ceremony methods and makes their hooks required at construction.
@@ -24,11 +26,12 @@ export type PactPasskeyConfig = {
    */
   userVerification?: 'REQUIRED' | 'PREFERRED' | 'DISCOURAGED';
   /**
-   * Accepted signature algorithms, by JWS name.
+   * Accepted signature algorithms, by JWS name, in order of preference:
+   * registration offers them to the authenticator in this order.
    *
    * @default ['ES256', 'RS256']
    */
-  algorithms?: readonly ('ES256' | 'RS256')[];
+  algorithms?: readonly PactPasskeyAlgorithm[];
   /**
    * Client-side ceremony timeout hint, in milliseconds.
    *

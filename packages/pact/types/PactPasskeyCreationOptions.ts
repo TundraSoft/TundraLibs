@@ -20,7 +20,8 @@ export type PactPasskeyCreationOptions = {
   readonly challenge: string;
   readonly pubKeyCredParams: readonly {
     readonly type: 'public-key';
-    /** COSE algorithm identifier (-7 ES256, -257 RS256). */
+    /** COSE algorithm identifier (-7 ES256, -35 ES384, -36 ES512,
+     * -257 RS256, -258 RS384, -259 RS512). */
     readonly alg: number;
   }[];
   readonly timeout: number;
