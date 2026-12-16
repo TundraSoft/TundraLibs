@@ -5,6 +5,7 @@ import type { PactStoredApiKey } from './PactStoredApiKey.ts';
 import type { PactStoredPasskey } from './PactStoredPasskey.ts';
 import type { PactStoredResetToken } from './PactStoredResetToken.ts';
 import type { PactStoredSession } from './PactStoredSession.ts';
+import type { PactStoredSigningKey } from './PactStoredSigningKey.ts';
 import type { PactStoredUser } from './PactStoredUser.ts';
 import type { PactUserQuery } from './PactUserQuery.ts';
 
@@ -14,9 +15,9 @@ import type { PactUserQuery } from './PactUserQuery.ts';
  * config), and treats storage — including how secrets are encrypted at
  * rest — as the application's concern.
  *
- * Actor ids share ONE namespace across principal kinds (user ids and
- * API-key ids must not collide — prefix them if needed); pact uses the
- * id verbatim as the principal cache key.
+ * Actor ids share ONE namespace across principal kinds (user, API-key,
+ * and signing-key ids must not collide — prefix them if needed); pact
+ * uses the id verbatim as the principal cache key.
  */
 export type PactHooks<M extends string = string> = {
   /**
@@ -111,6 +112,18 @@ export type PactHooks<M extends string = string> = {
   getApiKey?: (
     keyId: string,
   ) => PactStoredApiKey | null | Promise<PactStoredApiKey | null>;
+  /** Persist a newly registered signing key. Nothing in it is secret. */
+  saveSigningKey?: (key: PactStoredSigningKey) => void | Promise<void>;
+  /** Revoke a signing key: delete it or flip its status to a non-active one. */
+  revokeSigningKey?: (keyId: string) => void | Promise<void>;
+  /**
+   * Fetch a stored signing key by id. Return `null` for no match — never
+   * throw for absence. As with {@link getApiKey}, the returned `grants`
+   * are what the key may do, and its owner's status is checked by pact.
+   */
+  getSigningKey?: (
+    keyId: string,
+  ) => PactStoredSigningKey | null | Promise<PactStoredSigningKey | null>;
   /** Delete one session by id (logout). Absence is not an error. */
   deleteSession?: (sessionId: string) => void | Promise<void>;
   /** Delete every session of a user (logout-all, password change). */

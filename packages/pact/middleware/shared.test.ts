@@ -230,6 +230,41 @@ describe('extractCredential', () => {
     asserts.assert(zeroLen?.scheme === 'HMAC');
   });
 
+  it('should read a signature header opening with the Signature token as SIGNATURE only when that scheme is on', async () => {
+    const headers = {
+      'x-key-id': 'pact_sk_1',
+      'x-signature': 'signature c2ln',
+      'x-timestamp': '1700000000',
+    };
+    const req = request(headers, {
+      method: 'post',
+      path: '/billing',
+      body: () => Promise.resolve('{}'),
+    });
+    asserts.assertEquals(
+      await extractCredential(req, { schemes: ['SIGNATURE'] }),
+      {
+        scheme: 'SIGNATURE',
+        keyId: 'pact_sk_1',
+        signature: 'c2ln',
+        payload: `POST\n/billing\n1700000000\n${await contentDigest('{}')}`,
+      },
+    );
+    // HMAC alone reads the whole value as its signature, as before.
+    const hmac = await extractCredential(req, { hmac: {} });
+    asserts.assert(hmac?.scheme === 'HMAC');
+    asserts.assertStrictEquals(hmac.signature, 'signature c2ln');
+    // The token with nothing after it, or no token, reads as absent.
+    for (const value of ['Signature ', 'ab12']) {
+      asserts.assertStrictEquals(
+        await extractCredential(request({ ...headers, 'x-signature': value }), {
+          schemes: ['SIGNATURE'],
+        }),
+        null,
+      );
+    }
+  });
+
   it('should treat a scheme excluded by options as absent', async () => {
     asserts.assertStrictEquals(
       await extractCredential(request({ authorization: 'Bearer t' }), {

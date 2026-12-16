@@ -28,6 +28,10 @@ export const DEFAULT_SCHEMES: readonly PactCredential['scheme'][] = [
   'APIKEY',
 ];
 
+/** The token that opens a signature header carrying a public-key
+ * signature (SIGNATURE) instead of an HMAC: `Signature <base64>`. */
+const SIGNATURE_TOKEN = 'Signature';
+
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true });
 
@@ -292,8 +296,10 @@ const READERS = {
 
 /**
  * What a request carries, before any body work: a credential of one of
- * the header-only schemes, the HMAC headers (the signed payload is
- * rendered separately, after the freshness check), or nothing. A
+ * the header-only schemes, the signed-request headers of HMAC or
+ * SIGNATURE (the signed payload is rendered separately, after the
+ * freshness check), or nothing. A signature header whose value opens
+ * with the `Signature` token is SIGNATURE, any other value HMAC. A
  * malformed carrier reads as nothing.
  */
 export function readCarrier(
@@ -301,7 +307,12 @@ export function readCarrier(
   config: PactMiddlewareConfig,
 ):
   | { kind: 'credential'; credential: PactCredential }
-  | { kind: 'hmac'; keyId: string; signature: string }
+  | {
+    kind: 'signed';
+    scheme: 'HMAC' | 'SIGNATURE';
+    keyId: string;
+    signature: string;
+  }
   | null {
   for (const scheme of ['BEARER', 'BASIC', 'APIKEY'] as const) {
     if (!config.schemes.has(scheme)) continue;
@@ -309,11 +320,20 @@ export function readCarrier(
     if (credential === null) return null;
     if (credential !== undefined) return { kind: 'credential', credential };
   }
-  if (!config.schemes.has('HMAC')) return null;
+  const hmac = config.schemes.has('HMAC');
+  if (!hmac && !config.schemes.has('SIGNATURE')) return null;
   const keyId = req.header(config.hmac.keyHeader);
   const signature = req.header(config.hmac.signatureHeader);
   if (keyId === null || signature === null) return null;
-  return { kind: 'hmac', keyId, signature };
+  if (config.schemes.has('SIGNATURE')) {
+    const signed = afterPrefix(signature, SIGNATURE_TOKEN);
+    if (signed !== null) {
+      return signed === ''
+        ? null
+        : { kind: 'signed', scheme: 'SIGNATURE', keyId, signature: signed };
+    }
+  }
+  return hmac ? { kind: 'signed', scheme: 'HMAC', keyId, signature } : null;
 }
 
 /**
@@ -378,11 +398,13 @@ export async function requestPayload(
  * - `ApiKey keyId:secret`, or the two-header form → APIKEY
  * - key id + signature headers → HMAC, `payload` rendered from the
  *   request template (async because of `${content-digest}`)
+ * - the same headers with `Signature <base64>` as the signature →
+ *   SIGNATURE, `payload` rendered the same way
  *
  * A malformed carrier (undecodable base64, missing halves) and a scheme
  * excluded by `options.schemes` both return null — the core then rejects
- * with 401 or continues, per `options.optional`. The HMAC timestamp
- * window (`hmac.maxSkew`) is not applied here: `createPactMiddleware`
+ * with 401 or continues, per `options.optional`. The timestamp window
+ * (`hmac.maxSkew`) is not applied here: `createPactMiddleware`
  * enforces it; a direct caller applies {@link isFreshTimestamp} itself.
  *
  * @throws {PactError} INVALID_OPTION when a plain options bag fails to
@@ -400,13 +422,25 @@ export async function extractCredential(
   if (carrier.kind === 'credential') return carrier.credential;
   const payload = await requestPayload(req, config);
   if (payload === null) return null;
-  return {
-    scheme: 'HMAC',
-    keyId: carrier.keyId,
-    signature: carrier.signature,
-    payload,
-    algorithm: config.hmac.algorithm,
-  };
+  return signedCredential(carrier, payload, config);
+}
+
+/** The credential a signed carrier presents once its payload is rendered. */
+export function signedCredential(
+  carrier: { scheme: 'HMAC' | 'SIGNATURE'; keyId: string; signature: string },
+  payload: string,
+  config: PactMiddlewareConfig,
+): PactCredential {
+  const { keyId, signature } = carrier;
+  return carrier.scheme === 'HMAC'
+    ? {
+      scheme: 'HMAC',
+      keyId,
+      signature,
+      payload,
+      algorithm: config.hmac.algorithm,
+    }
+    : { scheme: 'SIGNATURE', keyId, signature, payload };
 }
 
 /**

@@ -34,4 +34,18 @@ export type PactCredential =
      * options), never read off the request. @default 'SHA-256'
      */
     readonly algorithm?: PactHmacAlgorithm;
+  }
+  | {
+    readonly scheme: 'SIGNATURE';
+    /** The id of a key registered with `registerSigningKey`. */
+    readonly keyId: string;
+    /**
+     * Standard base64 (not base64url) of the signature bytes over
+     * `payload`: raw `R‖S` for `ES*` (not DER), the 64-byte signature for
+     * `EdDSA`, the RSA signature for `RS256`/`PS256`. The algorithm is the
+     * stored key's, never the caller's.
+     */
+    readonly signature: string;
+    /** The canonicalized content the signature covers, as for `HMAC`. */
+    readonly payload: string;
   };

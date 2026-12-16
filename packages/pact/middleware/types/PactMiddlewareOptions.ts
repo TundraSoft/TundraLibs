@@ -21,7 +21,8 @@ export type PactMiddlewareOptions = {
    * Credential schemes the middleware accepts. A presented credential
    * of a scheme not listed here is treated as absent. Scheme names refer
    * to the carrier: `'BASIC'` with `basic.credential: 'apiKey'` still
-   * authenticates as an API key.
+   * authenticates as an API key. `'SIGNATURE'` (public-key request
+   * signatures) is accepted only when listed here.
    *
    * @default ['BEARER', 'BASIC', 'APIKEY'] (plus 'HMAC' when `hmac` is set)
    */
@@ -94,11 +95,18 @@ export type PactMiddlewareOptions = {
    * Templates use frozen RFC 9421 component names inside `${…}` — see
    * `Pact-Middleware.md`. The header names below are what the wire
    * carries; the template keys never change.
+   *
+   * The SIGNATURE scheme uses the same headers, request `template`, and
+   * `maxSkew`, with `Signature <base64>` in the signature header; it has
+   * no response signature and ignores `algorithm`.
    */
   readonly hmac?: {
     /** @default 'x-key-id' */
     readonly keyHeader?: string;
-    /** Hex signature, request and response. @default 'x-signature' */
+    /**
+     * Hex HMAC, request and response; `Signature <base64>` from a
+     * SIGNATURE caller. @default 'x-signature'
+     */
     readonly signatureHeader?: string;
     /** Integer Unix seconds, request and response. @default 'x-timestamp' */
     readonly timestampHeader?: string;
@@ -137,12 +145,13 @@ export type PactMiddlewareOptions = {
     readonly maxSkew?: number;
   };
   /**
-   * Payload encryption for key-authenticated requests (API key, HMAC):
+   * Payload encryption for API-key and HMAC requests:
    * a request body sent as `application/jose` is a compact JWE for the
    * key, opened with its secret and handed to the handler decrypted. The
    * response body is encrypted back for a caller who sent a JWE, sends
    * `Accept: application/jose`, or when `required` is on. Session
-   * (Bearer) requests are untouched — they hold no shared secret.
+   * (Bearer) and SIGNATURE requests are untouched — they hold no shared
+   * secret.
    */
   readonly encryption?: {
     /** The one content encryption accepted and produced. @default 'A256GCM' */

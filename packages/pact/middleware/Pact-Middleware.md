@@ -6,10 +6,11 @@ and one options bag. `authenticate` extracts the credential, calls
 `pact.authenticate`, and attaches the auth context; `authorize(module,
 permission)` is the per-route guard, typed by the instance. Every carrier
 (header, scheme prefix) defaults to the standard and is configurable; the
-HMAC scheme signs both directions over an RFC 9421-style template; API-key
-callers can exchange JWE-encrypted payloads. The neutral core
-(`createPactMiddleware`) makes any other stack a few lines of glue. The
-adapters are structural: pact depends on none of the frameworks.
+HMAC scheme signs both directions over an RFC 9421-style template, and the
+SIGNATURE scheme verifies the same request template with a registered
+public key; API-key callers can exchange JWE-encrypted payloads. The
+neutral core (`createPactMiddleware`) makes any other stack a few lines of
+glue. The adapters are structural: pact depends on none of the frameworks.
 
 ![Deno](https://img.shields.io/badge/Deno-000000?logo=deno)
 ![Bun](https://img.shields.io/badge/Bun-f9f1e1?logo=bun)
@@ -26,6 +27,7 @@ adapters are structural: pact depends on none of the frameworks.
 - [oak](#oak)
 - [hono](#hono)
 - [Signed exchanges (HMAC)](#signed-exchanges-hmac)
+- [Public-key signed requests (SIGNATURE)](#public-key-signed-requests-signature)
 - [Encrypted payloads (JWE)](#encrypted-payloads-jwe)
 - [Writing your own adapter](#writing-your-own-adapter)
 
@@ -34,12 +36,12 @@ adapters are structural: pact depends on none of the frameworks.
 | Step          | Behavior                                                                                                                                                         |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Build         | `const { authenticate, authorize } = <framework>Pact(pact, options)` — once, at module load; a bad option or template throws here                                |
-| Extract       | `Authorization: Bearer` / `Basic` / `ApiKey key:secret`, plus `x-key-id` + `x-signature` + `x-timestamp` when HMAC is on — see [Carriers](#carriers)             |
+| Extract       | `Authorization: Bearer` / `Basic` / `ApiKey key:secret`, plus `x-key-id` + `x-signature` + `x-timestamp` when HMAC/SIGNATURE is on — see [Carriers](#carriers)   |
 | No credential | 401 `{ "error": "NO_CREDENTIALS" }` — or pass through unauthenticated when `optional`                                                                            |
 | Authenticate  | `pact.authenticate(credential)`; the context attaches to the request (`req.pact`, `request.pact`, `ctx.state.pact`, `c.get('pact')`)                             |
 | Auth failure  | 401 with the stable code (`INVALID_CREDENTIALS`, `SESSION_EXPIRED`, `STALE_TIMESTAMP`, ...) — a presented credential that fails is NEVER downgraded to anonymous |
 | Challenge     | Every 401 carries `WWW-Authenticate` — one challenge per accepted scheme, `realm` when set (`challenge: false` to suppress)                                      |
-| Payload       | With `encryption` on, a key-authenticated `application/jose` body is decrypted for the handler (400 `ENCRYPTION_INVALID` when it cannot be)                      |
+| Payload       | With `encryption` on, an API-key or HMAC `application/jose` body is decrypted for the handler (400 `ENCRYPTION_INVALID` when it cannot be)                       |
 | Guard         | `authorize(module, permission)` asserts on the attached bound principal — 403 `PERMISSION_DENIED` on refusal, 401 when unauthenticated                           |
 | Typing        | `authorize` takes the instance's own module names and permission keys; the catalog is checked when the guard is built, so a typo fails at boot                   |
 | Respond       | After the handler, an HMAC caller's response is signed and a JWE-capable caller's response is encrypted — same key, same template rules; nothing else is touched |
@@ -55,7 +57,7 @@ The factory's `PactMiddlewareOptions` — one bag both halves share:
 
 | Option       | Default                                                      | Meaning                                                                                                  |
 | ------------ | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `schemes`    | `['BEARER', 'BASIC', 'APIKEY']` (+ `'HMAC'` when `hmac` set) | Accepted carriers; others read as absent                                                                 |
+| `schemes`    | `['BEARER', 'BASIC', 'APIKEY']` (+ `'HMAC'` when `hmac` set) | Accepted carriers; others read as absent; `'SIGNATURE'` only when listed                                 |
 | `optional`   | `false`                                                      | Missing credential continues unauthenticated (invalid ones still 401)                                    |
 | `challenge`  | `true`                                                       | Send `WWW-Authenticate` on every 401                                                                     |
 | `realm`      | —                                                            | The `realm` parameter of those challenges                                                                |
@@ -63,7 +65,7 @@ The factory's `PactMiddlewareOptions` — one bag both halves share:
 | `basic`      | `{ header, prefix: 'Basic', credential: 'user' }`            | Where the `id:secret` pair travels, and what it is (`'user'` or `'apiKey'`)                              |
 | `apiKey`     | `{ header: 'authorization', prefix: 'ApiKey' }`              | One prefixed header holding `keyId:secret`, or `{ keyHeader, secretHeader }` for two                     |
 | `hmac`       | —                                                            | Enables the HMAC scheme — headers, templates, algorithm, `maxSkew`; see [below](#signed-exchanges-hmac)  |
-| `encryption` | —                                                            | `{ enc?, required? }` — JWE payloads for key-authenticated callers; see [below](#encrypted-payloads-jwe) |
+| `encryption` | —                                                            | `{ enc?, required? }` — JWE payloads for API-key and HMAC requests; see [below](#encrypted-payloads-jwe) |
 
 ## Carriers
 
@@ -84,7 +86,8 @@ Prefixes match case-insensitively; a prefix of `''` reads the whole header
 as the value. `basic.credential: 'apiKey'` authenticates the pair as an API
 key (`via: 'APIKEY'`) — the `schemes` list still gates it under `'BASIC'`,
 the carrier's name. A key id + secret presented this way is a plain API-key
-call; a key id + signature with no secret on the wire is HMAC.
+call; a key id + signature with no secret on the wire is HMAC, or
+SIGNATURE when the signature opens with the `Signature` token.
 
 ## express
 
@@ -307,10 +310,66 @@ the `claimNonce` hook over a shared store (see
 [Hooks](../docs/Pact-Hooks.md)). An unsigned nonce is only echoed: whoever
 replays the request could rewrite it.
 
+## Public-key signed requests (SIGNATURE)
+
+Listing `'SIGNATURE'` in `schemes` accepts requests signed with a private
+key whose public half was registered with `pact.registerSigningKey`; pact
+stores no secret for it. It reuses the `hmac` block — the same headers,
+request `template`, and `maxSkew`, with the defaults when `hmac` is unset;
+`algorithm` and `response` do not apply. The signature header carries the
+`Signature` token, then the signature in standard base64:
+
+```ts ignore
+x-key-id: pact_sk_5f0c…
+x-timestamp: 1725450000
+x-signature: Signature k5Xq9vR2…
+```
+
+The token, matched case-insensitively, is what tells it apart from a hex
+HMAC on the same header; without `'SIGNATURE'` in `schemes` such a value
+is just a wrong HMAC. The key's stored algorithm picks the verification,
+never the request: `EdDSA` (Ed25519), `ES256` / `ES384` / `ES512` (raw
+`R‖S`, not DER), `RS256` (PKCS #1 v1.5), or `PS256` (PSS, 32-byte salt).
+The timestamp window and the single-use signed nonce apply exactly as for
+HMAC. There is no response signature and no JWE, since both need a secret
+the server holds. The 401 challenge is `Signature`.
+
+```ts
+import type { Pact } from '@tundralibs/pact';
+import { signEd25519 } from '@tundralibs/crypt/sign';
+
+declare const pact: Pact<{ READ: 1n }, 'Post'>;
+
+// Client, once: a key pair; only the public half leaves the client.
+const pair = await crypto.subtle.generateKey('Ed25519', true, [
+  'sign',
+  'verify',
+]) as CryptoKeyPair;
+const privateKey = await crypto.subtle.exportKey('jwk', pair.privateKey);
+
+// Server: register the public half.
+const { keyId } = await pact.registerSigningKey({
+  publicKey: await crypto.subtle.exportKey('jwk', pair.publicKey),
+  algorithm: 'EdDSA',
+  grants: { Post: 1n },
+});
+
+// Client, per request: the payload is rendered as for HMAC (empty body here).
+const timestamp = String(Math.floor(Date.now() / 1000));
+const digest = 'sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:';
+const payload = `GET\n/posts\n${timestamp}\n${digest}`;
+const headers = {
+  'x-key-id': keyId,
+  'x-timestamp': timestamp,
+  'x-signature': `Signature ${await signEd25519(payload, privateKey)}`,
+};
+```
+
 ## Encrypted payloads (JWE)
 
 `encryption: {}` lets a key-authenticated caller (API key or HMAC — a
-session token holds no shared secret) send its body as a compact JWE and
+session token or a signing key holds no shared secret) send its body as a
+compact JWE and
 receive the response body the same way. Direct encryption (`alg: dir`) with
 AES-GCM; the content key is HKDF-derived from the key's secret, salted with
 the key id and labelled with the `enc`, so the raw secret never keys a

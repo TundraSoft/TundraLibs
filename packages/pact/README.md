@@ -3,8 +3,9 @@
 **Permissions, Authentication, Control & Tokens** — a transport-agnostic
 **authentication and authorization toolkit** for Deno, Bun, Node, Cloudflare
 Workers, and the browser. It covers **RBAC** authorization over unbounded
-**BigInt bitmask** permissions; four credential schemes — password (**Basic**,
-PBKDF2), **Bearer** sessions, **API keys**, and **HMAC** request signatures;
+**BigInt bitmask** permissions; five credential schemes — password (**Basic**,
+PBKDF2), **Bearer** sessions, **API keys**, **HMAC** request signatures, and
+public-key request **signatures** (Ed25519, ECDSA, RSA);
 **JWT** and opaque **sessions** with **refresh-token rotation** and reuse
 detection; **passkeys** (**WebAuthn / FIDO2**) for passwordless sign-in;
 **TOTP** as a second factor (**MFA / 2FA**); an **OAuth 2.0 /
@@ -176,17 +177,20 @@ One factory per framework — `expressPact`, `fastifyPact`, `oakPact`,
 and one options bag; `authorize` is typed by the instance's catalog and
 checked at the call site. Every carrier (header, scheme prefix) defaults to
 the standard and is configurable; the HMAC scheme verifies a templated,
-timestamped request signature and signs the response back; API-key callers
-can exchange JWE-encrypted payloads. The neutral core
+timestamped request signature and signs the response back; the SIGNATURE
+scheme verifies the same request signature with a registered public key;
+API-key callers can exchange JWE-encrypted payloads. The neutral core
 (`createPactMiddleware`) makes an adapter for any other stack a few lines.
 See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
 
 ## Highlights
 
-- **Four credential schemes** through one `authenticate()` — `BASIC`
+- **Five credential schemes** through one `authenticate()` — `BASIC`
   (identifier + password), `BEARER` (session token, opaque or JWT), `APIKEY`
   (key id + presented secret), `HMAC` (request signature; the secret never
-  travels). Junk input collapses to a 401, never a crash. `signFor` /
+  travels), `SIGNATURE` (Ed25519, ECDSA, or RSA request signature; pact
+  stores only the public key, registered with `registerSigningKey`). Junk
+  input collapses to a 401, never a crash. `signFor` /
   `encryptFor` / `decryptFor` use a key's secret server-side without
   exposing it.
 - **Bound principals** — `authenticate` and `principalOf(id)` return a
