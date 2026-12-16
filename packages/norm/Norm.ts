@@ -512,9 +512,41 @@ export function runtimeOf(db: object): Runtime {
 }
 
 /**
+ * The type of the handle {@link Norm.use} returns for a schema, or for a
+ * tuple of schemas in `use()` order. Use it to type a parameter or a
+ * dependency-injection token. `NormDb<typeof AppSchema>` is not that
+ * type: {@link NormDb} takes the composed registry, so its `repo()`
+ * would accept `'name' | 'entities'` instead of the entity keys.
+ *
+ * `Scope` names the scope columns, as {@link NormDb.scope} adds them.
+ *
+ * @example
+ * ```ts
+ * import { Column, type DbOf, Entity, Schema } from '@tundralibs/norm';
+ *
+ * const Guides = Entity('guides', { id: Column.integer() }, { pk: ['id'] });
+ * const AppSchema = Schema('App', { Guides });
+ *
+ * function countGuides(db: DbOf<typeof AppSchema>) {
+ *   return db.repo('Guides').count();
+ * }
+ * ```
+ * @since 1.18.0
+ */
+export type DbOf<
+  S extends SchemaValue | readonly SchemaValue[],
+  Scope extends string = never,
+> = NormDb<
+  S extends readonly SchemaValue[] ? ComposedSchema<S>
+    : S extends SchemaValue ? ComposedSchema<[S]>
+    : never,
+  Scope
+>;
+
+/**
  * A typed database handle over a composed registry. Obtained from
  * {@link Norm.use}; transaction-scoped copies come from
- * {@link NormDb.transaction}.
+ * {@link NormDb.transaction}. Name its type with {@link DbOf}.
  */
 export class NormDb<R, Scope extends string = never> {
   private readonly __runtime: Runtime;

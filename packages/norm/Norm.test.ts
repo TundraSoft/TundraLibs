@@ -21,6 +21,7 @@ import '@tundralibs/norm/engines/sqlite';
 import {
   Column,
   compileRuntime,
+  type DbOf,
   Entity,
   type Executor,
   type ExecutorQuery,
@@ -38,6 +39,9 @@ import {
 import { runtimeOf } from './Norm.ts';
 
 type Row = Record<string, unknown>;
+type Equal<X, Y> = (<T>() => T extends X ? 1 : 2) extends
+  (<T>() => T extends Y ? 1 : 2) ? true : false;
+type Expect<T extends true> = T;
 
 const Users = Entity('users', {
   id: Column.integer(),
@@ -413,6 +417,32 @@ describe('norm.Norm (config + lifecycle + tx edges)', () => {
     await db.disconnect();
     asserts.assertEquals(exec.connects, 1);
     asserts.assertEquals(exec.disconnects, 1);
+  });
+
+  it('DbOf: names the handle norm.use() returns, for one schema, several, or a scope', () => {
+    const Posts = Entity('posts', {
+      id: Column.integer(),
+      title: Column.varchar(80),
+    }, { pk: ['id'] });
+    const Identity = Schema('Identity', { Users });
+    const Blog = Schema('Blog', { Posts });
+    const norm = new Norm({ database: { dialect: 'sqlite', path: dir } });
+    const one = norm.use(Identity);
+    const both = norm.use(Identity, Blog);
+    const scoped = one.scope({ '@id': 1 });
+    type _one = Expect<Equal<DbOf<typeof Identity>, typeof one>>;
+    type _both = Expect<
+      Equal<DbOf<[typeof Identity, typeof Blog]>, typeof both>
+    >;
+    type _scoped = Expect<Equal<DbOf<typeof Identity, 'id'>, typeof scoped>>;
+
+    const handle: DbOf<[typeof Identity, typeof Blog]> = both;
+    handle.repo('Posts');
+    asserts.assertThrows(
+      // @ts-expect-error: 'Nope' is not an entity key of the handle
+      () => handle.repo('Nope'),
+      NormQueryError,
+    );
   });
 
   it('transaction: engine without transaction support throws up front', async () => {

@@ -25,6 +25,7 @@
 export {
   type DatabaseConfig,
   type DatabaseUrlOptions,
+  type DbOf,
   Norm,
   type NormConfig,
   NormDb,
