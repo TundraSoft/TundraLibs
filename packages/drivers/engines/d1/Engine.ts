@@ -1,9 +1,11 @@
 /**
- * @fileoverview `D1Engine` — SQLite-over-HTTP for Cloudflare D1 (edge/serverless).
+ * @fileoverview `D1Engine` — SQLite on Cloudflare D1 (edge/serverless).
  *
- * "SQLiteEngine over the D1 REST API": a pool-free {@link SQLConnectionEngine}
- * that drives the {@link D1HttpClient} (Cloudflare D1's REST query API) instead
- * of a native SQLite binding. It emits SQLite SQL (via {@link SQLiteTranslator}),
+ * "SQLiteEngine over D1": a pool-free {@link SQLConnectionEngine} that drives
+ * either the {@link D1HttpClient} (Cloudflare D1's REST query API) or, inside a
+ * Worker, the D1 Workers binding passed as `binding`, instead of a native
+ * SQLite binding. Both return the same rows and meta, and both report SQLite's
+ * error text, so everything below applies to either unless it says otherwise. It emits SQLite SQL (via {@link SQLiteTranslator}),
  * passes values through as plain JSON, and maps SQLite error messages with the
  * shared SQLite error helpers — **without** importing any native SQLite driver
  * (`bun:sqlite` / `@db/sqlite` / `better-sqlite3` / `node:sqlite`). That keeps
@@ -40,9 +42,9 @@
  *   ±(2^53 − 1) **loses precision** — D1/JSON cannot carry a 64-bit integer
  *   losslessly (unlike Turso's Hrana transport, which strings the integer). Use
  *   TEXT for exact large-integer storage if this matters.
- * - **BLOB params**: a `Uint8Array` bind value is encoded to an array of byte
- *   numbers — the same JSON shape D1 uses to **return** a BLOB (JSON has no
- *   binary type). The read direction is well-documented (Cloudflare D1 returns
+ * - **BLOB params**: a binding takes a `Uint8Array` bind value as it is. Over
+ *   REST it is encoded to an array of byte numbers — the same JSON shape D1
+ *   uses to **return** a BLOB (JSON has no binary type). The read direction is well-documented (Cloudflare D1 returns
  *   a BLOB column as a JSON array of byte numbers over REST — see
  *   `workers-sdk#8642` and the D1 client type-conversion docs); the REST
  *   `/query` `params` **bind** form for a BLOB is NOT separately specified by
@@ -51,8 +53,8 @@
  *   test against real D1 (the in-process test proxy is collusive and proves
  *   nothing about it). See `Drivers-D1.md` → Type round-trips.
  *
- * ## Honest capabilities (one-shot REST)
- * Each `execute()` is a standalone HTTP request, so there is no session to carry
+ * ## Honest capabilities (one request per statement)
+ * Each `execute()` is a standalone request, so there is no session to carry
  * a transaction, prepared statement, advisory lock, or connection pool across
  * calls. Those capabilities are declared `false`; `transactions` in particular
  * makes `transaction()` / `beginTransaction()` reject with
@@ -61,7 +63,7 @@
  * ## Foreign-key enforcement caveat
  * {@link SQLEngineCapabilities.referentialActions} stays `true` — the
  * {@link SQLiteTranslator} still emits FK DDL, matching what the native
- * `SQLiteEngine` (and norm) expect. Over stateless one-shot HTTP there is no
+ * `SQLiteEngine` (and norm) expect. With one request per statement there is no
  * session to hold a `PRAGMA foreign_keys = ON`, but Cloudflare D1 **enforces
  * foreign keys by default** on every query (equivalent to
  * `PRAGMA foreign_keys = ON` per statement — verified against the D1 docs), so
@@ -100,17 +102,27 @@ import {
   parseSqliteErrorMeta,
   sqliteErrorToCode,
 } from '../sqlite/errorCodes.ts';
+import { D1BindingClient } from './D1BindingClient.ts';
 import { D1HttpClient } from './D1HttpClient.ts';
 import { D1HttpError } from './D1HttpError.ts';
 import type { D1EngineOptions } from './types/mod.ts';
 
+/** The options that select the REST transport; none may join `binding`. */
+const REST_OPTIONS = [
+  'accountId',
+  'databaseId',
+  'apiToken',
+  'endpoint',
+  'timeout',
+] as const;
+
 /**
- * Cloudflare D1 over its REST query API, for edge and serverless runtimes.
- * Pool-free: each statement is one standalone HTTP request, so transactions,
- * prepared statements and advisory locks are unsupported.
+ * Cloudflare D1 over its REST query API, or through a Workers binding inside
+ * a Worker. Pool-free: each statement is one standalone request, so
+ * transactions, prepared statements and advisory locks are unsupported.
  */
 export class D1Engine extends SQLConnectionEngine<
-  D1HttpClient,
+  D1HttpClient | D1BindingClient,
   D1EngineOptions,
   SQLEngineEvents
 > {
@@ -147,29 +159,49 @@ export class D1Engine extends SQLConnectionEngine<
    * Validates options. No request is made here. Set `endpoint` to target a
    * Cloudflare-compatible gateway or local proxy instead of the cloud API.
    *
-   * @throws {EngineError} `MISSING_CONFIG_VALUE` if `accountId`, `databaseId`,
-   *   or `apiToken` is missing.
+   * @throws {EngineError} `MISSING_CONFIG_VALUE` if neither `binding` nor all
+   *   of `accountId`, `databaseId` and `apiToken` are set.
+   * @throws {EngineError} `INVALID_CONFIG_VALUE` if `binding` is not a D1
+   *   binding, or is combined with a REST option.
    */
   constructor(
     name: string,
     options: EventOptionKeys<D1EngineOptions, SQLEngineEvents>,
   ) {
     super(name, options);
-    this._requireOptions(['accountId', 'databaseId', 'apiToken']);
+    if (this._getOption('binding') === undefined) {
+      this._requireOptions(['accountId', 'databaseId', 'apiToken']);
+      return;
+    }
+    for (const key of REST_OPTIONS) {
+      if (this._getOption(key) !== undefined) {
+        throw new EngineError('INVALID_CONFIG_VALUE', {
+          instanceId: this.instanceId,
+          option: key,
+          reason: 'cannot be combined with binding',
+        });
+      }
+    }
   }
 
   //#region ConnectionEngine seams (pool-free)
 
   /**
-   * Establish the single HTTP client. No network happens here — the D1 client
-   * is stateless (one HTTP request per statement), which is exactly what makes
-   * it edge/serverless-safe.
+   * Establish the single client: the binding's, or an HTTP client. No
+   * network happens here — either client is stateless (one request per
+   * statement), which is exactly what makes it edge/serverless-safe.
    */
   protected override _open(): void {
+    const binding = this._getOption('binding');
+    if (binding !== undefined) {
+      this._resource = new D1BindingClient(binding);
+      return;
+    }
+    // Without a binding the constructor required all three.
     this._resource = new D1HttpClient({
-      accountId: this._getOption('accountId'),
-      databaseId: this._getOption('databaseId'),
-      apiToken: this._getOption('apiToken'),
+      accountId: this._getOption('accountId') as string,
+      databaseId: this._getOption('databaseId') as string,
+      apiToken: this._getOption('apiToken') as string,
       // A Cloudflare-compatible gateway / local test proxy, when set; otherwise
       // the client dials Cloudflare's cloud endpoint.
       endpoint: this._getOption('endpoint'),
@@ -183,7 +215,9 @@ export class D1Engine extends SQLConnectionEngine<
   }
 
   /** Liveness probe: a trivial `SELECT 1` round-trip. */
-  protected override async _ping(client: D1HttpClient): Promise<boolean> {
+  protected override async _ping(
+    client: D1HttpClient | D1BindingClient,
+  ): Promise<boolean> {
     try {
       await client.query('SELECT 1');
       return true;
@@ -204,7 +238,7 @@ export class D1Engine extends SQLConnectionEngine<
    */
   protected async _execute<R extends Record<string, unknown>>(
     query: EngineQuery,
-    client: D1HttpClient,
+    client: D1HttpClient | D1BindingClient,
   ): Promise<{ data: R[]; count: number }> {
     // `_standardizeQuery` rewrote `:name:` → `?` and stashed the ordered,
     // JSON-serializable params (one per placeholder occurrence) in `__params`.
@@ -277,7 +311,8 @@ export class D1Engine extends SQLConnectionEngine<
    *   `Number.isSafeInteger` are exact; a `bigint` beyond ±(2^53 − 1) loses
    *   precision — D1/JSON cannot carry a 64-bit integer losslessly.
    * - `Date` → ISO-8601 string (parity with the native `SQLiteEngine`)
-   * - `Uint8Array` → an array of byte numbers — the same JSON shape D1 uses to
+   * - `Uint8Array` → itself through a binding, which takes binary values.
+   *   Over REST, an array of byte numbers — the same JSON shape D1 uses to
    *   return a BLOB (the read form is documented; the REST bind form is not
    *   separately specified, so this mirrors it — see the class doc / the
    *   `D1_HTTP_ENDPOINT` live test)
@@ -317,7 +352,11 @@ export class D1Engine extends SQLConnectionEngine<
     // shape D1 returns a BLOB in (JSON has no binary type). Mirrors the
     // documented read form; the REST bind form is only verified end-to-end by
     // the opt-in real-endpoint live test.
-    if (value instanceof Uint8Array) return Array.from(value);
+    if (value instanceof Uint8Array) {
+      return this._getOption('binding') !== undefined
+        ? value
+        : Array.from(value);
+    }
     // Plain object / array → JSON text (SQLite stores JSON as TEXT).
     return JSON.stringify(value);
   }
@@ -376,17 +415,22 @@ export class D1Engine extends SQLConnectionEngine<
   }
 
   /**
-   * Maps a {@link D1HttpError} onto the standard engine error codes. D1's
-   * `code` is Cloudflare's numeric API code rather than a `SQLITE_*` string, so
-   * the mapping is driven off the message text and the numeric code is kept as
-   * diagnostic metadata only.
+   * Maps a {@link D1HttpError}, or an error a binding throws, onto the standard
+   * engine error codes. D1's `code` is Cloudflare's numeric API code rather
+   * than a `SQLITE_*` string, so the mapping is driven off the message text and
+   * the numeric code is kept as diagnostic metadata only.
    */
   protected override _wrapDriverError(
     error: unknown,
     query: EngineQuery,
   ): EngineError {
     if (error instanceof EngineError) return error;
-    if (error instanceof D1HttpError) {
+    // A binding throws a plain Error carrying the same SQLite text as REST,
+    // after a `D1_ERROR: ` prefix that the matching below looks past.
+    if (
+      error instanceof D1HttpError ||
+      (this._getOption('binding') !== undefined && error instanceof Error)
+    ) {
       // D1's `code` is Cloudflare's NUMERIC API/D1 code, not a `SQLITE_*`
       // string — so map from the SQLite-style message text (pass `undefined`
       // for the string code so `sqliteErrorToCode` falls to message matching).
@@ -419,8 +463,9 @@ export class D1Engine extends SQLConnectionEngine<
         {
           instanceId: this.instanceId,
           reason: error.message,
-          code: error.code,
-          status: error.status,
+          ...(error instanceof D1HttpError
+            ? { code: error.code, status: error.status }
+            : {}),
           sql: query.sql,
           // Lift `constraint` / `column` / `table` out of the (decoration-
           // stripped) SQLite message via the shared pure parser so
@@ -449,7 +494,7 @@ export class D1Engine extends SQLConnectionEngine<
 
   /**
    * Validates the D1-only options (`accountId`, `databaseId`, `apiToken`,
-   * `endpoint`, `timeout`) and delegates the rest to the base.
+   * `endpoint`, `timeout`, `binding`) and delegates the rest to the base.
    *
    * @returns The validated value, unmodified.
    * @throws {@link EngineError} `INVALID_CONFIG_VALUE` for any value that
@@ -462,6 +507,19 @@ export class D1Engine extends SQLConnectionEngine<
     value: D1EngineOptions[K],
   ): D1EngineOptions[K] {
     switch (key as keyof D1EngineOptions) {
+      case 'binding':
+        if (
+          value !== undefined &&
+          (value === null || typeof value !== 'object' ||
+            typeof (value as { prepare?: unknown }).prepare !== 'function')
+        ) {
+          throw new EngineError('INVALID_CONFIG_VALUE', {
+            instanceId: this.instanceId,
+            option: key as string,
+            reason: 'must be a D1 Workers binding, such as env.DB',
+          });
+        }
+        break;
       case 'accountId':
       case 'databaseId':
       case 'apiToken':
@@ -510,8 +568,7 @@ export class D1Engine extends SQLConnectionEngine<
   private __unsupportedTransaction(): EngineError {
     return new EngineError('UNSUPPORTED_OPERATION', {
       instanceId: this.instanceId,
-      operation:
-        'transactions are not supported over Cloudflare D1 one-shot HTTP',
+      operation: 'transactions are not supported on Cloudflare D1',
     });
   }
 

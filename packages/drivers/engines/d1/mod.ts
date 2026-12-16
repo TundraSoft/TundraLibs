@@ -16,6 +16,7 @@ export { D1HttpClient } from './D1HttpClient.ts';
 export { D1HttpError } from './D1HttpError.ts';
 export type { D1HttpErrorMeta } from './D1HttpError.ts';
 export type {
+  D1Binding,
   D1EngineOptions,
   D1HttpClientOptions,
   D1QueryResult,

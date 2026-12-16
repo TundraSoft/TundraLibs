@@ -28,7 +28,8 @@ For socket-less edge/serverless runtimes (Vercel Edge and the browser),
 `NeonHttpEngine` speaks Postgres over HTTPS `fetch`, and `TursoEngine` and
 `D1Engine` speak SQLite (Turso / libSQL, and Cloudflare D1) over HTTPS
 `fetch` — instead of a TCP socket or a native binding, same engine surface, no
-sockets. Two edge runtimes aren't actually socket-less: Deno Deploy runs the
+sockets. Inside a Worker, `D1Engine` can run through the Worker's D1 binding
+instead. Two edge runtimes aren't actually socket-less: Deno Deploy runs the
 real Deno runtime, so every TCP engine (`PostgresEngine`, `MariaEngine`,
 `RedisEngine`, `MemcachedEngine`) connects there natively via `Deno.connect`;
 Cloudflare Workers connects `PostgresEngine`, `RedisEngine` and
@@ -55,7 +56,7 @@ compares on transport, edge-safety, and capabilities.
 | [MongoDB](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-Mongo)                      | MongoDB driver (wraps `npm:mongodb`)                                                              | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-Mongo)         |
 | [Neon (HTTP)](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-Neon)                   | Postgres-over-HTTP edge driver — fetch-only, no sockets. **Edge/serverless-safe.**                | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-Neon)          |
 | [Turso (HTTP)](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-Turso)                 | SQLite-over-HTTP edge driver — fetch-only, no native binding. **Edge/serverless-safe.**           | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-Turso)         |
-| [Cloudflare D1 (HTTP)](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-D1)            | SQLite-over-HTTP (D1 REST) edge driver — fetch-only, no native binding. **Edge/serverless-safe.** | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-D1)            |
+| [Cloudflare D1](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-D1)                   | SQLite on D1 over its REST API, or the Workers binding inside a Worker. **Edge/serverless-safe.** | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-D1)            |
 | [Compatibility matrix](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-Compatibility) | Every engine's kind, dialect, transport, edge-safety, and declared capabilities                   | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-Compatibility) |
 | [Upgrade notes](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-Upgrading)            | Stored values, results and errors that changed between releases                                   | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-Upgrading)     |
 
@@ -330,7 +331,7 @@ auto-rollback, transaction-timeout enforcement, query stats.
 | MongoDB    | wraps `npm:mongodb` | BaseEngine pool bypassed (MongoClient pools internally)          | ✅  | ✅   | ✅      |
 | Neon HTTP  | **from scratch**    | Postgres-over-HTTP, fetch-only, one-shot. **Edge-safe**          | ✅  | ✅   | ✅      |
 | Turso HTTP | **from scratch**    | SQLite-over-HTTP (Hrana v3), fetch-only, one-shot. **Edge-safe** | ✅  | ✅   | ✅      |
-| D1 HTTP    | **from scratch**    | SQLite-over-HTTP (D1 REST), fetch-only, one-shot. **Edge-safe**  | ✅  | ✅   | ✅      |
+| D1         | **from scratch**    | SQLite on D1, REST over fetch or Workers binding. **Edge-safe**  | ✅  | ✅   | ✅      |
 
 \*Node SQLite uses the built-in `node:sqlite` (Node 22+) by default and falls
 back to `npm:better-sqlite3` if the built-in is missing. The fallback is an

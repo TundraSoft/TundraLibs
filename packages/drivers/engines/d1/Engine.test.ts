@@ -68,6 +68,32 @@ class TestD1Engine extends D1Engine {
   }
 }
 
+/**
+ * A fake D1 Workers binding: records each statement and its bound values, and
+ * resolves a scripted result (or rejects with a scripted error).
+ */
+class FakeBinding {
+  public calls: { sql: string; values: unknown[] }[] = [];
+  public result: { results?: unknown[]; meta?: Record<string, unknown> } = {
+    results: [],
+    meta: { changes: 0 },
+  };
+  public error: unknown = null;
+
+  public prepare(sql: string) {
+    return {
+      bind: (...values: unknown[]) => ({
+        run: () => {
+          this.calls.push({ sql, values });
+          return this.error ? Promise.reject(this.error) : Promise.resolve(
+            this.result,
+          );
+        },
+      }),
+    };
+  }
+}
+
 const makeEngine = (): TestD1Engine =>
   new TestD1Engine('d1-test', {
     accountId: ACCOUNT_ID,
@@ -539,6 +565,149 @@ describe('drivers.engines.d1.D1Engine', () => {
         EngineError,
       );
       assertEquals((err as EngineError).code, 'UNSUPPORTED_OPERATION');
+    });
+  });
+
+  describe('through a Workers binding', () => {
+    const bound = (binding: FakeBinding = new FakeBinding()) =>
+      new D1Engine('bound', { binding });
+
+    it('takes a binding in place of the REST options', async () => {
+      const binding = new FakeBinding();
+      binding.result = { results: [{ one: 1 }], meta: { changes: 0 } };
+      const eng = bound(binding);
+      await eng.connect();
+      assert(await eng.ping());
+      assertEquals(binding.calls, [{ sql: 'SELECT 1', values: [] }]);
+    });
+
+    it('refuses a binding combined with any REST option', () => {
+      for (
+        const extra of [
+          { accountId: ACCOUNT_ID },
+          { databaseId: DATABASE_ID },
+          { apiToken: TOKEN },
+          { endpoint: 'http://localhost:1' },
+          { timeout: 30 },
+        ]
+      ) {
+        const err = assertThrows(
+          () =>
+            new D1Engine('both', {
+              binding: new FakeBinding(),
+              ...extra,
+            } as never),
+          EngineError,
+        );
+        assertEquals(err.code, 'INVALID_CONFIG_VALUE');
+        assertEquals(
+          (err.context as Record<string, unknown>).option,
+          Object.keys(extra)[0],
+        );
+      }
+    });
+
+    it('refuses a binding that cannot prepare a statement', () => {
+      for (const binding of [null, 'DB', {}, { prepare: 'x' }]) {
+        const err = assertThrows(
+          () => new D1Engine('bad', { binding } as never),
+          EngineError,
+        );
+        assertEquals(err.code, 'INVALID_CONFIG_VALUE');
+        assertEquals(
+          (err.context as Record<string, unknown>).option,
+          'binding',
+        );
+      }
+    });
+
+    it('treats binding: undefined as not set', () => {
+      const rest = new D1Engine('rest', {
+        accountId: ACCOUNT_ID,
+        databaseId: DATABASE_ID,
+        apiToken: TOKEN,
+        binding: undefined,
+      } as never);
+      assertEquals(rest.Engine, 'D1');
+      const err = assertThrows(
+        () => new D1Engine('none', { binding: undefined } as never),
+        EngineError,
+      );
+      assertEquals(err.code, 'MISSING_CONFIG_VALUE');
+    });
+
+    it('binds a Uint8Array as itself and decodes the rows it returns', async () => {
+      const binding = new FakeBinding();
+      binding.result = {
+        results: [{ id: 1, b: [1, 2, 255], flag: 1 }],
+        meta: { changes: 1 },
+      };
+      const bytes = new Uint8Array([1, 2, 255]);
+      const at = new Date('2026-12-16T00:00:00.000Z');
+      const res = await bound(binding).execute({
+        sql:
+          'INSERT INTO t (b, flag, at) VALUES (:b:, :flag:, :at:) RETURNING id, b, flag',
+        params: { b: bytes, flag: true, at },
+      });
+      const [call] = binding.calls;
+      assertEquals(
+        call?.sql,
+        'INSERT INTO t (b, flag, at) VALUES (?, ?, ?) RETURNING id, b, flag;',
+      );
+      assert(call?.values[0] === bytes, 'the Uint8Array itself is bound');
+      assertEquals(call?.values.slice(1), [1, at.toISOString()]);
+      assertEquals(res.data, [{ id: 1, b: bytes, flag: 1 }]);
+      assertInstanceOf((res.data[0] as { b: unknown }).b, Uint8Array);
+      assertEquals(res.count, 1);
+    });
+
+    it("counts a bare write's changes", async () => {
+      const binding = new FakeBinding();
+      binding.result = { results: [], meta: { changes: 3 } };
+      const res = await bound(binding).execute({ sql: 'DELETE FROM t' });
+      assertEquals(res.count, 3);
+    });
+
+    it("maps the binding's D1_ERROR text as REST's SQLite text", async () => {
+      const cases: [string, string, Record<string, unknown>][] = [
+        [
+          'D1_ERROR: UNIQUE constraint failed: t.name: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)',
+          'DUPLICATE_KEY',
+          { constraint: 't.name' },
+        ],
+        [
+          'D1_ERROR: NOT NULL constraint failed: t.name: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_NOTNULL)',
+          'NOT_NULL_VIOLATION',
+          { column: 't.name' },
+        ],
+        [
+          'D1_ERROR: no such table: missing: SQLITE_ERROR',
+          'TABLE_NOT_FOUND',
+          { table: 'missing' },
+        ],
+      ];
+      for (const [message, code, meta] of cases) {
+        const binding = new FakeBinding();
+        binding.error = new Error(message);
+        const err = await assertRejects(
+          () => bound(binding).execute({ sql: 'INSERT INTO t VALUES (1)' }),
+          EngineError,
+        );
+        assertEquals(err.code, code, message);
+        const ctx = err.context as Record<string, unknown>;
+        for (const [key, value] of Object.entries(meta)) {
+          assertEquals(ctx[key], value, `${message} -> ${key}`);
+        }
+        assertEquals(ctx.reason, message);
+      }
+    });
+
+    it('closes the binding client on disconnect', async () => {
+      const eng = bound();
+      await eng.connect();
+      assertEquals(eng.status, 'READY');
+      await eng.disconnect();
+      assertEquals(eng.status, 'CLOSED');
     });
   });
 
