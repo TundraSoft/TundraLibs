@@ -238,8 +238,8 @@ is an ordinary route and the one shape).
 ## 7. Context and response
 
 - **One closed reply type** across transports: `{ content: string | object
-  | Uint8Array | stream; status?; headers?; cookies?; redirect? }` with no
-  index signature (a typo'd key is a compile error). Each context
+  | Uint8Array | stream; status?; headers?; cookies?; redirect?; notice? }`
+  with no index signature (a typo'd key is a compile error). Each context
   _interprets_ it in its `response` setter: HTTP consumes everything; JOB
   reads `status` as the outcome; SOCKET takes content and status and rejects
   a 3xx or a stream at set time (it would otherwise launder into an ok
@@ -443,16 +443,25 @@ Decisions that define it:
   `data-push`, no inline
   handlers (`script-src 'self'` suffices), same-origin only, CSRF cookie
   echoed, View Transitions when available, `rapid.swap()` / `rapid.refresh()`
-  as the two programmatic hooks, events (`rapid:swapped`, `rapid:error`,
-  `rapid:push`) for everything else. The live bridge and the history module
-  are opt-in scripts; the history module keeps no DOM cache (back re-fetches)
-  — the moment one is proposed the module has failed.
+  as the two programmatic hooks, events (`rapid:swapped`, `rapid:notice`,
+  `rapid:error`, `rapid:push`) for everything else. The live bridge and the
+  history module are opt-in scripts; the history module keeps no DOM cache
+  (back re-fetches) — the moment one is proposed the module has failed.
 - **Static files are config** (`server.static`, served on route miss) and
   `view.asset()` fingerprints lazily under a `fingerprint: true` mount; the
   `immutable` stamp lives only with the minting/serving pair.
 - **A redirect on a swap** becomes `200` + `rapid-redirect` (fetch would
   follow a 3xx and hand the runtime the target's body); the header's target
   is guarded server-side and followed same-origin only.
+- **A reply `notice`** (`{ text, kind? }`, 2026-12, #1275) is owned by the
+  representer like `redirect`: a swap sends it as the `rapid-notice` header
+  (JSON with every character from U+007F up `\uXXXX`-escaped, so the value
+  is ASCII and never carries CR/LF) and the runtime fires `rapid:notice`
+  after `rapid:swapped`; a page gets `view.notice` and becomes private. JSON
+  replies, the api surface, JOB and SOCKET drop it unchecked. Beside a
+  `redirect` it is refused for now: neither the 3xx nor the redirect header
+  can carry it. _Rejected_: an htmx-shaped trigger header, a socket-frame
+  notice.
 - **The API reference is a page of the app** (`endpoints/docs()`), not a
   CDN viewer bolted on: the OpenAPI document is rendered server-side with
   rapid's own templates inside the configured core/layout, from exported

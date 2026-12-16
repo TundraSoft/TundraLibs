@@ -167,6 +167,7 @@ logger: # @tundralibs/slogger options behind app.log / this.log (appName is the 
 #   swapHeader: rapid-swap # a request carrying it gets the fragment
 #   swapUnless: [] # header names whose presence cancels the swap (htmx: HX-Boosted)
 #   redirectHeader: rapid-redirect # a swap reply's redirect target
+#   noticeHeader: rapid-notice # a swap reply's notice, as JSON
 #   compose: # caps for composed pages (routes declaring \`compose\`)
 #     maxParts: 5 # a page declaring more parts fails the boot
 #     concurrency: 4 # parts run at once
@@ -961,6 +962,10 @@ Already built — use these instead of writing your own:
   re-fill values from a guardian failure (\`omit\` keeps credentials out).
 - **Pagers:** \`view.paging\` (from the \`paging\` reply key) plus
   \`withQuery(view.path, view.query, { page: n })\` for the links.
+- **Confirmations ("Saved"):** return \`notice: { text, kind? }\` beside
+  the content — a swap fires \`rapid:notice\` (\`{ text, kind }\`) for the
+  page's toast script (set \`textContent\`), a page gets \`view.notice\`.
+  No custom header or hidden element; not combinable with \`redirect\` yet.
 - **Several regions after one action:** there is no declarative
   attribute; listen for \`rapid:swapped\` and call \`rapid.refresh('#stats')\`.
   \`rapid:request\` / \`rapid:progress\` / \`rapid:error\` events, \`aria-busy\`

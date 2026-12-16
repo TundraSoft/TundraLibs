@@ -43,15 +43,18 @@ import { djb2 } from '../utils/hash.ts';
  * same name instead of swapping into the loader). The `csrf` cookie is echoed as
  * `x-csrf-token` (names overridable via `data-csrf-cookie` /
  * `data-csrf-header` on `<body>`; a renamed `ui.swapHeader` /
- * `ui.redirectHeader` is followed via `data-swap-header` /
- * `data-redirect-header` likewise). The target carries `aria-busy="true"`
+ * `ui.redirectHeader` / `ui.noticeHeader` is followed via
+ * `data-swap-header` / `data-redirect-header` / `data-notice-header`
+ * likewise). The target carries `aria-busy="true"`
  * while its request is in flight. Emits `rapid:request` (`{ url,
  * method }`) as a request leaves, `rapid:swapped` after a
  * successful swap (a listed status included; check `status`) — detail
  * `{ status, url, method, swap, swapStatus?, title? }`, the
  * full swap identity (`swapStatus` as the swap was given it, `title`
  * decoded from the server's `rapid-title` header when present) so
- * listeners and the history module never re-derive it — `rapid:error`
+ * listeners and the history module never re-derive it — `rapid:notice`
+ * (`{ text, kind }`, on the same node, after `rapid:swapped`) when the
+ * swap's reply carried a notice header, `rapid:error`
  * (with `{ status, body }`) when the
  * response is not swappable HTML, and `rapid:progress` (`{ url, loaded,
  * total }`) while a file upload streams out; honours `rapid-redirect` to
@@ -73,6 +76,7 @@ export const UI_RUNTIME: string = `(() => {
   const CSRF_HEADER = cfg.csrfHeader || 'x-csrf-token';
   const SWAP_HEADER = cfg.swapHeader || 'rapid-swap';
   const REDIRECT_HEADER = cfg.redirectHeader || 'rapid-redirect';
+  const NOTICE_HEADER = cfg.noticeHeader || 'rapid-notice';
 
   const cookie = (name) => {
     const escaped = name.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
@@ -391,6 +395,18 @@ export const UI_RUNTIME: string = `(() => {
       }
       loadLazy(swapped, url);
       for (const root of extras) loadLazy(root, url);
+      // The reply's notice, AFTER rapid:swapped so a toast listener sees
+      // the swapped markup. A header that is not a notice is ignored.
+      let notice;
+      try {
+        notice = JSON.parse(res.headers.get(NOTICE_HEADER) || 'null');
+      } catch { /* malformed — ignored */ }
+      if (
+        notice && typeof notice.text === 'string' &&
+        ['success', 'info', 'warning', 'error'].includes(notice.kind)
+      ) {
+        emit(swapped, 'rapid:notice', { text: notice.text, kind: notice.kind });
+      }
       return true;
     } finally {
       // Never earlier than the outcome: an entry deleted at the headers

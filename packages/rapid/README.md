@@ -663,7 +663,9 @@ fragment built from plain view components. The small (~400-line) runtime
 skeleton first, the slow-data answer) — no inline handlers
 (`script-src 'self'` suffices) — echoes the `csrf` cookie as `x-csrf-token`,
 follows the `rapid-redirect` header same-origin only, emits
-`rapid:swapped` / `rapid:error` DOM events, and exposes a two-function base
+`rapid:swapped` / `rapid:error` DOM events (and `rapid:notice` when the
+reply carried a `notice: { text, kind? }` confirmation, which a page gets
+as `view.notice`), and exposes a two-function base
 API — `window.rapid.swap(url, target)` and `window.rapid.refresh(target)`
 — for app JS to drive multi-region updates from those events. The three
 contract headers are configurable (YAML: `ui.swapHeader: hx-request` +

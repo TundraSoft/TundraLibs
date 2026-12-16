@@ -5,6 +5,8 @@
  * @module
  */
 
+import type { RapidNotice } from './Notice.ts';
+
 /**
  * The per-request view bag — frozen, read-only, built by the representer
  * so a layout can render a nav without any template touching `ctx`. By
@@ -42,7 +44,7 @@ export type RapidView<
     csrfToken?: string;
     /**
      * The reply's result-set window, when the handler set `paging` —
-     * the one field here that comes from the RESPONSE rather than the
+     * like `notice`, it comes from the RESPONSE rather than the
      * request. A template renders its pager from this, which is why the
      * metadata cannot live only in HTTP headers: a template can read
      * neither headers nor `ctx`.
@@ -52,5 +54,16 @@ export type RapidView<
      * as "unknown length" rather than zero.
      */
     paging?: Readonly<{ page: number; size: number; total?: number }>;
+    /**
+     * The reply's `notice`, `kind` defaulted — on a PAGE only. A swapped
+     * fragment never gets it: the notice header carries it there, so a
+     * toast cannot show twice. `html` escapes the text; an app's toast
+     * script must set it via `textContent`, never `innerHTML`. A page
+     * carrying one is sent `Vary: Cookie` and, unless the handler set
+     * its own, `Cache-Control: private`.
+     *
+     * @since 0.19.0
+     */
+    notice?: Readonly<Required<RapidNotice>>;
   } & Extra
 >;

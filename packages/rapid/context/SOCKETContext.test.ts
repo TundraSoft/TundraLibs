@@ -122,4 +122,13 @@ describe('rapid.context.SOCKETContext', () => {
     ctx.response = { status: 202, content: { ok: true } };
     asserts.assertEquals(ctx.respond(), { status: 202, content: { ok: true } });
   });
+
+  it('a reply notice is dropped unchecked — the frame carries nothing of it', async () => {
+    const ctx = await make({});
+    ctx.response = {
+      content: 'x',
+      notice: { text: '', kind: 'loud' as 'info' },
+    };
+    asserts.assertEquals(ctx.respond(), { status: 200, content: 'x' });
+  });
 });

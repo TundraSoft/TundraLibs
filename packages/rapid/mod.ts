@@ -174,6 +174,7 @@ export type {
   RapidMiddleware,
   RapidModuleMeta,
   RapidModuleReply,
+  RapidNotice,
   RapidRouteCache,
   RapidRouteEntry,
   RapidRouteOpenApi,

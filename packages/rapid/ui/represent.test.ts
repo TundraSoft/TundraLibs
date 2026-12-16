@@ -788,3 +788,124 @@ describe('rapid.ui error negotiation — both directions (2026-09 review)', () =
     await app.stop();
   });
 });
+
+describe('rapid.ui.represent — notice', () => {
+  /** Renders the list, plus `view.notice` when the bag carries one. */
+  const Noted = template<{ items: string[] }>(
+    (d, view) =>
+      html`<ul>${d.items.map((i) => html`<li>${i}</li>`)}</ul>${
+        view.notice === undefined
+          ? ''
+          : html`<output class="${view.notice.kind}">${view.notice.text}</output>`
+      }`,
+    'Noted',
+  );
+  const swap = { 'rapid-swap': '1' };
+
+  it('a swap sends the notice as an ASCII-only JSON header that parses back, kind defaulted; the fragment gets no view.notice', async () => {
+    const app = await make();
+    app.post('/save', { template: Noted }, () => ({
+      content: { items: ['a'] },
+      notice: { text: 'enregistré ✓\r\nx' },
+    }));
+    app.post('/refuse', { template: Noted }, () => ({
+      status: 422,
+      content: { items: [] },
+      notice: { text: 'Fix the name', kind: 'error' },
+    }));
+    const res = await app.fetch(
+      new Request('http://app/save', { method: 'POST', headers: swap }),
+    );
+    const raw = res.headers.get('rapid-notice')!;
+    asserts.assertMatch(raw, /^[\x20-\x7e]+$/);
+    asserts.assertEquals(JSON.parse(raw), {
+      text: 'enregistré ✓\r\nx',
+      kind: 'info',
+    });
+    asserts.assertEquals(await res.text(), '<ul><li>a</li></ul>');
+    // A form's own refusal, swapped in under data-swap-status, keeps it.
+    const refused = await app.fetch(
+      new Request('http://app/refuse', { method: 'POST', headers: swap }),
+    );
+    asserts.assertEquals(refused.status, 422);
+    asserts.assertEquals(
+      JSON.parse(refused.headers.get('rapid-notice')!),
+      { text: 'Fix the name', kind: 'error' },
+    );
+    await refused.body?.cancel();
+    await app.stop();
+  });
+
+  it('a page gets view.notice, escaped, and goes out private with Vary: Cookie', async () => {
+    const app = await make();
+    app.get('/p', { template: { render: Noted, prefer: 'html' } }, () => ({
+      content: { items: [] },
+      notice: { text: '<b>done</b>', kind: 'success' },
+    }));
+    const res = await app.fetch(new Request('http://app/p'));
+    asserts.assertEquals(
+      await res.text(),
+      '<ul></ul><output class="success">&lt;b&gt;done&lt;/b&gt;</output>',
+    );
+    asserts.assertEquals(res.headers.get('rapid-notice'), null);
+    asserts.assertEquals(res.headers.get('cache-control'), 'private');
+    asserts.assertStringIncludes(res.headers.get('vary') ?? '', 'Cookie');
+    await app.stop();
+  });
+
+  it('a malformed notice, or one beside a redirect, is RAPID_RESPONSE_INVALID — a JSON reply drops it unchecked', async () => {
+    const app = await Application.initialize({
+      name: 'notice-invalid',
+      mode: 'DEVELOPMENT',
+      server: { port: 0, hostname: '127.0.0.1', requireResponse: false },
+      logger: { handlers: [] },
+    });
+    const replies: Record<string, RapidContextResponse> = {
+      '/kind': {
+        content: { items: [] },
+        notice: { text: 'x', kind: 'loud' as 'info' },
+      },
+      '/empty': { content: { items: [] }, notice: { text: '' } },
+      '/long': { content: { items: [] }, notice: { text: 'x'.repeat(257) } },
+      '/max': { content: { items: [] }, notice: { text: 'x'.repeat(256) } },
+      '/both': { content: '', redirect: '/x', notice: { text: 'Saved' } },
+    };
+    for (const [path, reply] of Object.entries(replies)) {
+      app.get(path, { template: Noted }, () => reply);
+    }
+    const failure = async (path: string, headers: Record<string, string>) => {
+      const res = await app.fetch(
+        new Request(`http://app${path}`, { headers, redirect: 'manual' }),
+      );
+      const body = await res.json() as { code?: string; message: string };
+      return [res.status, body.code, body.message] as const;
+    };
+    for (
+      const [path, part] of [
+        ['/kind', 'kind'],
+        ['/empty', 'text'],
+        ['/long', 'text'],
+      ] as const
+    ) {
+      const [status, code, message] = await failure(path, swap);
+      asserts.assertEquals([status, code], [500, 'RAPID_RESPONSE_INVALID']);
+      asserts.assertStringIncludes(message, `notice's ${part}`);
+    }
+    const max = await app.fetch(
+      new Request('http://app/max', { headers: swap }),
+    );
+    asserts.assertEquals(max.status, 200);
+    await max.body?.cancel();
+    // Both faces of the ui surface refuse the pair, and say it is for now.
+    for (const headers of [swap, {}]) {
+      const [status, code, message] = await failure('/both', headers);
+      asserts.assertEquals([status, code], [500, 'RAPID_RESPONSE_INVALID']);
+      asserts.assertStringIncludes(message, 'both notice and redirect yet');
+    }
+    // prefer 'json' without a swap: JSON out, the notice never looked at.
+    const json = await app.fetch(new Request('http://app/kind'));
+    asserts.assertEquals(json.status, 200);
+    asserts.assertEquals(await json.json(), { items: [] });
+    await app.stop();
+  });
+});

@@ -42,6 +42,7 @@ export type { RapidDecoration } from './Decoration.ts';
 export type { RapidErrorHandler } from './ErrorHandler.ts';
 export type { RapidModuleMeta } from './ModuleMeta.ts';
 export type { RapidModuleReply } from './ModuleReply.ts';
+export type { RapidNotice } from './Notice.ts';
 export type { RapidContextArgs } from './context/Args.ts';
 export type { RapidContextPaging } from './context/Paging.ts';
 export type { RapidContextQuery } from './context/Query.ts';

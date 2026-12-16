@@ -329,6 +329,7 @@ option can carry. A code key in YAML fails the boot with a message naming it.
 | `swapHeader`     | header name          | `'rapid-swap'`     | token                                                         | a request carrying it gets the fragment                                                                          |
 | `swapUnless`     | list of header names | `[]`               | each a token                                                  | headers whose presence cancels the swap (htmx's `HX-Boosted`)                                                    |
 | `redirectHeader` | header name          | `'rapid-redirect'` | token                                                         | a swap reply's redirect target (`HX-Redirect` for htmx)                                                          |
+| `noticeHeader`   | header name          | `'rapid-notice'`   | token                                                         | a swap reply's `notice`, as ASCII-escaped JSON (`rapid:notice` in the runtime)                                   |
 
 Full behaviour in [UI](./Rapid-UI.md).
 
