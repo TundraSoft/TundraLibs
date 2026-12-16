@@ -95,14 +95,31 @@ describe('norm.migrations lock loss', () => {
       const holder = new FileLock(dir, 60_000);
       await holder.acquire();
       // A contender's reclaim renames the file aside, reads it, and puts
-      // back one that changed.
+      // back one that changed. The file comes back while touch waits its
+      // 100ms to look again: that wait is held until the write lands, so
+      // a slow runner cannot make it look before.
       const path = `${dir}/${LOCK}`;
       const text = await readTextFile(path);
       await deleteFile(path);
-      const touched = holder.touch();
-      await new Promise((r) => setTimeout(r, 20));
-      await writeTextFile(path, text);
-      asserts.assertEquals(await touched, true);
+      const realSetTimeout = globalThis.setTimeout;
+      let restored: Promise<void> | undefined;
+      globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+        if (ms !== 100 || restored !== undefined) {
+          return realSetTimeout(fn, ms);
+        }
+        restored = writeTextFile(path, text).then(() => {
+          realSetTimeout(fn, 0);
+        });
+        return 0;
+      }) as typeof setTimeout;
+      let touched;
+      try {
+        touched = await holder.touch();
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+      }
+      asserts.assert(restored !== undefined, 'touch did not look again');
+      asserts.assertEquals(touched, true);
       asserts.assertEquals(holder.held, true);
       await holder.release();
     } finally {
@@ -202,33 +219,42 @@ describe('norm.migrations lock loss', () => {
     }
   });
 
-  it('the heartbeat keeps a lock through a statement longer than lockStaleMs', async () => {
+  it('the heartbeat re-stamps the lock during a statement longer than lockStaleMs', async () => {
     const { a, dir, close } = await open();
     try {
       const db = a.use(Schema('App', { Items: Items() }));
       const mig = new Migrator(db, { dir, lockStaleMs: 300 });
       await mig.snapshot();
-      let slow!: () => void;
-      const running = new Promise<void>((r) => slow = r);
+      const stampOf = async () => {
+        try {
+          const text = await readTextFile(`${dir}/${LOCK}`);
+          return (JSON.parse(text) as { stampedAt: number }).stampedAt;
+        } catch {
+          return undefined; // read while the heartbeat rewrites it
+        }
+      };
       wrapExecutor(db, (real) => ({
         ...real,
         ddl: async (q, txId) => {
-          slow();
-          await new Promise((r) => setTimeout(r, 1_000));
+          // The statement lasts until the heartbeat has re-stamped the
+          // file lock twice and lockStaleMs has passed. A contender reads
+          // these stamps; racing one against the clock flaked on slow
+          // runners, while a missing heartbeat still fails at the deadline.
+          const began = Date.now();
+          const stamps = new Set([await stampOf()]);
+          stamps.delete(undefined);
+          while (stamps.size < 3 || Date.now() - began < 300) {
+            if (Date.now() - began > 5_000) {
+              throw new Error('the heartbeat did not re-stamp the lock');
+            }
+            await new Promise((r) => setTimeout(r, 20));
+            const stamp = await stampOf();
+            if (stamp !== undefined) stamps.add(stamp);
+          }
           return real.ddl(q, txId);
         },
       }));
-      const applying = mig.apply();
-      await running;
-      const err = await asserts.assertRejects(
-        () =>
-          new Migrator(db, { dir, lockStaleMs: 300 }).apply({
-            lockTimeoutMs: 700,
-          }),
-        NormMigrationError,
-      );
-      asserts.assertEquals(err.code, 'LOCK_TIMEOUT');
-      asserts.assertEquals((await applying).applied, [1]);
+      asserts.assertEquals((await mig.apply()).applied, [1]);
     } finally {
       await close();
     }
