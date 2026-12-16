@@ -55,6 +55,7 @@ export {
 } from './rotate.ts';
 export type { NormScope, ScopeInput, ScopeValue } from './scope.ts';
 export {
+  type ColumnFragment,
   type FindOptions,
   QueryAccessor,
   ReadRepo,

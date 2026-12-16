@@ -511,6 +511,18 @@ export type AggRowOf<A extends AggregateInput> = {
   [K in keyof A]: number | string | bigint | null;
 };
 
+/**
+ * What {@link ReadRepo.filterOn} and {@link ReadRepo.projectOn} return:
+ * a union of single-key objects, one per key in `K`, each holding `V`.
+ * A filter or projection checks each member of the union, so `V` must
+ * suit every column `K` names.
+ *
+ * @since 1.17.0
+ */
+export type ColumnFragment<K extends string, V> = {
+  [P in K]: { [Q in P]: V };
+}[K];
+
 /** Options for {@link ReadRepo.find} — the filter is the FIRST
  * positional argument, not an option. Joins are declared through
  * `project` (relation aliases) and derived from filter references;
@@ -841,6 +853,74 @@ export class ReadRepo<
   /** The definition this accessor is bound to. */
   public get definition(): D {
     return this._compiled.def as unknown as D;
+  }
+
+  /**
+   * A filter on a column chosen at run time, to spread into a filter or
+   * list under `$or` / `$and`. A computed key such as
+   * `` { [`@${col}`]: ops } `` is not type-checked, because TypeScript
+   * widens it to an index signature. Here `key` must name a filterable
+   * column, and the filter checks `ops` against every column `key` can
+   * name, so the operators must suit all of them.
+   *
+   * @param key - An `@column` or `@Alias.@column` key, usually a union.
+   * @param ops - What a literal filter takes for the column: a value, a
+   *   list, or an operator object.
+   * @example
+   * ```ts
+   * import { Column, Entity, type Norm, Schema } from '@tundralibs/norm';
+   *
+   * const Visits = Entity('visits', {
+   *   id: Column.integer(),
+   *   source: Column.text(),
+   *   medium: Column.text(),
+   * }, { pk: ['id'] });
+   * declare const norm: Norm;
+   * const visits = norm.use(Schema('App', { Visits })).repo('Visits');
+   * const col = 'medium' as 'source' | 'medium';
+   * await visits.find(visits.filterOn(`@${col}`, { $in: ['email', 'cpc'] }));
+   * ```
+   * @since 1.17.0
+   */
+  public filterOn<
+    const K extends Extract<keyof FilterOf<R, Self>, `@${string}`>,
+    const O extends Exclude<FilterOf<R, Self>[K], undefined>,
+  >(key: K, ops: O): ColumnFragment<K, O> {
+    return { [key]: ops } as ColumnFragment<K, O>;
+  }
+
+  /**
+   * A projection entry for a column chosen at run time, to spread into
+   * `project`. `key` must name a column of this entity. Pass `as` to
+   * rename it: the rows then hold the value under that name whichever
+   * column was picked.
+   *
+   * @param key - An `@column` key, usually a union.
+   * @param as - The output name. Leave it out to keep the column's name.
+   * @example
+   * ```ts
+   * import { Column, Entity, type Norm, Schema } from '@tundralibs/norm';
+   *
+   * const Visits = Entity('visits', {
+   *   id: Column.integer(),
+   *   source: Column.text(),
+   *   medium: Column.text(),
+   * }, { pk: ['id'] });
+   * declare const norm: Norm;
+   * const visits = norm.use(Schema('App', { Visits })).repo('Visits');
+   * const col = 'medium' as 'source' | 'medium';
+   * const rows = await visits.find(undefined, {
+   *   project: { ...visits.projectOn(`@${col}`, 'channel'), '@id': true },
+   * });
+   * rows.data[0]?.channel; // string
+   * ```
+   * @since 1.17.0
+   */
+  public projectOn<
+    const K extends `@${keyof RowOf<D> & string}`,
+    const V extends true | string = true,
+  >(key: K, as?: V): ColumnFragment<K, V> {
+    return { [key]: as ?? true } as ColumnFragment<K, V>;
   }
 
   /** Default-read rows. Projected calls get exact literal-derived

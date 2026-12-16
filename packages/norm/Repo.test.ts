@@ -29,6 +29,9 @@ import { registerEngine, resolveEngineFactory } from './engines/mod.ts';
 import { defaultHash } from './crypto.ts';
 
 type Row = Record<string, unknown>;
+type Equal<X, Y> = (<T>() => T extends X ? 1 : 2) extends
+  (<T>() => T extends Y ? 1 : 2) ? true : false;
+type Expect<T extends true> = T;
 
 class MockExec implements Executor {
   withAdvisoryLock<T>(
@@ -2365,5 +2368,110 @@ describe('norm.Repo — a numeric expression on a text column', () => {
     const { data } = exec.lastOf('UPDATE') as unknown as { data: Row };
     asserts.assertEquals(data.note, { $$_expression: 'TO_STRING', args: ADD });
     asserts.assertEquals(data.n, ADD);
+  });
+});
+
+describe('norm.Repo — a column picked at run time', () => {
+  const Stats = Entity('stats', {
+    Id: Column.integer(),
+    Date: Column.date(),
+    UtmSource: Column.text(),
+    UtmMedium: Column.text(),
+    UtmCampaign: Column.text().nullable(),
+    Channel: Column.enum(['web', 'app']),
+    Clicks: Column.integer(),
+    Value: Column.integer(),
+  }, { pk: ['Id'] });
+  const schema = () => use(Schema('ST', { Stats }));
+  type UtmCol = 'UtmSource' | 'UtmMedium' | 'UtmCampaign';
+  // Typed as the whole union, as a column read from a request would be.
+  const pick = (col: UtmCol): UtmCol => col;
+  const WINDOW = {
+    $between: [new Date('2026-01-01'), new Date('2026-01-31')],
+  } as const;
+  function makeStats() {
+    const exec = new MockExec();
+    const db = new NormDb<ReturnType<typeof schema>>(
+      compileRuntime(schema(), {}, exec, () => {}),
+      exec,
+      undefined,
+    );
+    return { exec, repo: db.repo('Stats') };
+  }
+
+  it('filterOn and projectOn send the query their literal forms send', async () => {
+    const { exec, repo } = makeStats();
+    const col = pick('UtmMedium');
+    const aggregates = { total: { fn: 'SUM', column: '@Value' } } as const;
+    // Inline on purpose: with the enum column in Stats, typing `ops` as the
+    // intersection of the columns' operator types fails here with TS2590.
+    const res = await repo.find(
+      { ...repo.filterOn(`@${col}`, { $in: ['email'] }), '@Date': WINDOW },
+      {
+        project: { ...repo.projectOn(`@${col}`, 'utm'), '@Value': true },
+        aggregates,
+      },
+    );
+    type _row = Expect<
+      Equal<
+        (typeof res)['data'][number],
+        & ({ utm: string; Value: number } | {
+          utm: string | null;
+          Value: number;
+        })
+        & { readonly total: number | string | bigint | null }
+      >
+    >;
+    const helpers = exec.lastOf('SELECT');
+    await repo.find(
+      { '@UtmMedium': { $in: ['email'] }, '@Date': WINDOW },
+      { project: { '@UtmMedium': 'utm', '@Value': true }, aggregates },
+    );
+    asserts.assertEquals(helpers, exec.lastOf('SELECT'));
+
+    await repo.find(undefined, { project: repo.projectOn(`@${col}`) });
+    const kept = exec.lastOf('SELECT');
+    await repo.find(undefined, { project: { '@UtmMedium': true } });
+    asserts.assertEquals(kept, exec.lastOf('SELECT'));
+  });
+
+  it('checks the column, and the operators against every column it can be, at compile time', () => {
+    const { repo } = makeStats();
+    const col = pick('UtmSource');
+    const typo = col === 'UtmSource' ? '@UtmSorce' : `@${col}` as const;
+    const mixed = col === 'UtmSource' ? '@UtmSource' : '@Clicks';
+    const accepted = () => [
+      repo.find(repo.filterOn(mixed, { $null: false })),
+      repo.find(repo.filterOn(`@${col}`, 'google')),
+      repo.find(repo.filterOn(`@${col}`, ['google', 'bing'])),
+      repo.find({
+        $or: [
+          repo.filterOn(`@${col}`, { $between: ['a', 'm'] }),
+          repo.filterOn('@Clicks', { $gt: 3 }),
+        ],
+      }),
+    ];
+    const badColumn = () =>
+      // @ts-expect-error '@UtmSorce' is not a column of Stats
+      repo.find({ ...repo.filterOn(typo, { $null: true }), '@Date': WINDOW });
+    const badOperator = () =>
+      // @ts-expect-error $gt on a text column takes text, not a number
+      repo.find(repo.filterOn(`@${col}`, { $gt: 5 }));
+    const badValue = () =>
+      // @ts-expect-error a number is not a text column's value
+      repo.find(repo.filterOn(`@${col}`, 5));
+    const notForEvery = () =>
+      // @ts-expect-error a list of text does not suit the integer column
+      repo.find(repo.filterOn(mixed, { $in: ['google'] }));
+    // @ts-expect-error '@UtmSorce' is not a column of Stats
+    const badProjection = () => repo.projectOn(typo);
+    void [
+      accepted,
+      badColumn,
+      badOperator,
+      badValue,
+      notForEvery,
+      badProjection,
+    ];
   });
 });
