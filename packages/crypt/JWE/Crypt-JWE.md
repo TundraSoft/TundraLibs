@@ -22,7 +22,7 @@ a key of exactly 16, 24 or 32 bytes. Key wrapping (`A*KW`, `RSA-OAEP`,
 | `A128GCM` / `A256GCM`    | ✅  | ✅   | ✅      | ✅      | ✅      |
 | `A192GCM`                | ✅  | ✅   | ✅      | ✅      | ⚠️\*    |
 | Raw key or `CryptoKey`   | ✅  | ✅   | ✅      | ✅      | ✅      |
-| `kid` / `typ` / `cty` in | ✅  | ✅   | ✅      | ✅      | ✅      |
+| Header `kid`/`typ`/`cty` | ✅  | ✅   | ✅      | ✅      | ✅      |
 
 \*Chromium-based browsers refuse 192-bit AES keys. Both functions then throw
 `JWEError` with reason `UNSUPPORTED_RUNTIME`.
