@@ -319,10 +319,10 @@ request `template`, and `maxSkew`, with the defaults when `hmac` is unset;
 `algorithm` and `response` do not apply. The signature header carries the
 `Signature` token, then the signature in standard base64:
 
-```
+```ts ignore
 x-key-id: pact_sk_5f0c…
 x-timestamp: 1725450000
-x-signature: Signature MEUCIQ…
+x-signature: Signature k5Xq9vR2…
 ```
 
 The token, matched case-insensitively, is what tells it apart from a hex
