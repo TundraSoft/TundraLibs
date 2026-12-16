@@ -426,6 +426,24 @@ const Profiles = Entity('profiles', {
 number of schemas into one typed database handle and resolves foreign
 keys across schema boundaries.
 
+To type the handle `norm.use()` returns, for a function parameter or a
+DI token, write `DbOf<typeof Identity>`, or
+`DbOf<[typeof Identity, typeof Blog]>` for `norm.use(Identity, Blog)`.
+`NormDb<typeof Identity>` is a different type: `NormDb` takes the
+composed registry, so its `repo()` accepts `'name' | 'entities'` instead
+of the entity keys.
+
+```typescript
+import { Column, type DbOf, Entity, Schema } from '@tundralibs/norm';
+
+const Users = Entity('users', { id: Column.uuid() }, { pk: ['id'] });
+const Identity = Schema('Identity', { Users });
+
+function listUsers(db: DbOf<typeof Identity>) {
+  return db.repo('Users').find();
+}
+```
+
 See [Schema definition](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Schema) for the full builder
 reference, relations, hooks, and validators.
 
