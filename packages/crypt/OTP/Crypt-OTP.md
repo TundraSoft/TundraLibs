@@ -45,7 +45,9 @@ npx jsr add @tundralibs/crypt
 
 ### `generateTOTP()`
 
-Generates a time-based OTP.
+Generates a time-based OTP. `options.length` is the number of digits, 6 to 9
+as RFC 4226 allows (default 6); any other length throws. This applies to all
+four generate and verify functions.
 
 ```typescript ignore
 async function generateTOTP(

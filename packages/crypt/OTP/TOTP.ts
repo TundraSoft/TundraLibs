@@ -20,6 +20,7 @@ import {
   generate,
   type TOTPOptions,
   type TOTPVerifyOptions,
+  validateLength,
 } from './common.ts';
 
 /**
@@ -29,12 +30,13 @@ import {
  * @param {TOTPOptions} [options] - Optional parameters for OTP generation
  * @param {number} [options.epoch=Date.now()] - The epoch time in milliseconds
  * @param {number} [options.period=30] - The time period in seconds (must be at least 1)
- * @param {number} [options.length=6] - The length of the OTP
+ * @param {number} [options.length=6] - The number of digits, 6 to 9
  * @param {DigestAlgorithms} [options.algo='SHA-1'] - The hash algorithm to use;
  *   `'SHA-1'` is the RFC 6238 interop default authenticator apps assume
  * @returns {Promise<string>} A promise that resolves to the generated TOTP
  *
  * @throws {Error} When the time period is less than 1 second
+ * @throws {Error} When `length` is not an integer from 6 to 9
  *
  * @example
  * ```typescript
@@ -82,7 +84,7 @@ export const generateTOTP = (
  * @param {number} [options.window=1] - The number of time steps to check before and after the current one
  * @param {number} [options.epoch=Date.now()] - The epoch time in milliseconds
  * @param {number} [options.period=30] - The time period in seconds (must be at least 1)
- * @param {number} [options.length=6] - The length of the OTP
+ * @param {number} [options.length=6] - The number of digits, 6 to 9
  * @param {DigestAlgorithms} [options.algo='SHA-1'] - The hash algorithm to use;
  *   must match generation — the `'SHA-1'` default matches {@link generateTOTP}
  *   and {@link generateOTPAuthURL}
@@ -91,6 +93,7 @@ export const generateTOTP = (
  * @throws {Error} When the time period is less than 1 second
  * @throws {Error} When the window is not a non-negative integer
  * @throws {Error} When the secret key is too short
+ * @throws {Error} When `length` is not an integer from 6 to 9
  *
  * @example
  * ```typescript
@@ -129,6 +132,9 @@ export const verifyTOTP = async (
   if (window < 0 || !Number.isInteger(window)) {
     throw new Error('Window must be a non-negative integer');
   }
+
+  // Before the shape check, so a bad length throws whatever the code.
+  validateLength(length);
 
   if (!otp?.length || otp.length !== length || !/^\d+$/.test(otp)) {
     return false;

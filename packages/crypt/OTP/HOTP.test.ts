@@ -4,7 +4,7 @@ import { type DigestAlgorithms, generateHOTP, verifyHOTP } from './mod.ts';
 
 describe('crypt.HOTP', () => {
   it('HOTP - Check if the length is as specified', async () => {
-    for (let i = 6; i <= 40; i++) {
+    for (let i = 6; i <= 9; i++) {
       asserts.assertEquals(
         (await generateHOTP('12345678901234567890', 1, { length: i })).length,
         i,
@@ -71,11 +71,13 @@ describe('crypt.HOTP', () => {
       'Counter must be a non-negative integer',
     );
 
-    await asserts.assertRejects(
-      () => generateHOTP('12345678901234567890', 1, { length: 0 }),
-      Error,
-      'OTP length must be a non-negative integer',
-    );
+    for (const length of [0, 5, 10]) {
+      await asserts.assertRejects(
+        () => generateHOTP('12345678901234567890', 1, { length }),
+        Error,
+        'OTP length must be an integer from 6 to 9',
+      );
+    }
   });
 
   it('HOTP - Sequential Counters', async () => {
@@ -191,10 +193,23 @@ describe('crypt.HOTP', () => {
     }
   });
 
+  it('verifyHOTP - an out-of-range length throws, whatever the code', async () => {
+    const key = '12345678901234567890';
+    for (const length of [0, 5, 6.5, 10]) {
+      for (const otp of ['123456', '12345', '1234567890']) {
+        await asserts.assertRejects(
+          () => verifyHOTP(otp, key, 1, { length }),
+          Error,
+          'OTP length must be an integer from 6 to 9',
+        );
+      }
+    }
+  });
+
   it('verifyHOTP - Different OTP Lengths', async () => {
     const key = '12345678901234567890';
     const counter = 1;
-    const lengths = [6, 7, 8, 9, 10];
+    const lengths = [6, 7, 8, 9];
 
     for (const length of lengths) {
       const hotp = await generateHOTP(key, counter, { length });
