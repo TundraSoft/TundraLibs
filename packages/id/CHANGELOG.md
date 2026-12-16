@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.6](https://github.com/TundraSoft/TundraLibs/compare/id-v1.1.5...id-v1.1.6) (2026-12-16)
+
+
+### Bug Fixes
+
+* error classes keep their names in bundles without keepNames ([#1249](https://github.com/TundraSoft/TundraLibs/issues/1249)) ([d1025c6](https://github.com/TundraSoft/TundraLibs/commit/d1025c611935ebadbe54d0fa28c3a60b3e7eea5d))
+
 ## [1.1.5](https://github.com/TundraSoft/TundraLibs/compare/id-v1.1.4...id-v1.1.5) (2026-12-10)
 
 

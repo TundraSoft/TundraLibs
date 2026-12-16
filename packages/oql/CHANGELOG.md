@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.8.0](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.7.0...oql-v1.8.0) (2026-12-16)
+
+
+### Features
+
+* **oql:** exact SQLite ARRAY_AGG values, read-only CREATE_INDEX column lists ([#1244](https://github.com/TundraSoft/TundraLibs/issues/1244)) ([47e9c8e](https://github.com/TundraSoft/TundraLibs/commit/47e9c8eff005a5e6d75a1076fcfa2bd1fac3ea5a))
+* **oql:** MariaTranslator writes MySQL's spelling with flavour 'mysql' ([#1256](https://github.com/TundraSoft/TundraLibs/issues/1256)) ([875e93a](https://github.com/TundraSoft/TundraLibs/commit/875e93abc0e0f45e17d15309a2262b607ec98e5e))
+
+
+### Bug Fixes
+
+* error classes keep their names in bundles without keepNames ([#1249](https://github.com/TundraSoft/TundraLibs/issues/1249)) ([d1025c6](https://github.com/TundraSoft/TundraLibs/commit/d1025c611935ebadbe54d0fa28c3a60b3e7eea5d))
+* **oql:** MongoDB joined filters, upsert keys, partial indexes and __proto__ ([#1240](https://github.com/TundraSoft/TundraLibs/issues/1240)) ([ad02b34](https://github.com/TundraSoft/TundraLibs/commit/ad02b34fa86228026f31d65aa4431f3a2d5f32e5))
+
+
+### Documentation
+
+* **oql:** file the unreleased 1.7.1 upgrade notes under 1.8.0 ([#1260](https://github.com/TundraSoft/TundraLibs/issues/1260)) ([99f4ef6](https://github.com/TundraSoft/TundraLibs/commit/99f4ef6cccea8bdcbf9dda7285d593bae7eae7e6))
+* **oql:** the 1.7.0 upgrade notes list every MongoDB and SQLite change ([#1245](https://github.com/TundraSoft/TundraLibs/issues/1245)) ([0432f32](https://github.com/TundraSoft/TundraLibs/commit/0432f3286f2666380b80c2c3ed16977167d62d36))
+
 ## [1.7.0](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.6.4...oql-v1.7.0) (2026-12-10)
 
 

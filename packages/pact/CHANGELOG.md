@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.16.0](https://github.com/TundraSoft/TundraLibs/compare/pact-v0.15.1...pact-v0.16.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **pact:** a MICROSOFT client with emailTrust 'ALWAYS' or allowedDomains on a multi-tenant alias - common, organizations or consumers - or on the personal MSA tenant GUID now throws INVALID_OPTION at construction and in updateOAuth. Pin a concrete organization tenant GUID or domain instead, or inspect profile.idTokenClaims for multi-tenant verification rules.
+
+### Features
+
+* **pact:** accept ES384, ES512, RS384 and RS512 passkeys ([#1263](https://github.com/TundraSoft/TundraLibs/issues/1263)) ([6f5c78d](https://github.com/TundraSoft/TundraLibs/commit/6f5c78d86851da29a726cc8adb224d0bc0b227ed))
+* **pact:** add hook-backed magic link and email OTP verification ([#1261](https://github.com/TundraSoft/TundraLibs/issues/1261)) ([ecb50d1](https://github.com/TundraSoft/TundraLibs/commit/ecb50d1404d52b867209a54977a7595bbca6e41c))
+* **pact:** asymmetric session signing with session.signing and jwks() ([#1266](https://github.com/TundraSoft/TundraLibs/issues/1266)) ([d5e4a16](https://github.com/TundraSoft/TundraLibs/commit/d5e4a1661e3899a88c9fecbccbf6a13d84aaa61f))
+* **pact:** expand OAuth2/OIDC SSO client, standalone oauth subpath, and presets ([77e8263](https://github.com/TundraSoft/TundraLibs/commit/77e8263321a5cae1cd78fc4013e51da87c0f6068))
+* **pact:** requests can be signed with a registered public key ([#1267](https://github.com/TundraSoft/TundraLibs/issues/1267)) ([707f758](https://github.com/TundraSoft/TundraLibs/commit/707f7585be3be3e25828356ff7e5bcffa60b075c))
+
+
+### Bug Fixes
+
+* error classes keep their names in bundles without keepNames ([#1249](https://github.com/TundraSoft/TundraLibs/issues/1249)) ([d1025c6](https://github.com/TundraSoft/TundraLibs/commit/d1025c611935ebadbe54d0fa28c3a60b3e7eea5d))
+* **pact:** harden revocation races, OAuth JWKS, HMAC/Basic parsing, and refresh tokens ([#1230](https://github.com/TundraSoft/TundraLibs/issues/1230)) ([8bc4a0a](https://github.com/TundraSoft/TundraLibs/commit/8bc4a0a5d98cf1571e8fa295c7c2d1400be85b74))
+* **pact:** refuse padded key ids and claim nonces under the resolved key ([#1270](https://github.com/TundraSoft/TundraLibs/issues/1270)) ([a23030c](https://github.com/TundraSoft/TundraLibs/commit/a23030c04f95e22ac2b969d68286a8a7f6c63320))
+
+
+### Refactoring
+
+* **pact:** use crypt for the content digest and OAuth randomness ([#1262](https://github.com/TundraSoft/TundraLibs/issues/1262)) ([fd37678](https://github.com/TundraSoft/TundraLibs/commit/fd37678d7efee9f230a6f65794c90a370a469239))
+
 ## [0.15.1](https://github.com/TundraSoft/TundraLibs/compare/pact-v0.15.0...pact-v0.15.1) (2026-12-10)
 
 

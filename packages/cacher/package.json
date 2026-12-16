@@ -1,6 +1,6 @@
 {
   "name": "@tundralibs/cacher",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "type": "module",
   "description": "Cross-runtime caching with a unified API over Memory, Redis, Memcached and Cloudflare Workers KV engines",
   "keywords": [

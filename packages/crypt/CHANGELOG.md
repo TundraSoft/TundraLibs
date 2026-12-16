@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.7.0](https://github.com/TundraSoft/TundraLibs/compare/crypt-v1.6.1...crypt-v1.7.0) (2026-12-16)
+
+
+### Features
+
+* **crypt:** add a JWE module for direct AES-GCM encryption ([#1268](https://github.com/TundraSoft/TundraLibs/issues/1268)) ([906d2bd](https://github.com/TundraSoft/TundraLibs/commit/906d2bd9664e851fe7a5575f837b2b10ae5e5e45))
+* **crypt:** add randomBytes, base64url and byte digests, byte compare ([#1264](https://github.com/TundraSoft/TundraLibs/issues/1264)) ([071e1c9](https://github.com/TundraSoft/TundraLibs/commit/071e1c9954612b8258f19f0421600756578e5d95))
+* **crypt:** read Ed25519 COSE keys in coseToJwk ([#1265](https://github.com/TundraSoft/TundraLibs/issues/1265)) ([1d26a41](https://github.com/TundraSoft/TundraLibs/commit/1d26a4104f1a87307c74072f9412c2332ca3f67f))
+
+
+### Bug Fixes
+
+* **crypt:** refuse OTP lengths outside 6 to 9 digits, per RFC 4226 ([#1269](https://github.com/TundraSoft/TundraLibs/issues/1269)) ([7609048](https://github.com/TundraSoft/TundraLibs/commit/76090487d132ed5808dc88ba0362fd0891a0b987))
+* error classes keep their names in bundles without keepNames ([#1249](https://github.com/TundraSoft/TundraLibs/issues/1249)) ([d1025c6](https://github.com/TundraSoft/TundraLibs/commit/d1025c611935ebadbe54d0fa28c3a60b3e7eea5d))
+
 ## [1.6.1](https://github.com/TundraSoft/TundraLibs/compare/crypt-v1.6.0...crypt-v1.6.1) (2026-12-10)
 
 
