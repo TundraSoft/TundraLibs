@@ -14,6 +14,7 @@ Cryptographic hashing and salted PBKDF2 password hashing using the Web Crypto AP
 - [Installation](#installation)
 - [API Reference](#api-reference)
   - [digest()](#digest)
+  - [digestBytes()](#digestbytes)
   - [sha256()](#sha256)
   - [sha512()](#sha512)
   - [sha384()](#sha384)
@@ -38,6 +39,8 @@ The Digest module provides cryptographic hash functions for creating fixed-size 
 | SHA-512         | ✅  | ✅   | ✅      | ✅      | ✅      |
 | Hex encoding    | ✅  | ✅   | ✅      | ✅      | ✅      |
 | Base64 encoding | ✅  | ✅   | ✅      | ✅      | ✅      |
+| Base64url       | ✅  | ✅   | ✅      | ✅      | ✅      |
+| Raw bytes       | ✅  | ✅   | ✅      | ✅      | ✅      |
 | Binary input    | ✅  | ✅   | ✅      | ✅      | ✅      |
 | PBKDF2 (salted) | ✅  | ✅   | ✅      | ✅      | ✅      |
 
@@ -81,7 +84,7 @@ async function digest(
 - `data` - The data to hash (string or Uint8Array)
 - `options` - Optional configuration:
   - `algorithm?: 'SHA-1' | 'SHA-256' | 'SHA-384' | 'SHA-512'` - Hash algorithm (default: `'SHA-256'`)
-  - `encoding?: 'hex' | 'base64'` - Output encoding (default: `'hex'`)
+  - `encoding?: 'hex' | 'base64' | 'base64url'` - Output encoding (default: `'hex'`; `base64url` is unpadded)
 
 **Returns:** Promise resolving to the encoded hash string
 
@@ -107,6 +110,26 @@ const binaryData = new Uint8Array([1, 2, 3, 4]);
 const binaryHash = await digest(binaryData, { algorithm: 'SHA-384' });
 ```
 
+### `digestBytes()`
+
+Hashes data and returns the raw digest bytes, for protocols that hash a hash
+or concatenate it with other bytes (WebAuthn, PKCE, JWK thumbprints).
+
+```ts ignore
+async function digestBytes(
+  data: string | Uint8Array,
+  algorithm?: 'SHA-1' | 'SHA-256' | 'SHA-384' | 'SHA-512', // default 'SHA-256'
+): Promise<Uint8Array>;
+```
+
+**Throws:** Error when algorithm is not supported
+
+```typescript
+import { digestBytes } from '@tundralibs/crypt/digest';
+
+const hash = await digestBytes('my data'); // 32 bytes
+```
+
 ### `sha256()`
 
 Convenience function for SHA-256 hashing (most commonly used).
@@ -116,7 +139,7 @@ Convenience function for SHA-256 hashing (most commonly used).
 ```typescript ignore
 async function sha256(
   data: string | Uint8Array,
-  encoding?: 'hex' | 'base64',
+  encoding?: 'hex' | 'base64' | 'base64url',
 ): Promise<string>;
 ```
 
@@ -153,7 +176,7 @@ Convenience function for SHA-512 hashing.
 ```typescript ignore
 async function sha512(
   data: string | Uint8Array,
-  encoding?: 'hex' | 'base64',
+  encoding?: 'hex' | 'base64' | 'base64url',
 ): Promise<string>;
 ```
 
@@ -182,7 +205,7 @@ Convenience function for SHA-384 hashing.
 ```typescript ignore
 async function sha384(
   data: string | Uint8Array,
-  encoding?: 'hex' | 'base64',
+  encoding?: 'hex' | 'base64' | 'base64url',
 ): Promise<string>;
 ```
 
@@ -211,7 +234,7 @@ Convenience function for SHA-1 hashing.
 ```typescript ignore
 async function sha1(
   data: string | Uint8Array,
-  encoding?: 'hex' | 'base64',
+  encoding?: 'hex' | 'base64' | 'base64url',
 ): Promise<string>;
 ```
 

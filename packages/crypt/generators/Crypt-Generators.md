@@ -20,6 +20,7 @@ Secure generation of cryptographic keys, derived keys (PBKDF2, HKDF), random sec
 | EC key pairs    | ✅  | ✅   | ✅      | ✅      | ✅      |
 | Ed25519 pairs   | ✅  | ✅   | ✅      | ✅      | ✅      |
 | Random secrets  | ✅  | ✅   | ✅      | ✅      | ✅      |
+| Random bytes    | ✅  | ✅   | ✅      | ✅      | ✅      |
 | Random numbers  | ✅  | ✅   | ✅      | ✅      | ✅      |
 | BIP39 mnemonics | ✅  | ✅   | ✅      | ✅      | ✅      |
 | PEM/JWK export  | ✅  | ✅   | ✅      | ✅      | ✅      |
@@ -216,7 +217,7 @@ Generates a cryptographically secure random secret.
 ```typescript ignore
 const secretGenerator: (
   byteLengthOrOptions: number | SecretGeneratorOptions,
-  encoding?: 'HEX' | 'BASE64' | 'BASE32' | 'ALPHANUMERIC',
+  encoding?: 'HEX' | 'BASE64' | 'BASE64URL' | 'BASE32' | 'ALPHANUMERIC',
 ) => string;
 ```
 
@@ -227,6 +228,7 @@ import { secretGenerator } from '@tundralibs/crypt/generators';
 
 const secret = secretGenerator(32, 'HEX'); // 64 hex characters
 const b64Secret = secretGenerator(32, 'BASE64');
+const urlSecret = secretGenerator(32, 'BASE64URL'); // unpadded, URL-safe
 const b32Secret = secretGenerator(20, 'BASE32');
 const alphaSecret = secretGenerator(16, 'ALPHANUMERIC');
 ```
@@ -236,6 +238,7 @@ const alphaSecret = secretGenerator(16, 'ALPHANUMERIC');
 ```typescript ignore
 const generateHexSecret: (byteLength: number) => string;
 const generateBase64Secret: (byteLength: number) => string;
+const generateBase64UrlSecret: (byteLength: number) => string; // unpadded
 const generateBase32Secret: (byteLength: number) => string;
 const generateAlphanumericSecret: (byteLength: number) => string;
 const generateToken: () => string; // 32-byte HEX token
@@ -260,6 +263,21 @@ const password = generatePassword(16, {
   numbers: true,
   symbols: true,
 });
+```
+
+### Random Bytes
+
+#### `randomBytes()`
+
+Cryptographically secure random bytes for IVs, nonces, salts and challenges.
+Lengths above 65,536 bytes — the most `crypto.getRandomValues()` fills in one
+call — are filled in chunks. Throws a `TypeError` unless `length` is a
+positive integer.
+
+```typescript
+import { randomBytes } from '@tundralibs/crypt/generators';
+
+const iv = randomBytes(12); // AES-GCM nonce
 ```
 
 ### Random Numbers

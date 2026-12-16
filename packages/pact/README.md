@@ -207,7 +207,9 @@ See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
 - **Two session strategies, one surface** — store-backed `OPAQUE` (instantly
   revocable) or `JWT` with a rotating refresh family: every refresh bumps a
   generation, a `grace` window absorbs concurrent refreshes, and replaying a
-  stale token revokes the whole family and fires `refreshReused`. See
+  stale token revokes the whole family and fires `refreshReused`. JWTs are
+  HS256, or signed with an RS/PS/ES/EdDSA key (`session.signing`) whose
+  public half `jwks()` publishes so other services can verify them. See
   [Sessions](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Sessions).
 - **Bitmask authorization** — module × permission over unbounded BigInt
   masks. Definition typos throw at construction; per-request junk fails

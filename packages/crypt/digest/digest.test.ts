@@ -3,6 +3,7 @@ import { describe, it } from '@tundralibs/compat/test';
 import {
   digest,
   type DigestAlgorithms,
+  digestBytes,
   sha1,
   sha256,
   sha384,
@@ -278,5 +279,36 @@ describe('crypt.digest', () => {
       const hash2 = await digest(data, { algorithm });
       assertEquals(hash1, hash2, `${algorithm} should be consistent`);
     }
+  });
+
+  it('encodes base64url without padding, and returns raw bytes', async () => {
+    // FIPS 180-2 SHA-256("abc").
+    assertEquals(
+      await sha256('abc', 'base64url'),
+      'ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0',
+    );
+    assertEquals(
+      await digest('abc', { encoding: 'base64url' }),
+      'ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0',
+    );
+    const bytes = await digestBytes('abc');
+    assertEquals(
+      Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(''),
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    );
+    const sizes: [DigestAlgorithms, number][] = [
+      ['SHA-1', 20],
+      ['SHA-256', 32],
+      ['SHA-384', 48],
+      ['SHA-512', 64],
+    ];
+    for (const [algorithm, size] of sizes) {
+      assertEquals((await digestBytes('abc', algorithm)).length, size);
+    }
+    await assertRejects(
+      () => digestBytes('abc', 'MD5' as DigestAlgorithms),
+      Error,
+      'Invalid hash algorithm',
+    );
   });
 });

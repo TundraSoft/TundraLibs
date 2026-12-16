@@ -9,8 +9,8 @@ export type DigestOptions = {
   algorithm?: DigestAlgorithms;
 
   /**
-   * The output encoding format.
+   * The output encoding format. `base64url` is unpadded (RFC 4648 §5).
    * @default 'hex'
    */
-  encoding?: 'hex' | 'base64';
+  encoding?: 'hex' | 'base64' | 'base64url';
 };

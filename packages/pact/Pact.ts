@@ -10,9 +10,21 @@ import {
   generateOTPAuthURL,
   verifyTOTP,
 } from '@tundralibs/crypt/OTP';
-import { issueJWT, JWTError, verifyJWT } from '@tundralibs/crypt/JWT';
+import {
+  decodeJWT,
+  issueJWT,
+  type JWTAlgorithm,
+  JWTError,
+  type SigningKey,
+  verifyJWT,
+} from '@tundralibs/crypt/JWT';
 import { signHMAC, verifyHMAC } from '@tundralibs/crypt/sign';
 import { decryptJwe, encryptJwe, JWE_ENCRYPTIONS } from './jwe.ts';
+import {
+  loadSessionKeys,
+  type SessionKey,
+  validateSessionSigning,
+} from './sessionKeys.ts';
 import { type EventOptionKeys, Options } from '@tundralibs/utils';
 import { AbstractEngine, Cacher } from '@tundralibs/cacher';
 import { decodeBase64Url, encodeBase64Url } from '@std/encoding';
@@ -41,6 +53,7 @@ import type {
   PactPasskeyRequestOptions,
   PactPrincipal,
   PactRequestSigningAlgorithm,
+  PactSessionSigningAlgorithm,
   PactStoredApiKey,
   PactStoredPasskey,
   PactStoredSession,
@@ -748,7 +761,8 @@ export class Pact<B extends PermissionBits, M extends string>
    * @throws {PactError} `INVALID_CREDENTIALS` / `NOT_ACTIVE` as above;
    *   `INVALID_GRANTS` when the stored grants are corrupt;
    *   `MISSING_HOOK` without `getUser`, or when no session store exists
-   *   (neither a `saveSession` hook nor a session cache TTL).
+   *   (neither a `saveSession` hook nor a session cache TTL);
+   *   `INVALID_OPTION` when a `session.signing` key fails to load.
    */
   public async login(credentials: {
     identifier: string;
@@ -819,8 +833,8 @@ export class Pact<B extends PermissionBits, M extends string>
    * @throws {PactError} `INVALID_CREDENTIALS` when `userId` does not
    *   resolve to an active USER principal (API keys hold no sessions);
    *   `INVALID_OPTION` for a `ttl` that is not a whole number of
-   *   minutes up to 30 days; `MISSING_HOOK` when no session store
-   *   exists.
+   *   minutes up to 30 days, or when a `session.signing` key fails to
+   *   load; `MISSING_HOOK` when no session store exists.
    */
   public async createSession(userId: string, options?: {
     metadata?: Readonly<Record<string, unknown>>;
@@ -891,8 +905,9 @@ export class Pact<B extends PermissionBits, M extends string>
    *
    * @throws {PactError} everything {@link verifyOAuth} throws, plus
    *   `OAUTH_UNLINKED` when no user resolved (no link, no verified-email
-   *   link, autoProvision off) and `MISSING_HOOK` without any session
-   *   store.
+   *   link, autoProvision off), `MISSING_HOOK` without any session
+   *   store, and `INVALID_OPTION` when a `session.signing` key fails to
+   *   load.
    */
   public async oauthLogin(
     provider: string,
@@ -1090,8 +1105,8 @@ export class Pact<B extends PermissionBits, M extends string>
    * reason.
    *
    * @throws {PactError} auth failures as above; `MISSING_HOOK` /
-   *   `INVALID_GRANTS` for config/storage problems — those are NOT
-   *   401s.
+   *   `INVALID_GRANTS` for config/storage problems, and `INVALID_OPTION`
+   *   when a `session.signing` key fails to load — those are NOT 401s.
    */
   public async authenticate(
     credential: PactCredential,
@@ -1158,6 +1173,9 @@ export class Pact<B extends PermissionBits, M extends string>
    * End one session: delete it from the app store (when the hook
    * exists) and evict it from the session cache. Idempotent — an
    * unknown or already-ended token is a no-op.
+   *
+   * @throws {PactError} `INVALID_OPTION` when a `session.signing` key
+   *   fails to load.
    */
   public async logout(token: string): Promise<void> {
     let id: string;
@@ -1170,7 +1188,11 @@ export class Pact<B extends PermissionBits, M extends string>
         id = (await this.__verifyJwt(token, 'ACCESS', {
           ignoreExpiration: true,
         })).sid;
-      } catch {
+      } catch (error) {
+        // A key that fails to load is misconfiguration, not a bad token.
+        if (error instanceof PactError && error.code === 'INVALID_OPTION') {
+          throw error;
+        }
         return; // idempotent: a forged/malformed token ends nothing
       }
     } else {
@@ -1190,7 +1212,8 @@ export class Pact<B extends PermissionBits, M extends string>
    * anything older is REUSE — the whole family is revoked, the
    * `refreshReused` event fires, and `REFRESH_REUSED` is thrown.
    *
-   * @throws {PactError} `INVALID_OPTION` outside the JWT strategy;
+   * @throws {PactError} `INVALID_OPTION` outside the JWT strategy or
+   *   when a `session.signing` key fails to load;
    *   `INVALID_CREDENTIALS` / `SESSION_EXPIRED` / `REFRESH_REUSED` as
    *   auth failures; `MISSING_HOOK` for config problems.
    */
@@ -1251,6 +1274,35 @@ export class Pact<B extends PermissionBits, M extends string>
         session.expiresAt,
       ),
     };
+  }
+
+  /**
+   * The `session.signing` public keys as a JWKS document, current key
+   * first, then `previous` — serve it so other services can verify access
+   * tokens without the store. Each key carries `kid`, `alg` and
+   * `use: 'sig'`, and never private material. A JWKS-only validator checks
+   * signature and `exp`; it cannot see logout or family revocation, and
+   * must require `use: 'ACCESS'` since refresh tokens share the key.
+   *
+   * @throws {PactError} `INVALID_OPTION` when `session.signing` is not
+   *   configured, or when one of its keys fails to load.
+   */
+  public async jwks(): Promise<{
+    keys: (JsonWebKey & {
+      kid: string;
+      alg: PactSessionSigningAlgorithm;
+      use: 'sig';
+    })[];
+  }> {
+    const signing = this._getOption('session')?.signing;
+    if (signing === undefined) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'session.signing',
+        reason: 'jwks() publishes its keys, and none are configured',
+      });
+    }
+    const ring = await this.__sessionKeys(signing);
+    return { keys: ring.map((entry) => ({ ...entry.jwk })) };
   }
 
   /**
@@ -1732,7 +1784,8 @@ export class Pact<B extends PermissionBits, M extends string>
    *
    * @throws {PactError} `INVALID_CREDENTIALS` as in
    *   {@link verifyPasskeyLogin} (a 401); `INVALID_OPTION` when passkeys
-   *   are not configured; `MISSING_HOOK` when no session store exists.
+   *   are not configured or a `session.signing` key fails to load;
+   *   `MISSING_HOOK` when no session store exists.
    */
   public async finishPasskeyLogin(
     response: PactPasskeyAssertionResponse,
@@ -2471,7 +2524,9 @@ export class Pact<B extends PermissionBits, M extends string>
   }
 
   /**
-   * One access + refresh pair for a session family at a generation.
+   * One access + refresh pair for a session family at a generation —
+   * signed with `session.signing` when set, HS256 with the secret
+   * otherwise.
    */
   private async __issueJwtPair(
     userId: string,
@@ -2480,41 +2535,88 @@ export class Pact<B extends PermissionBits, M extends string>
     familyExpiresAt: Date,
   ): Promise<{ token: string; expiresAt: Date; refreshToken: string }> {
     const cfg = this._getOption('session');
-    const secret = cfg?.secret;
-    if (secret === undefined) {
+    let key: SigningKey;
+    let algorithm: JWTAlgorithm = 'HS256';
+    let kid: string | undefined;
+    if (cfg?.signing !== undefined) {
+      key = cfg.signing.privateKey;
+      algorithm = cfg.signing.algorithm;
+      kid = (await this.__sessionKeys(cfg.signing))[0].kid;
+    } else if (cfg?.secret !== undefined) {
+      key = cfg.secret;
+    } else {
       throw new PactError('INVALID_OPTION', {
         option: 'session.secret',
         reason: 'the JWT session strategy requires a signing secret',
       });
     }
     const expiresAt = new Date(Date.now() + (cfg?.ttl ?? 480) * 60_000);
-    const token = await issueJWT('HS256', {
-      sub: userId,
-      sid,
-      use: 'ACCESS',
-      exp: Math.floor(expiresAt.getTime() / 1000),
-    }, secret);
-    const refreshToken = await issueJWT('HS256', {
-      sub: userId,
-      sid,
-      use: 'REFRESH',
-      gen,
-      exp: Math.floor(familyExpiresAt.getTime() / 1000),
-    }, secret);
+    const token = await issueJWT(
+      algorithm,
+      {
+        sub: userId,
+        sid,
+        use: 'ACCESS',
+        exp: Math.floor(expiresAt.getTime() / 1000),
+      },
+      key,
+      { kid },
+    );
+    const refreshToken = await issueJWT(
+      algorithm,
+      {
+        sub: userId,
+        sid,
+        use: 'REFRESH',
+        gen,
+        exp: Math.floor(familyExpiresAt.getTime() / 1000),
+      },
+      key,
+      { kid },
+    );
     return { token, expiresAt, refreshToken };
   }
 
+  // Built on first use and kept: the session.signing key ring. A key
+  // that fails to load leaves it rejecting every call alike.
+  private __sessionKeyRing?: Promise<SessionKey[]>;
+
+  /** The session.signing key ring, current key first. */
+  private __sessionKeys(
+    signing: NonNullable<NonNullable<PactOptions['session']>['signing']>,
+  ): Promise<SessionKey[]> {
+    return this.__sessionKeyRing ??= loadSessionKeys(signing);
+  }
+
   /**
-   * Verify one of our own HS256 session JWTs and pin its `use` claim —
-   * an access token can never pass as a refresh token or vice versa.
+   * Verify one of our own session JWTs and pin its `use` claim — an
+   * access token can never pass as a refresh token or vice versa. Under
+   * `session.signing` the header `kid` picks the key and pins its
+   * algorithm; a missing or unknown `kid` is a bad token.
    */
   private async __verifyJwt(
     token: string,
     use: 'ACCESS' | 'REFRESH',
     options: { ignoreExpiration?: boolean } = {},
   ): Promise<{ sub: string; sid: string; gen?: number }> {
-    const secret = this._getOption('session')?.secret;
-    if (secret === undefined) {
+    const cfg = this._getOption('session');
+    let key: SigningKey;
+    let algorithm: JWTAlgorithm = 'HS256';
+    if (cfg?.signing !== undefined) {
+      const ring = await this.__sessionKeys(cfg.signing);
+      let kid: string | undefined;
+      try {
+        kid = decodeJWT(token).header.kid;
+      } catch {
+        throw new PactError('INVALID_CREDENTIALS');
+      }
+      const match = ring.find((entry) => entry.kid === kid);
+      if (match === undefined) throw new PactError('INVALID_CREDENTIALS');
+      key = match.jwk;
+      algorithm = match.algorithm;
+    } else if (cfg?.secret !== undefined) {
+      key = cfg.secret;
+    } else {
       throw new PactError('INVALID_OPTION', {
         option: 'session.secret',
         reason: 'the JWT session strategy requires a signing secret',
@@ -2522,8 +2624,8 @@ export class Pact<B extends PermissionBits, M extends string>
     }
     let payload: Record<string, unknown>;
     try {
-      payload = await verifyJWT(token, secret, {
-        algorithm: 'HS256',
+      payload = await verifyJWT(token, key, {
+        algorithm,
         ...(options.ignoreExpiration === true
           ? { ignoreExpiration: true }
           : {}),
@@ -2815,6 +2917,9 @@ export class Pact<B extends PermissionBits, M extends string>
    * Read-through API-key lookup: cache first, then the getApiKey hook.
    */
   private async __getApiKey(keyId: string): Promise<PactStoredApiKey | null> {
+    // Fail closed on junk ids — see PACT_ID. The cache trims its keys, so
+    // a padded id would otherwise read the real key's warm entry.
+    if (!PACT_ID.test(keyId)) return null;
     const cached = await this._cacheGet<PactStoredApiKey>('apiKey', keyId);
     if (cached !== undefined) return cached;
     const hook = this._hooks.getApiKey;
@@ -3113,7 +3218,7 @@ export class Pact<B extends PermissionBits, M extends string>
       });
     }
     if (
-      value.strategy === 'JWT' &&
+      value.strategy === 'JWT' && value.signing === undefined &&
       (typeof value.secret !== 'string' || value.secret.length < 32)
     ) {
       throw new PactError('INVALID_OPTION', {
@@ -3121,6 +3226,25 @@ export class Pact<B extends PermissionBits, M extends string>
         reason:
           'the JWT strategy requires a signing secret of at least 32 characters',
       });
+    }
+    if (value.signing !== undefined) {
+      if (value.strategy !== 'JWT') {
+        throw new PactError('INVALID_OPTION', {
+          option: 'session.signing',
+          reason: "signs JWT-strategy tokens and requires strategy 'JWT'",
+        });
+      }
+      validateSessionSigning(value.signing);
+      // Optional beside signing, but content signing still keys off it.
+      if (
+        value.secret !== undefined &&
+        (typeof value.secret !== 'string' || value.secret.length < 32)
+      ) {
+        throw new PactError('INVALID_OPTION', {
+          option: 'session.secret',
+          reason: 'when set beside signing, must be at least 32 characters',
+        });
+      }
     }
     if (value.refresh !== undefined) {
       this.__validateTtlGroup('session.refresh', value.refresh);

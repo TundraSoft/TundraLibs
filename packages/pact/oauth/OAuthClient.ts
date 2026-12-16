@@ -20,7 +20,7 @@
  */
 
 import { Guardian } from '@tundralibs/guardian';
-import { nanoID } from '@tundralibs/id';
+import { generateAlphanumericSecret } from '@tundralibs/crypt/generators';
 import { RESTler } from '@tundralibs/restler';
 import { PactError } from '../errors/mod.ts';
 import { IdTokenVerifier } from './IdTokenVerifier.ts';
@@ -690,10 +690,10 @@ export class OAuthClient extends RESTler {
     extraParams?: Readonly<Record<string, string>>,
   ): Promise<{ url: string; state: string; verifier: string; nonce?: string }> {
     const endpoints = await this.__endpoints();
-    const state = nanoID(32);
-    const verifier = nanoID(64);
+    const state = generateAlphanumericSecret(32);
+    const verifier = generateAlphanumericSecret(64);
     const oidc = this.__preset.oidc === true;
-    const nonce = oidc ? nanoID(32) : undefined;
+    const nonce = oidc ? generateAlphanumericSecret(32) : undefined;
     const url = new URL(endpoints.authorization);
     const scope = (this.__config.scopes ?? this.__preset.scopes).join(' ');
     const params: Record<string, string> = {

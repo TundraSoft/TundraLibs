@@ -9,6 +9,7 @@ Login mints a session under one of two strategies; `authenticate` with the
 - [Choosing a strategy](#choosing-a-strategy)
 - [Opaque sessions](#opaque-sessions)
 - [JWT sessions and refresh families](#jwt-sessions-and-refresh-families)
+- [Asymmetric signing and JWKS](#asymmetric-signing-and-jwks)
 - [Cache-only mode](#cache-only-mode)
 - [The login seam](#the-login-seam)
 - [The session on a request](#the-session-on-a-request)
@@ -22,7 +23,7 @@ Login mints a session under one of two strategies; `authenticate` with the
 | Bearer validation      | Store lookup by token sha-256 | Signature check + family lookup          |
 | Revocation             | Immediate (delete the row)    | Family kill; access tokens die at `ttl`  |
 | Refresh                | —                             | Rotating refresh family, reuse detection |
-| Needs a signing secret | No                            | Yes (`session.secret`, 32+ chars)        |
+| Needs a signing secret | No                            | `session.secret` or `session.signing`    |
 
 ## Opaque sessions
 
@@ -33,7 +34,8 @@ delete. There is no refresh — re-login when it expires.
 ## JWT sessions and refresh families
 
 With `session: { strategy: 'JWT', secret, ttl, refresh }` a login returns a
-short-lived access token and a refresh token, both HS256 JWTs pinned to
+short-lived access token and a refresh token, both JWTs (HS256 unless
+[`session.signing`](#asymmetric-signing-and-jwks) is set) pinned to
 their purpose by a `use` claim (an access token can never refresh; a
 refresh token can never authenticate). The stored record is the refresh
 family — one row per login, keyed by the `sid` claim, carrying the current
@@ -56,6 +58,78 @@ never a cached copy, so a stale cache cannot make an honest refresh look
 like theft. The family `ttl` bounds how long a stolen-but-unused refresh
 token stays live; the access `ttl` bounds how long a revoked family's last
 access token keeps working.
+
+## Asymmetric signing and JWKS
+
+`session.signing` signs access and refresh tokens with a private key
+instead of HS256, so other services can verify access tokens with the
+public key alone. `secret` becomes optional; content signing without an
+explicit key still needs it, so when set it must still be 32+ characters.
+
+```ts
+import { Pact } from '@tundralibs/pact';
+
+declare const privateKeyPem: string; // PKCS#8, from your secret store
+declare const publicKeyPem: string; // its SPKI public key
+
+const pact = Pact.create({
+  bits: { READ: 1n },
+  modulePermissions: { Post: ['READ'] },
+  options: {
+    session: {
+      strategy: 'JWT',
+      signing: {
+        algorithm: 'ES256',
+        privateKey: privateKeyPem,
+        publicKey: publicKeyPem,
+      },
+    },
+  },
+});
+
+const jwks = await pact.jwks(); // serve at e.g. /.well-known/jwks.json
+```
+
+`algorithm` is `RS256`/`RS384`/`RS512`, `PS256`/`PS384`/`PS512`,
+`ES256`/`ES384`/`ES512` or `EdDSA`; keys are PEM strings, `CryptoKey`s or
+JWKs. Token headers carry a `kid`: the RFC 7638 thumbprint of `publicKey`
+unless `kid` is set. `jwks()` returns the public keys with `kid`, `alg` and
+`use: 'sig'`, never private members, and throws `INVALID_OPTION` without
+`signing`. Keys load on first use: one that does not load, does not fit its
+algorithm, or is not `privateKey`'s pair throws `INVALID_OPTION` there, as
+do two keys with the same `kid`. Call `jwks()` at startup to check them
+before the first login.
+
+To rotate, configure the new pair and move the old public key into
+`previous: [{ algorithm, publicKey, kid? }]`. New tokens are signed with
+the new key; tokens signed under a `previous` key keep verifying, each
+pinned to its own key's algorithm. Keep a key in `previous` as long as the
+refresh families it signed live (`session.refresh.ttl`, or a longer
+per-session `ttl`). A token with a missing or unknown `kid` fails as
+`INVALID_CREDENTIALS` — that includes HS256 tokens minted before `signing`
+was set, so the switch ends every existing session.
+
+A validator holding only the JWKS checks the signature and `exp`. It cannot
+see logout, `logoutAll` or reuse revocation, which live in the store: a
+revoked family's access token passes there until its `ttl` ends. Refresh
+tokens carry the same signature, so the validator must also require
+`use: 'ACCESS'`:
+
+```ts
+import { decodeJWT, type JWTAlgorithm, verifyJWT } from '@tundralibs/crypt/JWT';
+// Needs a separate install: deno add @tundralibs/crypt
+
+declare const jwks: { keys: (JsonWebKey & { kid: string })[] };
+declare const token: string;
+
+const kid = decodeJWT(token).header.kid;
+const key = jwks.keys.find((k) => k.kid === kid);
+if (key === undefined) throw new Error('unknown kid');
+const claims = await verifyJWT(token, key, {
+  algorithm: key.alg as JWTAlgorithm,
+});
+if (claims.use !== 'ACCESS') throw new Error('not an access token');
+```
 
 ## Cache-only mode
 
@@ -122,7 +196,8 @@ rotation fields — see [Storage](Pact-Storage.md).
 | ----------------------- | -------- | ------------------------------------------------- |
 | `session.strategy`      | `OPAQUE` | Session strategy                                  |
 | `session.ttl`           | `480`    | Minutes: opaque session / JWT access lifetime     |
-| `session.secret`        | —        | JWT signing secret; required for `JWT`, 32+ chars |
+| `session.secret`        | —        | HS256 secret, 32+ chars; optional given `signing` |
+| `session.signing`       | —        | Key pair signing JWTs instead of `secret`         |
 | `session.refresh.ttl`   | `10080`  | Minutes the refresh family lives (7 days)         |
 | `session.refresh.grace` | `30`     | Seconds a previous-generation refresh re-issues   |
 | `reset.ttl`             | `15`     | Minutes a password-reset token stays valid        |

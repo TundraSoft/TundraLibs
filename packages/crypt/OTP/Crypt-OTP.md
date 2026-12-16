@@ -45,7 +45,9 @@ npx jsr add @tundralibs/crypt
 
 ### `generateTOTP()`
 
-Generates a time-based OTP.
+Generates a time-based OTP. `options.length` is the number of digits, 6 to 9
+as RFC 4226 allows (default 6); any other length throws. This applies to all
+four generate and verify functions.
 
 ```typescript ignore
 async function generateTOTP(
@@ -187,6 +189,19 @@ const parsed = parseOTPAuthURL(
 console.log(parsed.type); // 'totp'
 console.log(parsed.accountName); // 'user@example.com'
 console.log(parsed.period); // 30 (default)
+```
+
+### `constantTimeEqual()`
+
+Compares two strings, or two byte arrays, without leaking through timing
+where they first differ — for codes, digests and secrets. Different lengths,
+or a string against a byte array, compare unequal.
+
+```typescript
+import { constantTimeEqual } from '@tundralibs/crypt/OTP';
+
+constantTimeEqual('123456', '123456'); // true
+constantTimeEqual(new Uint8Array([1, 2]), new Uint8Array([1, 3])); // false
 ```
 
 ## Examples
