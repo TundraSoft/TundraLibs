@@ -458,10 +458,15 @@ Decisions that define it:
   (JSON with every character from U+007F up `\uXXXX`-escaped, so the value
   is ASCII and never carries CR/LF) and the runtime fires `rapid:notice`
   after `rapid:swapped`; a page gets `view.notice` and becomes private. JSON
-  replies, the api surface, JOB and SOCKET drop it unchecked. Beside a
-  `redirect` it is refused for now: neither the 3xx nor the redirect header
-  can carry it. _Rejected_: an htmx-shaped trigger header, a socket-frame
-  notice.
+  replies without a redirect, the api surface, JOB and SOCKET drop it
+  unchecked. Beside a
+  `redirect` on the ui surface, templated route or not, it rides a one-shot
+  cookie (`ui.noticeCookie`, signed with the app `secret`, HttpOnly, Secure,
+  Lax, 60 s): the transport verifies it before the handler, since the
+  representer is sync, and the next page render shows it as `view.notice`
+  and clears it; fragments, JSON and redirects leave it. _Rejected_: an
+  htmx-shaped trigger header, a socket-frame notice, a flash kept in
+  `session()` (optional middleware).
 - **The API reference is a page of the app** (`endpoints/docs()`), not a
   CDN viewer bolted on: the OpenAPI document is rendered server-side with
   rapid's own templates inside the configured core/layout, from exported

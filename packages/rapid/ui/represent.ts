@@ -30,6 +30,7 @@ import {
   markOf,
   maskToken,
   negotiate,
+  verifySignedValue,
 } from '../utils/mod.ts';
 import { isStreamBody, toReadableStream } from '../utils/streams.ts';
 import { assertRedirectTarget } from '../utils/redirectTarget.ts';
@@ -216,16 +217,101 @@ function noticeOf(notice: RapidNotice): Readonly<Required<RapidNotice>> {
 }
 
 /**
- * The notice header's value: JSON with every unit from U+007F up
- * escaped as `\uXXXX`, so it is printable ASCII that `JSON.parse`
- * reads back exactly. JSON already escapes CR and LF, so the value can
- * never split the header.
+ * The notice header's value — and the flash cookie's, before signing:
+ * JSON with every unit from U+007F up escaped as `\uXXXX`, so it is
+ * printable ASCII that `JSON.parse` reads back exactly. JSON already
+ * escapes CR and LF, so the value can never split the header.
  */
 const noticeHeaderValue = (notice: Readonly<Required<RapidNotice>>): string =>
   JSON.stringify({ text: notice.text, kind: notice.kind }).replace(
     NOT_HEADER_SAFE,
     (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
   );
+
+/** How long a notice flash waits for the next page, in seconds. */
+const NOTICE_FLASH_MAX_AGE = 60;
+/** The verified notice flash per request; `null` when it failed verification. */
+const FLASHES = new WeakMap<object, Readonly<Required<RapidNotice>> | null>();
+
+/** The notice flash cookie's name (`ui.noticeCookie`). */
+const flashCookie = <S extends RapidContextState>(ctx: HTTPContext<S>) =>
+  uiOf(ctx)?.noticeCookie ?? 'rapid-notice';
+
+/**
+ * Carry a ui-surface reply's `notice` across its `redirect` in the
+ * signed one-shot flash cookie the next page consumes. Called once the
+ * reply is set, so a refused redirect target fails first; a reply
+ * without both keys, or on the api surface, is left alone.
+ *
+ * @throws {RapidError} RAPID_RESPONSE_INVALID when the notice is
+ *   malformed; RAPID_CONFIG when the app has no `secret` to sign it.
+ */
+export function flashNotice<S extends RapidContextState>(
+  reply: RapidContextResponse,
+  ctx: HTTPContext<S>,
+): void {
+  if (
+    reply.notice === undefined || reply.redirect === undefined ||
+    ctx.surface !== 'ui'
+  ) return;
+  const notice = noticeOf(reply.notice);
+  if (ctx.app.option('secret') === undefined) {
+    throw new RapidError('RAPID_CONFIG', {
+      message:
+        'a reply notice beside a redirect travels in a signed cookie, which needs the application `secret` option (≥ 32 chars)',
+      details: { key: 'secret' },
+    });
+  }
+  ctx.setCookie(flashCookie(ctx), noticeHeaderValue(notice), {
+    signed: true,
+    httpOnly: true,
+    secure: true,
+    sameSite: 'Lax',
+    path: '/',
+    maxAge: NOTICE_FLASH_MAX_AGE,
+  });
+  // A per-user cookie must not come back out of a shared cache.
+  if (ctx._outboundHeader('cache-control') === null) {
+    ctx.setHeader('cache-control', 'private');
+  }
+}
+
+/**
+ * Verify the notice flash a ui-surface request carries — an async HMAC,
+ * so it runs before the handler and the sync representer only reads the
+ * result. `undefined` when there is nothing (left) to verify.
+ */
+export function verifyNoticeFlash<S extends RapidContextState>(
+  ctx: HTTPContext<S>,
+): Promise<void> | undefined {
+  if (ctx.surface !== 'ui' || FLASHES.has(ctx)) return undefined;
+  const name = flashCookie(ctx);
+  const raw = ctx.cookies[name];
+  const secret = ctx.app.option('secret');
+  // Without a secret rapid signed nothing: the page clears it unread.
+  if (raw === undefined || secret === undefined) return undefined;
+  return verifySignedValue(raw, secret, name).then((value) => {
+    let notice = null;
+    try {
+      if (value !== undefined) notice = noticeOf(JSON.parse(value));
+    } catch { /* signed, but not a notice */ }
+    FLASHES.set(ctx, notice);
+  });
+}
+
+/**
+ * A page consumes the request's notice flash: the cookie's clear is
+ * queued and the verified notice returned — `null` for a forged or
+ * garbled cookie, `undefined` when the request carries none.
+ */
+function takeNoticeFlash<S extends RapidContextState>(
+  ctx: HTTPContext<S>,
+): Readonly<Required<RapidNotice>> | null | undefined {
+  const name = flashCookie(ctx);
+  if (ctx.cookies[name] === undefined) return undefined;
+  ctx.deleteCookie(name, { path: '/', secure: true });
+  return FLASHES.get(ctx) ?? null;
+}
 
 /** A template/layout render result must be `Html` — reject loudly. */
 function assertHtml(value: unknown, what: string): Html {
@@ -309,13 +395,13 @@ function callChecked<T>(fn: () => T, what: string): T {
  * happens: the reply is JSON with no swap Vary, and a reply `redirect`
  * — a page-flow directive — is dropped in favour of the content. A
  * reply `notice` reaches only HTML: a fragment's notice header, a
- * page's `view.notice`.
+ * page's `view.notice` (beside a `redirect`, {@link flashNotice} carries
+ * it to the next page, which shows and clears it).
  *
  * @throws {RapidError} RAPID_RESPONSE_INVALID when an HTML
  *   representation is asked of a stream/`Uint8Array` content — a
- *   template consumes data, not bytes — when a ui-surface reply carries
- *   both `notice` and `redirect`, or when an HTML reply's `notice` is
- *   malformed.
+ *   template consumes data, not bytes — or when an HTML reply's `notice`
+ *   is malformed.
  */
 export function represent<S extends RapidContextState>(
   returned: RapidContextResponse,
@@ -352,14 +438,6 @@ export function represent<S extends RapidContextState>(
 
   const swap = isSwap(ctx, appUi);
   if (returned.redirect !== undefined) {
-    if (returned.notice !== undefined) {
-      // Neither face can deliver both: the 3xx has no body, and the
-      // runtime leaves the page on the redirect header.
-      throw new RapidError('RAPID_RESPONSE_INVALID', {
-        message:
-          'a reply cannot carry both notice and redirect yet — the redirect would lose the notice',
-      });
-    }
     // A redirect has no body to template. A navigation keeps the
     // ordinary 301/302; a swap gets `200` + the redirect header instead
     // — fetch() follows 3xx transparently and would hand the runtime the
@@ -446,16 +524,24 @@ export function represent<S extends RapidContextState>(
   const notice = returned.notice === undefined
     ? undefined
     : noticeOf(returned.notice);
+  // A page consumes the flash a redirect left — cleared even when the
+  // reply's own notice wins; a fragment leaves it for the next page.
+  const flash = swap ? undefined : takeNoticeFlash(ctx);
   // A fragment's notice rides its header, never the view — a template
   // showing it too would toast twice.
-  const view = buildView(ctx, returned.paging, swap ? undefined : notice);
+  const view = buildView(
+    ctx,
+    returned.paging,
+    swap ? undefined : notice ?? flash ?? undefined,
+  );
   ctx.meter?.representation(swap ? 'fragment' : 'page');
   // An identity-bearing view — a csrf token, the app's `view` projection
   // (which typically reads ctx.auth), or a notice answering this user's
   // action — makes the rendered HTML per-user: a shared cache must never
-  // hand one user's page (and token) to another.
+  // hand one user's page (and token) to another. So does a flash clear.
   const personal = view.csrfToken !== undefined ||
-    appUi?.view !== undefined || view.notice !== undefined;
+    appUi?.view !== undefined || view.notice !== undefined ||
+    flash !== undefined;
   let markup = renderChecked(
     template.render,
     returned.content,

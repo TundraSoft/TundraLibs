@@ -86,4 +86,14 @@ export type RapidUiConfigOptions = {
    * @since 0.19.0
    */
   noticeHeader?: string;
+  /**
+   * The cookie carrying a ui-surface reply's `notice` across its
+   * `redirect`: signed with the app `secret`, `HttpOnly; Secure;
+   * SameSite=Lax; Path=/; Max-Age=60`. The next page render shows it as
+   * `view.notice` and clears it; a fragment, JSON or redirect response
+   * leaves it. @default 'rapid-notice'
+   *
+   * @since 0.19.0
+   */
+  noticeCookie?: string;
 };

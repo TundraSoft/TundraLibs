@@ -168,6 +168,7 @@ logger: # @tundralibs/slogger options behind app.log / this.log (appName is the 
 #   swapUnless: [] # header names whose presence cancels the swap (htmx: HX-Boosted)
 #   redirectHeader: rapid-redirect # a swap reply's redirect target
 #   noticeHeader: rapid-notice # a swap reply's notice, as JSON
+#   noticeCookie: rapid-notice # carries a notice across a redirect (signed: needs secret)
 #   compose: # caps for composed pages (routes declaring \`compose\`)
 #     maxParts: 5 # a page declaring more parts fails the boot
 #     concurrency: 4 # parts run at once
@@ -965,7 +966,8 @@ Already built — use these instead of writing your own:
 - **Confirmations ("Saved"):** return \`notice: { text, kind? }\` beside
   the content — a swap fires \`rapid:notice\` (\`{ text, kind }\`) for the
   page's toast script (set \`textContent\`), a page gets \`view.notice\`.
-  No custom header or hidden element; not combinable with \`redirect\` yet.
+  No custom header or hidden element. Beside \`redirect\` it rides a signed
+  cookie (needs \`secret\`) to the next page's \`view.notice\`.
 - **Several regions after one action:** there is no declarative
   attribute; listen for \`rapid:swapped\` and call \`rapid.refresh('#stats')\`.
   \`rapid:request\` / \`rapid:progress\` / \`rapid:error\` events, \`aria-busy\`

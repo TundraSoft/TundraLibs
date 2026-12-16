@@ -428,7 +428,7 @@ describe('rapid.http.surface', () => {
       content: { items: ['saved'] },
       notice: { text: 'Saved' },
     }));
-    // Malformed and beside a redirect — both refused on the ui surface.
+    // A malformed notice beside a redirect — refused on the ui surface.
     app.post('/odd', { template: List }, () => ({
       content: { items: [] },
       redirect: '/console',
@@ -461,6 +461,43 @@ describe('rapid.http.surface', () => {
       { text: 'Saved', kind: 'info' },
     );
     await ui.body?.cancel();
+    await app.stop();
+  });
+
+  it('a notice beside a redirect sets the flash cookie on the ui surface only, templated route or not', async () => {
+    const app = await Application.initialize({
+      name: 'surface',
+      mode: 'DEVELOPMENT',
+      secret: 'surface-secret-0123456789-abcdefghij',
+      server: {
+        port: 0,
+        hostname: '127.0.0.1',
+        requireResponse: false,
+        api: { hosts: ['api.example.test'], prefix: '/api' },
+      },
+      logger: { handlers: [] },
+    });
+    const reply = () => ({
+      content: { items: [] },
+      redirect: '/console',
+      notice: { text: 'Saved' },
+    });
+    app.post('/page', { template: List }, reply);
+    app.post('/plain', reply);
+    const flashes = async (url: string) => {
+      const res = await app.fetch(
+        new Request(url, { method: 'POST', redirect: 'manual' }),
+      );
+      await res.body?.cancel();
+      return res.headers.getSetCookie().some((c) =>
+        c.startsWith('rapid-notice=')
+      );
+    };
+    for (const path of ['/page', '/plain']) {
+      asserts.assert(await flashes(`http://example.test${path}`), path);
+      asserts.assertFalse(await flashes(`http://example.test/api${path}`));
+      asserts.assertFalse(await flashes(`http://api.example.test${path}`));
+    }
     await app.stop();
   });
 

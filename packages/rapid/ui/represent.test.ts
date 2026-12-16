@@ -853,7 +853,7 @@ describe('rapid.ui.represent — notice', () => {
     await app.stop();
   });
 
-  it('a malformed notice, or one beside a redirect, is RAPID_RESPONSE_INVALID — a JSON reply drops it unchecked', async () => {
+  it('a malformed notice is RAPID_RESPONSE_INVALID, a well-formed one beside a redirect without a secret is RAPID_CONFIG — a JSON reply drops it unchecked', async () => {
     const app = await Application.initialize({
       name: 'notice-invalid',
       mode: 'DEVELOPMENT',
@@ -869,6 +869,11 @@ describe('rapid.ui.represent — notice', () => {
       '/long': { content: { items: [] }, notice: { text: 'x'.repeat(257) } },
       '/max': { content: { items: [] }, notice: { text: 'x'.repeat(256) } },
       '/both': { content: '', redirect: '/x', notice: { text: 'Saved' } },
+      '/bad-flash': {
+        content: '',
+        redirect: '/x',
+        notice: { text: 'x', kind: 'loud' as 'info' },
+      },
     };
     for (const [path, reply] of Object.entries(replies)) {
       app.get(path, { template: Noted }, () => reply);
@@ -885,6 +890,7 @@ describe('rapid.ui.represent — notice', () => {
         ['/kind', 'kind'],
         ['/empty', 'text'],
         ['/long', 'text'],
+        ['/bad-flash', 'kind'],
       ] as const
     ) {
       const [status, code, message] = await failure(path, swap);
@@ -896,16 +902,155 @@ describe('rapid.ui.represent — notice', () => {
     );
     asserts.assertEquals(max.status, 200);
     await max.body?.cancel();
-    // Both faces of the ui surface refuse the pair, and say it is for now.
+    // Both faces need the secret that signs the flash, and say so.
     for (const headers of [swap, {}]) {
       const [status, code, message] = await failure('/both', headers);
-      asserts.assertEquals([status, code], [500, 'RAPID_RESPONSE_INVALID']);
-      asserts.assertStringIncludes(message, 'both notice and redirect yet');
+      asserts.assertEquals([status, code], [500, 'RAPID_CONFIG']);
+      asserts.assertStringIncludes(message, 'notice beside a redirect');
+      asserts.assertStringIncludes(message, '`secret`');
     }
     // prefer 'json' without a swap: JSON out, the notice never looked at.
     const json = await app.fetch(new Request('http://app/kind'));
     asserts.assertEquals(json.status, 200);
     asserts.assertEquals(await json.json(), { items: [] });
+    await app.stop();
+  });
+
+  /** An app that signs the flash: `/save` redirects with a notice, `/done` is a page. */
+  const flashApp = async () => {
+    const app = await Application.initialize({
+      name: 'notice-flash',
+      secret: 'notice-secret-0123456789-abcdefghijk',
+      server: { port: 0, hostname: '127.0.0.1' },
+      logger: { handlers: [] },
+    });
+    app.post('/save', { template: Noted }, () => ({
+      content: '',
+      redirect: '/done',
+      notice: { text: '<b>Saved</b>', kind: 'success' },
+    }));
+    app.get('/done', { template: { render: Noted, prefer: 'html' } }, () => ({
+      content: { items: [] },
+    }));
+    return app;
+  };
+  /** The response's Set-Cookie line for the flash cookie. */
+  const setCookie = (res: Response) =>
+    res.headers.getSetCookie().find((c) => c.startsWith('rapid-notice='));
+  /** Save, then return the flash cookie as a request would carry it. */
+  const flashed = async (app: Application) => {
+    const res = await app.fetch(
+      new Request('http://app/save', { method: 'POST', redirect: 'manual' }),
+    );
+    await res.body?.cancel();
+    return setCookie(res)!.split(';')[0]!;
+  };
+  const SHOWN = '<output class="success">&lt;b&gt;Saved&lt;/b&gt;</output>';
+
+  it('a notice beside a redirect rides a signed one-shot cookie: 302 on a navigation, 200 + the redirect header on a swap', async () => {
+    const app = await flashApp();
+    for (
+      const [headers, status] of [[{}, 302], [swap, 200]] as const
+    ) {
+      const res = await app.fetch(
+        new Request('http://app/save', {
+          method: 'POST',
+          headers,
+          redirect: 'manual',
+        }),
+      );
+      asserts.assertEquals(res.status, status);
+      asserts.assertEquals(
+        res.headers.get(status === 302 ? 'location' : 'rapid-redirect'),
+        '/done',
+      );
+      const cookie = setCookie(res)!;
+      asserts.assertMatch(cookie, /^rapid-notice=[^;]+\.[0-9a-f]{64};/);
+      for (
+        const attr of [
+          'Max-Age=60',
+          'Path=/',
+          'Secure',
+          'HttpOnly',
+          'SameSite=Lax',
+        ]
+      ) {
+        asserts.assertStringIncludes(cookie, `; ${attr}`);
+      }
+      asserts.assertEquals(res.headers.get('cache-control'), 'private');
+      // The swap redirect hands no notice header to the runtime.
+      asserts.assertEquals(res.headers.get('rapid-notice'), null);
+      await res.body?.cancel();
+    }
+    await app.stop();
+  });
+
+  it('the next page shows the flash, escaped, and clears it; a fragment, a JSON reply or a redirect leaves it', async () => {
+    const app = await flashApp();
+    app.get('/data', { template: Noted }, () => ({ content: { items: [] } }));
+    app.get('/away', { template: Noted }, () => ({
+      content: '',
+      redirect: '/done',
+    }));
+    const cookie = await flashed(app);
+    for (
+      const [path, headers] of [
+        ['/done', swap],
+        ['/data', {}],
+        ['/away', {}],
+      ] as const
+    ) {
+      const res = await app.fetch(
+        new Request(`http://app${path}`, {
+          headers: { ...headers, cookie },
+          redirect: 'manual',
+        }),
+      );
+      asserts.assertEquals(setCookie(res), undefined, path);
+      asserts.assertFalse((await res.text()).includes('Saved'), path);
+    }
+    const page = await app.fetch(
+      new Request('http://app/done', { headers: { cookie } }),
+    );
+    asserts.assertEquals(await page.text(), `<ul></ul>${SHOWN}`);
+    asserts.assertMatch(
+      setCookie(page)!,
+      /^rapid-notice=;.*Max-Age=0.*Path=\//,
+    );
+    asserts.assertEquals(page.headers.get('cache-control'), 'private');
+    asserts.assertStringIncludes(page.headers.get('vary') ?? '', 'Cookie');
+    await app.stop();
+  });
+
+  it("a tampered or garbled flash is never shown, and the page clears it; a reply's own notice wins over the flash, which is cleared too", async () => {
+    const app = await flashApp();
+    app.get('/own', { template: { render: Noted, prefer: 'html' } }, () => ({
+      content: { items: [] },
+      notice: { text: 'Own' },
+    }));
+    const cookie = await flashed(app);
+    for (
+      const forged of [
+        cookie.replace('Saved', 'Paid!'),
+        'rapid-notice=garbage',
+      ]
+    ) {
+      const res = await app.fetch(
+        new Request('http://app/done', { headers: { cookie: forged } }),
+      );
+      asserts.assertEquals(await res.text(), '<ul></ul>', forged);
+      asserts.assertMatch(setCookie(res)!, /^rapid-notice=;.*Max-Age=0/);
+      // A Set-Cookie must not come out of a shared cache.
+      asserts.assertEquals(res.headers.get('cache-control'), 'private');
+    }
+    const own = await app.fetch(
+      new Request('http://app/own', { headers: { cookie } }),
+    );
+    asserts.assertEquals(
+      await own.text(),
+      '<ul></ul><output class="info">Own</output>',
+    );
+    asserts.assertMatch(setCookie(own)!, /^rapid-notice=;.*Max-Age=0/);
     await app.stop();
   });
 });

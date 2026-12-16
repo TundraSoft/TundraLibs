@@ -44,7 +44,7 @@ export type RapidView<
     csrfToken?: string;
     /**
      * The reply's result-set window, when the handler set `paging` —
-     * like `notice`, it comes from the RESPONSE rather than the
+     * like a reply `notice`, it comes from the RESPONSE rather than the
      * request. A template renders its pager from this, which is why the
      * metadata cannot live only in HTTP headers: a template can read
      * neither headers nor `ctx`.
@@ -55,7 +55,8 @@ export type RapidView<
      */
     paging?: Readonly<{ page: number; size: number; total?: number }>;
     /**
-     * The reply's `notice`, `kind` defaulted — on a PAGE only. A swapped
+     * The reply's `notice`, `kind` defaulted, else the one a redirect
+     * left in the `ui.noticeCookie` flash — on a PAGE only. A swapped
      * fragment never gets it: the notice header carries it there, so a
      * toast cannot show twice. `html` escapes the text; an app's toast
      * script must set it via `textContent`, never `innerHTML`. A page
