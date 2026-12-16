@@ -457,6 +457,11 @@ relation refs such as `'@Profile.@bio'`. Filtering through a to-many
 relation that is not projected is lifted into a correlated `EXISTS`
 subquery, so it never fans out.
 
+A computed key such as ``{ [`@${col}`]: ops }`` is not type-checked.
+For a column picked at run time, ``repo.filterOn(`@${col}`, ops)`` and
+``repo.projectOn(`@${col}`, 'alias')`` keep the column and its
+operators checked: see [A column picked at run time](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Querying#a-column-picked-at-run-time).
+
 See [Querying](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Querying) for filters, typed projections,
 relations, aggregates, and pagination.
 

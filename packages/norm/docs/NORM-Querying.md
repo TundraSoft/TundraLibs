@@ -513,6 +513,60 @@ On a column declared with a shape, `Column.json<Shape>()` or
 `Column.json(schema)`, the filter type checks each value against that
 shape.
 
+### A column picked at run time
+
+A filter key computed from a variable, such as
+``{ [`@${col}`]: { $in: values } }``, is not type-checked: TypeScript
+widens a computed key to an index signature before norm's types see it.
+An unknown column still throws a `TypeError` before any SQL runs, but an
+operator the column cannot take, such as `$gt: 5` on a text column,
+compiles and runs.
+
+`repo.filterOn(key, ops)` builds the same filter with the check kept,
+and `repo.projectOn(key, as?)` builds a `project` entry:
+
+```ts
+import { Column, Entity, type Norm, Schema } from '@tundralibs/norm';
+
+const Stats = Entity('stats', {
+  id: Column.integer(),
+  day: Column.date(),
+  utmSource: Column.text(),
+  utmMedium: Column.text(),
+  utmCampaign: Column.text().nullable(),
+  clicks: Column.integer(),
+}, { pk: ['id'] });
+declare const norm: Norm;
+const stats = norm.use(Schema('App', { Stats })).repo('Stats');
+
+declare const col: 'utmSource' | 'utmMedium' | 'utmCampaign';
+const report = await stats.find(
+  {
+    ...stats.filterOn(`@${col}`, { $in: ['google', 'bing'] }),
+    '@day': { $gte: new Date('2026-01-01') },
+  },
+  {
+    project: { ...stats.projectOn(`@${col}`, 'utm'), '@clicks': true },
+    aggregates: { visits: { fn: 'COUNT', column: '@id' } },
+  },
+);
+report.data[0]?.utm; // string | null
+```
+
+- `key` must name a column: one the filter accepts for `filterOn`,
+  including `'@Alias.@col'`, and one of the entity's own for
+  `projectOn`.
+- `ops` is anything a literal filter takes for the column: a value, a
+  list, or an operator object. The result spreads into a filter or goes
+  in an `$or` / `$and` list.
+- The result is a union of one-key objects, one per column `key` can
+  name, so the filter checks `ops` against each column. Over
+  `'@utmSource' | '@clicks'`, `{ $in: ['google'] }` fails to compile and
+  `{ $null: false }` compiles.
+- `as` renames the output key, so the row holds the value under one name
+  whichever column was picked, typed by the union of those columns'
+  types. Leave it out to keep the column's own name.
+
 ## Projections
 
 `project` reshapes result rows. Every key is a `@`-prefixed name: a
@@ -558,6 +612,10 @@ const project: Record<string, true> = Object.fromEntries(
 const rows = await db.repo('Users').find(undefined, { project });
 rows.data[0]; // Record<string, unknown>
 ```
+
+When the column comes from a known set, `repo.projectOn` keeps the
+projection and its rows typed; see
+[A column picked at run time](#a-column-picked-at-run-time).
 
 ### Relation sub-projections
 
