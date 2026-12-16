@@ -163,7 +163,7 @@ export const secretGenerator = (
 
     default:
       throw new Error(
-        'Invalid encoding. Must be "HEX", "BASE64", "BASE32", or "ALPHANUMERIC"',
+        'Invalid encoding. Must be "HEX", "BASE64", "BASE64URL", "BASE32", or "ALPHANUMERIC"',
       );
   }
 };

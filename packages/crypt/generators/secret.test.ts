@@ -88,7 +88,7 @@ describe('crypt.generators.secret', () => {
       // deno-lint-ignore no-explicit-any
       () => secretGenerator(32, 'invalid' as any),
       Error,
-      'Invalid encoding. Must be "HEX", "BASE64", "BASE32", or "ALPHANUMERIC"',
+      'Invalid encoding. Must be "HEX", "BASE64", "BASE64URL", "BASE32", or "ALPHANUMERIC"',
     );
   });
 
