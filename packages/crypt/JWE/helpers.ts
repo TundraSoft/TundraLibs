@@ -104,9 +104,12 @@ export function parseJWE(
   const parts = typeof jwe === 'string' ? jwe.split('.') : [];
   if (parts.length !== 5) throw new JWEError('INVALID_FORMAT');
   let header: unknown;
-  const json = new TextDecoder().decode(decodePart(parts[0] as string));
+  const bytes = decodePart(parts[0] as string);
   try {
-    header = JSON.parse(json);
+    // fatal: bytes that are not UTF-8 are a bad header, not U+FFFD.
+    header = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+    );
   } catch {
     throw new JWEError('INVALID_HEADER');
   }

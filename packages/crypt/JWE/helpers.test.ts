@@ -48,6 +48,21 @@ describe('crypt.JWE.decodeJWEHeader', () => {
         `${headerPart('{"alg":"dir","enc":"A128CBC-HS256"}')}..a.b.c`,
         'UNSUPPORTED_ENC',
       ],
+      [
+        // Valid JSON once a stray 0xFF is replaced with U+FFFD.
+        `${
+          encodeBase64Url(
+            new Uint8Array([
+              ...new TextEncoder().encode(
+                '{"alg":"dir","enc":"A128GCM","kid":"',
+              ),
+              0xff,
+              ...new TextEncoder().encode('"}'),
+            ]),
+          )
+        }..a.b.c`,
+        'INVALID_HEADER',
+      ],
     ];
     for (const [jwe, reason] of cases) {
       const error = asserts.assertThrows(() => decodeJWEHeader(jwe), JWEError);
