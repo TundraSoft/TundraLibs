@@ -158,6 +158,11 @@ describe('norm.configFromUrl', () => {
     });
   });
 
+  it('a bare d1:// carries nothing, so a Workers binding names the database', () => {
+    const binding = { prepare: () => {} };
+    asserts.assertEquals(db('d1://', { binding }), { dialect: 'd1', binding });
+  });
+
   it('rejects every identity field, and dialect, in options.database', () => {
     const cases: Array<[string, string[]]> = [
       [
