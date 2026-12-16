@@ -97,7 +97,8 @@ unless `kid` is set. `jwks()` returns the public keys with `kid`, `alg` and
 `use: 'sig'`, never private members, and throws `INVALID_OPTION` without
 `signing`. Keys load on first use: one that does not load, does not fit its
 algorithm, or is not `privateKey`'s pair throws `INVALID_OPTION` there, as
-do two keys with the same `kid`.
+do two keys with the same `kid`. Call `jwks()` at startup to check them
+before the first login.
 
 To rotate, configure the new pair and move the old public key into
 `previous: [{ algorithm, publicKey, kid? }]`. New tokens are signed with
