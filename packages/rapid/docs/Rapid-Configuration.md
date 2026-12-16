@@ -78,7 +78,7 @@ const app = await Application.initialize({
 | ----------------- | ----------------------------------- | -------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `name`            | `string`                            | **required**   | non-empty, at most 30 characters               | the logger's `appName`, the tracer's `serviceName`, OpenAPI `info.title`, the listener                                           |
 | `mode`            | `'DEVELOPMENT' \| 'PRODUCTION'`     | `'PRODUCTION'` | either value, any casing (normalised to upper) | error disclosure, default log level and console format, DEVELOPMENT response-contract checks, OpenAPI `expose`, asset re-hashing |
-| `secret`          | `string`                            | none           | if present, at least 32 characters             | signed cookies, `session()`, `csrf()` — read when first used; absent then is a 500 `RAPID_CONFIG` on that request                |
+| `secret`          | `string`                            | none           | if present, at least 32 characters             | signed cookies, the `notice` flash, `session()`, `csrf()` — read when used; absent then is a 500 `RAPID_CONFIG` on that request  |
 | `stateMode`       | `'CLONE' \| 'PROTOTYPE' \| 'SHARE'` | `'CLONE'`      | one of the three                               | how `ctx.state` is built per invocation; `SHARE` + a `markStateKeyUser` middleware fails the boot                                |
 | `shutdownTimeout` | integer **seconds**                 | `25`           | 1 to 30                                        | `stop()`: the drain window handed to both transports; a hard exit is armed at 1.1× it                                            |
 | `shutdownSignals` | list of signal names                | `[]`           | `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGBREAK`      | a listed signal calls `stop()` on a started app; bound by `start()`, released by `stop()`; nothing on Workers or in the browser  |
@@ -330,6 +330,7 @@ option can carry. A code key in YAML fails the boot with a message naming it.
 | `swapUnless`     | list of header names | `[]`               | each a token                                                  | headers whose presence cancels the swap (htmx's `HX-Boosted`)                                                    |
 | `redirectHeader` | header name          | `'rapid-redirect'` | token                                                         | a swap reply's redirect target (`HX-Redirect` for htmx)                                                          |
 | `noticeHeader`   | header name          | `'rapid-notice'`   | token                                                         | a swap reply's `notice`, as ASCII-escaped JSON (`rapid:notice` in the runtime)                                   |
+| `noticeCookie`   | cookie name          | `'rapid-notice'`   | token                                                         | the signed one-shot cookie carrying a `notice` across a `redirect` to the next page's `view.notice`              |
 
 Full behaviour in [UI](./Rapid-UI.md).
 

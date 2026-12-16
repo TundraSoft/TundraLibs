@@ -477,6 +477,45 @@ describe('rapid.ui.app', () => {
     await app.stop();
   });
 
+  it("a renamed noticeCookie carries an untemplated redirect's notice to the page that clears it; an invalid name dies with RAPID_CONFIG", async () => {
+    const bad = await make();
+    const err = asserts.assertThrows(() => bad.ui({ noticeCookie: 'x toast' }));
+    asserts.assertEquals((err as { code?: string }).code, 'RAPID_CONFIG');
+    await bad.stop();
+    const app = await Application.initialize({
+      name: 'ui-test',
+      secret: 'ui-test-secret-0123456789-abcdefghij',
+      server: { port: 0, hostname: '127.0.0.1' },
+      logger: { handlers: [] },
+    });
+    app.ui({ noticeCookie: '__Host-toast' });
+    app.post('/save', () => ({
+      content: '',
+      redirect: '/',
+      notice: { text: 'Saved' },
+    }));
+    const Home = template<{ name: string }>((d, view) =>
+      html`<p>${d.name}</p>${view.notice?.text ?? ''}`
+    );
+    app.get('/', { template: { render: Home, prefer: 'html' } }, () => ({
+      content: { name: 'home' },
+    }));
+    const saved = await app.fetch(
+      new Request('http://app/save', { method: 'POST', redirect: 'manual' }),
+    );
+    asserts.assertEquals(saved.status, 302);
+    const [set] = saved.headers.getSetCookie();
+    asserts.assertStringIncludes(set!, '__Host-toast=');
+    const page = await app.fetch(
+      new Request('http://app/', {
+        headers: { cookie: set!.split(';')[0]! },
+      }),
+    );
+    asserts.assertEquals(await page.text(), '<p>home</p>Saved');
+    asserts.assertMatch(page.headers.getSetCookie()[0]!, /^__Host-toast=;/);
+    await app.stop();
+  });
+
   it('ctx.isSwap mirrors the representer decision, config included', async () => {
     const seen: boolean[] = [];
     const app = await make();

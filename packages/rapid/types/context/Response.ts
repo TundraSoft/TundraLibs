@@ -108,9 +108,10 @@ export type RapidContextResponse = {
    * representer of a TEMPLATED route on the ui surface: a swap sends it
    * as the `ui.noticeHeader` response header (the bundled runtime fires
    * `rapid:notice`), a page hands it to templates as `view.notice`.
-   * DROPPED everywhere else — JSON replies, the api surface, JOB and
-   * SOCKET — without being checked. Not combinable with `redirect` on
-   * the ui surface yet (RAPID_RESPONSE_INVALID).
+   * Beside a `redirect` on the ui surface, templated route or not, it
+   * rides the signed `ui.noticeCookie` to the next page's `view.notice`
+   * (no app `secret`: RAPID_CONFIG). DROPPED everywhere else — other
+   * JSON replies, the api surface, JOB and SOCKET — without being checked.
    *
    * @since 0.19.0
    */

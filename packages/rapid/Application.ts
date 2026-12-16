@@ -182,6 +182,7 @@ const UI_DATA_KEYS = new Set([
   'swapUnless',
   'redirectHeader',
   'noticeHeader',
+  'noticeCookie',
   'compose',
 ]);
 /** RFC 9110 token — the legal shape of a header name. */
@@ -1998,6 +1999,7 @@ export class Application<S extends RapidContextState = RapidContextState>
         ['redirectHeader', data.redirectHeader],
         ['noticeHeader', data.noticeHeader],
         ['csrfCookie', data.csrfCookie],
+        ['noticeCookie', data.noticeCookie],
         ...(data.swapUnless ?? []).map((
           name,
         ): [string, string] => ['swapUnless', name]),

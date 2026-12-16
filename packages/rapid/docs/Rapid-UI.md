@@ -136,9 +136,10 @@ UI configuration is split by NATURE, typed disjoint, at
 
 - **The DATA half** — serializable, so a config-driven app sets it in
   `Application.yaml` under `ui:` (per replica): `enabled`, `runtimePath`,
-  `live`, `history`, `prefer`, `csrfCookie`, the contract headers
-  (`swapHeader` / `swapUnless` / `redirectHeader` / `noticeHeader`), and
-  the `compose` caps (`maxParts` / `concurrency` / `timeout`).
+  `live`, `history`, `prefer`, `csrfCookie`, `noticeCookie`, the contract
+  headers (`swapHeader` / `swapUnless` / `redirectHeader` /
+  `noticeHeader`), and the `compose` caps (`maxParts` / `concurrency` /
+  `timeout`).
 - **The CODE half** — templates and functions YAML can never name
   (config names code, never imports it): `core`, `layout`, `view`,
   `errorTemplate`/`errorTemplates`, `assets`. Config-driven apps pass it
@@ -347,8 +348,9 @@ Every template receives a frozen, read-only `view` as its second parameter:
 present only when the handler set the `paging` key; it exists because a
 template can read neither response headers nor `ctx`, so a server-rendered
 pager would otherwise have nothing to count with. `notice` is the reply's
-`notice`, kind defaulted, on a page only — see [Notices](#notices). These
-two come from the RESPONSE rather than the request. `csrfToken` is
+`notice`, kind defaulted, or the one a redirect left — on a page only, see
+[Notices](#notices). These two come from a RESPONSE rather than the
+request. `csrfToken` is
 the token valid for THIS response — what `csrf()` issued or confirmed on the
 way in, else the request's `csrf` cookie — in a per-response MASKED form:
 render it verbatim into a hidden field or meta tag and send it back as-is,
@@ -529,12 +531,21 @@ on a templated route on the ui surface:
 - **Page:** templates get `view.notice`; a fragment never does, so a toast
   cannot show twice. A page carrying one is sent `Cache-Control: private`
   (unless the handler set its own) and `Vary: Cookie`.
+- **Redirect:** a ui-surface reply carrying both `notice` and `redirect`,
+  templated route or not, redirects as usual (a 3xx, or `200` + the
+  redirect header on a swap) and puts the notice in a signed one-shot
+  cookie, `rapid-notice` (renamed by `ui.noticeCookie`): `HttpOnly; Secure;
+  SameSite=Lax; Path=/; Max-Age=60`. The next templated page shows it as
+  `view.notice` — the page's own reply `notice` wins — and clears the
+  cookie; a fragment, a JSON reply or another redirect leaves it for the
+  page after. A forged or garbled cookie is never shown, and that page
+  clears it too. No `session()` needed, but signing needs the application
+  `secret`: without one the reply is a 500 `RAPID_CONFIG`.
 
-A JSON reply, the api surface, JOB and SOCKET drop it unchecked. A bad
-`text` or `kind` where it is delivered, or a ui-surface reply carrying both
-`notice` and `redirect`, is `RAPID_RESPONSE_INVALID` (a notice cannot
-survive a redirect yet). `html` escapes `view.notice.text`; a toast script
-must set it with `textContent`, never `innerHTML`:
+Without a redirect, a JSON reply drops the notice unchecked; the api
+surface, JOB and SOCKET always do. A bad `text` or `kind` where it is
+delivered is `RAPID_RESPONSE_INVALID`. `html` escapes `view.notice.text`; a
+toast script must set it with `textContent`, never `innerHTML`:
 
 ```ts
 import { Application } from '@tundralibs/rapid';

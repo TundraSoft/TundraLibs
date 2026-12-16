@@ -14,7 +14,7 @@ import { extract, SpanKind } from '@tundralibs/tracer';
 import { HTTPContext, SOCKETContext } from '../context/mod.ts';
 import type { SOCKETConnection } from '../context/mod.ts';
 import { asValidationError, RapidError } from '../errors/mod.ts';
-import { represent } from '../ui/represent.ts';
+import { flashNotice, represent, verifyNoticeFlash } from '../ui/represent.ts';
 import {
   cached,
   chosenParts,
@@ -783,6 +783,15 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       this.__applyFast(ctx, returned as RapidContextResponse | void);
       return;
     }
+    // A notice flash the request carries is verified (an async HMAC)
+    // before the handler, so the sync representer can show it; the
+    // second pass finds it verified and goes on.
+    if (entry.template !== undefined) {
+      const verifying = verifyNoticeFlash(ctx);
+      if (verifying !== undefined) {
+        return verifying.then(() => this.__dispatchMatched(ctx, route));
+      }
+    }
 
     const plan = route.plan;
     if (plan !== undefined) {
@@ -844,6 +853,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       return;
     }
     ctx.response = returned;
+    flashNotice(returned, ctx);
   }
 
   /** Run composition parts for a reply and apply the combined result. */
@@ -891,6 +901,10 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     ctx.response = reply !== null && entry.template !== undefined
       ? represent(reply, entry.template, ctx)
       : reply;
+    // A notice beside a redirect, templated route or not, rides the
+    // flash cookie — read off the reply as returned, since a swap's
+    // representation trades the redirect for a header.
+    if (reply !== null) flashNotice(reply, ctx);
   }
 
   /** Full reply-application path (DEV contract checks, templates, composed parts). */
