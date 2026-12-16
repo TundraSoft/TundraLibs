@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.20.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.19.0...rapid-v0.20.0) (2026-12-16)
+
+
+### Features
+
+* **rapid:** a route can add its own head markup and end-of-body scripts to the page ([#1292](https://github.com/TundraSoft/TundraLibs/issues/1292)) ([eb5fb31](https://github.com/TundraSoft/TundraLibs/commit/eb5fb316d744257f94ed19b7f82f9bbb60263089)), closes [#1282](https://github.com/TundraSoft/TundraLibs/issues/1282)
+
+
+### Bug Fixes
+
+* **rapid:** a scaffolded project runs Deno tasks without a node_modules error ([#1293](https://github.com/TundraSoft/TundraLibs/issues/1293)) ([fe3e5c9](https://github.com/TundraSoft/TundraLibs/commit/fe3e5c963a3a7165d830118d433c64ab13464530)), closes [#1284](https://github.com/TundraSoft/TundraLibs/issues/1284)
+* **rapid:** try-it on the API reference page calls the api prefix ([#1291](https://github.com/TundraSoft/TundraLibs/issues/1291)) ([5ffb3fd](https://github.com/TundraSoft/TundraLibs/commit/5ffb3fdcc5659d05f35218e0ec39c06ab69948c1)), closes [#1286](https://github.com/TundraSoft/TundraLibs/issues/1286)
+
 ## [0.19.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.18.0...rapid-v0.19.0) (2026-12-16)
 
 
