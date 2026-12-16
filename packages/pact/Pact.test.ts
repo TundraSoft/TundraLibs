@@ -9,7 +9,12 @@ import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Cacher } from '@tundralibs/cacher';
 import { pbkdf2Hash, pbkdf2Verify, sha256 } from '@tundralibs/crypt/digest';
-import { decodeJWT } from '@tundralibs/crypt/JWT';
+import {
+  generateECDSAKeys,
+  generateEd25519Keys,
+  generateRSASigningKeys,
+} from '@tundralibs/crypt/generators';
+import { decodeJWT, issueJWT, verifyJWT } from '@tundralibs/crypt/JWT';
 import { generateTOTP } from '@tundralibs/crypt/OTP';
 import { signHMAC } from '@tundralibs/crypt/sign';
 import { Pact } from './mod.ts';
@@ -1462,6 +1467,370 @@ describe('Pact JWT and refresh', () => {
         }),
       'INVALID_OPTION',
     );
+  });
+});
+
+// =============================================================================
+// Asymmetric session signing (session.signing) and jwks()
+// =============================================================================
+
+describe('Pact asymmetric session signing', () => {
+  const PRIVATE_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k'];
+  // RFC 7638 §3.1's example key; its thumbprint is given in the RFC.
+  const RFC7638_KEY: JsonWebKey = {
+    kty: 'RSA',
+    n: '0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw',
+    e: 'AQAB',
+  };
+  const RFC7638_THUMBPRINT = 'NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs';
+
+  const ec = generateECDSAKeys('P-256');
+  const ed = generateEd25519Keys('JWK');
+  const rsa = generateRSASigningKeys(2048, 'PEM');
+
+  /** One key per input form: CryptoKey (ES256), JWK (EdDSA), PEM (RS256). */
+  async function keys() {
+    const [e, d, r] = await Promise.all([ec, ed, rsa]);
+    return {
+      ES256: { privateKey: e.privateKey, publicKey: e.publicKey },
+      EdDSA: {
+        privateKey: d.privateKeyExported as JsonWebKey,
+        publicKey: d.publicKeyExported as JsonWebKey,
+      },
+      RS256: {
+        privateKey: r.privateKeyExported as string,
+        publicKey: r.publicKeyExported as string,
+      },
+    } as const;
+  }
+
+  function signed(
+    store: ReturnType<typeof makeStore>,
+    session: Record<string, unknown>,
+  ) {
+    return Pact.create({
+      ...BASE,
+      hooks: store.hooks,
+      options: { session: { strategy: 'JWT', ttl: 60, ...session } },
+    });
+  }
+
+  for (const algorithm of ['ES256', 'EdDSA', 'RS256'] as const) {
+    it(`${algorithm}: login, bearer, refresh and an external validator`, async () => {
+      const pair = (await keys())[algorithm];
+      const store = makeStore();
+      store.seed('as1', 'as@example.dev');
+      const pact = signed(store, { signing: { algorithm, ...pair } });
+      const login = await pact.login({
+        identifier: 'as@example.dev',
+        password: 'secret123',
+      });
+      const { keys: published } = await pact.jwks();
+      const header = decodeJWT(login.session.token).header;
+      asserts.assertStrictEquals(header.alg, algorithm);
+      asserts.assertStrictEquals(header.kid, published[0].kid);
+      const ctx = await pact.authenticate({
+        scheme: 'BEARER',
+        token: login.session.token,
+      });
+      asserts.assertStrictEquals(ctx.principal.id, 'as1');
+      // The use claim stays pinned under asymmetric signing too.
+      await expectCode(
+        pact.refresh(login.session.token),
+        'INVALID_CREDENTIALS',
+      );
+      const rotated = await pact.refresh(login.session.refreshToken!);
+      await pact.authenticate({
+        scheme: 'BEARER',
+        token: rotated.session.token,
+      });
+      // A service holding only the JWKS verifies the access token.
+      const claims = await verifyJWT(rotated.session.token, published[0], {
+        algorithm,
+      });
+      asserts.assertStrictEquals(claims.sub, 'as1');
+      for (const key of published) {
+        asserts.assertStrictEquals(key.use, 'sig');
+        asserts.assertStrictEquals(key.alg, algorithm);
+        for (const member of PRIVATE_MEMBERS) {
+          asserts.assertFalse(member in key, `jwks() leaked '${member}'`);
+        }
+      }
+    });
+  }
+
+  it('without signing, tokens stay HS256 with no kid and jwks() refuses', async () => {
+    const store = makeStore();
+    store.seed('hs1', 'hs@example.dev');
+    const pact = signed(store, {
+      secret: 'unit-test-signing-secret-32-chars-ok',
+    });
+    const login = await pact.login({
+      identifier: 'hs@example.dev',
+      password: 'secret123',
+    });
+    asserts.assertEquals(decodeJWT(login.session.token).header, {
+      alg: 'HS256',
+      typ: 'JWT',
+    });
+    await expectCode(pact.jwks(), 'INVALID_OPTION');
+    await expectCode(
+      Pact.create({ ...BASE, hooks: store.hooks }).jwks(),
+      'INVALID_OPTION',
+    );
+  });
+
+  it('verifies tokens under a key moved to previous; refuses unknown or missing kids and HS256 tokens', async () => {
+    const { ES256, EdDSA } = await keys();
+    const store = makeStore();
+    store.seed('rot1', 'rot@example.dev');
+    const before = signed(store, {
+      signing: { algorithm: 'ES256', ...ES256 },
+    });
+    const old = await before.login({
+      identifier: 'rot@example.dev',
+      password: 'secret123',
+    });
+    // Rotated to EdDSA: the ES256 token verifies under its own algorithm.
+    const after = signed(store, {
+      signing: {
+        algorithm: 'EdDSA',
+        ...EdDSA,
+        previous: [{ algorithm: 'ES256', publicKey: ES256.publicKey }],
+      },
+    });
+    const ctx = await after.authenticate({
+      scheme: 'BEARER',
+      token: old.session.token,
+    });
+    asserts.assertStrictEquals(ctx.principal.id, 'rot1');
+    asserts.assertEquals(
+      (await after.jwks()).keys.map((key) => key.alg),
+      ['EdDSA', 'ES256'],
+    );
+    // Signed by the current key over a live family, so only the kid
+    // lookup can refuse the unknown-kid and no-kid variants.
+    const currentKid = (await after.jwks()).keys[0].kid;
+    const claims = {
+      sub: 'rot1',
+      sid: decodeJWT(old.session.token).payload.sid,
+      use: 'ACCESS',
+      exp: Math.floor(Date.now() / 1000) + 60,
+    };
+    const crafted = (options: { kid?: string }) =>
+      issueJWT('EdDSA', claims, EdDSA.privateKey, options);
+    await after.authenticate({
+      scheme: 'BEARER',
+      token: await crafted({ kid: currentKid }),
+    });
+    for (const options of [{ kid: 'not-configured' }, {}]) {
+      await expectCode(
+        after.authenticate({ scheme: 'BEARER', token: await crafted(options) }),
+        'INVALID_CREDENTIALS',
+      );
+    }
+    // Expiry keeps its own code under asymmetric signing.
+    await expectCode(
+      after.authenticate({
+        scheme: 'BEARER',
+        token: await issueJWT(
+          'EdDSA',
+          {
+            ...claims,
+            exp: Math.floor(Date.now() / 1000) - 60,
+          },
+          EdDSA.privateKey,
+          { kid: currentKid },
+        ),
+      }),
+      'SESSION_EXPIRED',
+    );
+    const hs = signed(store, {
+      secret: 'unit-test-signing-secret-32-chars-ok',
+    });
+    const hsLogin = await hs.login({
+      identifier: 'rot@example.dev',
+      password: 'secret123',
+    });
+    const withSecret = signed(store, {
+      secret: 'unit-test-signing-secret-32-chars-ok',
+      signing: { algorithm: 'EdDSA', ...EdDSA },
+    });
+    await expectCode(
+      withSecret.authenticate({
+        scheme: 'BEARER',
+        token: hsLogin.session.token,
+      }),
+      'INVALID_CREDENTIALS',
+    );
+  });
+
+  it('defaults kid to the RFC 7638 thumbprint; an explicit kid wins', async () => {
+    const { ES256 } = await keys();
+    const pact = signed(makeStore(), {
+      signing: {
+        algorithm: 'ES256',
+        ...ES256,
+        kid: 'current-2026',
+        previous: [{ algorithm: 'RS256', publicKey: RFC7638_KEY }],
+      },
+    });
+    asserts.assertEquals(
+      (await pact.jwks()).keys.map((key) => key.kid),
+      ['current-2026', RFC7638_THUMBPRINT],
+    );
+  });
+
+  it('does not require secret when signing is set; content signing still does', async () => {
+    const { ES256 } = await keys();
+    const pact = signed(makeStore(), {
+      signing: { algorithm: 'ES256', ...ES256 },
+    });
+    const error = await expectCode(pact.sign('payload'), 'INVALID_OPTION');
+    asserts.assertStrictEquals(error.context.option, 'session.secret');
+  });
+
+  it('rejects a malformed signing option at construction', async () => {
+    const { ES256 } = await keys();
+    const cases: [Record<string, unknown>, string][] = [
+      [
+        { strategy: 'OPAQUE', signing: { algorithm: 'ES256', ...ES256 } },
+        'session.signing',
+      ],
+      [
+        { signing: { algorithm: 'HS256', ...ES256 } },
+        'session.signing.algorithm',
+      ],
+      [
+        { signing: { algorithm: 'ES256', publicKey: ES256.publicKey } },
+        'session.signing.privateKey',
+      ],
+      [
+        { signing: { algorithm: 'ES256', ...ES256, kid: '' } },
+        'session.signing.kid',
+      ],
+      [
+        { signing: { algorithm: 'ES256', ...ES256, previous: {} } },
+        'session.signing.previous',
+      ],
+      [
+        {
+          signing: {
+            algorithm: 'ES256',
+            ...ES256,
+            previous: [{ algorithm: 'ES256' }],
+          },
+        },
+        'session.signing.previous[0].publicKey',
+      ],
+      [
+        { signing: { algorithm: 'ES256', ...ES256 }, secret: '' },
+        'session.secret',
+      ],
+      [
+        { signing: { algorithm: 'ES256', ...ES256 }, secret: 'x'.repeat(31) },
+        'session.secret',
+      ],
+    ];
+    for (const [session, option] of cases) {
+      const error = expectThrowCode(
+        () => signed(makeStore(), session),
+        'INVALID_OPTION',
+      );
+      asserts.assertStrictEquals(error.context.option, option);
+    }
+    signed(makeStore(), {
+      signing: { algorithm: 'ES256', ...ES256 },
+      secret: 'x'.repeat(32),
+    });
+  });
+
+  it('throws INVALID_OPTION on first use for a duplicate kid or a bad key', async () => {
+    const { ES256, EdDSA } = await keys();
+    const other = await generateECDSAKeys('P-256');
+    const cases: [Record<string, unknown>, string][] = [
+      [{
+        algorithm: 'ES256',
+        ...ES256,
+        kid: 'k1',
+        previous: [{
+          algorithm: 'EdDSA',
+          publicKey: EdDSA.publicKey,
+          kid: 'k1',
+        }],
+      }, 'session.signing.previous[0].kid'],
+      [{
+        algorithm: 'ES256',
+        ...ES256,
+        previous: [{ algorithm: 'ES256', publicKey: ES256.publicKey }],
+      }, 'session.signing.previous[0].kid'],
+      [
+        {
+          algorithm: 'ES256',
+          privateKey: ES256.privateKey,
+          publicKey: EdDSA.publicKey,
+        },
+        'session.signing.publicKey',
+      ],
+      [
+        {
+          algorithm: 'ES256',
+          privateKey: ES256.privateKey,
+          publicKey: 'not a key',
+        },
+        'session.signing.publicKey',
+      ],
+      [
+        {
+          algorithm: 'ES256',
+          privateKey: ES256.privateKey,
+          publicKey: ES256.privateKey,
+        },
+        'session.signing.publicKey',
+      ],
+      [
+        {
+          algorithm: 'EdDSA',
+          privateKey: EdDSA.privateKey,
+          publicKey: EdDSA.privateKey,
+        },
+        'session.signing.publicKey',
+      ],
+      [
+        {
+          algorithm: 'ES256',
+          privateKey: other.privateKey,
+          publicKey: ES256.publicKey,
+        },
+        'session.signing.privateKey',
+      ],
+      [{
+        algorithm: 'ES256',
+        ...ES256,
+        previous: [{ algorithm: 'RS256', publicKey: EdDSA.publicKey }],
+      }, 'session.signing.previous[0].publicKey'],
+      [{
+        algorithm: 'ES256',
+        ...ES256,
+        previous: [{ algorithm: 'ES256', publicKey: (await ed).publicKey }],
+      }, 'session.signing.previous[0].publicKey'],
+    ];
+    for (const [signing, option] of cases) {
+      const store = makeStore();
+      store.seed('bad1', 'bad@example.dev');
+      const pact = signed(store, { signing });
+      // First use on the verify path must not pass as a bad token.
+      const error = await expectCode(
+        pact.authenticate({ scheme: 'BEARER', token: 'a.b.c' }),
+        'INVALID_OPTION',
+      );
+      asserts.assertStrictEquals(error.context.option, option);
+      await expectCode(
+        pact.login({ identifier: 'bad@example.dev', password: 'secret123' }),
+        'INVALID_OPTION',
+      );
+      await expectCode(pact.logout('a.b.c'), 'INVALID_OPTION');
+    }
   });
 });
 

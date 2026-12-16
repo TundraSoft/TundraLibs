@@ -42,6 +42,7 @@ export type {
   PactPasskeyRegistrationResponse,
   PactPasskeyRequestOptions,
   PactPrincipal,
+  PactSessionSigningAlgorithm,
   PactStoredApiKey,
   PactStoredPasskey,
   PactStoredResetToken,
