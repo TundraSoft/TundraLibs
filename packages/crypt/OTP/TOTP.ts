@@ -20,6 +20,7 @@ import {
   generate,
   type TOTPOptions,
   type TOTPVerifyOptions,
+  validateLength,
 } from './common.ts';
 
 /**
@@ -131,6 +132,9 @@ export const verifyTOTP = async (
   if (window < 0 || !Number.isInteger(window)) {
     throw new Error('Window must be a non-negative integer');
   }
+
+  // Before the shape check, so a bad length throws whatever the code.
+  validateLength(length);
 
   if (!otp?.length || otp.length !== length || !/^\d+$/.test(otp)) {
     return false;

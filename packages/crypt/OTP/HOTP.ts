@@ -15,7 +15,12 @@
  * ```
  */
 
-import { constantTimeEqual, generate, type HOTPOptions } from './common.ts';
+import {
+  constantTimeEqual,
+  generate,
+  type HOTPOptions,
+  validateLength,
+} from './common.ts';
 
 /**
  * Generates a counter/hash One-Time Password (HOTP) as defined in RFC 4226.
@@ -85,6 +90,8 @@ export const verifyHOTP = async (
   options?: HOTPOptions,
 ): Promise<boolean> => {
   const { length = 6, algo = 'SHA-1' } = options ?? {};
+  // Before the shape check, so a bad length throws whatever the code.
+  validateLength(length);
 
   if (!otp || otp?.length !== length || !/^\d+$/.test(otp)) {
     return false;

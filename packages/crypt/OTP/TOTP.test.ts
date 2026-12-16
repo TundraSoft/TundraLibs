@@ -263,6 +263,19 @@ describe('crypt.TOTP', () => {
     );
   });
 
+  it('verifyTOTP - an out-of-range length throws, whatever the code', async () => {
+    const key = '12345678901234567890';
+    for (const length of [0, 5, 6.5, 10]) {
+      for (const otp of ['123456', '12345', '1234567890']) {
+        await asserts.assertRejects(
+          () => verifyTOTP(otp, key, { length }),
+          Error,
+          'OTP length must be an integer from 6 to 9',
+        );
+      }
+    }
+  });
+
   it('verifyTOTP - All Algorithms', async () => {
     const algorithms: DigestAlgorithms[] = [
       'SHA-1',

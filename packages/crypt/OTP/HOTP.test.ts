@@ -193,6 +193,19 @@ describe('crypt.HOTP', () => {
     }
   });
 
+  it('verifyHOTP - an out-of-range length throws, whatever the code', async () => {
+    const key = '12345678901234567890';
+    for (const length of [0, 5, 6.5, 10]) {
+      for (const otp of ['123456', '12345', '1234567890']) {
+        await asserts.assertRejects(
+          () => verifyHOTP(otp, key, 1, { length }),
+          Error,
+          'OTP length must be an integer from 6 to 9',
+        );
+      }
+    }
+  });
+
   it('verifyHOTP - Different OTP Lengths', async () => {
     const key = '12345678901234567890';
     const counter = 1;
