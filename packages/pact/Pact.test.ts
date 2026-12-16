@@ -1785,6 +1785,37 @@ describe('Pact signing keys', () => {
     }
   });
 
+  it('refuses a padded key id even when the trimmed id is warm in the cache', async () => {
+    const cached = Pact.create({
+      ...BASE,
+      hooks,
+      options: { cache: { ttl: { signingKey: 60 } } },
+    });
+    const pair = await pairFor('ES256');
+    const { keyId } = await cached.registerSigningKey({
+      publicKey: pair.publicKey,
+      algorithm: 'ES256',
+    });
+    const signature = await signEC(PAYLOAD, pair.privateKey);
+    await cached.authenticate({
+      scheme: 'SIGNATURE',
+      keyId,
+      payload: PAYLOAD,
+      signature,
+    });
+    for (const padded of [`${keyId}\u00A0`, `\u00A0${keyId}`, ` ${keyId}`]) {
+      await expectCode(
+        cached.authenticate({
+          scheme: 'SIGNATURE',
+          keyId: padded,
+          payload: PAYLOAD,
+          signature,
+        }),
+        'INVALID_CREDENTIALS',
+      );
+    }
+  });
+
   it('accepts the public key as JWK JSON', async () => {
     const pair = await pairFor('ES256');
     const { keyId } = await pact.registerSigningKey({

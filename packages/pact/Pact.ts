@@ -109,7 +109,7 @@ const PBKDF2_HASHES: ReadonlySet<string> = new Set([
 
 /**
  * The auth engine: bitmask authorization, login and sessions (opaque or
- * JWT with refresh rotation), four credential schemes, TOTP MFA, OAuth
+ * JWT with refresh rotation), five credential schemes, TOTP MFA, OAuth
  * sign-in, and content signing — all over the app's own storage via
  * {@link PactHooks}. Construct through {@link Pact.create}; transport
  * (headers, cookies, routes) stays with the framework, storage with the
@@ -2836,6 +2836,9 @@ export class Pact<B extends PermissionBits, M extends string>
   private async __getSigningKey(
     keyId: string,
   ): Promise<PactStoredSigningKey | null> {
+    // Fail closed on junk ids — see PACT_ID. The cache trims its keys, so
+    // a padded id would otherwise read the real key's warm entry.
+    if (!PACT_ID.test(keyId)) return null;
     const cached = await this._cacheGet<PactStoredSigningKey>(
       'signingKey',
       keyId,
