@@ -65,7 +65,9 @@ npx jsr add @tundralibs/rapid
 `init` has **no runtime prompt** — both `deno.json` and `package.json` are
 always written (every package in this monorepo ships both), so the scaffold
 runs on Deno, Bun, or Node unmodified; there's no Docker or CI-workflow
-generation in this pass.
+generation in this pass. The `deno.json` sets `"nodeModulesDir": "none"`:
+Deno resolves npm packages from its own cache and never writes
+`node_modules`, which stays with `npm install` or `bun install`.
 `--module` adds the module system (a sample `Greeter` module); `--ui`
 scaffolds the three-tier UI starter (core + layout + a templated page on
 `server.static`), and `--with bootstrap|pico` adds a self-hosted CSS

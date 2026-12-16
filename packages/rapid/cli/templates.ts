@@ -353,8 +353,12 @@ export const AppSchema = Schema('App', { Users });
 // {{normDenoImports}}/{{normPackageDeps}}/{{checkTargets}} are '' unless
 // --norm (computed once in scaffold(), same mechanism as {{aiModules}}/
 // {{aiUi}} — no post-hoc regex patch).
+// "nodeModulesDir": "none" keeps Deno on its global cache. Unset, the
+// package.json makes Deno expect npm to have filled node_modules; "auto"
+// writes Deno's own layout there, which `npm install` then fails on.
+// No "name": without "exports", Deno warns about it on every task.
 const DENO_JSON = `{
-  "name": "{{name}}",
+  "nodeModulesDir": "none",
   "tasks": {
     "dev": "deno run -A --watch main.ts",
     "start": "deno run -A main.ts",

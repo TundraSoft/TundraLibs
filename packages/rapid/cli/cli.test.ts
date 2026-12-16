@@ -774,6 +774,12 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
     );
   });
 
+  it('deno.json keeps Deno out of node_modules and declares no package name', () => {
+    const deno = JSON.parse(base({})['deno.json']!) as Record<string, unknown>;
+    asserts.assertEquals(deno.nodeModulesDir, 'none');
+    asserts.assert(!('name' in deno), 'a name without exports warns');
+  });
+
   it('--norm declares @tundralibs/norm + @tundralibs/utils in BOTH manifests', () => {
     asserts.assertStringIncludes(
       base({})['deno.json']!,
