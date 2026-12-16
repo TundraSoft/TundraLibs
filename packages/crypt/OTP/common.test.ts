@@ -124,22 +124,34 @@ describe('crypt.OTP.common', () => {
     asserts.assertThrows(
       () => validateInputs(validKey, 0, 0, 'SHA-256'),
       Error,
-      'OTP length must be a non-negative integer',
+      'OTP length must be an integer from 6 to 9',
     );
 
     // Negative length
     asserts.assertThrows(
       () => validateInputs(validKey, 0, -1, 'SHA-256'),
       Error,
-      'OTP length must be a non-negative integer',
+      'OTP length must be an integer from 6 to 9',
     );
 
     // Non-integer length
     asserts.assertThrows(
       () => validateInputs(validKey, 0, 6.5, 'SHA-256'),
       Error,
-      'OTP length must be a non-negative integer',
+      'OTP length must be an integer from 6 to 9',
     );
+
+    // RFC 4226: at least 6 digits, at most 9
+    for (const length of [1, 5, 10, 40]) {
+      asserts.assertThrows(
+        () => validateInputs(validKey, 0, length, 'SHA-256'),
+        Error,
+        'OTP length must be an integer from 6 to 9',
+      );
+    }
+    for (const length of [6, 9]) {
+      validateInputs(validKey, 0, length, 'SHA-256');
+    }
   });
 
   it('validateInputs - Invalid algorithm', () => {
@@ -185,7 +197,7 @@ describe('crypt.OTP.common', () => {
   it('generate - Different lengths', async () => {
     const key = 'my-secret-key-16-chars';
 
-    for (const length of [4, 6, 8, 10]) {
+    for (const length of [6, 7, 8, 9]) {
       const otp = await generate(key, 0, length, 'SHA-256');
       asserts.assertEquals(otp.length, length);
       asserts.assert(new RegExp(`^\\d{${length}}$`).test(otp));
@@ -280,7 +292,7 @@ describe('crypt.OTP.common', () => {
     await asserts.assertRejects(
       async () => await generate('my-secret-key-16-chars', 0, 0, 'SHA-256'),
       Error,
-      'OTP length must be a non-negative integer',
+      'OTP length must be an integer from 6 to 9',
     );
 
     await asserts.assertRejects(

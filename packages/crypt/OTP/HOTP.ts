@@ -23,10 +23,11 @@ import { constantTimeEqual, generate, type HOTPOptions } from './common.ts';
  * @param {string} key - The secret key (Base32 string or UTF-8 string, minimum 16 characters)
  * @param {number} counter - The counter value (non-negative integer)
  * @param {HOTPOptions} [options] - Optional parameters for OTP generation
- * @param {number} [options.length=6] - The length of the OTP
+ * @param {number} [options.length=6] - The number of digits, 6 to 9
  * @param {DigestAlgorithms} [options.algo='SHA-1'] - The hash algorithm to use;
  *   `'SHA-1'` is the RFC 4226 interop default authenticator apps assume
  * @returns {Promise<string>} A promise that resolves to the generated HOTP
+ * @throws {Error} When `length` is not an integer from 6 to 9
  *
  * @example
  * ```typescript
@@ -59,10 +60,11 @@ export const generateHOTP = (
  * @param {string} key - The secret key (Base32 string or UTF-8 string, minimum 16 characters)
  * @param {number} counter - The counter value (non-negative integer)
  * @param {HOTPOptions} [options] - Optional parameters for OTP verification
- * @param {number} [options.length=6] - The length of the OTP
+ * @param {number} [options.length=6] - The number of digits, 6 to 9
  * @param {DigestAlgorithms} [options.algo='SHA-1'] - The hash algorithm to use;
  *   must match generation — the `'SHA-1'` default matches {@link generateHOTP}
  * @returns {Promise<boolean>} True if the OTP is valid, false otherwise
+ * @throws {Error} When `length` is not an integer from 6 to 9
  *
  * @example
  * ```typescript
