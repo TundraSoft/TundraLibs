@@ -341,12 +341,14 @@ Big.parse(3.14); // throws — non-integer
 ```typescript
 import { Guardian } from '@tundralibs/guardian';
 
-const Role = Guardian.enum(['admin', 'user', 'guest'] as const);
+const Role = Guardian.enum(['admin', 'user', 'guest']);
 type RoleT = Guardian.infer<typeof Role>; // 'admin' | 'user' | 'guest'
 
 const ApiVersion = Guardian.literal('v1');
-// Sugar for: Guardian.enum(['v1'] as const)
+// Sugar for: Guardian.enum(['v1'])
 ```
+
+An array literal infers its literal union without `as const` (since 1.6.0). A list passed through a variable infers from the variable's type, so `const roles = ['admin', 'user']` still gives `string` unless declared `as const`.
 
 ### Methods
 

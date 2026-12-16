@@ -6,8 +6,26 @@ the changelog has those.
 
 ## Table of Contents
 
+- [1.6.0](#160)
+  - [`Guardian.enum([...])` infers its literal union without `as const`](#guardianenum-infers-its-literal-union-without-as-const)
 - [1.5.0](#150)
   - [A strict object's unknown-key error leaves `context.got` empty](#a-strict-objects-unknown-key-error-leaves-contextgot-empty)
+
+## 1.6.0
+
+### `Guardian.enum([...])` infers its literal union without `as const`
+
+`Guardian.enum(['admin', 'user'])` and `new EnumGuardian(['admin', 'user'])`
+inferred `EnumGuardian<string>`; they now infer
+`EnumGuardian<'admin' | 'user'>`, the type `as const` gave. Parsing is
+unchanged. What this changes for a caller:
+
+- Code that assigns a plain `string` to the inferred type, or passes a
+  value outside the list to `.exclude()` or `.isIn()`, stops compiling.
+  Narrow the value first, or keep the old type with
+  `Guardian.enum<string>([...])`.
+- A list written `as const`, or passed through a variable, infers the
+  same type as before.
 
 ## 1.5.0
 

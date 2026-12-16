@@ -16,6 +16,9 @@ import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
  * Guardian for enum validation.
  * Provides fluent API for validating values against a set of allowed values.
  *
+ * An array literal passed to the constructor infers the union of its
+ * members without `as const` (since 1.6.0).
+ *
  * @template T - The enum type
  *
  * @example
@@ -26,7 +29,7 @@ import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
  * const result = schema.parse('red'); // 'red'
  * ```
  */
-export class EnumGuardian<T> extends BaseGuardian<T> {
+export class EnumGuardian<const T> extends BaseGuardian<T> {
   /**
    * Emitted schema type. Enum is its own type at the runtime /
    * markdown level; the `toOpenAPI` override infers the JSON Schema
@@ -217,7 +220,7 @@ export class EnumGuardian<T> extends BaseGuardian<T> {
    * @example
    * ```ts
    * enum Status { Active = 'active', Inactive = 'inactive' }
-   * const schema = new EnumGuardian(['active', 'inactive'] as const);
+   * const schema = new EnumGuardian(['active', 'inactive']);
    * const mapped = schema.map(v => v.toUpperCase());
    * ```
    */

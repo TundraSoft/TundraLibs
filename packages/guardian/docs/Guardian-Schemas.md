@@ -489,12 +489,12 @@ A single branch can match several discriminator values — useful for protocol-v
 import { Guardian } from '@tundralibs/guardian';
 
 const FrameV1 = Guardian.object({
-  v: Guardian.enum(['v1', 'v1.0'] as const), // either value routes here
+  v: Guardian.enum(['v1', 'v1.0']), // either value routes here
   data: Guardian.object({}),
 });
 
 const FrameV2 = Guardian.object({
-  v: Guardian.enum(['v2'] as const),
+  v: Guardian.enum(['v2']),
   data: Guardian.object({}),
 });
 
