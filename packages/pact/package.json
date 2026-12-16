@@ -56,7 +56,6 @@
     "@tundralibs/cacher": "workspace:*",
     "@tundralibs/crypt": "workspace:*",
     "@tundralibs/guardian": "workspace:*",
-    "@tundralibs/id": "workspace:*",
     "@tundralibs/restler": "workspace:*",
     "@tundralibs/utils": "workspace:*"
   }
