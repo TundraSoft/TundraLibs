@@ -5,6 +5,7 @@
  * @module
  */
 
+export type { D1Binding } from './D1Binding.ts';
 export type { D1EngineOptions } from './D1EngineOptions.ts';
 export type { D1HttpClientOptions } from './D1HttpClientOptions.ts';
 export type { D1HttpRequestBody } from './D1HttpRequestBody.ts';

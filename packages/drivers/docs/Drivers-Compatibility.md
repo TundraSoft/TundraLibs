@@ -50,7 +50,7 @@ class.
 | `MemcachedEngine`             | KV       | —        | TCP (text, scratch)                 | ❌        | ❌           | ❌                  | ✅                 | —             | —                   | —              |
 | `NeonHttpEngine`              | SQL      | postgres | HTTPS `fetch` (`POST /sql`)         | ✅        | ❌           | ❌                  | ❌                 | ❌            | ✅                  | ✅             |
 | `TursoEngine`                 | SQL      | sqlite   | HTTPS `fetch` (`POST /v3/pipeline`) | ✅        | ❌           | ❌                  | ❌                 | ❌            | ✅                  | ❌             |
-| `D1Engine`                    | SQL      | sqlite   | HTTPS `fetch` (`POST …/query`)      | ✅        | ❌           | ❌                  | ❌                 | ❌            | ✅                  | ❌             |
+| `D1Engine`                    | SQL      | sqlite   | `fetch` (`POST …/query`) / binding  | ✅        | ❌           | ❌                  | ❌                 | ❌            | ✅                  | ❌             |
 
 Notes:
 
@@ -135,10 +135,12 @@ thin transport swap over an existing translator:
   `…/accounts/{accountId}/d1/database/{databaseId}/query`, reusing the SQLite
   translator (`Dialect = 'sqlite'`) and the shared SQLite error map — so the
   emitted SQL and mapped errors are identical to `SQLiteEngine`'s, **without**
-  importing any native SQLite binding. Targets D1's REST path (not the in-Worker
-  `env.DB` binding); int64 params are lossy over JSON beyond ±(2^53 − 1).
+  importing any native SQLite binding. Inside a Worker it can run through the
+  `env.DB` binding instead (`binding` option); int64 params are lossy beyond
+  ±(2^53 − 1) either way.
 
-All three POST over RESTler → the runtime's native global `fetch`, never opening
+All three POST over RESTler → the runtime's native global `fetch` (or, for D1
+with a binding, call the binding), never opening
 a socket (and, for Turso and D1, never loading a native SQLite driver), so they
 run unchanged on Cloudflare Workers, Vercel Edge, and Deno Deploy — only the
 transport differs from their socket/embedded siblings.

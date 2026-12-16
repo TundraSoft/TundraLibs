@@ -18,7 +18,7 @@
 | `MongoEngine`    | wraps `npm:mongodb`                        | pool-free (`ConnectionEngine`); no transactions yet (see below) |
 | `NeonHttpEngine` | HTTPS `/sql` over RESTler → `fetch`        | reuses the Postgres translator; edge-safe; one-shot (no txns)   |
 | `TursoEngine`    | Turso/libSQL Hrana v3 over HTTP            | reuses the SQLite translator; edge-safe; one-shot               |
-| `D1Engine`       | Cloudflare D1 REST `/query`                | reuses the SQLite translator; edge-safe; int64 lossy over JSON  |
+| `D1Engine`       | Cloudflare D1 REST `/query` or binding     | reuses the SQLite translator; edge-safe; int64 lossy            |
 
 Alias engines let byte-compatible backends reuse a base engine by
 self-declaring capabilities: `CockroachEngine` (extends `PostgresEngine`,
