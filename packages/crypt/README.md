@@ -24,6 +24,7 @@ The Crypt package provides battle-tested cryptographic operations using the nati
 | [Generators](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-Generators) | Key pairs, key derivation (PBKDF2, HKDF), secrets, BIP39     | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-Generators) |
 | [JWT](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-JWT)               | JSON Web Token creation and verification (HS/RS/PS/ES/EdDSA) | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-JWT)        |
 | [JWT Errors](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-JWT-Errors) | `JWTError` and its 12 stable error codes                     | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-JWT-Errors) |
+| [JWE](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-JWE)               | Compact JWE with direct AES-GCM encryption (`alg: dir`)      | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-JWE)        |
 | [OTP](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-OTP)               | Time-based and HMAC-based one-time passwords                 | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-OTP)        |
 | [CBOR](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-CBOR)             | Minimal CBOR decoder + COSE-key → JWK (WebAuthn)             | [Docs](https://github.com/TundraSoft/TundraLibs/wiki/Crypt-CBOR)       |
 
