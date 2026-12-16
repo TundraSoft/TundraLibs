@@ -534,15 +534,19 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
    * and its length; a modification yields no rows and the driver's
    * `affectedRows` as the count.
    *
-   * The connector decodes each row inside its socket handler, where a
-   * decoder that throws (`JSON.parse` on text that is not JSON) escapes as
-   * an uncaught exception and the statement never settles. Each value is
-   * read through a cast that keeps the first such error instead; the
-   * connector reads the rest of the result, which leaves the connection
-   * in step, and the statement then fails.
+   * The connector decodes each row inside its socket handler. Before
+   * mariadb 3.5.6, a decoder that throws (`JSON.parse` on text that is not
+   * JSON) escapes there as an uncaught exception and the statement never
+   * settles; from 3.5.6 the connector fails the statement itself and hands
+   * the cast that error as the value. Each value is read through a cast
+   * that keeps the first such error either way; the connector reads the
+   * rest of the result, which leaves the connection in step, and the
+   * statement then fails naming the column.
    *
    * @throws {EngineError} `QUERY_EXECUTION_FAILED` when a value the server
-   *   sent cannot be decoded, the decoder's error as `cause`.
+   *   sent cannot be decoded, the decoder's error as `cause`: a
+   *   `SyntaxError` before mariadb 3.5.6, the connector's `SqlError` from
+   *   3.5.6.
    */
   protected async _execute<R extends Record<string, unknown>>(
     query: EngineQuery,
@@ -551,7 +555,11 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
     let undecoded: { column: string; error: unknown } | undefined;
     const typeCast: TypeCastFunction = (field, next) => {
       try {
-        return readUtc(field, next);
+        const value = readUtc(field, next);
+        if (value instanceof Error) {
+          undecoded ??= { column: field.name(), error: value };
+        }
+        return value;
       } catch (error) {
         undecoded ??= { column: field.name(), error };
         return null;
@@ -564,6 +572,8 @@ export class MariaEngine extends SQLEngine<Connection, MariaEngineOptions> {
         { sql: query.sql, namedPlaceholders: true, typeCast },
         query.params ?? {},
       );
+    } catch (error) {
+      if (undecoded === undefined || error !== undecoded.error) throw error;
     } finally {
       this.__inFlight.delete(client);
     }

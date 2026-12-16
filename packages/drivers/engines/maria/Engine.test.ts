@@ -548,7 +548,12 @@ describe({
               EngineError,
             );
             asserts.assertEquals(e.code, 'QUERY_EXECUTION_FAILED');
-            asserts.assertInstanceOf(e.cause, SyntaxError);
+            asserts.assertStringIncludes(
+              e.message,
+              'column `j` could not be decoded',
+            );
+            // mariadb 3.5.6 fails it with its own SqlError, older a SyntaxError.
+            asserts.assertInstanceOf(e.cause, Error);
             asserts.assertEquals(await connectionId(), before);
           } finally {
             await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
@@ -2177,7 +2182,8 @@ describe('drivers.MariaEngine undecodable value (no DB)', () => {
         e.message,
         'column `j` could not be decoded',
       );
-      asserts.assertInstanceOf(e.cause, SyntaxError);
+      // mariadb 3.5.6 fails it with its own SqlError, older a SyntaxError.
+      asserts.assertInstanceOf(e.cause, Error);
       const r = await engine.execute({ sql: 'SELECT good' });
       asserts.assertEquals(r.data, [{ j: [{ v: 1 }] }]);
       asserts.assertEquals(logins(), 1);
