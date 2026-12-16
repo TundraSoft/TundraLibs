@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.18.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.17.0...norm-v1.18.0) (2026-12-16)
+
+
+### Features
+
+* **norm:** DbOf names the type of the handle norm.use returns ([#1289](https://github.com/TundraSoft/TundraLibs/issues/1289)) ([2adce5e](https://github.com/TundraSoft/TundraLibs/commit/2adce5ec9d3e81642ea438ef9df0a6fc11030030)), closes [#1285](https://github.com/TundraSoft/TundraLibs/issues/1285)
+
 ## [1.17.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.16.0...norm-v1.17.0) (2026-12-16)
 
 

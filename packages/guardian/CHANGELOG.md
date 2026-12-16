@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/TundraSoft/TundraLibs/compare/guardian-v1.5.0...guardian-v1.6.0) (2026-12-16)
+
+
+### Features
+
+* **guardian:** an enum infers the literal union of an inline list without as const ([#1290](https://github.com/TundraSoft/TundraLibs/issues/1290)) ([8a0195f](https://github.com/TundraSoft/TundraLibs/commit/8a0195fcb5ddb61661ff548fe15aef350a3b8e45)), closes [#1288](https://github.com/TundraSoft/TundraLibs/issues/1288)
+
 ## [1.5.0](https://github.com/TundraSoft/TundraLibs/compare/guardian-v1.4.0...guardian-v1.5.0) (2026-12-16)
 
 
