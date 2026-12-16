@@ -421,8 +421,8 @@ Decisions that define it:
 - **Three layout tiers, fixed nesting**: an irreplaceable app `core` (the
   document), a swappable module/route `layout` (route → `@Module` → app
   default; `false` opts out), and the content fragment composed from plain
-  functions. `title` flows to both wrappers, `meta` to the core. No deeper
-  mechanism exists or will.
+  functions. `title` flows to both wrappers, `meta`, `head` and `bodyEnd`
+  to the core. No deeper mechanism exists or will.
 - **The `view` bag exposes nothing from `ctx.auth`** by default; identity
   reaches templates only through an app projection naming the fields. Safe
   by construction rather than by discipline.

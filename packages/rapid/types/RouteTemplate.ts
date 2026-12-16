@@ -5,8 +5,10 @@
  * @module
  */
 
+import type { Html } from '../ui/html.ts';
 import type { RapidTemplate } from './Template.ts';
 import type { RapidLayoutData } from './LayoutData.ts';
+import type { RapidView } from './View.ts';
 
 /**
  * A route's template configuration — the object form of the `template`
@@ -44,6 +46,41 @@ export type RapidRouteTemplate = {
   readonly meta?:
     | Readonly<Record<string, string>>
     | ((data: unknown) => Readonly<Record<string, string>>);
+  /**
+   * Extra `<head>` markup on a non-swap page — `Html`, or a function of
+   * the handler's `content` and the `view` returning `Html` — handed to
+   * the CORE only (`htmlDocument` renders it inside `<head>`). Like
+   * `meta`, it is resolved only when a page renders inside a core; a
+   * swap, a page without a core and an error page never call the
+   * function. A value that is not `Html` is RAPID_CONFIG at
+   * registration, and a function returning one is RAPID_RESPONSE_INVALID.
+   *
+   * @since 0.20.0
+   *
+   * @example
+   * ```ts
+   * import { html, type RapidRouteTemplate, template } from '@tundralibs/rapid/ui';
+   *
+   * type Post = { title: string; cover: string };
+   * const PostView = template<Post>((p) => html`<h1>${p.title}</h1>`, 'PostView');
+   *
+   * const options: RapidRouteTemplate = {
+   *   render: PostView,
+   *   prefer: 'html',
+   *   head: (p) => html`<link rel="preload" as="image" href="${(p as Post).cover}">`,
+   *   bodyEnd: (_p, view) => html`<script src="${view.asset('/ads.js')}" async></script>`,
+   * };
+   * ```
+   */
+  readonly head?: Html | ((data: unknown, view: RapidView) => Html);
+  /**
+   * Markup rendered just before `</body>` on a non-swap page — a
+   * page-scoped script, for one. Same forms, core-only delivery and
+   * checks as `head`.
+   *
+   * @since 0.20.0
+   */
+  readonly bodyEnd?: Html | ((data: unknown, view: RapidView) => Html);
   /**
    * Per-page data for the MODULE layout on a non-swap page — a record, or
    * a function of the handler's `content`, handed to the layout as

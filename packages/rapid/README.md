@@ -656,8 +656,8 @@ frozen `view` bag carries `requestId`/`path`/`query`/`csrfToken` and
 `server.static`'s fingerprinted mounts — see [Rapid-UI](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-UI))
 — **nothing from `ctx.auth`** unless the `ui.view` projection names the
 fields that may cross. Pages compose from THREE tiers: an irreplaceable
-app `core` (the document — head/css/scripts; `title` + `meta` are its
-per-page slots), the swappable module/route `layout` nesting inside it
+app `core` (the document — head/css/scripts; `title`, `meta`, `head` and
+`bodyEnd` are its per-page slots), the swappable module/route `layout` nesting inside it
 (route → `@Module` → app default; `false` opts out), and the content
 fragment built from plain view components. The small (~400-line) runtime
 (`GET /__rapid/ui.js`, ETag-revalidated) swaps fragments via `data-action` /

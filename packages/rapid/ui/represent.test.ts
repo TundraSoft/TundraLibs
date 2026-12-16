@@ -13,10 +13,11 @@ import { GET } from '../decorators/mod.ts';
 import { Module } from '../decorators/mod.ts';
 import type {
   RapidContextResponse,
+  RapidCoreData,
   RapidLayoutData,
   RapidTemplate,
 } from '../types/mod.ts';
-import { html, template } from './html.ts';
+import { html, htmlDocument, template } from './html.ts';
 
 const make = () =>
   Application.initialize({
@@ -424,6 +425,138 @@ describe('rapid.ui.tiers', () => {
       RapidError,
     );
     await app.stop();
+  });
+
+  it('head and bodyEnd (Html, or a function of data and view) reach the core, and htmlDocument places them in <head> and before </body>', async () => {
+    const Doc = template<RapidCoreData>((d) => htmlDocument(d), 'Doc');
+    const app = await Application.initialize({
+      name: 'tiers-slots',
+      server: { port: 0, hostname: '127.0.0.1' },
+      logger: { handlers: [] },
+      ui: { prefer: 'html', core: Doc, layout: PageShape },
+    });
+    app.get('/fn', {
+      template: {
+        render: UserList,
+        head: (d, view) =>
+          html`<link rel="alternate" href="${view.path}?n=${
+            (d as { items: string[] }).items.length
+          }">`,
+        bodyEnd: (d) =>
+          html`<script src="/${
+            (d as { items: string[] }).items[0]
+          }.js"></script>`,
+      },
+    }, () => ({ content: { items: ['ads'] } }));
+    app.get('/static', {
+      template: {
+        render: UserList,
+        head: html`<link rel="preload" href="/a.css">`,
+        bodyEnd: html`<script src="/b.js"></script>`,
+      },
+    }, () => ({ content: { items: [] } }));
+    const fn = await (await app.fetch(new Request('http://app/fn'))).text();
+    asserts.assertStringIncludes(
+      fn,
+      '<link rel="alternate" href="/fn?n=1"></head>',
+    );
+    asserts.assertStringIncludes(
+      fn,
+      '</shape><script src="/ads.js"></script></body>',
+    );
+    const fixed = await (await app.fetch(new Request('http://app/static')))
+      .text();
+    asserts.assertStringIncludes(
+      fixed,
+      '<link rel="preload" href="/a.css"></head>',
+    );
+    asserts.assertStringIncludes(
+      fixed,
+      '</shape><script src="/b.js"></script></body>',
+    );
+    await app.stop();
+  });
+
+  it('head and bodyEnd must be Html: a string is RAPID_CONFIG at registration, a function returning one RAPID_RESPONSE_INVALID', async () => {
+    const app = await Application.initialize({
+      name: 'tiers-slots-html',
+      mode: 'DEVELOPMENT',
+      server: { port: 0, hostname: '127.0.0.1' },
+      logger: { handlers: [] },
+      ui: { prefer: 'html', core: Core },
+    });
+    const slots = ['head', 'bodyEnd'];
+    for (const slot of slots) {
+      const err = asserts.assertThrows(() =>
+        app.get(`/static-${slot}`, {
+          template: { render: UserList, [slot]: '<script>x</script>' as never },
+        }, () => ({ content: { items: [] } }))
+      );
+      asserts.assertEquals((err as { code?: string }).code, 'RAPID_CONFIG');
+      app.get(`/fn-${slot}`, {
+        template: {
+          render: UserList,
+          [slot]: () => '<script>x</script>' as never,
+        },
+      }, () => ({ content: { items: [] } }));
+    }
+    for (const slot of slots) {
+      const res = await app.fetch(new Request(`http://app/fn-${slot}`));
+      asserts.assertEquals(res.status, 500);
+      const out = await res.text();
+      asserts.assertStringIncludes(out, 'RAPID_RESPONSE_INVALID');
+      asserts.assertEquals(out.includes('<script>x'), false);
+    }
+    await app.stop();
+  });
+
+  it('only a page with a core resolves them: a swap, a core-less page and an error page never call or render head and bodyEnd', async () => {
+    const calls: string[] = [];
+    const slots = {
+      head: () => (calls.push('head'), html`<x-head></x-head>`),
+      bodyEnd: () => (calls.push('bodyEnd'), html`<x-end></x-end>`),
+    };
+    const Doc = template<RapidCoreData>((d) => htmlDocument(d), 'Doc');
+    const withCore = await Application.initialize({
+      name: 'tiers-slots-skip',
+      server: { port: 0, hostname: '127.0.0.1' },
+      logger: { handlers: [] },
+      ui: { prefer: 'html', core: Doc },
+    });
+    const noCore = await Application.initialize({
+      name: 'tiers-slots-nocore',
+      server: { port: 0, hostname: '127.0.0.1' },
+      logger: { handlers: [] },
+      ui: { prefer: 'html' },
+    });
+    for (const app of [withCore, noCore]) {
+      app.get('/p', { template: { render: UserList, ...slots } }, () => ({
+        content: { items: ['a'] },
+      }));
+    }
+    withCore.get('/gone', {
+      template: {
+        render: UserList,
+        head: html`<x-head></x-head>`,
+        bodyEnd: html`<x-end></x-end>`,
+      },
+    }, () => {
+      throw new RapidError('RAPID_NOT_FOUND');
+    });
+    const swap = await withCore.fetch(
+      new Request('http://app/p', { headers: { 'rapid-swap': '1' } }),
+    );
+    asserts.assertEquals(await swap.text(), '<ul><li>a</li></ul>');
+    const bare = await noCore.fetch(new Request('http://app/p'));
+    asserts.assertEquals(await bare.text(), '<ul><li>a</li></ul>');
+    asserts.assertEquals(calls, []);
+    const gone = await withCore.fetch(new Request('http://app/gone'));
+    asserts.assertEquals(gone.status, 404);
+    const errorPage = await gone.text();
+    asserts.assertStringIncludes(errorPage, '<title>404 Not found</title>');
+    asserts.assertEquals(errorPage.includes('<x-'), false);
+    await withCore.stop();
+    await noCore.stop();
   });
 
   it('a swap skips both tiers and stamps rapid-title for the history module', async () => {
