@@ -15,18 +15,29 @@
  * ```
  */
 
-import { encodeBase32, encodeBase64, encodeHex } from '@std/encoding';
-import { randomInt } from './random.ts';
+import {
+  encodeBase32,
+  encodeBase64,
+  encodeBase64Url,
+  encodeHex,
+} from '@std/encoding';
+import { randomBytes, randomInt } from './random.ts';
 
 /**
  * Output encoding options for the secret generator.
  *
  * - `HEX`: Hexadecimal encoding (0-9, a-f)
  * - `BASE64`: Base64 encoding (A-Z, a-z, 0-9, +, /)
+ * - `BASE64URL`: URL-safe Base64 without padding (A-Z, a-z, 0-9, -, _)
  * - `BASE32`: Base32 encoding (A-Z, 2-7)
  * - `ALPHANUMERIC`: Alphanumeric characters (A-Z, a-z, 0-9)
  */
-export type SecretEncoding = 'HEX' | 'BASE64' | 'BASE32' | 'ALPHANUMERIC';
+export type SecretEncoding =
+  | 'HEX'
+  | 'BASE64'
+  | 'BASE64URL'
+  | 'BASE32'
+  | 'ALPHANUMERIC';
 
 /**
  * Configuration options for secret generation.
@@ -41,6 +52,7 @@ export type SecretGeneratorOptions = {
    * The output length depends on encoding:
    * - HEX: byteLength * 2 characters
    * - BASE64: Math.ceil(byteLength * 4/3) characters
+   * - BASE64URL: Math.ceil(byteLength * 4/3) characters, unpadded
    * - BASE32: Math.ceil(byteLength * 8/5) characters
    * - ALPHANUMERIC: byteLength characters
    */
@@ -117,7 +129,7 @@ export const secretGenerator = (
   }
 
   // Generate random bytes
-  const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
+  const bytes = randomBytes(byteLength);
 
   // Generate string in the requested encoding
   switch (finalEncoding) {
@@ -126,6 +138,9 @@ export const secretGenerator = (
 
     case 'BASE64':
       return encodeBase64(bytes);
+
+    case 'BASE64URL':
+      return encodeBase64Url(bytes);
 
     case 'BASE32':
       // Strip padding for better compatibility with authenticator apps and URLs
@@ -148,7 +163,7 @@ export const secretGenerator = (
 
     default:
       throw new Error(
-        'Invalid encoding. Must be "HEX", "BASE64", "BASE32", or "ALPHANUMERIC"',
+        'Invalid encoding. Must be "HEX", "BASE64", "BASE64URL", "BASE32", or "ALPHANUMERIC"',
       );
   }
 };
@@ -200,6 +215,23 @@ export const generateHexSecret = (byteLength: number): string =>
  */
 export const generateBase64Secret = (byteLength: number): string =>
   secretGenerator(byteLength, 'BASE64');
+
+/**
+ * Generates a cryptographically secure URL-safe base64 secret, unpadded —
+ * safe in URLs, cookies and headers without escaping.
+ *
+ * @param {number} byteLength - The length of the secret in bytes
+ * @returns {string} Base64url encoded secret
+ *
+ * @example
+ * ```ts
+ * import { generateBase64UrlSecret } from '@tundralibs/crypt/generators';
+ *
+ * const challenge = generateBase64UrlSecret(32); // 43 characters
+ * ```
+ */
+export const generateBase64UrlSecret = (byteLength: number): string =>
+  secretGenerator(byteLength, 'BASE64URL');
 
 /**
  * Generates a cryptographically secure base32 secret.

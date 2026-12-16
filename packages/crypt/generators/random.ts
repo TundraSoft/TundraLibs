@@ -16,6 +16,35 @@
  * ```
  */
 
+/** The most bytes `crypto.getRandomValues` fills in one call. */
+const MAX_RANDOM_CHUNK = 65_536;
+
+/**
+ * Generates cryptographically secure random bytes, for IVs, nonces,
+ * salts and challenges. Lengths above 65,536 bytes are filled in chunks.
+ *
+ * @param length - Number of bytes; a positive safe integer.
+ * @returns A new `Uint8Array` of `length` random bytes.
+ * @throws {TypeError} When `length` is not a positive safe integer.
+ *
+ * @example
+ * ```ts
+ * import { randomBytes } from '@tundralibs/crypt/generators';
+ *
+ * const iv = randomBytes(12); // AES-GCM nonce
+ * ```
+ */
+export function randomBytes(length: number): Uint8Array {
+  if (!Number.isSafeInteger(length) || length <= 0) {
+    throw new TypeError('length must be a positive integer');
+  }
+  const bytes = new Uint8Array(length);
+  for (let offset = 0; offset < length; offset += MAX_RANDOM_CHUNK) {
+    crypto.getRandomValues(bytes.subarray(offset, offset + MAX_RANDOM_CHUNK));
+  }
+  return bytes;
+}
+
 /**
  * Configuration options for random number generation
  */

@@ -15,8 +15,8 @@
  * ```
  */
 
-import { encodeBase64, encodeHex } from '@std/encoding';
-import type { DigestOptions } from './types/mod.ts';
+import { encodeBase64, encodeBase64Url, encodeHex } from '@std/encoding';
+import type { DigestAlgorithms, DigestOptions } from './types/mod.ts';
 import { validateDigestAlgorithm } from './helper.ts';
 
 /**
@@ -28,7 +28,7 @@ import { validateDigestAlgorithm } from './helper.ts';
  * @param {string | Uint8Array} data - The data to hash, either as a string or binary data
  * @param {DigestOptions} [options] - Options for the digest operation
  * @param {DigestAlgorithms} [options.algorithm='SHA-256'] - The hash algorithm to use
- * @param {'hex' | 'base64'} [options.encoding='hex'] - The output encoding format
+ * @param {'hex' | 'base64' | 'base64url'} [options.encoding='hex'] - The output encoding format
  * @returns {Promise<string>} A promise that resolves to the encoded hash
  *
  * @throws {Error} When the provided algorithm name is not supported
@@ -64,21 +64,42 @@ export async function digest(
   options?: DigestOptions,
 ): Promise<string> {
   const { algorithm = 'SHA-256', encoding = 'hex' } = options ?? {};
+  const hash = await digestBytes(data, algorithm);
+  return encoding === 'base64'
+    ? encodeBase64(hash)
+    : encoding === 'base64url'
+    ? encodeBase64Url(hash)
+    : encodeHex(hash);
+}
 
+/**
+ * Hashes `data` and returns the raw digest bytes, for protocols that hash
+ * a hash or concatenate it with other bytes (WebAuthn, PKCE, JWK
+ * thumbprints).
+ *
+ * @param data - The data to hash; strings are UTF-8 encoded.
+ * @param algorithm - The hash algorithm.
+ * @returns The digest: 20, 32, 48 or 64 bytes for SHA-1, -256, -384, -512.
+ * @throws {Error} When `algorithm` is not supported.
+ *
+ * @example
+ * ```ts
+ * import { digestBytes } from '@tundralibs/crypt/digest';
+ *
+ * const hash = await digestBytes('my data'); // 32-byte Uint8Array
+ * ```
+ */
+export async function digestBytes(
+  data: string | Uint8Array,
+  algorithm: DigestAlgorithms = 'SHA-256',
+): Promise<Uint8Array> {
   validateDigestAlgorithm(algorithm);
-
   const dataToHash = typeof data === 'string'
     ? new TextEncoder().encode(data)
     : data;
-
-  const hashBuffer = await crypto.subtle.digest(
-    algorithm,
-    dataToHash as BufferSource,
+  return new Uint8Array(
+    await crypto.subtle.digest(algorithm, dataToHash as BufferSource),
   );
-
-  return encoding === 'base64'
-    ? encodeBase64(hashBuffer)
-    : encodeHex(hashBuffer);
 }
 
 /**
@@ -87,7 +108,7 @@ export async function digest(
  * Convenience function for the most commonly used hash algorithm.
  *
  * @param {string | Uint8Array} data - The data to hash
- * @param {'hex' | 'base64'} [encoding='hex'] - The output encoding format
+ * @param {'hex' | 'base64' | 'base64url'} [encoding='hex'] - The output encoding format
  * @returns {Promise<string>} A promise that resolves to the encoded SHA-256 hash
  *
  * @example
@@ -98,7 +119,7 @@ export async function digest(
  */
 export function sha256(
   data: string | Uint8Array,
-  encoding: 'hex' | 'base64' = 'hex',
+  encoding: 'hex' | 'base64' | 'base64url' = 'hex',
 ): Promise<string> {
   return digest(data, { algorithm: 'SHA-256', encoding });
 }
@@ -109,7 +130,7 @@ export function sha256(
  * Convenience function for SHA-512 hashing.
  *
  * @param {string | Uint8Array} data - The data to hash
- * @param {'hex' | 'base64'} [encoding='hex'] - The output encoding format
+ * @param {'hex' | 'base64' | 'base64url'} [encoding='hex'] - The output encoding format
  * @returns {Promise<string>} A promise that resolves to the encoded SHA-512 hash
  *
  * @example
@@ -120,7 +141,7 @@ export function sha256(
  */
 export function sha512(
   data: string | Uint8Array,
-  encoding: 'hex' | 'base64' = 'hex',
+  encoding: 'hex' | 'base64' | 'base64url' = 'hex',
 ): Promise<string> {
   return digest(data, { algorithm: 'SHA-512', encoding });
 }
@@ -131,7 +152,7 @@ export function sha512(
  * Convenience function for SHA-384 hashing.
  *
  * @param {string | Uint8Array} data - The data to hash
- * @param {'hex' | 'base64'} [encoding='hex'] - The output encoding format
+ * @param {'hex' | 'base64' | 'base64url'} [encoding='hex'] - The output encoding format
  * @returns {Promise<string>} A promise that resolves to the encoded SHA-384 hash
  *
  * @example
@@ -142,7 +163,7 @@ export function sha512(
  */
 export function sha384(
   data: string | Uint8Array,
-  encoding: 'hex' | 'base64' = 'hex',
+  encoding: 'hex' | 'base64' | 'base64url' = 'hex',
 ): Promise<string> {
   return digest(data, { algorithm: 'SHA-384', encoding });
 }
@@ -154,7 +175,7 @@ export function sha384(
  * Note: SHA-1 is considered weak and should only be used for legacy compatibility.
  *
  * @param {string | Uint8Array} data - The data to hash
- * @param {'hex' | 'base64'} [encoding='hex'] - The output encoding format
+ * @param {'hex' | 'base64' | 'base64url'} [encoding='hex'] - The output encoding format
  * @returns {Promise<string>} A promise that resolves to the encoded SHA-1 hash
  *
  * @example
@@ -165,7 +186,7 @@ export function sha384(
  */
 export function sha1(
   data: string | Uint8Array,
-  encoding: 'hex' | 'base64' = 'hex',
+  encoding: 'hex' | 'base64' | 'base64url' = 'hex',
 ): Promise<string> {
   return digest(data, { algorithm: 'SHA-1', encoding });
 }
