@@ -15,7 +15,7 @@
  * ```
  */
 
-export { digest, sha1, sha256, sha384, sha512 } from './digest.ts';
+export { digest, digestBytes, sha1, sha256, sha384, sha512 } from './digest.ts';
 export { DIGEST_OUTPUT_BYTES, validateDigestAlgorithm } from './helper.ts';
 export { DigestError, type DigestErrorMeta } from './errors/mod.ts';
 export {

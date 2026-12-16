@@ -8,6 +8,7 @@ import { fakeServer, until, within } from '../../tests/fakeServer.ts';
 import { fakeMariaServer } from '../../tests/fakeMariaServer.ts';
 import { EngineError } from '../../errors/mod.ts';
 import type { EngineQuery, TransactionScope } from '../../types/mod.ts';
+import type { Query } from '@tundralibs/oql/types';
 
 // Wave-note: emission/option accessors are protected now — tests reach
 // them through deliberate casts.
@@ -36,13 +37,19 @@ const TEST_CONFIG = {
     : env.get('MARIA_DB') || 'mysql',
   username: env.get('MARIA_USER') || 'root',
   password: env.get('MARIA_PASSWORD') || undefined,
+  // A MySQL 8 account logs in over plain TCP only with the server's RSA key.
+  allowPublicKeyRetrieval: true,
 };
+
+/** The server's flavour; set when it is reachable. */
+let flavour: string | undefined;
 
 async function isMariaAvailable(): Promise<boolean> {
   const probe = new MariaEngine('maria-probe', TEST_CONFIG);
   try {
     await probe.connect();
     const ok = await probe.ping();
+    flavour = probe.Flavour;
     await probe.disconnect();
     return ok;
   } catch {
@@ -137,6 +144,17 @@ describe('drivers.MariaEngine', () => {
         programName({ applicationName: 'brevily-api' }),
         'brevily-api',
       );
+    });
+
+    it('passes allowPublicKeyRetrieval to mariadb, false unless set', () => {
+      // deno-lint-ignore no-explicit-any
+      const { allowPublicKeyRetrieval: _, ...base } = TEST_CONFIG;
+      const retrieval = (options: object): any =>
+        // deno-lint-ignore no-explicit-any
+        (new MariaEngine('cfg-rsa', { ...base, ...options }) as any)
+          .__buildMariaConfig().allowPublicKeyRetrieval;
+      asserts.assertEquals(retrieval({}), false);
+      asserts.assertEquals(retrieval({ allowPublicKeyRetrieval: true }), true);
     });
   });
 });
@@ -253,6 +271,13 @@ describe('drivers.MariaEngine.error-mapping (no DB)', () => {
         'constraint',
         'orders_qty_pos',
       ],
+      // MySQL's ER_CHECK_CONSTRAINT_VIOLATED has no name in the connector.
+      [
+        '',
+        "Check constraint 'orders_qty_pos' is violated.",
+        'constraint',
+        'orders_qty_pos',
+      ],
       ['ER_BAD_NULL_ERROR', "Column 'qty' cannot be null", 'column', 'qty'],
       [
         'ER_NO_DEFAULT_FOR_FIELD',
@@ -269,7 +294,9 @@ describe('drivers.MariaEngine.error-mapping (no DB)', () => {
     ];
     for (const [code, sqlMessage, key, name] of cases) {
       const err = engine.wrapError(
-        { code, sqlMessage, message: `(conn) ${sqlMessage}` },
+        code === ''
+          ? { errno: 3819, sqlMessage, message: `(conn) ${sqlMessage}` }
+          : { code, sqlMessage, message: `(conn) ${sqlMessage}` },
         q,
       );
       asserts.assertEquals(err.context[key], name, code);
@@ -481,43 +508,53 @@ describe({
         const engine = new MariaEngine('quoted', TEST_CONFIG);
         const r = await engine.execute({
           sql: `SELECT ':a:' AS t, :a: AS v, 'it\\'s :zz:' AS d, ` +
-            `TO_CHAR(:ts:, 'HH24:MI:SS') AS c # :zz:`,
+            `DATE_FORMAT(:ts:, '%H:%i:%s HH24:MI:SS') AS c # :zz:`,
           params: { a: 1, ts: new Date('2026-01-15T20:04:05Z') },
         });
-        asserts.assertEquals(r.data, [
-          { t: ':a:', v: 1, d: "it's :zz:", c: '20:04:05' },
-        ]);
+        // MySQL types an integer literal BIGINT, which reads as a bigint.
+        asserts.assertEquals(r.data, [{
+          t: ':a:',
+          v: flavour === 'mysql' ? 1n : 1,
+          d: "it's :zz:",
+          c: '20:04:05 HH24:MI:SS',
+        }]);
         await engine.disconnect();
       });
 
-      it('fails a statement whose value cannot be decoded, and keeps the connection', async () => {
-        const engine = new MariaEngine('undecodable', {
-          ...TEST_CONFIG,
-          pool: { min: 0, max: 1 },
-        });
-        const t = tableName('undecodable');
-        const connectionId = async () =>
-          (await engine.execute({ sql: 'SELECT CONNECTION_ID() AS id' }))
-            .data[0]!.id;
-        try {
-          await engine.execute({ sql: `CREATE TABLE ${t} (v BIT)` });
-          await engine.execute({ sql: `INSERT INTO ${t} VALUES (1)` });
-          const before = await connectionId();
-          // JSON_OBJECT writes a BIT value as its raw bits, which is not JSON.
-          const e = await asserts.assertRejects(
-            () =>
-              engine.execute({
-                sql: `SELECT JSON_OBJECT('v', v) AS j FROM ${t}`,
-              }),
-            EngineError,
-          );
-          asserts.assertEquals(e.code, 'QUERY_EXECUTION_FAILED');
-          asserts.assertInstanceOf(e.cause, SyntaxError);
-          asserts.assertEquals(await connectionId(), before);
-        } finally {
-          await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
-          await engine.disconnect();
-        }
+      // MySQL's JSON_OBJECT writes a BIT value as valid JSON.
+      it({
+        name:
+          'fails a statement whose value cannot be decoded, and keeps the connection',
+        ignore: flavour === 'mysql',
+        fn: async () => {
+          const engine = new MariaEngine('undecodable', {
+            ...TEST_CONFIG,
+            pool: { min: 0, max: 1 },
+          });
+          const t = tableName('undecodable');
+          const connectionId = async () =>
+            (await engine.execute({ sql: 'SELECT CONNECTION_ID() AS id' }))
+              .data[0]!.id;
+          try {
+            await engine.execute({ sql: `CREATE TABLE ${t} (v BIT)` });
+            await engine.execute({ sql: `INSERT INTO ${t} VALUES (1)` });
+            const before = await connectionId();
+            // JSON_OBJECT writes a BIT value as its raw bits, which is not JSON.
+            const e = await asserts.assertRejects(
+              () =>
+                engine.execute({
+                  sql: `SELECT JSON_OBJECT('v', v) AS j FROM ${t}`,
+                }),
+              EngineError,
+            );
+            asserts.assertEquals(e.code, 'QUERY_EXECUTION_FAILED');
+            asserts.assertInstanceOf(e.cause, SyntaxError);
+            asserts.assertEquals(await connectionId(), before);
+          } finally {
+            await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
+            await engine.disconnect();
+          }
+        },
       });
     });
   },
@@ -848,9 +885,10 @@ describe({
             sql:
               `SELECT CAST(NULL AS DATE) AS none, CAST('0000-00-00' AS DATE) AS zero`,
           });
+          // MySQL's default sql_mode has NO_ZERO_DATE: the cast is NULL.
           asserts.assertEquals(edge.data[0], {
             none: null,
-            zero: '0000-00-00',
+            zero: flavour === 'mysql' ? null : '0000-00-00',
           });
           await asserts.assertRejects(
             () =>
@@ -1403,6 +1441,32 @@ describe({
           await engine.disconnect();
         }
       });
+
+      it('a SELECT … INTO @var stays a read: the savepoint rollback keeps the variable', async () => {
+        const engine = new MariaEngine('maria-txform-9', TEST_CONFIG);
+        await engine.connect();
+        const t = tableName('txform_sp_into');
+        try {
+          await engine.execute({
+            sql: `CREATE TABLE ${t} (id INT PRIMARY KEY)`,
+          });
+          await engine.execute({ sql: `INSERT INTO ${t} VALUES (1)` });
+          const v = await engine.transaction(async (tx) => {
+            await tx.transaction(async (sp) => {
+              await sp.execute({ sql: 'SELECT 5 INTO @drivers_sp_into' });
+              await asserts.assertRejects(() =>
+                sp.execute({ sql: `INSERT INTO ${t} VALUES (1)` })
+              );
+            });
+            const r = await tx.execute({ sql: 'SELECT @drivers_sp_into AS v' });
+            return Number((r.data[0] as { v: unknown }).v);
+          });
+          asserts.assertStrictEquals(v, 5);
+        } finally {
+          await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
+          await engine.disconnect();
+        }
+      });
     });
 
     describe('stats and events', () => {
@@ -1439,6 +1503,436 @@ describe({
         await engine.disconnect();
         asserts.assertEquals(events.length, 2);
       });
+    });
+  },
+});
+
+describe({
+  name: 'drivers.MariaEngine rows an INSERT or UPSERT returns',
+  ignore: !mariaAvailable,
+  fn: () => {
+    // MariaDB returns them with RETURNING; MySQL has none, and the engine
+    // reads them back by key.
+    const withTable = async (
+      ddl: string,
+      fn: (engine: MariaEngine, t: string) => Promise<void>,
+    ) => {
+      const engine = new MariaEngine('maria-returned', TEST_CONFIG);
+      const t = tableName('returned');
+      try {
+        await engine.execute({ sql: `CREATE TABLE ${t} ${ddl}` });
+        await fn(engine, t);
+      } finally {
+        await engine.execute({ sql: `DROP TABLE IF EXISTS ${t}` });
+        await engine.disconnect();
+      }
+    };
+
+    it('INSERT returns each row as stored, AUTO_INCREMENT keys and column defaults filled in', async () => {
+      await withTable(
+        "(id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(20), tag VARCHAR(10) DEFAULT 'new')",
+        async (engine, t) => {
+          const r = await engine.insert({
+            type: 'INSERT',
+            table: t,
+            columns: ['id', 'name', 'tag'],
+            data: [{ name: 'a' }, { id: 50, name: 'b' }, { name: 'c' }],
+          });
+          asserts.assertEquals(r.count, 3);
+          asserts.assertEquals(r.data, [
+            { id: 1, name: 'a', tag: 'new' },
+            { id: 50, name: 'b', tag: 'new' },
+            // The given 50 moved the counter on.
+            { id: 51, name: 'c', tag: 'new' },
+          ]);
+          const narrow = await engine.insert({
+            type: 'INSERT',
+            table: t,
+            columns: ['id', 'name', 'tag'],
+            data: { name: 'd' },
+            projection: ['name'],
+          });
+          asserts.assertEquals(narrow.data, [{ name: 'd' }]);
+        },
+      );
+    });
+
+    it('INSERT returns a key the server computes, as stored', async () => {
+      await withTable(
+        '(id CHAR(36) PRIMARY KEY, name VARCHAR(20))',
+        async (engine, t) => {
+          const uuid = { $$_expression: 'UUID' } as const;
+          const r = await engine.insert<{ id: string; name: string }>({
+            type: 'INSERT',
+            table: t,
+            columns: ['id', 'name'],
+            data: [{ id: uuid, name: 'a' }, { id: uuid, name: 'b' }],
+          });
+          const stored = await engine.execute<{ id: string; name: string }>({
+            sql: `SELECT id, name FROM ${t} ORDER BY name`,
+          });
+          asserts.assertEquals(r.data, stored.data);
+          asserts.assertNotEquals(r.data[0]!.id, r.data[1]!.id);
+        },
+      );
+    });
+
+    it('INSERT returns rows of a composite key, in the order given', async () => {
+      await withTable(
+        '(a INT, b VARCHAR(5), v INT, PRIMARY KEY (a, b))',
+        async (engine, t) => {
+          const rows = [{ a: 2, b: 'y', v: 1 }, { a: 1, b: 'z', v: 2 }];
+          const r = await engine.insert({
+            type: 'INSERT',
+            table: t,
+            columns: ['a', 'b', 'v'],
+            data: rows,
+          });
+          asserts.assertEquals(r.data, rows);
+        },
+      );
+    });
+
+    it('UPSERT returns each row as stored after the write, the stored key included', async () => {
+      await withTable(
+        '(code VARCHAR(10) PRIMARY KEY, hits INT)',
+        async (engine, t) => {
+          await engine.execute({ sql: `INSERT INTO ${t} VALUES ('x', 1)` });
+          const r = await engine.upsert({
+            type: 'UPSERT',
+            table: t,
+            columns: ['code', 'hits'],
+            data: [{ code: 'X', hits: 5 }, { code: 'y', hits: 1 }],
+            conflictKeys: ['@code'],
+            updateSet: { hits: { $$_expression: 'ADD', args: ['@hits', 1] } },
+          });
+          asserts.assertEquals(r.data, [
+            { code: 'x', hits: 2 },
+            { code: 'y', hits: 1 },
+          ]);
+        },
+      );
+    });
+
+    it('finds a row by a key the column stores in another form than sent', async () => {
+      await withTable(
+        '(day DATE, amount DECIMAL(6, 2), code BINARY(4), v INT, ' +
+          'PRIMARY KEY (day, amount, code))',
+        async (engine, t) => {
+          const r = await engine.insert<Record<string, unknown>>({
+            type: 'INSERT',
+            table: t,
+            columns: ['day', 'amount', 'code', 'v'],
+            data: {
+              day: new Date('2026-03-01T10:30:00Z'),
+              amount: 1.555,
+              code: new Uint8Array([1, 2]),
+              v: 1,
+            },
+          });
+          const stored = await engine.execute({ sql: `SELECT * FROM ${t}` });
+          asserts.assertEquals(r.data, stored.data);
+        },
+      );
+    });
+
+    it('UPSERT returns a row whose conflict key is NULL, which never conflicts', async () => {
+      await withTable(
+        '(id INT PRIMARY KEY, tag VARCHAR(10) UNIQUE, v INT)',
+        async (engine, t) => {
+          await engine.execute({ sql: `INSERT INTO ${t} VALUES (1, 'a', 1)` });
+          const r = await engine.upsert({
+            type: 'UPSERT',
+            table: t,
+            columns: ['id', 'tag', 'v'],
+            data: [
+              { id: 2, tag: null, v: 2 },
+              { id: 3, tag: 'a', v: 3 },
+              { id: 4, tag: null, v: 4 },
+            ],
+            conflictKeys: ['@tag'],
+            updateOnConflict: ['@v'],
+          });
+          asserts.assertEquals(r.data, [
+            { id: 2, tag: null, v: 2 },
+            { id: 1, tag: 'a', v: 3 },
+            { id: 4, tag: null, v: 4 },
+          ]);
+        },
+      );
+    });
+
+    it('a row with nothing to find it by: no primary key, or a key the column default fills', async () => {
+      await withTable('(name VARCHAR(20))', async (engine, t) => {
+        const r = await engine.insert({
+          type: 'INSERT',
+          table: t,
+          columns: ['name'],
+          data: { name: 'a' },
+        });
+        asserts.assertEquals(r.count, 1);
+        asserts.assertEquals(
+          r.data,
+          flavour === 'mysql' ? [] : [{ name: 'a' }],
+        );
+      });
+      await withTable(
+        "(id VARCHAR(10) DEFAULT 'k' PRIMARY KEY, name VARCHAR(20))",
+        async (engine, t) => {
+          const insert = () =>
+            engine.insert({
+              type: 'INSERT',
+              table: t,
+              columns: ['id', 'name'],
+              data: { name: 'a' },
+            });
+          if (flavour !== 'mysql') {
+            asserts.assertEquals((await insert()).data, [
+              { id: 'k', name: 'a' },
+            ]);
+            return;
+          }
+          const e = await asserts.assertRejects(insert, EngineError);
+          asserts.assertEquals(e.code, 'UNSUPPORTED_OPERATION');
+          const left = await engine.execute({ sql: `SELECT * FROM ${t}` });
+          asserts.assertEquals(left.data, []);
+        },
+      );
+      await withTable(
+        '(id INT AUTO_INCREMENT PRIMARY KEY, tag VARCHAR(10) UNIQUE)',
+        async (engine, t) => {
+          // An UPSERT's AUTO_INCREMENT numbers skip, so none is counted.
+          const upsert = () =>
+            engine.upsert({
+              type: 'UPSERT',
+              table: t,
+              columns: ['id', 'tag'],
+              data: { tag: null },
+              conflictKeys: ['@tag'],
+            });
+          if (flavour !== 'mysql') {
+            asserts.assertEquals((await upsert()).data, [{ id: 1, tag: null }]);
+            return;
+          }
+          const e = await asserts.assertRejects(upsert, EngineError);
+          asserts.assertEquals(e.code, 'UNSUPPORTED_OPERATION');
+        },
+      );
+    });
+
+    it('UPSERT returns the row when engines write the same new key at once', async () => {
+      await withTable(
+        '(code VARCHAR(10) PRIMARY KEY, v INT)',
+        async (_engine, t) => {
+          const engines = Array.from(
+            { length: 8 },
+            (_, i) => new MariaEngine(`maria-race-${i}`, TEST_CONFIG),
+          );
+          try {
+            for (let round = 0; round < 10; round++) {
+              const code = `k${round}`;
+              const results = await Promise.allSettled(
+                engines.map((engine) =>
+                  engine.upsert({
+                    type: 'UPSERT',
+                    table: t,
+                    columns: ['code', 'v'],
+                    data: { code, v: 1 },
+                    conflictKeys: ['@code'],
+                  })
+                ),
+              );
+              for (const r of results) {
+                if (r.status === 'rejected') throw r.reason;
+                asserts.assertEquals(r.value.data, [{ code, v: 1 }]);
+              }
+            }
+          } finally {
+            await Promise.all(engines.map((engine) => engine.disconnect()));
+          }
+        },
+      );
+    });
+
+    it({
+      name:
+        'UPSERT in a transaction returns a row written since the transaction read the table',
+      // MariaDB 11.6+ refuses the write itself, under its default
+      // innodb_snapshot_isolation; RETURNING needs no read-back there.
+      ignore: flavour !== 'mysql',
+      fn: async () => {
+        await withTable(
+          '(code VARCHAR(10) PRIMARY KEY, v INT)',
+          async (engine, t) => {
+            const other = new MariaEngine('maria-returned-other', TEST_CONFIG);
+            try {
+              const data = await engine.transaction(async (tx) => {
+                await engine.execute({
+                  sql: `SELECT * FROM ${t}`,
+                  transactionId: tx.id,
+                });
+                await other.execute({
+                  sql: `INSERT INTO ${t} VALUES ('k', 1)`,
+                });
+                const r = await engine.upsert({
+                  type: 'UPSERT',
+                  table: t,
+                  columns: ['code', 'v'],
+                  data: { code: 'k', v: 1 },
+                  conflictKeys: ['@code'],
+                }, tx.id);
+                return r.data;
+              });
+              asserts.assertEquals(data, [{ code: 'k', v: 1 }]);
+            } finally {
+              await other.disconnect();
+            }
+          },
+        );
+      },
+    });
+
+    it('UPSERT that two rows match by different unique keys is refused on MySQL, not guessed', async () => {
+      await withTable(
+        '(id INT AUTO_INCREMENT PRIMARY KEY, u VARCHAR(5) UNIQUE, ' +
+          'e VARCHAR(5) UNIQUE, n INT)',
+        async (engine, t) => {
+          await engine.execute({
+            sql: `INSERT INTO ${t} VALUES (1, 'a', 'x', 1), (2, 'b', 'y', 2)`,
+          });
+          const upsert = () =>
+            engine.upsert({
+              type: 'UPSERT',
+              table: t,
+              columns: ['id', 'u', 'e', 'n'],
+              data: { u: 'b', e: 'x', n: 99 },
+              conflictKeys: ['@e'],
+              updateOnConflict: ['@n'],
+            });
+          if (flavour !== 'mysql') {
+            // MariaDB returns the row it updated: the first unique key hit.
+            asserts.assertEquals((await upsert()).data, [
+              { id: 2, u: 'b', e: 'y', n: 99 },
+            ]);
+            return;
+          }
+          const e = await asserts.assertRejects(upsert, EngineError);
+          asserts.assertEquals(e.code, 'QUERY_EXECUTION_FAILED');
+          // The write is rolled back with the read-back.
+          const left = await engine.execute({
+            sql: `SELECT * FROM ${t} ORDER BY id`,
+          });
+          asserts.assertEquals(left.data, [
+            { id: 1, u: 'a', e: 'x', n: 1 },
+            { id: 2, u: 'b', e: 'y', n: 2 },
+          ]);
+        },
+      );
+    });
+
+    it('UPSERT that hits the primary key returns that row, whatever the conflict keys', async () => {
+      await withTable(
+        '(id INT PRIMARY KEY, e VARCHAR(5) UNIQUE, n INT)',
+        async (engine, t) => {
+          await engine.execute({ sql: `INSERT INTO ${t} VALUES (1, 'x', 1)` });
+          const r = await engine.upsert({
+            type: 'UPSERT',
+            table: t,
+            columns: ['id', 'e', 'n'],
+            data: { id: 1, e: 'z', n: 2 },
+            conflictKeys: ['@e'],
+            updateOnConflict: ['@n'],
+          });
+          asserts.assertEquals(r.data, [{ id: 1, e: 'x', n: 2 }]);
+        },
+      );
+    });
+
+    it('UPSERT is refused on MySQL before writing when a unique key the row leaves out can still conflict', async () => {
+      await withTable(
+        '(id INT AUTO_INCREMENT PRIMARY KEY, code VARCHAR(5) UNIQUE, ' +
+          "slug VARCHAR(5) NOT NULL DEFAULT 's' UNIQUE)",
+        async (engine, t) => {
+          const upsert = () =>
+            engine.upsert({
+              type: 'UPSERT',
+              table: t,
+              columns: ['id', 'code', 'slug'],
+              data: { code: 'a' },
+              conflictKeys: ['@code'],
+            });
+          if (flavour !== 'mysql') {
+            asserts.assertEquals((await upsert()).data, [
+              { id: 1, code: 'a', slug: 's' },
+            ]);
+            return;
+          }
+          const e = await asserts.assertRejects(upsert, EngineError);
+          asserts.assertEquals(e.code, 'UNSUPPORTED_OPERATION');
+          const left = await engine.execute({ sql: `SELECT * FROM ${t}` });
+          asserts.assertEquals(left.data, []);
+        },
+      );
+    });
+
+    it('UPSERT finds the row the column collation matched, accents aside', async () => {
+      await withTable(
+        '(code VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci ' +
+          'PRIMARY KEY, hits INT)',
+        async (engine, t) => {
+          await engine.execute({
+            sql: `INSERT INTO ${t} VALUES ('résumé', 1)`,
+          });
+          const r = await engine.upsert({
+            type: 'UPSERT',
+            table: t,
+            columns: ['code', 'hits'],
+            data: { code: 'resume', hits: 5 },
+            conflictKeys: ['@code'],
+          });
+          asserts.assertEquals(r.data, [{ code: 'résumé', hits: 5 }]);
+        },
+      );
+    });
+
+    it('INSERT numbers an AUTO_INCREMENT id of 0, unless sql_mode has NO_AUTO_VALUE_ON_ZERO', async () => {
+      await withTable(
+        '(id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(10))',
+        async (engine, t) => {
+          const insert = (data: Query<'INSERT'>['data'], tx?: string) =>
+            engine.insert({
+              type: 'INSERT',
+              table: t,
+              columns: ['id', 'name'],
+              data,
+            }, tx);
+          asserts.assertEquals(
+            (await insert([{ id: 0, name: 'a' }, { name: 'b' }])).data,
+            [{ id: 1, name: 'a' }, { id: 2, name: 'b' }],
+          );
+          const kept = await engine.transaction(async (tx) => {
+            const set = (sql: string) =>
+              engine.execute({ sql, transactionId: tx.id });
+            await set('SET @tundra_mode = @@SESSION.sql_mode');
+            await set(
+              "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO')",
+            );
+            try {
+              // Left out, the id would be DEFAULT: 0 in this mode.
+              return (await insert([{ id: 0, name: 'c' }, {
+                id: null,
+                name: 'd',
+              }], tx.id)).data;
+            } finally {
+              await set('SET SESSION sql_mode = @tundra_mode');
+            }
+          });
+          asserts.assertEquals(kept, [
+            { id: 0, name: 'c' },
+            { id: 3, name: 'd' },
+          ]);
+        },
+      );
     });
   },
 });
@@ -1691,5 +2185,93 @@ describe('drivers.MariaEngine undecodable value (no DB)', () => {
       await engine.disconnect();
       server.close();
     }
+  });
+});
+
+const COM_PING = 0x0e;
+
+describe('drivers.MariaEngine server flavour (no DB)', () => {
+  const users: Query<'INSERT'> = {
+    type: 'INSERT',
+    table: 'users',
+    columns: ['id', 'name'],
+    data: { id: 1, name: 'Ada' },
+  };
+  /** The statements the engine sends, the connector's own left out. */
+  const statementsOf = async (version: string) => {
+    const server = await fakeMariaServer(undefined, {}, version);
+    const engine = new MariaEngine('maria-flavour', {
+      host: '127.0.0.1',
+      port: server.port,
+      database: 'app',
+      username: 'app',
+      pool: { min: 0, max: 1 },
+    });
+    try {
+      asserts.assertEquals(engine.Flavour, undefined);
+      await engine.insert(users);
+      await engine.createTable({
+        type: 'CREATE_TABLE',
+        table: 'tokens',
+        columns: { id: { type: 'UUID' } },
+      });
+      await engine.createIndex({
+        type: 'CREATE_INDEX',
+        table: 'users',
+        index: 'users_name',
+        columns: ['@name'],
+        ifNotExists: true,
+      });
+      return {
+        flavour: engine.Flavour,
+        statements: server.statements.filter((sql) =>
+          !/^(SET |START TRANSACTION$)/.test(sql)
+        ),
+        pings: server.commands.filter((c) => c === COM_PING).length,
+      };
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  };
+
+  it('writes MariaDB SQL to a MariaDB server', async () => {
+    const { flavour, statements, pings } = await statementsOf(
+      '5.5.5-11.8.0-MariaDB',
+    );
+    asserts.assertEquals(flavour, 'mariadb');
+    // The flavour is read from the connection the INSERT opens.
+    asserts.assertEquals(pings, 0);
+    asserts.assertEquals(statements, [
+      "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada') RETURNING `id`, `name`;",
+      'CREATE TABLE `tokens` (`id` UUID);',
+      'CREATE INDEX IF NOT EXISTS `users_name` ON `users` (`name`);',
+    ]);
+  });
+
+  it('writes MySQL SQL to a MySQL server, from its first statement', async () => {
+    const { flavour, statements } = await statementsOf('8.4.0');
+    asserts.assertEquals(flavour, 'mysql');
+    // The INSERT's table is looked up first; the fake server reports no
+    // such table, so no row is read back. The index name is looked up too.
+    asserts.assertEquals(statements.map((sql) => sql.slice(0, 26)), [
+      "SELECT 'c' AS kind, COLUMN",
+      'INSERT INTO `users` (`id`,',
+      'CREATE TABLE `tokens` (`id',
+      'SELECT 1 AS found FROM inf',
+      'CREATE INDEX `users_name` ',
+    ]);
+    asserts.assertEquals(
+      statements[1],
+      "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada');",
+    );
+    asserts.assertEquals(
+      statements[2],
+      'CREATE TABLE `tokens` (`id` CHAR(36));',
+    );
+    asserts.assertEquals(
+      statements[4],
+      'CREATE INDEX `users_name` ON `users` (`name`);',
+    );
   });
 });

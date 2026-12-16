@@ -144,7 +144,14 @@ export const UI_HISTORY: string = `(() => {
         );
       }
       history.pushState(
-        { __rapidHistory: { url: detail.url, target, swap: detail.swap } },
+        {
+          __rapidHistory: {
+            url: detail.url,
+            target,
+            swap: detail.swap,
+            swapStatus: detail.swapStatus,
+          },
+        },
         '',
         armed.pushUrl || detail.url,
       );
@@ -183,7 +190,10 @@ export const UI_HISTORY: string = `(() => {
     }
     restoring = true;
     const gen = ++restoreGen;
-    window.rapid.swap(entry.url, region, { swap: entry.swap }).then((ok) => {
+    // The recorded swapStatus too: a swap a listed status let through
+    // would otherwise come back as an error and a full reload.
+    const opts = { swap: entry.swap, swapStatus: entry.swapStatus };
+    window.rapid.swap(entry.url, region, opts).then((ok) => {
       // A newer popstate superseded this one (its request was aborted, so
       // ok is false exactly as it would be for a real failure) — the
       // newer restore owns the outcome now.

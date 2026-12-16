@@ -24,6 +24,9 @@ export type RapidErrorMeta = {
  * cause chains, and JSON serialization come along.
  */
 export class RapidError extends BaseError<RapidErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'RapidError';
+
   /** Raise `code`; `message` defaults to the registry's client-safe text. */
   constructor(
     code: RapidErrorCode,
@@ -40,7 +43,6 @@ export class RapidError extends BaseError<RapidErrorMeta> {
       { code, details: options.details, debug: options.debug },
       options.cause,
     );
-    if (new.target === RapidError) this.name = 'RapidError';
   }
 
   /** The registered error code. */

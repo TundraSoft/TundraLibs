@@ -595,8 +595,9 @@ const CASES: Case[] = [
     },
   },
   {
-    // ARRAY_AGG and JSON_ROW are json_group_array on SQLite. DISTINCT
-    // stays inside the aggregate call.
+    // ARRAY_AGG and JSON_ROW are json_group_array on SQLite, each value
+    // written by its storage class. DISTINCT stays inside the aggregate
+    // call.
     name: 'SELECT ARRAY_AGG and JSON_ROW on SQLite → json_group_array',
     method: 'select',
     query: {
@@ -612,7 +613,7 @@ const CASES: Case[] = [
     expected: {
       sqlite: {
         sql:
-          `SELECT json_group_array(DISTINCT "tag") AS "tags", json_group_array(json_object(:p_0:, CASE typeof("id") WHEN 'real' THEN json(printf('%!.17g', "id")) WHEN 'blob' THEN '\\x' || hex("id") ELSE "id" END)) AS "rows" FROM "orders"`,
+          `SELECT json_group_array(DISTINCT CASE typeof("tag") WHEN 'real' THEN json(printf('%!.17g', "tag")) WHEN 'blob' THEN '\\x' || hex("tag") ELSE "tag" END) AS "tags", json_group_array(json_object(:p_0:, CASE typeof("id") WHEN 'real' THEN json(printf('%!.17g', "id")) WHEN 'blob' THEN '\\x' || hex("id") ELSE "id" END)) AS "rows" FROM "orders"`,
         params: { p_0: 'id' },
       },
       postgres: {

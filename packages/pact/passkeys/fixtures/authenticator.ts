@@ -10,6 +10,7 @@
  * @module
  */
 import { decodeBase64Url, encodeBase64Url } from '@std/encoding';
+import type { PactPasskeyAlgorithm } from '../../types/mod.ts';
 
 // ── minimal CBOR encoder (maps, byte/text strings, ints) ────────────
 
@@ -82,12 +83,30 @@ export function ecdsaRawToDer(raw: Uint8Array): Uint8Array {
   const half = raw.length / 2;
   const r = derInteger(raw.slice(0, half));
   const s = derInteger(raw.slice(half));
-  return new Uint8Array([0x30, r.length + s.length, ...r, ...s]);
+  const length = r.length + s.length;
+  // P-521 signatures pass 127 bytes and need the long length form.
+  const header = length < 0x80 ? [0x30, length] : [0x30, 0x81, length];
+  return new Uint8Array([...header, ...r, ...s]);
 }
 
 // ── the authenticator ───────────────────────────────────────────────
 
 const FLAGS = { UP: 0x01, UV: 0x04, AT: 0x40 } as const;
+
+/** Key parameters and COSE labels for each algorithm. */
+const ALGORITHMS: Record<PactPasskeyAlgorithm, {
+  readonly cose: number;
+  readonly hash: string;
+  readonly curve?: string;
+  readonly crvLabel?: number;
+}> = {
+  ES256: { cose: -7, hash: 'SHA-256', curve: 'P-256', crvLabel: 1 },
+  ES384: { cose: -35, hash: 'SHA-384', curve: 'P-384', crvLabel: 2 },
+  ES512: { cose: -36, hash: 'SHA-512', curve: 'P-521', crvLabel: 3 },
+  RS256: { cose: -257, hash: 'SHA-256' },
+  RS384: { cose: -258, hash: 'SHA-384' },
+  RS512: { cose: -259, hash: 'SHA-512' },
+};
 
 async function sha256(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(
@@ -147,11 +166,12 @@ export type FixtureAuthenticator = {
  */
 export async function createAuthenticator(
   rpId: string,
-  algorithm: 'ES256' | 'RS256' = 'ES256',
+  algorithm: PactPasskeyAlgorithm = 'ES256',
 ): Promise<FixtureAuthenticator> {
-  const keys = algorithm === 'ES256'
+  const spec = ALGORITHMS[algorithm];
+  const keys = spec.curve !== undefined
     ? await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
+      { name: 'ECDSA', namedCurve: spec.curve },
       true,
       ['sign', 'verify'],
     )
@@ -160,7 +180,7 @@ export async function createAuthenticator(
         name: 'RSASSA-PKCS1-v1_5',
         modulusLength: 2048,
         publicExponent: new Uint8Array([1, 0, 1]),
-        hash: 'SHA-256',
+        hash: spec.hash,
       },
       true,
       ['sign', 'verify'],
@@ -170,17 +190,17 @@ export async function createAuthenticator(
   const credentialId = encodeBase64Url(credentialIdBytes);
   const rpIdHash = await sha256(new TextEncoder().encode(rpId));
 
-  const cosePublicKey = algorithm === 'ES256'
+  const cosePublicKey = spec.curve !== undefined
     ? new Map<number, unknown>([
       [1, 2], // kty EC2
-      [3, -7], // alg ES256
-      [-1, 1], // crv P-256
+      [3, spec.cose],
+      [-1, spec.crvLabel!],
       [-2, decodeBase64Url(jwk.x!)],
       [-3, decodeBase64Url(jwk.y!)],
     ])
     : new Map<number, unknown>([
       [1, 3], // kty RSA
-      [3, -257], // alg RS256
+      [3, spec.cose],
       [-1, decodeBase64Url(jwk.n!)],
       [-2, decodeBase64Url(jwk.e!)],
     ]);
@@ -196,10 +216,10 @@ export async function createAuthenticator(
   }
 
   async function sign(data: Uint8Array): Promise<Uint8Array> {
-    if (algorithm === 'ES256') {
+    if (spec.curve !== undefined) {
       const raw = new Uint8Array(
         await crypto.subtle.sign(
-          { name: 'ECDSA', hash: 'SHA-256' },
+          { name: 'ECDSA', hash: spec.hash },
           keys.privateKey,
           data as BufferSource,
         ),

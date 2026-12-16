@@ -4,7 +4,7 @@ import { type DigestAlgorithms, generateTOTP, verifyTOTP } from './mod.ts';
 
 describe('crypt.TOTP', () => {
   it('TOTP - Check if the length is as specified', async () => {
-    for (let i = 6; i <= 40; i++) {
+    for (let i = 6; i <= 9; i++) {
       asserts.assertEquals(
         (await generateTOTP('12345678901234567890', {
           epoch: Date.now(),
@@ -103,11 +103,13 @@ describe('crypt.TOTP', () => {
       'Time period must be at least 1 second',
     );
 
-    await asserts.assertRejects(
-      () => generateTOTP('12345678901234567890', { length: 0 }),
-      Error,
-      'OTP length must be a non-negative integer',
-    );
+    for (const length of [0, 5, 10]) {
+      await asserts.assertRejects(
+        () => generateTOTP('12345678901234567890', { length }),
+        Error,
+        'OTP length must be an integer from 6 to 9',
+      );
+    }
   });
 
   it('TOTP - Different Periods', async () => {
@@ -259,6 +261,19 @@ describe('crypt.TOTP', () => {
       Error,
       'Window must be a non-negative integer',
     );
+  });
+
+  it('verifyTOTP - an out-of-range length throws, whatever the code', async () => {
+    const key = '12345678901234567890';
+    for (const length of [0, 5, 6.5, 10]) {
+      for (const otp of ['123456', '12345', '1234567890']) {
+        await asserts.assertRejects(
+          () => verifyTOTP(otp, key, { length }),
+          Error,
+          'OTP length must be an integer from 6 to 9',
+        );
+      }
+    }
   });
 
   it('verifyTOTP - All Algorithms', async () => {

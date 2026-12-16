@@ -30,6 +30,9 @@ export type SloggerFinalizeFailure = {
  */
 export class SloggerFinalizeError
   extends SloggerError<{ failures: SloggerFinalizeFailure[] }> {
+  /** @ignore */
+  static override readonly errorName: string = 'SloggerFinalizeError';
+
   /**
    * Summarises the failing handler names into the message and chains the
    * first failure as `cause`.
@@ -44,7 +47,6 @@ export class SloggerFinalizeError
       { failures },
       failures[0]?.error instanceof Error ? failures[0].error : undefined,
     );
-    if (new.target === SloggerFinalizeError) this.name = 'SloggerFinalizeError';
   }
 
   /**

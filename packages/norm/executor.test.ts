@@ -203,6 +203,8 @@ describe('norm.executor (seam adapters)', () => {
     };
     return {
       ex: sqlExecutor(engine as unknown as AnySQLEngine),
+      /** A second executor on the same engine, as a second Norm has. */
+      again: () => sqlExecutor(engine as unknown as AnySQLEngine),
       calls,
       commits,
       rollbacks,
@@ -403,6 +405,100 @@ describe('norm.executor (seam adapters)', () => {
       () => maria.ex.withAdvisoryLock('k', 1_000, () => Promise.resolve()),
       NormAdvisoryLockError,
     );
+  });
+
+  it('advisory locks: a second caller that fails to take a held lock leaves it reported held', async () => {
+    const maria = fakeLockEngine({
+      dialect: 'MARIA',
+      poolMax: 8,
+      // GET_LOCK for the holder, GET_LOCK refused for the second caller,
+      // then IS_USED_LOCK.
+      answers: [{ locked: 1 }, { locked: 0 }, { locked: 1 }],
+    });
+    const held = await maria.ex.withAdvisoryLock('k', 1_000, async () => {
+      await asserts.assertRejects(
+        () => maria.ex.withAdvisoryLock('k', 0, () => Promise.resolve()),
+        NormAdvisoryLockError,
+      );
+      return await maria.ex.advisoryLockHeld!('k');
+    });
+    asserts.assertEquals(held, true);
+  });
+
+  it('advisory locks: two holders of one key each ask about, and unpin, only their own', async () => {
+    // Caller 1 holds `k`; caller 2 takes it too, as after caller 1's
+    // connection closed. Caller 1 checks and leaves, then caller 2 checks.
+    const twoHolders = async (ex: Executor) => {
+      let entered!: () => void;
+      const inside = new Promise<void>((r) => entered = r);
+      let leave!: () => void;
+      const left = new Promise<void>((r) => leave = r);
+      let second!: Promise<boolean>;
+      await ex.withAdvisoryLock('k', 1_000, async (first) => {
+        second = ex.withAdvisoryLock('k', 1_000, async (own) => {
+          entered();
+          await left;
+          return await ex.advisoryLockHeld!('k', own);
+        });
+        await inside;
+        await ex.advisoryLockHeld!('k', first);
+      });
+      leave();
+      return await second;
+    };
+    const pg = fakeLockEngine({
+      dialect: 'POSTGRES',
+      poolMax: 8,
+      answers: [{ locked: true }],
+    });
+    asserts.assertEquals(await twoHolders(pg.ex), true);
+    asserts.assertEquals(
+      pg.calls.filter((c) => c.sql.includes('pg_locks')).map((c) => c.txId),
+      ['lock-tx-1', 'lock-tx-2'],
+    );
+  });
+
+  it('advisory locks (single-connection): a second caller waits for the first, up to its timeout', async () => {
+    // The server lets its one session take its own lock again, so the
+    // fake grants every acquire; only the executor keeps callers apart,
+    // also through a second executor on the same engine.
+    for (const dialect of ['POSTGRES', 'MARIA']) {
+      const one = fakeLockEngine({
+        dialect,
+        poolMax: 1,
+        answers: [dialect === 'MARIA' ? { locked: 1 } : { locked: true }],
+      });
+      const order: string[] = [];
+      let release!: () => void;
+      const released = new Promise<void>((r) => release = r);
+      let entered!: () => void;
+      const inside = new Promise<void>((r) => entered = r);
+      const first = one.ex.withAdvisoryLock('k', 1_000, async () => {
+        entered();
+        await released;
+        order.push('first done');
+      });
+      await inside;
+      await asserts.assertRejects(
+        () =>
+          one.again().withAdvisoryLock('k', 50, () => {
+            order.push('refused ran');
+            return Promise.resolve();
+          }),
+        NormAdvisoryLockError,
+      );
+      const second = one.ex.withAdvisoryLock('k', 1_000, () => {
+        order.push('second ran');
+        return Promise.resolve();
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      order.push('first leaves');
+      release();
+      await Promise.all([first, second]);
+      asserts.assertEquals(order, ['first leaves', 'first done', 'second ran']);
+      // Another key is not held back.
+      await one.ex.withAdvisoryLock('other', 0, () => Promise.resolve());
+    }
   });
 
   it('advisory locks (single-connection): pooled acquire/unlock, naturally affine', async () => {

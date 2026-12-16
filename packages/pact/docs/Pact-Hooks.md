@@ -25,7 +25,7 @@ immediate.
 
 | Feature                                    | Hooks required                                                                                                                                                         |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hasPermission` / `assert` / `principalOf` | `getPrincipal`, or `getUser`, or `getApiKey`                                                                                                                           |
+| `hasPermission` / `assert` / `principalOf` | `getPrincipal`, or `getUser`, or `getApiKey`, or `getSigningKey`                                                                                                       |
 | `principalsOf`                             | as `principalOf`; `getPrincipals` (with `getPrincipal`) resolves the cache misses in one call instead of one lookup each                                               |
 | `register`                                 | `getUser` + `createUser`                                                                                                                                               |
 | `login` / `verifyCredentials`              | `getUser`, plus a session store (below)                                                                                                                                |
@@ -33,8 +33,10 @@ immediate.
 | `authenticate` `BEARER`                    | the session store + `getUser`/`getPrincipal`                                                                                                                           |
 | `authenticate` `BASIC`                     | `getUser`                                                                                                                                                              |
 | `authenticate` `APIKEY` / `HMAC`           | `getApiKey`                                                                                                                                                            |
-| HMAC middleware, nonce signed              | `claimNonce` when more than one process runs (otherwise tracked per process)                                                                                           |
+| `authenticate` `SIGNATURE`                 | `getSigningKey`                                                                                                                                                        |
+| HMAC / SIGNATURE middleware, nonce signed  | `claimNonce` when more than one process runs (otherwise tracked per process)                                                                                           |
 | `issueApiKey` / `revokeApiKey`             | `saveApiKey` / `revokeApiKey`                                                                                                                                          |
+| `registerSigningKey` / `revokeSigningKey`  | `saveSigningKey` / `revokeSigningKey`                                                                                                                                  |
 | `logoutAll`                                | `deleteSessions`                                                                                                                                                       |
 | `setPassword` / password reset             | `setPassword` (+ `saveResetToken` / `consumeResetToken` for the reset flow)                                                                                            |
 | Custom password hashing (not PBKDF2)       | `hashPassword` + `verifyPassword`, together — checked at construction ([Security](Pact-Security.md#password-hashing))                                                  |
@@ -52,6 +54,7 @@ All shapes are exported from `@tundralibs/pact/types`.
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `PactStoredUser`        | `id`, `status`, `passwordHash?`, `mfaSecret?`, `grants`, `metadata?`                                                    |
 | `PactStoredApiKey`      | `id`, `userId?`, `status`, `secret` (raw at this boundary), `grants`, `metadata?`                                       |
+| `PactStoredSigningKey`  | `id`, `userId?`, `status`, `publicKey` (JWK string), `algorithm`, `grants`, `metadata?`                                 |
 | `PactStoredSession`     | `id` (token sha-256), `userId`, `expiresAt`, `generation?`, `rotatedAt?`, `metadata?`                                   |
 | `PactStoredResetToken`  | `id` (token sha-256), `userId`, `purpose` (`PASSWORD_RESET` \| `EMAIL_VERIFICATION`), `expiresAt`, `code?`, `attempts?` |
 | `PactStoredMagicLink`   | `id` (token sha-256), `identifier`, `expiresAt`, `code?`, `attempts?`, `metadata?`                                      |
@@ -93,6 +96,12 @@ points:
   owner's: to cap a key at its owner's current grants, or suspend it with
   its tenant, compute `grants` and `status` here. With an `apiKey` cache
   TTL, changes apply when the cached entry expires.
+- **`getSigningKey(keyId)`** returns the record `saveSigningKey` stored;
+  `grants` and `status` work as for `getApiKey`, under the `signingKey`
+  cache TTL. pact verifies with the stored `algorithm`, never one the
+  request names.
+- **`revokeSigningKey(keyId)`** deletes the record or flips its status to
+  an inactive one, as `revokeApiKey` does for API keys.
 - **`saveSession(session)`** should be an insert (or a
   conditional/keyed write), not a blind upsert of arbitrary ids: session ids
   are pact-minted, and a blind upsert lets a deleted session be resurrected
@@ -132,12 +141,13 @@ points:
 - **`claimNonce(keyId, nonce, ttl)`** records the nonce for that key for
   `ttl` seconds only if it is not already recorded, and returns whether it
   did: redis `SET <keyId>:<nonce> 1 NX EX <ttl>`, true on `OK`. The HMAC
-  middleware calls it for each signed request whose template signs
-  `${x-nonce}`.
+  and SIGNATURE middleware call it for each signed request whose template
+  signs `${x-nonce}`.
 
-Actor ids share one namespace across kinds: a user id and an API-key id
-must never collide (pact's generated `pact_ak_...` key ids make this true
-by construction; prefix your own ids if you mint them yourself).
+Actor ids share one namespace across kinds: user, API-key, and signing-key
+ids must never collide (pact's generated `pact_ak_...` and `pact_sk_...`
+key ids make this true by construction; prefix your own ids if you mint
+them yourself).
 
 ## How secrets are stored
 
@@ -148,6 +158,7 @@ shapes assume it:
 | ----------------------- | ------------------------------------------------ | ---------------------------------------------------------------- |
 | Password                | pbkdf2 hash (pact hashes it, or `hashPassword`)  | Verification only ever compares hashes                           |
 | API-key secret          | Encrypt at rest, app-side                        | APIKEY comparison and HMAC recomputation both need the raw bytes |
+| Signing-key public key  | Nothing — it is not secret                       | Only the client holds the private key that signs                 |
 | TOTP seed (`mfaSecret`) | Encrypt at rest, app-side                        | TOTP computation needs the raw seed                              |
 | Session / action tokens | Nothing — the stored `id` is the token's sha-256 | The raw token is shown once and never stored                     |
 

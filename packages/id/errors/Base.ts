@@ -37,8 +37,6 @@ import { BaseError } from '@tundralibs/utils/BaseError';
 export class IDError<
   M extends Record<string, unknown> = Record<string, unknown>,
 > extends BaseError<M> {
-  /** `'IDError'` for a IDError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === IDError
-    ? 'IDError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'IDError';
 }

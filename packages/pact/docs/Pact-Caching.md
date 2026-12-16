@@ -32,8 +32,9 @@ const pact = Pact.create({
 });
 ```
 
-Three cache types exist — `principal` (resolved actors with grants),
-`apiKey` (key records), `session` (session records). A type without a TTL
+Four cache types exist — `principal` (resolved actors with grants),
+`apiKey` (API-key records), `signingKey` (signing-key records, public keys
+only), `session` (session records). A type without a TTL
 (or with `0`) gets no cache instance and always hits the hook; TTLs are
 minutes, fixed per entry, capped at 30 days.
 
@@ -65,10 +66,11 @@ say so:
 | ------------------------- | ----------------------------------------------------------------- |
 | `invalidatePrincipal(id)` | Evicts one principal; also stale-marks every held bound principal |
 | `revokeApiKey(keyId)`     | Revokes via hook, evicts the key and its principal entries        |
+| `revokeSigningKey(keyId)` | Same, for a signing key                                           |
 | `clearCache()`            | Clears every type — the coarse escape hatch                       |
 
 Call `invalidatePrincipal` after any grants or status write and the change
-is immediate; forget it and the change lands within the TTL. All three
+is immediate; forget it and the change lands within the TTL. All four
 calls also bump the epoch that forces
 [bound principals](Pact-Security.md) to re-resolve at their next check.
 

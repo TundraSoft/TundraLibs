@@ -2,17 +2,19 @@
  * @fileoverview The neutral core: verdict shapes, the shared challenge
  * (realm, off), the never-anonymous rule, the call-site catalog check on
  * the typed guard, the signed HMAC exchange (freshness, response
- * signature, nonce echo), and key-bound payload encryption both ways.
+ * signature, nonce echo), public-key SIGNATURE requests, and key-bound
+ * payload encryption both ways.
  * @module
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
-import { signHMAC, verifyHMAC } from '@tundralibs/crypt/sign';
+import { signEd25519, signHMAC, verifyHMAC } from '@tundralibs/crypt/sign';
 import { createPactMiddleware } from './core.ts';
 import { contentDigest } from './template.ts';
 import { decryptJwe, encryptJwe } from '../jwe.ts';
 import { Pact, PactError } from '../mod.ts';
 import { serializeGrants } from '../grants.ts';
+import type { PactStoredSigningKey } from '../types/mod.ts';
 import type { PactMiddlewareRequest } from './types/mod.ts';
 
 const pact = Pact.create({
@@ -61,6 +63,9 @@ async function signed(
     /** Sign over {@link NONCE_TEMPLATE} instead of the default. */
     signNonce?: boolean;
     secret?: string;
+    keyId?: string;
+    /** The signature header's value; an HMAC under `secret` by default. */
+    sign?: (payload: string) => Promise<string>;
     headers?: Record<string, string>;
   } = {},
 ): Promise<PactMiddlewareRequest> {
@@ -75,8 +80,10 @@ async function signed(
       body,
     )}`;
   const headers: Record<string, string> = {
-    'x-key-id': 'k1',
-    'x-signature': await signHMAC(payload, input.secret ?? 's1'),
+    'x-key-id': input.keyId ?? 'k1',
+    'x-signature': input.sign === undefined
+      ? await signHMAC(payload, input.secret ?? 's1')
+      : await input.sign(payload),
     'x-timestamp': timestamp,
     ...(input.nonce === undefined ? {} : { 'x-nonce': input.nonce }),
     ...input.headers,
@@ -337,6 +344,66 @@ describe('createPactMiddleware — HMAC', () => {
     asserts.assert((await echoing.authenticate(await signed(unsigned))).ok);
   });
 
+  it('refuses a padded key id even when the trimmed id is warm in the cache', async () => {
+    const cached = Pact.create({
+      bits: { READ: 1n },
+      modulePermissions: { Post: ['READ'] },
+      hooks: {
+        getApiKey: (id) =>
+          id === 'k1'
+            ? {
+              id: 'k1',
+              status: 'ACTIVE',
+              secret: 's1',
+              grants: serializeGrants({ Post: 1n }),
+            }
+            : null,
+      },
+      options: { cache: { ttl: { apiKey: 60 } } },
+    });
+    const core = createPactMiddleware(cached, { hmac: {} });
+    asserts.assert((await core.authenticate(await signed())).ok);
+    // The default template does not sign x-key-id, so only the id changes.
+    for (const padded of ['k1\u00A0', '\u00A0k1']) {
+      const verdict = await core.authenticate(
+        await signed({ headers: { 'x-key-id': padded } }),
+      );
+      asserts.assert(!verdict.ok, JSON.stringify(padded));
+      asserts.assertEquals(verdict.denial.body, {
+        error: 'INVALID_CREDENTIALS',
+      });
+    }
+  });
+
+  it('claims a nonce under the resolved key, whatever spelling of its id was sent', async () => {
+    // A store that looks ids up case-insensitively resolves 'K1' to 'k1'.
+    const lenient = Pact.create({
+      bits: { READ: 1n },
+      modulePermissions: { Post: ['READ'] },
+      hooks: {
+        getApiKey: (id) =>
+          id.toLowerCase() === 'k1'
+            ? {
+              id: 'k1',
+              status: 'ACTIVE',
+              secret: 's1',
+              grants: serializeGrants({ Post: 1n }),
+            }
+            : null,
+      },
+    });
+    const core = createPactMiddleware(lenient, {
+      hmac: { template: NONCE_TEMPLATE },
+    });
+    const once = { nonce: 'n-case', signNonce: true };
+    asserts.assert((await core.authenticate(await signed(once))).ok);
+    const replay = await core.authenticate(
+      await signed({ ...once, headers: { 'x-key-id': 'K1' } }),
+    );
+    asserts.assert(!replay.ok);
+    asserts.assertEquals(replay.denial.body, { error: 'NONCE_REUSED' });
+  });
+
   it('claims nonces through the claimNonce hook for the whole timestamp window', async () => {
     const claims: [string, string, number][] = [];
     const hooked = Pact.create({
@@ -408,6 +475,110 @@ describe('createPactMiddleware — HMAC', () => {
         { hashAlgorithm: 'SHA-512' },
       ),
     );
+  });
+});
+
+describe('createPactMiddleware — SIGNATURE', () => {
+  const keys = new Map<string, PactStoredSigningKey>();
+  const signer = Pact.create({
+    bits: { READ: 1n },
+    modulePermissions: { Post: ['READ'] },
+    hooks: {
+      getApiKey: (id) =>
+        id === 'k1'
+          ? { id, status: 'ACTIVE', secret: 's1', grants: '{}' }
+          : null,
+      saveSigningKey: (key) => {
+        keys.set(key.id, key);
+      },
+      getSigningKey: (id) => keys.get(id) ?? null,
+    },
+  });
+  /** A registered Ed25519 client: its key id and its header signer. */
+  const client = (async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, [
+      'sign',
+      'verify',
+    ]) as CryptoKeyPair;
+    const { keyId } = await signer.registerSigningKey({
+      publicKey: await crypto.subtle.exportKey('jwk', pair.publicKey),
+      algorithm: 'EdDSA',
+      grants: { Post: 1n },
+    });
+    const sign = async (payload: string) =>
+      `Signature ${await signEd25519(payload, pair.privateKey)}`;
+    return { keyId, sign };
+  })();
+
+  it('verifies the request template with the stored public key; nothing runs on the response', async () => {
+    const { keyId, sign } = await client;
+    const core = createPactMiddleware(signer, {
+      schemes: ['SIGNATURE'],
+      encryption: {},
+    });
+    asserts.assertStrictEquals(core.challenge, 'Signature');
+    const ok = await core.authenticate(
+      await signed({
+        keyId,
+        sign,
+        query: '?expand=1',
+        headers: { accept: 'application/jose' },
+      }),
+    );
+    asserts.assert(ok.ok && ok.auth?.via === 'SIGNATURE');
+    asserts.assertStrictEquals(ok.auth.principal.id, keyId);
+    asserts.assertStrictEquals(ok.respond, undefined);
+    asserts.assertStrictEquals(ok.body, undefined);
+    const tampered = await signed({ keyId, sign });
+    const bad = await core.authenticate({ ...tampered, path: '/orders/2' });
+    asserts.assert(!bad.ok);
+    asserts.assertEquals(bad.denial.body, { error: 'INVALID_CREDENTIALS' });
+    // A signature header without the token is HMAC, which is not listed.
+    const hmac = await core.authenticate(await signed());
+    asserts.assert(!hmac.ok);
+    asserts.assertEquals(hmac.denial.body, { error: 'NO_CREDENTIALS' });
+  });
+
+  it('routes on the Signature token beside HMAC; without SIGNATURE listed the token is a bad HMAC', async () => {
+    const { keyId, sign } = await client;
+    const both = createPactMiddleware(signer, {
+      schemes: ['HMAC', 'SIGNATURE'],
+    });
+    asserts.assertStrictEquals(both.challenge, 'HMAC, Signature');
+    const viaHmac = await both.authenticate(await signed());
+    asserts.assert(viaHmac.ok && viaHmac.auth?.via === 'HMAC');
+    const viaKey = await both.authenticate(await signed({ keyId, sign }));
+    asserts.assert(viaKey.ok && viaKey.auth?.via === 'SIGNATURE');
+    const hmacOnly = createPactMiddleware(signer, { hmac: {} });
+    const refused = await hmacOnly.authenticate(await signed({ keyId, sign }));
+    asserts.assert(!refused.ok);
+    asserts.assertEquals(refused.denial.body, { error: 'INVALID_CREDENTIALS' });
+  });
+
+  it('applies the timestamp window and the single-use signed nonce as for HMAC', async () => {
+    const { keyId, sign } = await client;
+    const core = createPactMiddleware(signer, {
+      schemes: ['SIGNATURE'],
+      hmac: { template: NONCE_TEMPLATE, maxSkew: 60 },
+    });
+    const stale = await signed({
+      keyId,
+      sign,
+      nonce: 'n-stale',
+      signNonce: true,
+      timestamp: Math.floor(Date.now() / 1000) - 90,
+    });
+    const late = await core.authenticate({
+      ...stale,
+      body: () => Promise.reject(new Error('body read for a stale request')),
+    });
+    asserts.assert(!late.ok);
+    asserts.assertEquals(late.denial.body, { error: 'STALE_TIMESTAMP' });
+    const once = { keyId, sign, nonce: 'n-sig', signNonce: true };
+    asserts.assert((await core.authenticate(await signed(once))).ok);
+    const replay = await core.authenticate(await signed(once));
+    asserts.assert(!replay.ok);
+    asserts.assertEquals(replay.denial.body, { error: 'NONCE_REUSED' });
   });
 });
 

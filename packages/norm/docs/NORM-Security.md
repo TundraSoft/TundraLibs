@@ -789,7 +789,8 @@ will not decrypt with `oldKey`, having written nothing for that row.
 un-stamped cell under some other key) stops every run at the same row.
 `skipUndecryptable: true` gets past it: the cell and its sibling digest
 are left exactly as stored, everything else rotates, and the report
-lists what was left, by entity, column and which key failed:
+lists what was left, by entity, column and which key failed. `pks` holds
+the primary keys of the first 100 such rows for each entry:
 
 ```typescript ignore
 const report = await rotateKey(db, {
@@ -800,12 +801,15 @@ const report = await rotateKey(db, {
 for (const u of report.undecryptable) {
   console.warn(
     `${u.entity}.${u.column}: ${u.cells} cells not readable with ${u.key}`,
+    u.pks,
   );
 }
 ```
 
 Those cells stay unreadable under either key; later runs report them
-again. A dry run decrypts nothing, so it reports none.
+again. With `dryRun: true` as well, rotation decrypts each cell it would
+rotate and writes nothing, so the preview reports the same cells as the
+real run, at the cost of the real run's decrypts.
 
 **Sizing the window.** What a cell costs depends on the envelope it
 carries ([Per-cell cost](#per-cell-cost)). A cell already on the

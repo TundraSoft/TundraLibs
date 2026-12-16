@@ -32,8 +32,6 @@ export type CircularDependencyContext = {
  */
 export class CircularDependencyError
   extends DoctorError<CircularDependencyContext> {
-  /** `'CircularDependencyError'` for a CircularDependencyError itself, as a literal a bundler cannot rename. */
-  override name: string = this.constructor === CircularDependencyError
-    ? 'CircularDependencyError'
-    : this.constructor.name;
+  /** @ignore */
+  static override readonly errorName: string = 'CircularDependencyError';
 }

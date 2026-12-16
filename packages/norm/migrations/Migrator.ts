@@ -86,6 +86,30 @@ const ADVISORY_LOCK_KEY = 'norm:migrator';
 /** Rows per page/INSERT during a crypto-transforming rebuild copy. */
 const REBUILD_CHUNK = 500;
 
+/** What a rollback of the first version diffs against. */
+const EMPTY_SNAPSHOT: MigrationSnapshot = {
+  format: 1,
+  generatedAt: '',
+  hash: '',
+  entities: {},
+};
+
+/** The longest delay a timer takes; past it a runtime fires at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** The locks one apply()/rollback() holds, in the order taken, and the
+ * heartbeat that re-stamps them. */
+type LockHold = {
+  readonly locks: MigrationLock[];
+  timer: ReturnType<typeof setInterval> | undefined;
+  /** Each lock's re-stamp in flight, awaited before release. */
+  readonly beats: Map<MigrationLock, Promise<void>>;
+  /** Set when a re-stamp found a lock lost. */
+  lost: boolean;
+  /** The reserved connection holding the advisory lock, if any. */
+  advisoryLock?: string;
+};
+
 /** Serializes migrators against one database across processes —
  * {@link FileLock}, {@link TableLock}, or your own. */
 export type MigrationLock = {
@@ -106,7 +130,8 @@ export type MigrationLock = {
 export type MigratorSourceOptions =
   | {
     /** Migrations directory (versioned snapshots + migrator.lock),
-     * locked with a {@link FileLock} in it. */
+     * locked with a {@link FileLock} in it, and on an engine with no
+     * server-side advisory lock also with a {@link TableLock}. */
     dir: string;
     source?: never;
     lock?: never;
@@ -115,10 +140,9 @@ export type MigratorSourceOptions =
     dir?: never;
     /** Snapshots from anywhere — e.g. {@link memorySource}. */
     source: MigrationSource;
-    /** Process lock. Default: a {@link TableLock} on every SQL engine
-     * with no server-side advisory lock (SQLite, Turso, D1, Neon); none
-     * on Postgres/MariaDB, which take their advisory lock, and none on
-     * MongoDB, where a TableLock cannot work — pass one there. */
+    /** Process lock. Default: a {@link TableLock} on every engine with
+     * no server-side advisory lock (SQLite, Turso, D1, Neon, MongoDB);
+     * none on Postgres/MariaDB, which take their advisory lock. */
     lock?: MigrationLock;
   };
 
@@ -140,7 +164,8 @@ export type MigratorOptions = MigratorSourceOptions & {
   /** Age at which an unstamped `migrator.lock` (or default
    * {@link TableLock} row) is treated as abandoned and reclaimed
    * (default 15 min). A live apply re-stamps its lock on a timer every
-   * `lockStaleMs / 3` and at every check, so only a stopped process, or
+   * `lockStaleMs / 3`, or about every 24 days when that is longer than a
+   * timer can wait, and at every check, so only a stopped process, or
    * one statement that blocks the process (local SQLite), has to fit in
    * it. `Infinity` disables stale reclaim and the timer. */
   lockStaleMs?: number;
@@ -179,6 +204,21 @@ export type MigratorStatus = {
    * `hash` field, ascending: edited after `snapshot()` wrote them.
    * `apply()` refuses them with `DRIFT`. */
   editedPending: ReadonlyArray<number>;
+  /** Versions a failed `apply()` or `rollback()` left partway, on an
+   * engine whose DDL does not roll back, ascending. Present only when
+   * there is one. The next run of that version resumes after the
+   * statements already run.
+   * @since 1.17.0 */
+  halfApplied?: ReadonlyArray<{
+    readonly version: number;
+    /** Statements of the version's plan that ran. */
+    readonly completed: number;
+    /** Statements in that plan. Absent when the snapshots no longer
+     * produce it: the next run refuses with `PLAN_CHANGED`. */
+    readonly total?: number;
+    /** Which run left it. Absent when `total` is. */
+    readonly direction?: 'apply' | 'rollback';
+  }>;
 };
 
 /** One version's planned DDL, suppressed drops, and warnings. */
@@ -197,7 +237,7 @@ export type ApplyOptions = {
   allowDrop?: boolean;
   /** Audit column; defaults to USER/USERNAME env. */
   appliedBy?: string;
-  /** File-lock acquire timeout (default 30s). */
+  /** Acquire timeout of each lock (default 30s). */
   lockTimeoutMs?: number;
   /** Compute + return the plan without executing anything. */
   dryRun?: boolean;
@@ -237,29 +277,22 @@ export type ApplyResult = {
 export class Migrator {
   private readonly __runtime: Runtime;
   private readonly __source: MigrationSource;
-  /** A fresh lock per apply()/rollback(), or none. */
-  private readonly __newLock: () => MigrationLock | undefined;
+  /** The locks an apply()/rollback() takes, in order. */
+  private readonly __newLocks: () => MigrationLock[];
   private readonly __chunk: number;
   private readonly __renderSql: boolean;
   private readonly __lockStaleMs: number;
   /** Per-version transaction timeout in SECONDS (0 = disarmed). */
   private readonly __txTimeoutSec: number;
-  /** The lock held by the in-flight apply()/rollback(), so long
-   * single steps can re-stamp it mid-run (see __touchLock). */
-  private __activeLock: MigrationLock | undefined;
-  /** Set when a touch of the active lock reported it lost. */
-  private __lockLost = false;
-  /** Re-stamps the active lock while a step runs (see __startHeartbeat). */
-  private __heartbeat: ReturnType<typeof setInterval> | undefined;
-  /** The heartbeat's touch in flight, awaited before release. */
-  private __beat: Promise<void> | undefined;
+  /** The locks of the apply()/rollback() whose statements are running,
+   * so long single steps can re-stamp them mid-run (see __touchLock). */
+  private __hold: LockHold | undefined;
   private __historyEnsured = false;
   private __progressEnsured = false;
-  /** Parsed snapshots by version — files are write-once per version, so
-   * one apply()'s status/plan/verify passes read each at most once. */
+  /** Parsed snapshots by version, kept for one public call (see
+   * `__fresh`), so its drift checks and its plan read the same content. */
   private readonly __snapshotCache = new Map<number, MigrationSnapshot>();
-  /** Memoized source version scan; invalidated whenever `snapshot()`
-   * writes a new version. */
+  /** The source's version scan, kept for one public call. */
   private __versionsCache: number[] | undefined;
 
   /**
@@ -272,20 +305,21 @@ export class Migrator {
     this.__runtime = runtimeOf(db);
     this.__lockStaleMs = options.lockStaleMs ?? DEFAULT_STALE_MS;
     const staleMs = this.__lockStaleMs;
+    // Postgres and MariaDB keep migrators on different hosts apart with
+    // their advisory lock; every other engine with a row in the database.
+    const hosts = (): MigrationLock[] =>
+      this.__runtime.executor.capabilities.advisoryLock
+        ? []
+        : [new TableLock(db, staleMs)];
     if (options.dir !== undefined) {
       const source = dirSource(options.dir);
       this.__source = source;
-      this.__newLock = () => new FileLock(source.location, staleMs);
+      this.__newLocks =
+        () => [new FileLock(source.location, staleMs), ...hosts()];
     } else {
       this.__source = options.source;
-      // No directory for a file lock: an engine that also has no
-      // advisory lock would otherwise run with no lock at all.
-      const caps = this.__runtime.executor.capabilities;
-      const lock = options.lock ??
-        (caps.advisoryLock || caps.dialect === 'mongo'
-          ? undefined
-          : new TableLock(db, staleMs));
-      this.__newLock = () => lock;
+      const lock = options.lock;
+      this.__newLocks = () => lock !== undefined ? [lock] : hosts();
     }
     // A non-positive chunk is nonsense for the rebuild pager: `limit: 0`
     // means UNBOUNDED downstream and `offset += 0` never advances, so the
@@ -308,19 +342,21 @@ export class Migrator {
       : Math.max(1, Math.ceil(txMs / 1000));
   }
 
-  /** Re-stamp the in-flight apply/rollback's lock and stop when it is
+  /** Re-stamp the in-flight apply/rollback's locks and stop when one is
    * gone. On engines with no server-side advisory lock (Mongo, SQLite)
-   * that lock is the ONLY thing keeping two runners off the same
-   * version, so this runs before every statement. No-op when no apply is
-   * in flight. The same points check the advisory lock, which also keeps
-   * its otherwise idle connection in use.
+   * they are the ONLY thing keeping two runners off the same version, so
+   * this runs before every statement. No-op when no apply is in flight.
+   * The same points check the advisory lock, which also keeps its
+   * otherwise idle connection in use.
    *
    * @throws {NormMigrationError} `LOCK_LOST`. */
   private async __touchLock(txId?: string): Promise<void> {
-    if ((await this.__activeLock?.touch(txId)) === false) {
-      this.__lockLost = true;
-    }
-    if (this.__lockLost) {
+    const hold = this.__hold;
+    const held = await Promise.all(
+      (hold?.locks ?? []).map((lock) => lock.touch(txId)),
+    );
+    if (hold !== undefined && held.includes(false)) hold.lost = true;
+    if (hold?.lost === true) {
       throw new NormMigrationError(
         `The migration lock was lost: another migrator found it not ` +
           `re-stamped for lockStaleMs (${this.__lockStaleMs}ms), took it ` +
@@ -337,36 +373,65 @@ export class Migrator {
     await this.__assertLockHeld(txId);
   }
 
-  /** Make `lock`, just acquired, the active lock, and re-stamp it on a
-   * timer about every `lockStaleMs / 3`, so only a stopped process looks
-   * abandoned. A re-stamp that finds the lock lost records it for the
-   * next {@link __touchLock} to throw; one that fails is left to the
-   * next. */
-  private __startHeartbeat(lock: MigrationLock | undefined): void {
-    this.__activeLock = lock;
-    this.__lockLost = false;
+  /** Take `locks` in order, each re-stamped on a timer about every
+   * `lockStaleMs / 3` from the moment it is held, so only a stopped
+   * process looks abandoned. When one cannot be taken, release the ones
+   * this call took and rethrow: a second call on this Migrator that
+   * times out leaves the first one's locks alone. The hold becomes this
+   * Migrator's only once the advisory lock is held too (see
+   * {@link __withAdvisoryLock}). Each lock has its own
+   * touch in flight: a `TableLock` touch waiting on local SQLite's one
+   * connection does not hold back the file lock's. A re-stamp that finds
+   * a lock lost records it for the next {@link __touchLock} to throw;
+   * one that fails is left to the next.
+   * @returns The hold, which {@link __unlock} releases. */
+  private async __lock(
+    locks: MigrationLock[],
+    timeoutMs: number | undefined,
+  ): Promise<LockHold> {
+    const hold: LockHold = {
+      locks: [],
+      timer: undefined,
+      beats: new Map(),
+      lost: false,
+    };
     const every = this.__lockStaleMs / 3;
-    if (lock === undefined || !(every > 0) || !Number.isFinite(every)) return;
-    this.__heartbeat = setInterval(() => {
-      this.__beat ??= Promise.resolve()
-        .then(() => lock.touch())
-        .then((held) => {
-          if (held === false) this.__lockLost = true;
-        }, () => {})
-        .finally(() => {
-          this.__beat = undefined;
-        });
-    }, every);
-    unrefTimer(this.__heartbeat);
+    if (locks.length > 0 && every > 0 && Number.isFinite(every)) {
+      hold.timer = setInterval(() => {
+        for (const lock of hold.locks) {
+          if (hold.beats.has(lock)) continue;
+          hold.beats.set(
+            lock,
+            Promise.resolve()
+              .then(() => lock.touch())
+              .then((held) => {
+                if (held === false) hold.lost = true;
+              }, () => {})
+              .finally(() => hold.beats.delete(lock)),
+          );
+        }
+      }, Math.min(every, MAX_TIMER_MS));
+      unrefTimer(hold.timer);
+    }
+    try {
+      for (const lock of locks) {
+        await lock.acquire(timeoutMs);
+        hold.locks.push(lock);
+      }
+    } catch (error) {
+      await this.__unlock(hold);
+      throw error;
+    }
+    return hold;
   }
 
-  /** Stop the heartbeat and wait out its touch in flight, so the lock
-   * can be released. */
-  private async __stopHeartbeat(): Promise<void> {
-    clearInterval(this.__heartbeat);
-    this.__heartbeat = undefined;
-    await this.__beat;
-    this.__activeLock = undefined;
+  /** Stop `hold`'s heartbeat, wait out its touches in flight, and
+   * release its locks, the last taken first. */
+  private async __unlock(hold: LockHold): Promise<void> {
+    if (this.__hold === hold) this.__hold = undefined;
+    clearInterval(hold.timer);
+    await Promise.all(hold.beats.values());
+    for (const lock of hold.locks.toReversed()) await lock.release();
   }
 
   /** Stop when the server-side advisory lock is gone. It dies with its
@@ -378,7 +443,10 @@ export class Migrator {
     const ex = this.__runtime.executor;
     if (!ex.capabilities.advisoryLock || !ex.advisoryLockHeld) return;
     let cause: Error | undefined;
-    const held = await ex.advisoryLockHeld(ADVISORY_LOCK_KEY, txId).catch(
+    const held = await ex.advisoryLockHeld(
+      ADVISORY_LOCK_KEY,
+      this.__hold?.advisoryLock ?? txId,
+    ).catch(
       (error: unknown) => {
         cause = error instanceof Error ? error : new Error(String(error));
         return false;
@@ -410,6 +478,7 @@ export class Migrator {
    * @throws {NormMigrationError} `READ_ONLY_SOURCE` when the source
    *   cannot be written (e.g. a {@link memorySource}). */
   async snapshot(): Promise<SnapshotResult> {
+    this.__fresh();
     const source = this.__writable('snapshot');
     const current = buildSnapshot(
       this.__runtime.registry,
@@ -451,6 +520,7 @@ export class Migrator {
   async renderPlans(): Promise<
     ReadonlyArray<{ version: number; files: ReadonlyArray<string> }>
   > {
+    this.__fresh();
     const source = this.__writable('renderPlans');
     const versions = await this.__fsVersions();
     const out: Array<{ version: number; files: string[] }> = [];
@@ -478,27 +548,115 @@ export class Migrator {
    * them, and whether the applied head still hashes to what was
    * recorded (`hashOk: false` means the snapshot file was edited,
    * replaced or deleted after apply), and which pending snapshots were
-   * edited (`editedPending`). Hashes are recomputed from the files'
-   * content on every call. */
+   * edited (`editedPending`), and any version a failed run left partway
+   * (`halfApplied`). Hashes are recomputed from the files' content on
+   * every call. */
   async status(): Promise<MigratorStatus> {
+    this.__fresh();
     const versions = await this.__fsVersions();
     const fsVersion = versions.at(-1) ?? 0;
     const dbVersion = await this.__dbHeadVersion();
     const pending = versions.filter((v) => v > dbVersion);
-    const hashOk = (await this.__headDrift(dbVersion)) === undefined;
+    const hashOk = (await this.__appliedDrift(dbVersion)) === undefined;
     const editedPending: number[] = [];
     for (const version of pending) {
       if (ownHashDrift(await this.__readSnapshot(version)) !== undefined) {
         editedPending.push(version);
       }
     }
-    return { dbVersion, fsVersion, pending, hashOk, editedPending };
+    const halfApplied = await this.__halfApplied(versions);
+    return {
+      dbVersion,
+      fsVersion,
+      pending,
+      hashOk,
+      editedPending,
+      ...(halfApplied.length > 0 ? { halfApplied } : {}),
+    };
+  }
+
+  /** The checkpoints failed runs left, read without creating their
+   * table, each with its plan's statement count when a forward or
+   * reverse diff of the snapshots on disk still produces that plan. */
+  private async __halfApplied(
+    versions: ReadonlyArray<number>,
+  ): Promise<NonNullable<MigratorStatus['halfApplied']>> {
+    let rows: Row[];
+    try {
+      rows = (await this.__runtime.executor.execute<Row>({
+        type: 'SELECT',
+        table: PROGRESS_TABLE_NAME,
+        columns: ['version', 'planHash', 'completed'],
+        projection: { '@version': true, '@planHash': true, '@completed': true },
+        orderBy: { '@version': 'ASC' },
+      })).data as Row[];
+    } catch (error) {
+      if (error instanceof EngineError && error.code === 'TABLE_NOT_FOUND') {
+        return [];
+      }
+      throw error;
+    }
+    const caps = this.__runtime.executor.capabilities;
+    const opts = {
+      allowDrop: true,
+      inPlaceAlter: caps.alterColumns && caps.alterConstraints,
+      dialect: caps.dialect,
+    };
+    const out: NonNullable<MigratorStatus['halfApplied']>[number][] = [];
+    for (const row of rows) {
+      const version = coerceCount(row.version);
+      const completed = coerceCount(row.completed);
+      const stored = String(row.planHash);
+      const plans: Array<['apply' | 'rollback', () => MigrationAction[]]> = [];
+      if (versions.includes(version)) {
+        const prevVersion = versions.filter((v) => v < version).at(-1);
+        const prev = prevVersion === undefined
+          ? null
+          : await this.__readSnapshot(prevVersion);
+        const curr = await this.__readSnapshot(version);
+        // The plans apply() and rollback() run for this version.
+        plans.push(
+          ['apply', () => diffSnapshots(prev, curr, opts).actions],
+          ['rollback', () =>
+            diffSnapshots(curr, prev ?? EMPTY_SNAPSHOT, {
+              ...opts,
+              reverse: true,
+            }).actions],
+        );
+      }
+      let found: (typeof out)[number] = { version, completed };
+      for (const [direction, plan] of plans) {
+        let actions: MigrationAction[];
+        try {
+          actions = plan();
+        } catch {
+          // No run of this version used a plan that fails to diff.
+          continue;
+        }
+        const units = checkpointUnits(actions);
+        if (stored === actionsHash(units)) {
+          found = { version, completed, total: units.length, direction };
+        } else if (stored === actionsHash(actions)) {
+          // A checkpoint that counted actions, not statements.
+          found = {
+            version,
+            completed: checkpointUnits(actions.slice(0, completed)).length,
+            total: units.length,
+            direction,
+          };
+        } else continue;
+        break;
+      }
+      out.push(found);
+    }
+    return out;
   }
 
   /**
    * Where the live database differs from the applied head snapshot:
    * tables and views it lacks or holds as another kind, and of each
-   * table the columns missing or extra, nullability, foreign keys and
+   * table the columns missing or extra, nullability, primary key,
+   * foreign keys with their `ON DELETE` and `ON UPDATE` actions, and
    * indexes. Each finding says whether it is a leftover of a migration by
    * norm 1.15 or earlier. `notChecked` lists what this engine's check
    * leaves out.
@@ -515,13 +673,14 @@ export class Migrator {
    * @since 1.16.0
    */
   async verify(): Promise<VerifyResult> {
+    this.__fresh();
     const ex = this.__runtime.executor;
     const dialect = ex.capabilities.dialect;
     const notChecked = notCheckedOn(dialect);
     if (dialect === 'mongo' && ex.collections === undefined) {
       throw new NormUnsupportedError({ feature: 'verify', dialect });
     }
-    const version = await this.__appliedVersion();
+    const version = await this.__dbHeadVersion();
     if (version === 0) return { version, findings: [], notChecked };
     const head = (await this.__readSnapshot(version)).entities;
     const earlier: Record<string, SnapEntity>[] = [];
@@ -541,7 +700,7 @@ export class Migrator {
 
   /** The highest applied version, read without creating the history
    * table: a database without one has applied nothing. */
-  private async __appliedVersion(): Promise<number> {
+  private async __dbHeadVersion(): Promise<number> {
     try {
       const res = await this.__runtime.executor.execute<Row>({
         type: 'SELECT',
@@ -561,17 +720,18 @@ export class Migrator {
     }
   }
 
-  /** Why the applied head fails its hash check, as the tail of the
-   * DRIFT message; `undefined` when it holds. */
-  private async __headDrift(dbVersion: number): Promise<string | undefined> {
-    if (dbVersion === 0) return undefined;
-    const row = await this.__historyRow(dbVersion);
+  /** Why applied version `version`'s snapshot fails its hash check, as
+   * the tail of the DRIFT message; `undefined` when it holds or the
+   * version is not applied. */
+  private async __appliedDrift(version: number): Promise<string | undefined> {
+    if (version === 0) return undefined;
+    const row = await this.__historyRow(version);
     if (row === undefined) return undefined;
-    if (!(await this.__fsVersions()).includes(dbVersion)) {
+    if (!(await this.__fsVersions()).includes(version)) {
       return `is missing from ${this.__source.location} — was the file ` +
         `deleted after application?`;
     }
-    const snap = await this.__readSnapshot(dbVersion);
+    const snap = await this.__readSnapshot(version);
     const edited = ownHashDrift(snap);
     if (edited !== undefined) return edited;
     if (snap.hash !== row.hash) {
@@ -585,6 +745,12 @@ export class Migrator {
   /** The DDL each pending version would run, oldest first. Throws
    * loudly when a step needs an ALTER this dialect cannot do. */
   async plan(opts: { allowDrop?: boolean } = {}): Promise<PlannedStep[]> {
+    this.__fresh();
+    return await this.__plan(opts);
+  }
+
+  /** {@linkcode Migrator.plan} on the snapshots this call already read. */
+  private async __plan(opts: { allowDrop?: boolean }): Promise<PlannedStep[]> {
     const versions = await this.__fsVersions();
     const dbVersion = await this.__dbHeadVersion();
     if (dbVersion > 0 && !versions.includes(dbVersion)) {
@@ -657,8 +823,9 @@ export class Migrator {
   async apply(opts: ApplyOptions = {}): Promise<ApplyResult> {
     const started = Date.now();
     if (opts.dryRun === true) {
+      this.__fresh();
       await this.__refuseDrift();
-      const steps = await this.plan({ allowDrop: opts.allowDrop });
+      const steps = await this.__plan({ allowDrop: opts.allowDrop });
       return {
         applied: [],
         durationMs: Date.now() - started,
@@ -670,9 +837,7 @@ export class Migrator {
     // Status + plan are computed INSIDE the lock: a plan computed
     // before waiting on a concurrent apply would be stale by the time
     // it runs.
-    const lock = this.__newLock();
-    await lock?.acquire(opts.lockTimeoutMs);
-    this.__startHeartbeat(lock);
+    const hold = await this.__lock(this.__newLocks(), opts.lockTimeoutMs);
     const applied: number[] = [];
     const warnings: string[] = [];
     try {
@@ -681,9 +846,12 @@ export class Migrator {
       // outside would strand migrator.lock on this host forever. The
       // executor pins acquire+release to one connection and releases on
       // every exit path (see __withAdvisoryLock).
-      await this.__withAdvisoryLock(opts.lockTimeoutMs ?? 30_000, async () => {
+      await this.__withAdvisoryLock(hold, opts.lockTimeoutMs, async () => {
+        // Read again once the locks are held: a call that ran while this
+        // one waited may have read files edited since.
+        this.__fresh();
         await this.__refuseDrift();
-        const steps = await this.plan({ allowDrop: opts.allowDrop });
+        const steps = await this.__plan({ allowDrop: opts.allowDrop });
         const blocked = steps.flatMap((s) =>
           s.blockedDrops.map((b) => `v${s.version}: ${b}`)
         );
@@ -712,8 +880,7 @@ export class Migrator {
         }
       });
     } finally {
-      await this.__stopHeartbeat();
-      await lock?.release();
+      await this.__unlock(hold);
     }
     return { applied, durationMs: Date.now() - started, warnings };
   }
@@ -809,10 +976,13 @@ export class Migrator {
    * Revert to `to` (default: one version back). Drops are implied —
    * rolling back a CREATE is a DROP. Each reverted version runs under
    * the same per-dialect atomicity rules as {@linkcode Migrator.apply}.
+   * The applied head is read inside the locks, and every snapshot the
+   * reverse diffs read is checked before any statement runs.
    *
    * @throws {NormMigrationError} `INVALID_ROLLBACK` when `to` is not
-   *   below the applied head, `MISSING_SNAPSHOT` when a snapshot file
-   *   needed for the reverse diff is gone, `LOCK_TIMEOUT` when
+   *   below the applied head, `MISSING_SNAPSHOT` when the target's or a
+   *   reverted version's snapshot file is gone, `DRIFT` when one of them no
+   *   longer hashes to its own or its recorded hash, `LOCK_TIMEOUT` when
    *   either lock cannot be taken, or `LOCK_LOST` when the server closes
    *   the advisory lock's connection mid-run or another migrator
    *   reclaims the file or table lock.
@@ -821,32 +991,47 @@ export class Migrator {
     opts: { to?: number; lockTimeoutMs?: number } = {},
   ): Promise<{ reverted: ReadonlyArray<number>; durationMs: number }> {
     const started = Date.now();
-    const dbVersion = await this.__dbHeadVersion();
-    if (dbVersion === 0) return { reverted: [], durationMs: 0 };
-    const target = opts.to ?? dbVersion - 1;
-    if (target < 0 || target >= dbVersion) {
-      throw new NormMigrationError(
-        `rollback target ${target} is not below the applied head ` +
-          `${dbVersion}.`,
-        {
-          norm: this.__runtime.name,
-          dir: this.__source.location,
-          version: target,
-          code: 'INVALID_ROLLBACK',
-        },
-      );
-    }
-    const versions = await this.__fsVersions();
-    const lock = this.__newLock();
-    await lock?.acquire(opts.lockTimeoutMs);
-    this.__startHeartbeat(lock);
+    const hold = await this.__lock(this.__newLocks(), opts.lockTimeoutMs);
     const reverted: number[] = [];
     try {
       // Same reasoning as apply(): a LOCK_TIMEOUT from the advisory lock
-      // must not strand migrator.lock on this host.
-      await this.__withAdvisoryLock(opts.lockTimeoutMs ?? 30_000, async () => {
+      // must not strand migrator.lock on this host, and a head read
+      // before the wait could revert what a concurrent apply left.
+      await this.__withAdvisoryLock(hold, opts.lockTimeoutMs, async () => {
+        this.__fresh();
+        const dbVersion = await this.__dbHeadVersion();
+        if (dbVersion === 0) return;
+        const target = opts.to ?? dbVersion - 1;
+        if (target < 0 || target >= dbVersion) {
+          throw new NormMigrationError(
+            `rollback target ${target} is not below the applied head ` +
+              `${dbVersion}.`,
+            {
+              norm: this.__runtime.name,
+              dir: this.__source.location,
+              version: target,
+              code: 'INVALID_ROLLBACK',
+            },
+          );
+        }
+        const versions = await this.__fsVersions();
+        const steps: Array<{ version: number; prev: number | undefined }> = [];
+        const checked = new Set<number>();
+        // Without the target's snapshot the last reverse diff would run
+        // against an earlier one, or none, and drop what the target has.
+        if (target > 0 && !versions.includes(target)) {
+          throw new NormMigrationError(
+            `Cannot roll back to version ${target}: its snapshot file is ` +
+              `missing.`,
+            {
+              norm: this.__runtime.name,
+              dir: this.__source.location,
+              version: target,
+              code: 'MISSING_SNAPSHOT',
+            },
+          );
+        }
         for (let v = dbVersion; v > target; v--) {
-          await this.__touchLock();
           if (!versions.includes(v)) {
             throw new NormMigrationError(
               `Cannot roll back version ${v}: its snapshot file is missing.`,
@@ -858,11 +1043,26 @@ export class Migrator {
               },
             );
           }
-          const from = await this.__readSnapshot(v);
-          const prevVersion = versions.filter((x) => x < v).at(-1);
-          const to = prevVersion === undefined
-            ? { format: 1 as const, generatedAt: '', hash: '', entities: {} }
-            : await this.__readSnapshot(prevVersion);
+          const prev = versions.filter((x) => x < v).at(-1);
+          for (const read of prev === undefined ? [v] : [v, prev]) {
+            if (checked.has(read)) continue;
+            checked.add(read);
+            const drift = await this.__appliedDrift(read);
+            if (drift !== undefined) {
+              throw this.__driftError(
+                read,
+                `Applied snapshot ${read} ${drift}`,
+              );
+            }
+          }
+          steps.push({ version: v, prev });
+        }
+        for (const { version, prev } of steps) {
+          await this.__touchLock();
+          const from = await this.__readSnapshot(version);
+          const to = prev === undefined
+            ? EMPTY_SNAPSHOT
+            : await this.__readSnapshot(prev);
           // Reverse diff; drops are the point of a rollback.
           const caps = this.__runtime.executor.capabilities;
           const diff = diffSnapshots(from, to, {
@@ -871,15 +1071,68 @@ export class Migrator {
             dialect: caps.dialect,
             reverse: true,
           });
-          await this.__revertStep(v, diff.actions);
-          reverted.push(v);
+          await this.__revertStep(version, diff.actions);
+          reverted.push(version);
         }
       });
     } finally {
-      await this.__stopHeartbeat();
-      await lock?.release();
+      await this.__unlock(hold);
     }
     return { reverted, durationMs: Date.now() - started };
+  }
+
+  /**
+   * Delete the checkpoint a failed `apply()` or `rollback()` left for
+   * `version`, so the next run of that version starts at its first
+   * statement. For a version that refuses with `PLAN_CHANGED`: reconcile
+   * the schema by hand first, since the statements the checkpoint
+   * counted have run. Takes the same locks as `apply()`.
+   *
+   * @returns `true` when a checkpoint was deleted, `false` when there
+   *   was none.
+   * @throws {NormMigrationError} `LOCK_TIMEOUT` when a lock cannot be
+   *   taken, or `LOCK_LOST` when it is lost before the delete.
+   * @since 1.17.0
+   */
+  async clearProgress(
+    version: number,
+    opts: { lockTimeoutMs?: number } = {},
+  ): Promise<boolean> {
+    const hold = await this.__lock(this.__newLocks(), opts.lockTimeoutMs);
+    try {
+      return await this.__withAdvisoryLock(
+        hold,
+        opts.lockTimeoutMs,
+        async () => {
+          const ex = this.__runtime.executor;
+          try {
+            const res = await ex.execute<Row>({
+              type: 'SELECT',
+              table: PROGRESS_TABLE_NAME,
+              columns: ['version'],
+              projection: { '@version': true },
+              where: { '@version': version },
+            });
+            if (res.data.length === 0) return false;
+          } catch (error) {
+            if (
+              error instanceof EngineError && error.code === 'TABLE_NOT_FOUND'
+            ) return false;
+            throw error;
+          }
+          await this.__touchLock();
+          await ex.execute({
+            type: 'DELETE',
+            table: PROGRESS_TABLE_NAME,
+            columns: ['version'],
+            where: { '@version': version },
+          });
+          return true;
+        },
+      );
+    } finally {
+      await this.__unlock(hold);
+    }
   }
 
   /** Execute ONE reverse diff and un-record the version, under the same
@@ -953,38 +1206,47 @@ export class Migrator {
   /** Run `fn` under the server-side advisory lock when the dialect has
    * one — the file lock only serializes THIS host; CI/CD runs apply
    * from N replicas. Where the engine has no advisory lock, `fn` runs
-   * directly (the file lock alone guards it).
+   * directly (the file or table lock guards it).
    *
    * The executor pins the lock's ACQUIRE and RELEASE to one physical
    * connection so the release always reaches the backend that took the
    * lock — a pooled unlock can otherwise land on a different backend
-   * and leak the lock permanently. `fn`'s own errors propagate
+   * and leak the lock permanently. `hold` becomes this Migrator's when
+   * `fn` starts, every lock then held: a second call still waiting
+   * leaves the running call's hold alone. `fn`'s own errors propagate
    * unchanged; only an ACQUIRE failure is remapped to `LOCK_TIMEOUT`. */
   private __withAdvisoryLock<T>(
-    timeoutMs: number,
+    hold: LockHold,
+    timeoutMs: number | undefined,
     fn: () => Promise<T>,
   ): Promise<T> {
     const ex = this.__runtime.executor;
-    if (!ex.capabilities.advisoryLock) return fn();
-    return ex.withAdvisoryLock(ADVISORY_LOCK_KEY, timeoutMs, fn).catch(
-      (cause: unknown) => {
-        // Only a failure to TAKE the lock becomes LOCK_TIMEOUT; an error
-        // thrown by `fn` (a real migration failure) must surface as-is.
-        if (cause instanceof NormAdvisoryLockError) {
-          throw new NormMigrationError(
-            `Another process holds the migration advisory lock ` +
-              `('${ADVISORY_LOCK_KEY}') — is a deploy running elsewhere?`,
-            {
-              norm: this.__runtime.name,
-              dir: this.__source.location,
-              code: 'LOCK_TIMEOUT',
-            },
-            cause,
-          );
-        }
-        throw cause;
-      },
-    );
+    const run = (lockId?: string): Promise<T> => {
+      hold.advisoryLock = lockId;
+      this.__hold = hold;
+      return fn();
+    };
+    if (!ex.capabilities.advisoryLock) return run();
+    return ex.withAdvisoryLock(ADVISORY_LOCK_KEY, timeoutMs ?? 30_000, run)
+      .catch(
+        (cause: unknown) => {
+          // Only a failure to TAKE the lock becomes LOCK_TIMEOUT; an error
+          // thrown by `fn` (a real migration failure) must surface as-is.
+          if (cause instanceof NormAdvisoryLockError) {
+            throw new NormMigrationError(
+              `Another process holds the migration advisory lock ` +
+                `('${ADVISORY_LOCK_KEY}') — is a deploy running elsewhere?`,
+              {
+                norm: this.__runtime.name,
+                dir: this.__source.location,
+                code: 'LOCK_TIMEOUT',
+              },
+              cause,
+            );
+          }
+          throw cause;
+        },
+      );
   }
 
   /** SQLite only, and only when `actions` holds a rebuild: switch
@@ -1460,28 +1722,40 @@ export class Migrator {
    * it is and reported only on the next run. */
   private async __refuseDrift(): Promise<void> {
     const head = await this.__dbHeadVersion();
-    const refuse = (version: number, message: string): never => {
-      throw new NormMigrationError(message, {
-        norm: this.__runtime.name,
-        dir: this.__source.location,
-        version,
-        code: 'DRIFT',
-      });
-    };
-    const drift = await this.__headDrift(head);
-    if (drift !== undefined) refuse(head, `Applied snapshot ${head} ${drift}`);
+    const drift = await this.__appliedDrift(head);
+    if (drift !== undefined) {
+      throw this.__driftError(head, `Applied snapshot ${head} ${drift}`);
+    }
     for (const version of await this.__fsVersions()) {
       if (version <= head) continue;
       const edited = ownHashDrift(await this.__readSnapshot(version));
       if (edited !== undefined) {
-        refuse(version, `Pending snapshot ${version} ${edited}`);
+        throw this.__driftError(
+          version,
+          `Pending snapshot ${version} ${edited}`,
+        );
       }
     }
   }
 
-  /** The source's snapshot versions (sorted). Memoized for the run —
-   * only `snapshot()` adds versions, and it clears the memo when it does
-   * — so status/plan share ONE scan per apply(). */
+  /** A `DRIFT` error about version `version`. */
+  private __driftError(version: number, message: string): NormMigrationError {
+    return new NormMigrationError(message, {
+      norm: this.__runtime.name,
+      dir: this.__source.location,
+      version,
+      code: 'DRIFT',
+    });
+  }
+
+  /** Forget the snapshots and versions an earlier call read: a file
+   * edited or added since is read again, and hashed again. */
+  private __fresh(): void {
+    this.__snapshotCache.clear();
+    this.__versionsCache = undefined;
+  }
+
+  /** The source's snapshot versions (sorted), scanned once per call. */
   private async __fsVersions(): Promise<number[]> {
     return this.__versionsCache ??= await this.__source.versions();
   }
@@ -1528,22 +1802,6 @@ export class Migrator {
     if (this.__historyEnsured) return;
     await this.__runtime.executor.ddl(historyCreateQuery());
     this.__historyEnsured = true;
-  }
-
-  private async __dbHeadVersion(): Promise<number> {
-    await this.__ensureHistory();
-    const res = await this.__runtime.executor.execute<Row>(
-      {
-        type: 'SELECT',
-        table: HISTORY_TABLE_NAME,
-        columns: ['version'],
-        projection: { '@version': true },
-        orderBy: { '@version': 'DESC' },
-        limit: 1,
-      },
-    );
-    const row = (res.data as Row[])[0];
-    return row === undefined ? 0 : coerceCount(row.version);
   }
 
   /** The recorded hash for an applied version — the ONLY field
@@ -1645,7 +1903,7 @@ export class Migrator {
         `Version ${version} has a partial-apply checkpoint from a ` +
           `DIFFERENT plan (recorded ${stored}, computed ${planHash}) — ` +
           `the snapshots changed since it failed. Reconcile the schema ` +
-          `by hand, then delete the row from ${PROGRESS_TABLE_NAME}.`,
+          `by hand, then call clearProgress(${version}).`,
         {
           norm: this.__runtime.name,
           dir: this.__source.location,
@@ -1696,9 +1954,6 @@ export class Migrator {
   }
 }
 
-/** Stable fingerprint of a version's action list. Two runs that produce
- * the same actions produce the same hash, which is what makes resuming
- * from a checkpoint safe. */
 /** Why a snapshot's content fails its own `hash` field, as the tail of
  * the DRIFT message; `undefined` when it holds. */
 function ownHashDrift(snap: MigrationSnapshot): string | undefined {
@@ -1707,9 +1962,12 @@ function ownHashDrift(snap: MigrationSnapshot): string | undefined {
   return `no longer matches its own hash (file says ${snap.hash}, ` +
     `content hashes to ${computed}) — was the file edited? A snapshot ` +
     `from norm 1.15 or earlier whose view query holds a Date needs ` +
-    `the one-time repair in NORM-Migrations.md.`;
+    `the one-time repair in NORM-Upgrading.md.`;
 }
 
+/** Stable fingerprint of a version's action list. Two runs that produce
+ * the same actions produce the same hash, which is what makes resuming
+ * from a checkpoint safe. */
 function actionsHash(actions: ReadonlyArray<MigrationAction>): string {
   return fnv1a64(JSON.stringify(actions));
 }

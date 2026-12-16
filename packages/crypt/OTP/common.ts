@@ -17,7 +17,7 @@ import { decodeBase32, encodeBase32 } from '@std/encoding';
  */
 export type HOTPOptions = {
   /**
-   * The length of the OTP
+   * The number of digits, 6 to 9 (RFC 4226); anything else throws.
    * @default 6
    */
   length?: number;
@@ -47,7 +47,7 @@ export type TOTPOptions = {
   period?: number;
 
   /**
-   * The length of the OTP
+   * The number of digits, 6 to 9 (RFC 4226); anything else throws.
    * @default 6
    */
   length?: number;
@@ -83,7 +83,7 @@ export type TOTPVerifyOptions = {
   period?: number;
 
   /**
-   * The length of the OTP
+   * The number of digits, 6 to 9 (RFC 4226); anything else throws.
    * @default 6
    */
   length?: number;
@@ -114,12 +114,35 @@ export const numberToBytes = (data: number): Uint8Array => {
   return new Uint8Array(buffer) as Uint8Array;
 };
 
+/** Fewest digits RFC 4226 allows in a code. */
+const OTP_MIN_LENGTH = 6;
+/** Most digits RFC 4226's 31-bit truncation can fill. */
+const OTP_MAX_LENGTH = 9;
+
+/**
+ * Throws unless `length` is a whole number of digits RFC 4226 allows: at
+ * least 6 (§5.3), at most the 9 its 31-bit truncation can fill
+ * (Appendix E.2).
+ *
+ * @param length - The number of digits.
+ * @throws {Error} When `length` is not an integer from 6 to 9.
+ * @internal
+ */
+export const validateLength = (length: number): void => {
+  if (
+    !Number.isInteger(length) || length < OTP_MIN_LENGTH ||
+    length > OTP_MAX_LENGTH
+  ) {
+    throw new Error('OTP length must be an integer from 6 to 9');
+  }
+};
+
 /**
  * Validates input parameters for OTP generation
  *
  * @param {string} key - The secret key (Base32 string or UTF-8 string)
  * @param {number} counter - The counter value
- * @param {number} length - The length of the OTP
+ * @param {number} length - The length of the OTP: 6 to 9 digits
  * @param {DigestAlgorithms} algo - The hash algorithm to use
  * @throws {Error} If any input is invalid
  */
@@ -139,10 +162,7 @@ export const validateInputs = (
     throw new Error('Counter must be a non-negative integer');
   }
 
-  // Validate OTP length
-  if (!Number.isInteger(length) || length <= 0) {
-    throw new Error('OTP length must be a non-negative integer');
-  }
+  validateLength(length);
 
   // Validate algorithm
   if (!['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'].includes(algo)) {
@@ -205,7 +225,7 @@ export const secretToKeyBytes = (key: string): Uint8Array => {
  *
  * @param {string} key - The secret key (Base32 string or UTF-8 string, minimum 16 characters)
  * @param {number} counter - The counter value (non-negative integer)
- * @param {number} [length=6] - The length of the OTP (positive integer)
+ * @param {number} [length=6] - The number of digits, 6 to 9
  * @param {DigestAlgorithms} [algo='SHA-1'] - The hash algorithm to use ({@link DigestAlgorithms});
  *   defaults to `'SHA-1'`, the RFC 4226/6238 interop default and the algorithm
  *   authenticator apps assume when an otpauth URL carries no explicit one
@@ -213,7 +233,7 @@ export const secretToKeyBytes = (key: string): Uint8Array => {
  *
  * @throws {Error} When the secret key is shorter than 16 characters
  * @throws {Error} When the counter is not a non-negative integer
- * @throws {Error} When the OTP length is not a positive integer
+ * @throws {Error} When the OTP length is not an integer from 6 to 9
  * @throws {Error} When the algorithm is not supported
  * @throws {Error} When OTP generation fails
  *
@@ -270,9 +290,9 @@ export const generate = async (
 };
 
 /**
- * Compares two strings in constant time — for OTP codes, hex digests, API
- * secrets, or any value where a mismatch position must not leak through
- * timing.
+ * Compares two strings, or two byte arrays, in constant time — for OTP codes,
+ * hex digests, API secrets, or any value where a mismatch position must not
+ * leak through timing.
  *
  * Using `===` (or any byte-by-byte compare that short-circuits on the first
  * mismatch) leaks timing information about how many leading characters of a
@@ -282,20 +302,31 @@ export const generate = async (
  * running time depends only on the input lengths, not on their contents. A
  * length mismatch returns `false` (after still scanning every character).
  *
- * @param {string} a - First string.
- * @param {string} b - Second string.
- * @returns {boolean} `true` only when the strings are identical.
+ * Byte arrays are compared the same way, byte by byte; a string is never
+ * equal to a byte array.
+ *
+ * @param a - First string or byte array.
+ * @param b - Second value, of the same kind.
+ * @returns `true` only when the values are identical.
  */
-export const constantTimeEqual = (a: string, b: string): boolean => {
+export function constantTimeEqual(a: string, b: string): boolean;
+export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean;
+export function constantTimeEqual(
+  a: string | Uint8Array,
+  b: string | Uint8Array,
+): boolean {
+  if (typeof a !== typeof b) return false;
+  const at = (value: string | Uint8Array, i: number): number =>
+    typeof value === 'string' ? value.charCodeAt(i) || 0 : value[i] ?? 0;
   const length = Math.max(a.length, b.length);
   // A length difference alone must make the result false, but we still scan
   // the full length so the timing does not reveal where they diverge.
   let diff = a.length ^ b.length;
   for (let i = 0; i < length; i++) {
-    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+    diff |= at(a, i) ^ at(b, i);
   }
   return diff === 0;
-};
+}
 
 /**
  * OTP type for otpauth URL generation

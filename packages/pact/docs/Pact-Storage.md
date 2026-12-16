@@ -1,8 +1,8 @@
 # Storage
 
 A suggested table structure that supports every pact capability — login,
-sessions and refresh families, API keys, HMAC, password reset, MFA, OAuth
-sign-in, and grants. pact never reads your database directly; these tables
+sessions and refresh families, API keys, HMAC, public-key request signing
+keys, password reset, MFA, OAuth sign-in, and grants. pact never reads your database directly; these tables
 are one proven way to back the [hooks](Pact-Hooks.md), sized so each hook
 is a single indexed query. Rename anything; the hook shapes are the only
 contract.
@@ -51,6 +51,17 @@ CREATE TABLE api_keys (
   created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE signing_keys (
+  id             TEXT PRIMARY KEY,          -- pact_sk_... — the APIKEY actor id
+  user_id        TEXT REFERENCES users (id) ON DELETE CASCADE,  -- NULL = service key
+  status         TEXT NOT NULL,
+  public_key     TEXT NOT NULL,             -- normalized JWK JSON; not secret
+  algorithm      TEXT NOT NULL,             -- 'EdDSA' | 'ES256' | ... | 'PS256'
+  grants         TEXT NOT NULL,             -- serializeGrants() JSON
+  metadata       JSON,
+  created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE sessions (
   id             TEXT PRIMARY KEY,          -- sha-256 of the token (JWT: the family sid)
   user_id        TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -66,7 +77,7 @@ CREATE TABLE passkeys (
   id             TEXT PRIMARY KEY,          -- WebAuthn credential id, base64url
   user_id        TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   public_key     TEXT NOT NULL,             -- JWK JSON from registration; not secret
-  algorithm      TEXT NOT NULL,             -- 'ES256' | 'RS256'
+  algorithm      TEXT NOT NULL,             -- 'ES256', 'RS256', ... (6 values)
   sign_count     INTEGER NOT NULL,
   transports     JSON,                      -- ['internal', 'hybrid', ...]
   metadata       JSON,                      -- device label etc.
@@ -104,7 +115,7 @@ both directions. `created_at` columns are app-only; pact never reads them.
 
 | Column          | Type   | Null     | Hook field · TS type                     | Requirement                                                                       |
 | --------------- | ------ | -------- | ---------------------------------------- | --------------------------------------------------------------------------------- |
-| `id`            | TEXT   | NOT NULL | `PactStoredUser.id` · `string`           | Primary key; becomes the USER principal id; one id namespace with API keys        |
+| `id`            | TEXT   | NOT NULL | `PactStoredUser.id` · `string`           | Primary key; becomes the USER principal id; one id namespace with all key ids     |
 | `identifier`    | TEXT   | NOT NULL | — (lookup only)                          | UNIQUE — serves `getUser({by:'IDENTIFIER'})` and settles register races           |
 | `status`        | TEXT   | NOT NULL | `.status` · `string`                     | Must hold a value comparable against `activeStatuses`                             |
 | `password_hash` | TEXT   | NULL     | `.passwordHash?` · `string`              | pact-written pbkdf2 string via `createUser`/`setPassword`; NULL = password-less   |
@@ -133,6 +144,18 @@ both directions. `created_at` columns are app-only; pact never reads them.
 | `grants`   | TEXT | NOT NULL | `.grants` · `string`                     | Verbatim `serializeGrants` JSON                                                            |
 | `metadata` | JSON | NULL     | `.metadata?` · `Record<string, unknown>` | Copied onto the APIKEY principal                                                           |
 
+### signing_keys
+
+| Column       | Type | Null     | Hook field · TS type                         | Requirement                                                                      |
+| ------------ | ---- | -------- | -------------------------------------------- | -------------------------------------------------------------------------------- |
+| `id`         | TEXT | NOT NULL | `PactStoredSigningKey.id` · `string`         | Primary key; `<prefix>_sk_` + 32 hex chars as pact generates it                  |
+| `user_id`    | TEXT | NULL     | `.userId?` · `string`                        | FK; NULL = service key (no owner gate); non-NULL keys inherit the owner's status |
+| `status`     | TEXT | NOT NULL | `.status` · `string`                         | Gated against `activeStatuses` like a user status                                |
+| `public_key` | TEXT | NOT NULL | `.publicKey` · `string`                      | JWK JSON of the key members only, as `registerSigningKey` wrote it; not a secret |
+| `algorithm`  | TEXT | NOT NULL | `.algorithm` · `PactRequestSigningAlgorithm` | Returned verbatim; picks the verification, whatever the request says             |
+| `grants`     | TEXT | NOT NULL | `.grants` · `string`                         | Verbatim `serializeGrants` JSON                                                  |
+| `metadata`   | JSON | NULL     | `.metadata?` · `Record<string, unknown>`     | Copied onto the APIKEY principal                                                 |
+
 ### sessions
 
 | Column       | Type      | Null     | Hook field · TS type                     | Requirement                                                                                            |
@@ -151,7 +174,7 @@ both directions. `created_at` columns are app-only; pact never reads them.
 | `id`         | TEXT    | NOT NULL | `PactStoredPasskey.id` · `string`        | Primary key; base64url WebAuthn credential id, at most 1364 chars (1023 bytes) |
 | `user_id`    | TEXT    | NOT NULL | `.userId` · `string`                     | FK; index required — `getPasskeys(userId)` selects by it                       |
 | `public_key` | TEXT    | NOT NULL | `.publicKey` · `string`                  | JSON-serialized JWK, stored verbatim; verification key, not a secret           |
-| `algorithm`  | TEXT    | NOT NULL | `.algorithm` · `'ES256' \| 'RS256'`      | Exactly one of the two values                                                  |
+| `algorithm`  | TEXT    | NOT NULL | `.algorithm` · `PactPasskeyAlgorithm`    | One of `ES256`, `ES384`, `ES512`, `RS256`, `RS384`, `RS512`                    |
 | `sign_count` | INTEGER | NOT NULL | `.signCount` · `number`                  | 0 to 2^32-1; write via `updatePasskeyCounter` guarded `WHERE sign_count < ?`   |
 | `transports` | JSON    | NULL     | `.transports?` · `readonly string[]`     | Echoed into `allowCredentials`; store what registration reported               |
 | `metadata`   | JSON    | NULL     | `.metadata?` · `Record<string, unknown>` | App-owned (device label etc.)                                                  |
@@ -234,7 +257,9 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
   deleteSession: (id) => db.run('DELETE FROM sessions WHERE id = $1', [id]),
   deleteSessions: (userId) =>
     db.run('DELETE FROM sessions WHERE user_id = $1', [userId]),
-  // createUser, saveApiKey, revokeApiKey, setPassword,
+  // getSigningKey: getApiKey over signing_keys, with nothing to decrypt.
+  // createUser, saveApiKey, revokeApiKey, saveSigningKey,
+  // revokeSigningKey, setPassword,
   // saveResetToken, consumeResetToken, saveMagicLink, consumeMagicLink:
   // single-statement writes on the tables above. The save hooks upsert
   // on id (INSERT ... ON CONFLICT (id) DO UPDATE), or DO NOTHING when
@@ -258,6 +283,9 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
   APIKEY scheme (constant-time compare) and HMAC (signature recompute) need
   the raw bytes. `revokeApiKey` may delete the row or set a non-active
   status; keep the row when you want revoked keys auditable.
+- **signing_keys** — `api_keys` without a secret: the client keeps the
+  private key, so this table needs no encryption. `revokeSigningKey` may
+  delete the row or set a non-active status, as for API keys.
 - **sessions** — for the JWT strategy each row is a refresh family
   (`id` = the `sid` claim), not an access token; access tokens are signed,
   not stored. The sketch above inserts on initial mint (`generation` absent

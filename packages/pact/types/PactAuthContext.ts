@@ -16,7 +16,7 @@ export type PactAuthContext<
   B extends PermissionBits = PermissionBits,
 > = {
   readonly principal: PactBoundPrincipal<M, B>;
-  readonly via: 'APIKEY' | 'BASIC' | 'HMAC' | 'SESSION';
+  readonly via: 'APIKEY' | 'BASIC' | 'HMAC' | 'SESSION' | 'SIGNATURE';
   /** The session id (token sha-256); present when `via` is 'SESSION'. */
   readonly sessionId?: string;
   /**

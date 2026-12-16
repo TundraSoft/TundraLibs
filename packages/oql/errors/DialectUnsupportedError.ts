@@ -15,6 +15,9 @@ import { OqlError } from './Base.ts';
  * builders (e.g. SQLite + `CREATE_VIEW { orReplace: true }`).
  */
 export class DialectUnsupportedError extends OqlError {
+  /** @ignore */
+  static override readonly errorName: string = 'DialectUnsupportedError';
+
   /** The refusing dialect, as reported by the translator's `Dialect`. */
   public readonly dialect: string;
 
@@ -36,9 +39,6 @@ export class DialectUnsupportedError extends OqlError {
       { code: 'DIALECT_UNSUPPORTED', dialect, feature },
       cause,
     );
-    if (new.target === DialectUnsupportedError) {
-      this.name = 'DialectUnsupportedError';
-    }
     this.dialect = dialect;
     this.feature = feature;
   }

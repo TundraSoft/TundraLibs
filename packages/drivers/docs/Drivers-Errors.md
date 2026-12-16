@@ -222,7 +222,7 @@ All **31** codes in `EngineErrorCode`, grouped the way `EngineErrorCodes.ts` gro
 | [`DUPLICATE_KEY`](#duplicate_key)                             | Constraint    | A UNIQUE or PRIMARY KEY constraint was violated — SQLSTATE `23505`, MariaDB `ER_DUP_ENTRY`, SQLite `SQLITE_CONSTRAINT_UNIQUE`, Mongo `DuplicateKey` (11000).                                                                                            | `constraint`                 |
 | [`FOREIGN_KEY_VIOLATION`](#foreign_key_violation)             | Constraint    | A FOREIGN KEY constraint was violated — SQLSTATE `23503`.                                                                                                                                                                                               | `constraint`                 |
 | [`NOT_NULL_VIOLATION`](#not_null_violation)                   | Constraint    | A NOT NULL column received `NULL` — SQLSTATE `23502`.                                                                                                                                                                                                   | `column`                     |
-| [`CHECK_VIOLATION`](#check_violation)                         | Constraint    | A CHECK constraint rejected the value — SQLSTATE `23514`, or MariaDB errno `4025`.                                                                                                                                                                      | `constraint`                 |
+| [`CHECK_VIOLATION`](#check_violation)                         | Constraint    | A CHECK constraint rejected the value — SQLSTATE `23514`, MariaDB errno `4025` or MySQL errno `3819`.                                                                                                                                                   | `constraint`                 |
 | [`DEADLOCK`](#deadlock)                                       | Concurrency   | The server broke a deadlock and chose this transaction as the victim — SQLSTATE `40P01`. **Retry it.**                                                                                                                                                  | —                            |
 | [`LOCK_TIMEOUT`](#lock_timeout)                               | Concurrency   | Waiting on a row/table lock timed out — SQLSTATE `55P03`, MariaDB `ER_LOCK_WAIT_TIMEOUT`.                                                                                                                                                               | —                            |
 | [`SERIALIZATION_FAILURE`](#serialization_failure)             | Concurrency   | An MVCC conflict under `SERIALIZABLE` — SQLSTATE `40001`. **Retry it.**                                                                                                                                                                                 | —                            |
@@ -981,7 +981,8 @@ A nested `tx.transaction()` block caught a statement failure and resolved, but
 the failure had already rolled back the statements that ran before it in the
 block. The block is rolled back whole and the outer transaction stays usable.
 The failed statement's error is the `cause`. Not raised when nothing but
-`SELECT`s ran before the failure. See
+`SELECT`s ran before the failure, other than a Postgres `SELECT … INTO`. A
+`SELECT` that calls a writing function counts as a read. See
 [Nested transactions = savepoints](Drivers-SQLEngine.md#nested-transactions--savepoints).
 
 **Template:** `A statement failed inside a nested transaction on ${instanceId} (txn ${transactionId}) and rolled back the statements before it; the nested block was rolled back`

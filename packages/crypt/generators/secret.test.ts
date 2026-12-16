@@ -4,6 +4,7 @@ import {
   generateAlphanumericSecret,
   generateBase32Secret,
   generateBase64Secret,
+  generateBase64UrlSecret,
   generateHexSecret,
   generatePassword,
   generateToken,
@@ -87,7 +88,7 @@ describe('crypt.generators.secret', () => {
       // deno-lint-ignore no-explicit-any
       () => secretGenerator(32, 'invalid' as any),
       Error,
-      'Invalid encoding. Must be "HEX", "BASE64", "BASE32", or "ALPHANUMERIC"',
+      'Invalid encoding. Must be "HEX", "BASE64", "BASE64URL", "BASE32", or "ALPHANUMERIC"',
     );
   });
 
@@ -318,5 +319,14 @@ describe('crypt.generators.secret - Convenience Functions', () => {
       `'0'-'7' appeared ${lowChars}/${N} times; a uniform generator expects ` +
         `~12903 (< 14000), the biased 'byte % 62' expects ~15625`,
     );
+  });
+
+  it('BASE64URL is unpadded and URL-safe', () => {
+    for (const length of [1, 2, 3, 16, 32, 33]) {
+      const secret = secretGenerator(length, 'BASE64URL');
+      assertMatch(secret, /^[A-Za-z0-9_-]+$/);
+      assertEquals(secret.length, Math.ceil(length * 4 / 3));
+    }
+    assertEquals(generateBase64UrlSecret(32).length, 43);
   });
 });

@@ -10,6 +10,7 @@ where the trust boundaries sit.
 - [Enumeration resistance](#enumeration-resistance)
 - [Bound principals](#bound-principals)
 - [HMAC requests](#hmac-requests)
+- [Public-key signed requests](#public-key-signed-requests)
 - [TOTP](#totp)
 - [Magic links & email OTP](#magic-links--email-otp)
 - [Password hashing](#password-hashing)
@@ -69,8 +70,8 @@ model is "an object is a proof with a shelf life":
 
 - **Fresh** (within the freshness budget — the `principal` cache TTL, or
   60 seconds uncached) a check is pure bit math, no I/O.
-- **Stale**, or after `invalidatePrincipal`/`revokeApiKey`/`clearCache`
-  bump the revocation epoch, the object transparently re-resolves by its
+- **Stale**, or after `invalidatePrincipal`/`revokeApiKey`/
+  `revokeSigningKey`/`clearCache` bump the revocation epoch, the object transparently re-resolves by its
   id and swaps its grants — a long-held reference (a WebSocket
   connection) self-heals and sees revocation at its next check.
 - **Forged** objects do not work: the check methods close over the
@@ -107,6 +108,22 @@ contract: cover at least what the default template covers.
   id) and uses random 96-bit IVs, so the usual per-key message bound
   applies across the key's lifetime — rotate keys rather than run one for
   years at high volume.
+
+## Public-key signed requests
+
+The SIGNATURE scheme verifies the same canonical payload as HMAC, with a
+public key registered by `registerSigningKey`, so a leak of pact's storage
+cannot sign requests. The rules above on canonicalization and replay apply
+unchanged; the differences:
+
+- **Algorithm**: each key is registered with one algorithm, and only that
+  algorithm verifies its signatures. The request never names one, so it
+  cannot choose a different check.
+- **Registration** refuses a JWK with any private member, a key type or
+  curve that does not match the algorithm, and an RSA key under 2048 bits;
+  pact stores only the public key members.
+- **No response signature or JWE**: both need a secret shared with the
+  server, and a signing key has none. Rely on TLS for the response.
 
 ## TOTP
 

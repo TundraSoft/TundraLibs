@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { encodeBase64 } from '@std/encoding';
+import { sha256 } from '@tundralibs/crypt/digest';
 import { PactError } from '../errors/mod.ts';
 import type { SignatureTemplate } from './types/mod.ts';
 
@@ -137,6 +137,5 @@ export async function contentDigest(
     : typeof body === 'string'
     ? ENCODER.encode(body)
     : body;
-  const hash = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
-  return `sha-256=:${encodeBase64(hash)}:`;
+  return `sha-256=:${await sha256(bytes, 'base64')}:`;
 }

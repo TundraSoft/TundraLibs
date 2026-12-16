@@ -30,6 +30,7 @@ drift detection, a table-rebuild engine, and drop guards.
 - [Foreign key referential actions](#foreign-key-referential-actions)
 - [Dialect notes](#dialect-notes)
   - [MariaDB: a foreign key into the default schema](#mariadb-a-foreign-key-into-the-default-schema)
+  - [MySQL](#mysql)
   - [SQLite `dbSchema` is a physical name prefix](#sqlite-dbschema-is-a-physical-name-prefix)
 - [API reference](#api-reference)
 - [Related documentation](#related-documentation)
@@ -78,7 +79,10 @@ engines without transactional DDL (MariaDB, MongoDB, and the fetch-only
 dialects) and holds the resume checkpoint for a version that failed
 halfway. It is emptied as soon as the version is recorded; see
 [What happens when a statement fails halfway](#what-happens-when-a-statement-fails-halfway).
-Do not register a model under that name either.
+A third, `_norm_migration_lock`, appears on engines without a
+server-side advisory lock and holds the lock row described in
+[The two locks](#the-two-locks). Do not register a model under either
+name.
 
 Every snapshot carries a 64-bit FNV-1a rollup hash (16 hex chars) over
 its canonical, key-sorted JSON. `rename` hints are excluded from the
@@ -97,43 +101,6 @@ A pending snapshot has no recorded hash yet, so `apply()` checks each
 one against its own `hash` field and refuses with `DRIFT` before any
 statement runs; `status()` lists such versions in `editedPending`.
 Restore the file from version control.
-
-#### One-time repair
-
-The hash is taken over the snapshot's JSON form, so what is written
-always verifies. Versions up to 1.15 hashed the snapshot in memory
-instead. The two agree except for a VIEW whose `query` holds a `Date`
-(the file stores its ISO string) or a key whose value is `undefined`
-(the file drops it). A snapshot written by those versions with such a
-view reports drift once: nobody edited it, but its content never hashed
-to the stored value. Check with version control that the file is
-unchanged, then repair the stored hash in its two places. First the
-file:
-
-```typescript
-import { dirSource, snapshotHash } from '@tundralibs/norm/migrations';
-
-const version = 3; // the version the DRIFT error names
-const source = dirSource('./migrations');
-const snap = await source.snapshot(version);
-const hash = snapshotHash(snap.entities);
-await source.writeSnapshot(version, { ...snap, hash });
-console.log(hash);
-```
-
-Then, if that version is applied, set the same value in the `hash`
-column of its `_norm_migrations` row (on MongoDB, the `hash` field of
-the document with that `version`):
-
-```sql
-UPDATE _norm_migrations SET hash = '<printed hash>' WHERE version = 3;
-```
-
-A pending snapshot of that kind is refused the same way, and the
-file step alone repairs it.
-
-There is no Migrator command for this. Do it only for this case: for
-any other drift, restore the file from version control.
 
 ## Importing the Migrator
 
@@ -200,8 +167,9 @@ definitions and move on.
 ### `status()`
 
 Compares the filesystem against the database: what is applied, what is
-pending, whether the applied head still matches its recorded hash, and
-which pending snapshots were edited.
+pending, whether the applied head still matches its recorded hash,
+which pending snapshots were edited, and which version a failed run
+left partway.
 
 ```typescript ignore
 const st = await mig.status();
@@ -219,6 +187,17 @@ const st = await mig.status();
 - `editedPending`: pending versions whose content, hashed again on every
   call, no longer matches the file's own `hash` field, ascending.
   `apply()` refuses while it is not empty.
+- `halfApplied`: present only when a failed `apply()` or `rollback()`
+  left a version partway, on an engine whose DDL does not roll back
+  (see [What happens when a statement fails halfway](#what-happens-when-a-statement-fails-halfway)).
+  Each entry has the `version`, the statements that ran (`completed`)
+  and, while the snapshots still produce that plan, the plan's `total`
+  and the `direction` (`apply` or `rollback`) of the run. Without
+  `total`, the next run refuses with `PLAN_CHANGED`.
+
+```typescript ignore
+// { …, halfApplied: [{ version: 3, completed: 2, total: 5, direction: 'apply' }] }
+```
 
 ### `verify()`
 
@@ -238,9 +217,9 @@ const { version, findings, notChecked } = await mig.verify();
 - `version`: the applied version compared with; `0` when nothing is
   applied, and then `findings` is empty.
 - `findings`: each has a `kind` (`missing`, `extra` or `differs`), the
-  `object` (`table`, `view`, `column`, `foreignKey` or `index`), the
-  `entity` key, the physical `name`, and for `differs` the `expected`
-  and `actual` values. On MariaDB and SQLite, which compare names
+  `object` (`table`, `view`, `column`, `primaryKey`, `foreignKey` or
+  `index`), the `entity` key, the physical `name`, and for `differs` the
+  `expected` and `actual` values. On MariaDB and SQLite, which compare names
   without case, names the database supplies are shown in lower case.
 - `leftover`: set when the finding is what a migration by norm 1.15 or
   earlier left, which a later version does not repair:
@@ -257,7 +236,9 @@ What it checks:
 | Each table and view exists, and is that kind  | ✅         | ✅      | ✅            | ✅      |
 | A view is materialized or plain               | ✅         | —¹      | —¹            | —¹      |
 | Columns missing or extra, and nullability     | ✅         | ✅      | ✅            | —       |
+| Primary key columns, in key order             | ✅         | ✅      | ✅            | ✅⁴     |
 | Foreign keys by name, and what they reference | ✅         | ✅      | by reference² | —       |
+| Foreign-key `ON DELETE` and `ON UPDATE`       | ✅⁵        | ✅⁵     | ✅⁵           | —       |
 | Indexes by name, and uniqueness               | ✅         | ✅      | ✅            | ✅      |
 | A unique's partial filter and lookup index    | —          | —       | —             | ✅³     |
 
@@ -266,13 +247,15 @@ plain view. ² SQLite keeps no constraint names, so its foreign keys are
 matched by the table and columns they reference. ³ The filter norm
 builds for a unique index over a `.nullable()` column, compared
 exactly, and the `ul_` lookup index beside it
-([TABLE](NORM-Schema.md#table)).
+([TABLE](NORM-Schema.md#table)). ⁴ The keys of the `_pk` index, when it
+exists; a missing one is reported as a missing index. ⁵ An action the
+snapshot leaves out is compared as the engine's own default: `RESTRICT`
+or `NO ACTION` on MariaDB and MySQL, `NO ACTION` elsewhere.
 
-Never checked: column types and defaults, primary keys, the columns of a
-view or an index, foreign-key `ON DELETE` and `ON UPDATE` actions, and
-view queries. Tables and views the snapshot does not name are never
-reported, nor is an index the engine adds itself, such as for a primary
-key. A column an audit replica retired is not reported as extra. Neon
+Never checked: column types and defaults, the columns of a view or an
+index, and view queries. Tables and views the snapshot does not name are
+never reported, nor is an index the engine adds itself, such as for a
+primary key. A column an audit replica retired is not reported as extra. Neon
 runs the Postgres queries, and Turso and D1 the SQLite ones.
 
 ### `plan()`
@@ -315,20 +298,12 @@ const r = await mig.apply();
 `warnings` is always populated (a real apply, not only `dryRun`) — the
 same apply-time hazards `plan()`'s `PlannedStep.warnings` surfaces (see
 above), plus anything only known once DDL actually runs (e.g. a table
-`REBUILD_TABLE` needed on SQLite). One concrete case: any FK on
-MongoDB, and on any dialect a FK from a TABLE to a VIEW or to columns
-that are not exactly the target's `pk` or one of its `unique` groups —
-the engine cannot physically enforce it, so the constraint is skipped
-(best-effort, never thrown) and named here; the relation itself still
-works for joins/eager projection. See [Referential actions](NORM-Schema.md#referential-actions).
-
-A database migrated by an earlier norm may already hold a constraint on
-columns that are not unique. No later version drops it. SQLite created
-it and then fails every write to either table with
-`foreign key mismatch`, until a version rebuilds the child table (a
-column type or nullability change does). MariaDB created it only when
-the target columns had an index, and there it stays enforced until you
-drop it yourself. PostgreSQL never created it.
+`REBUILD_TABLE` needed on SQLite). One concrete case: a foreign key that
+gets no constraint, which is any on MongoDB and, on every dialect, the
+kinds listed under [Referential actions](NORM-Schema.md#referential-actions).
+The constraint is skipped and named here, never thrown. A constraint an
+earlier norm created for such a key stays; see the
+[upgrade notes](NORM-Upgrading.md#a-foreign-key-to-a-view-or-to-columns-that-are-not-unique).
 
 `apply()` refuses, before running anything, when:
 
@@ -363,13 +338,13 @@ behind depends on whether the engine's DDL participates in
 transactions, which is not the same question as whether it supports
 transactions at all:
 
-| Dialect               | DDL in a transaction? | Guarantee on mid-plan failure                                            |
-| --------------------- | --------------------- | ------------------------------------------------------------------------ |
-| **Postgres**          | yes                   | **Atomic rollback.** Nothing is applied; retry freely.                   |
-| **SQLite**            | yes                   | **Atomic rollback.** Nothing is applied; retry freely.                   |
-| **MariaDB**           | no, DDL auto-commits  | **Safe retry.** Completed statements stay; the retry resumes after them. |
-| **Mongo**             | no transactions       | **Safe retry.** Same resume mechanism.                                   |
-| **Neon / Turso / D1** | no transactions       | **Safe retry.** Same resume mechanism.                                   |
+| Dialect               | DDL in a transaction? | Guarantee on mid-plan failure                                                                 |
+| --------------------- | --------------------- | --------------------------------------------------------------------------------------------- |
+| **Postgres**          | yes                   | **Atomic rollback.** Nothing is applied; retry freely.                                        |
+| **SQLite**            | yes                   | **Atomic rollback.** Nothing is applied; retry freely.                                        |
+| **MariaDB**           | no, DDL auto-commits  | **Safe retry.** Completed statements stay; the retry resumes after the last one checkpointed. |
+| **Mongo**             | no transactions       | **Safe retry.** Same resume mechanism.                                                        |
+| **Neon / Turso / D1** | no transactions       | **Safe retry.** Same resume mechanism.                                                        |
 
 MariaDB/MySQL report `transactions: true` and mean it, for DML. Every
 DDL statement issues an implicit commit, so a `BEGIN` around a
@@ -397,17 +372,17 @@ objects by hand. One `ALTER TABLE` action that carries several changes
 (an added column and an added foreign key, say) is several statements,
 and each is checkpointed on its own.
 
-A checkpoint written before statements were counted counts whole actions. It is
-still honoured: the retry starts at the first statement of the action
-that was interrupted. If that action had several statements and some of
-them had already run, the database refuses the repeated one, as it did
-before the upgrade; undo those statements by hand and apply again.
+The checkpoint is a write of its own, after its statement. A process
+that dies between the two leaves the statement run but not counted, and
+the retry runs it again. On MariaDB a repeated `ADD COLUMN` then fails,
+for example with `Duplicate column name`; undo that one statement by
+hand and apply again.
 
 The checkpoint is fingerprinted with a hash of the statement list. If the
 snapshots change while a version sits half-applied, the resume would
 skip the wrong statements, so `apply()` refuses with `PLAN_CHANGED`
-instead of guessing. Reconcile the schema by hand, delete the row from
-`_norm_migration_progress`, and re-run. Checkpoint rows are deleted the
+instead of guessing. Reconcile the schema by hand, call
+`clearProgress(version)` to delete the checkpoint, and re-run. Checkpoint rows are deleted the
 moment a version is recorded, so the table is empty on a healthy
 database and is never created at all on Postgres and SQLite.
 
@@ -474,7 +449,13 @@ await mig.rollback(); // default: one version back (dbVersion − 1)
 
 The target must be below the applied head. `rollback({ to: 5 })` when
 the head is `3` throws a `NormMigrationError`, as does a rollback whose
-intermediate snapshot file has gone missing.
+target or intermediate snapshot file has gone missing.
+
+Like `apply()`, `rollback()` reads the applied head inside its locks, so
+a version another migrator applied while it waited is the one reverted.
+Before any statement runs it checks every snapshot its reverse diffs
+read, and refuses with `DRIFT` when one no longer hashes to its own
+`hash` field or to the hash recorded when it was applied.
 
 Each reverted version runs under the same per-dialect atomicity rules
 as [`apply()`](#what-happens-when-a-statement-fails-halfway): atomic on
@@ -533,14 +514,11 @@ receives the open migration transaction's id, if any; a lock stored in
 the database writes inside it. The Migrator also calls `touch()` on a
 timer with no id (see [Stale lock reclaim](#stale-lock-reclaim)). When
 `touch` resolves `false` the lock is gone and the run stops with
-`LOCK_LOST`; any other value counts as still held. On every SQL engine without a
-server-side advisory lock (SQLite, Turso, D1, Neon) the lock defaults
-to a `TableLock`: one row of `_norm_migration_lock` claimed by
-primary-key insert, with the same token and stale-reclaim behaviour as
-the file lock. Elsewhere the default is none — PostgreSQL and MariaDB
-still take their server-side advisory lock; on MongoDB, where a
-`TableLock` cannot work, pass a lock of your own or the Migrator runs
-unlocked.
+`LOCK_LOST`; any other value counts as still held. On every engine
+without a server-side advisory lock (SQLite, Turso, D1, Neon, MongoDB)
+the lock defaults to the `TableLock` described in
+[The two locks](#the-two-locks). On PostgreSQL and MariaDB the default
+is none: they take their server-side advisory lock.
 
 ## Reviewable stored plans
 
@@ -575,7 +553,8 @@ hashes differ, apply refuses:
 The guarantee: what runs in production is exactly what was reviewed,
 regardless of who regenerated what in between. MariaDB has one
 difference between the file and the statement, by design: see
-[a foreign key into the default schema](#mariadb-a-foreign-key-into-the-default-schema). The gate is active only
+[a foreign key into the default schema](#mariadb-a-foreign-key-into-the-default-schema).
+MySQL has [a few more](#mysql). The gate is active only
 once an artifact is on disk. With no stored artifact, `apply()`
 executes the freshly computed plan, since SQL plans are opt-in (see the
 [`MISSING_ARTIFACT` caveat](NORM-Errors.md#guarantees-and-caveats)).
@@ -689,14 +668,17 @@ a write that sets it to `null`, on MongoDB as on every other engine.
 concurrently:
 
 1. A file lock, `migrator.lock` in the migrations directory (gitignore
-   it), serializes two processes on the same host. On SQLite, where the
-   database is a local file, this is the whole story. A Migrator built
-   from a [`source`](#migration-sources) uses its `lock` instead.
-2. A server-side advisory lock, `pg_advisory_lock` on PostgreSQL and
-   `GET_LOCK` on MariaDB/MySQL, serializes across machines, so two CI
-   runners deploying from different replicas cannot migrate at once.
-   Dialects without one (SQLite, and the fetch-only Neon, Turso, and
-   D1) skip it.
+   it), serializes two processes on the same host. A Migrator built
+   from a [`source`](#migration-sources) has no directory and takes
+   only the second lock, or its own `lock` in its place.
+2. A lock in the database serializes across machines, so two CI runners
+   deploying from different replicas cannot migrate at once. PostgreSQL
+   and MariaDB/MySQL take a server-side advisory lock,
+   `pg_advisory_lock` and `GET_LOCK`. Every other engine (SQLite, Turso,
+   D1, Neon and MongoDB) takes a `TableLock`: one row of
+   `_norm_migration_lock`, claimed by inserting its primary key, which
+   only one migrator's insert can do. It carries an owner token and a
+   stamp, as the file does.
 
 The plan is computed inside both locks: a plan computed before waiting
 on a concurrent apply would be stale by the time it ran. If the
@@ -706,14 +688,17 @@ blocking forever:
 > Another process holds the migration advisory lock ('norm:migrator') —
 > is a deploy running elsewhere?
 
-Lock acquisition honors `lockTimeoutMs` (default 30s). Both locks are
-released on every exit path, including that one: a host whose advisory
-lock times out does not leave its `migrator.lock` behind.
+Lock acquisition honors `lockTimeoutMs` (default 30s), for each lock.
+Both locks are released on every exit path, including that one: a host
+whose advisory lock times out does not leave its `migrator.lock` behind.
 
 An advisory lock belongs to one connection. When `pool.max` is above 1,
 norm reserves one connection for the lock (an open transaction that
 runs only the lock and unlock statements) until apply or rollback
-returns, and the migration runs on the remaining `max - 1`.
+returns, and the migration runs on the remaining `max - 1`. With
+`pool.max: 1` the server lets that one connection take the lock again,
+so a second migrator on the same connection waits in this process for
+the first, within its `lockTimeoutMs`.
 
 #### Losing the advisory lock
 
@@ -807,7 +792,8 @@ Limits:
   `LOCK_LOST` at its first check. Reclaiming and releasing move the
   file aside to `migrator.lock.<token>` before deleting it, so only one
   process removes a given file, and a file that changed after it was
-  read is put back.
+  read is put back. A holder that finds no file at a check looks again
+  100ms later before it counts the lock as lost.
 
 ## Renames
 
@@ -993,6 +979,9 @@ Two more rules keep a rebuild from breaking what depends on the table:
 - When a version drops a table that a rebuilt table still references,
   the drop runs after the rebuild, so the old foreign key cannot delete
   the rebuilt table's rows or block the drop.
+- On SQLite, Turso and D1 the rebuilds run after the version's changes
+  to other tables, so a rebuilt table's new foreign key finds the
+  column and unique index it references.
 
 ### Caveats
 
@@ -1049,7 +1038,7 @@ migration.
 | -------------------- | ---------- | ------------- | ------ | ------- |
 | In-place ALTER       | ✅         | ✅            | ❌¹    | —       |
 | Table rebuild engine | crypto²    | crypto²       | ✅     | —       |
-| Advisory lock        | ✅         | ✅            | ❌³    | —       |
+| Advisory lock        | ✅         | ✅            | ❌³    | ❌³     |
 | Transactional DDL    | ✅         | ❌⁷           | ✅     | ❌⁷     |
 | Plan artifacts       | ✅         | ✅            | ✅     | ❌⁴     |
 | Named `dbSchema`     | ✅⁶        | ✅⁶           | ✅⁶    | ✅⁸     |
@@ -1058,13 +1047,14 @@ migration.
 ¹ SQLite cannot alter column types, nullability, primary keys, or
 foreign keys in place, so those changes go through the rebuild engine.
 ² PostgreSQL and MariaDB alter structural changes in place; they only
-rebuild for crypto-marker flips (a data rewrite). ³ SQLite is a local
-file, so the `migrator.lock` file lock is sufficient. ⁴ MongoDB has no
+rebuild for crypto-marker flips (a data rewrite). ³ A row in
+`_norm_migration_lock` takes its place; see
+[The two locks](#the-two-locks). ⁴ MongoDB has no
 SQL surface, so no reviewable `.sql` is rendered and the artifact check
 is skipped. ⁵ The Migrator runs on MongoDB, with history, checkpoints
 and the drift check as on any engine. It manages collections, indexes
 and views, and touches the fields of a document only to rename a
-column. A new table is a
+column or to rebuild the collection. A new table is a
 collection with a unique `_pk` index on its primary key; `index` and
 `unique` entries are created and dropped as indexes; a table rename
 renames the collection; a view is a MongoDB view, a plain one even
@@ -1083,9 +1073,9 @@ and records the version. `rollback()` renames the field back the same
 way. Renaming a primary-key column rebuilds the collection instead. A document that already has a field under the new name loses its
 value to the renamed one. A unique index counts a missing field as
 `null`, so building one over a field two or more documents lack fails
-with `DUPLICATE_KEY`. A crypto
-rebuild rewrites each document with the declared columns only, so any
-other field is discarded. Foreign keys are skipped and named in
+with `DUPLICATE_KEY`. A rebuild, for a crypto change, a primary-key
+change or a removed `dbSchema`, rewrites each document with the declared
+columns only, so any other field is discarded. Foreign keys are skipped and named in
 `warnings`. `rollback()` reverses the same subset. ⁶ An entity's `dbSchema` names a real
 namespace the Migrator provisions before any table placed in it on
 PostgreSQL (`CREATE SCHEMA`) and MariaDB/MySQL (`CREATE DATABASE`,
@@ -1128,12 +1118,26 @@ CREATE TABLE IF NOT EXISTS `sales`.`Orders` ( … REFERENCES `Users` (`Id`));
 CREATE TABLE IF NOT EXISTS `sales`.`Orders` ( … REFERENCES `app`.`Users` (`Id`));
 ```
 
-This is the only place where the executed statement differs from the
-plan artifact. The artifact and its `plan-hash` keep the bare name, so
+On MariaDB this is the only place where the executed statement differs
+from the plan artifact. The artifact and its `plan-hash` keep the bare name, so
 one reviewed file is valid for every environment, whatever each one
 calls its database. The name comes from the `database` of the
 connection config or URL, not from the server: a session moved to
 another database with a raw `USE` is not followed.
+
+### MySQL
+
+The `maria` dialect also runs on MySQL 8.0 and later. The engine reads
+which server it reached when it connects and writes MySQL's spelling of
+the statements that differ: a `uuid()` column is `CHAR(36)`, an index is
+created without `IF NOT EXISTS` and skipped when it exists, and an insert
+or upsert reads its rows back by key, as MySQL has no `RETURNING`. The
+`000N.maria.sql` artifact and its `plan-hash` keep MariaDB's spelling, so
+one reviewed file serves both servers.
+
+MySQL refuses two structures MariaDB accepts: a unique index on a
+`json()` column, so a JSON conflict key, and, from 8.4, a foreign key to
+columns with no unique index.
 
 ### SQLite `dbSchema` is a physical name prefix
 
@@ -1154,10 +1158,9 @@ MongoDB follows the same rule for collections: `Entity('Account',
 {...}, { dbSchema: 'UserGroup' })` reads and writes the collection
 `UserGroup_Account`, and no `CREATE_SCHEMA` is planned. Index names take
 no prefix there, because MongoDB scopes an index name to its collection,
-so a `dbSchema` change is one collection rename that keeps the documents
-and the indexes. Earlier releases named the collection by the entity
-alone: rename an existing one once, for example
-`db.Account.renameCollection('UserGroup_Account')`.
+so adding or changing a `dbSchema` is one collection rename that keeps
+the documents and the indexes. Removing one rebuilds the collection
+(see footnote 5 of [Dialect notes](#dialect-notes)).
 
 ## API reference
 
@@ -1182,6 +1185,12 @@ status(): Promise<{
   pending: ReadonlyArray<number>;
   hashOk: boolean;
   editedPending: ReadonlyArray<number>;
+  halfApplied?: ReadonlyArray<{
+    version: number;
+    completed: number;
+    total?: number;
+    direction?: 'apply' | 'rollback';
+  }>;
 }>;
 
 verify(): Promise<VerifyResult>; // { version, findings, notChecked }
@@ -1209,6 +1218,9 @@ rollback(opts?: { to?: number; lockTimeoutMs?: number }): Promise<{
   reverted: ReadonlyArray<number>;
   durationMs: number;
 }>;
+
+// Delete a failed run's checkpoint; true when there was one.
+clearProgress(version: number, opts?: { lockTimeoutMs?: number }): Promise<boolean>;
 
 history(): Promise<Array<{
   version: number;
