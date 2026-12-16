@@ -580,8 +580,10 @@ audit can see the escape hatch in use; `query()` does not.
 Off by default. Pass a `cache` config to `new Norm({...})` and give each
 entity a `cache` TTL in minutes. Non-transactional `find`, `findOne`,
 `count`, and `getByPK` reads are then served from `@tundralibs/cacher`,
-keyed by the query. The TTL is windowed: each hit resets the clock
-(except on `WORKERS_KV`, where it is fixed).
+keyed by the query. The TTL slides: each hit resets the clock. Set
+`sliding: false` on the `Norm`'s `cache`, or `cache: { minutes, sliding:
+false }` on one entity, to fix it from the store instead, so no entry
+outlives it. `WORKERS_KV` is always fixed.
 
 ```typescript ignore
 const norm = new Norm({
@@ -592,6 +594,11 @@ const norm = new Norm({
 
 // Per-entity opt-in (minutes; 0/omitted = off):
 Entity('users', {/* columns */}, { pk: ['id'], cache: 5 });
+// Expires 60 minutes after it was stored, however often it is read:
+Entity('rates', {/* columns */}, {
+  pk: ['id'],
+  cache: { minutes: 60, sliding: false },
+});
 
 await users.find(); // miss → DB, then cached
 await users.find(); // hit  → emits `cacheHit`
@@ -627,9 +634,12 @@ await db.clearCache(); // drop every entity's cache
   is eventually consistent; see
   [Read caching](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Caching#workers-kv)
   before using it.
-- **Caveats.** Prune-on-write is not atomic with the database write, so
-  staleness is bounded to one read window. `raw()` and external writes do
-  not invalidate.
+- **Caveats.** Prune-on-write is not atomic with the database write, so a
+  read between the write and its prune still gets the old entry. `raw()`
+  and external writes do not invalidate, and a failed prune leaves its
+  entries in place. Such an entry lasts until its TTL ends: at most
+  `cache` minutes with `sliding: false`, but with a sliding TTL for as
+  long as it is read at least once per TTL.
 
 ## Events
 

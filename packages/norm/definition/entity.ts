@@ -255,12 +255,20 @@ export type EntityTableOptions<
    * caching. Only engages when the `Norm` was constructed with a
    * `cache` config; then non-transactional, non-joined `find` /
    * `findOne` / `count` / `getByPK` results are cached under this
-   * entity's own namespace, keyed by the query, with a WINDOWED TTL
-   * (each read resets the clock). Any write to this table prunes them.
-   * Reads that join or aggregate are never cached — model a cached
-   * multi-table read as a VIEW instead.
+   * entity's own namespace, keyed by the query. Any write to this table
+   * prunes them. Reads that join another table are never cached — model
+   * a cached multi-table read as a VIEW instead.
+   *
+   * A plain number follows the Norm's `NormCacheConfig.sliding` (default:
+   * each hit resets the clock). `{ minutes, sliding }` overrides it for
+   * this entity: `sliding: false` fixes the TTL from the store, so no
+   * entry outlives it. `sliding` is ignored on `WORKERS_KV`, whose TTL is
+   * always fixed. The object form was added in 1.17.0.
    */
-  readonly cache?: number;
+  readonly cache?: number | {
+    readonly minutes: number;
+    readonly sliding?: boolean;
+  };
   /**
    * Make this an EFFECTIVE-DATED (temporal) table: norm keeps every
    * version of each logical record in this same table, injecting and
@@ -390,7 +398,10 @@ export type EntityViewOptions<
    * (resolved transitively through composed views) is written. See
    * {@link EntityTableOptions.cache}.
    */
-  readonly cache?: number;
+  readonly cache?: number | {
+    readonly minutes: number;
+    readonly sliding?: boolean;
+  };
 };
 
 /** QUERY options — client-side stored SELECT; terminal. */
@@ -414,7 +425,10 @@ export type EntityQueryOptions<
    * (resolved transitively through composed views) is written. See
    * {@link EntityTableOptions.cache}.
    */
-  readonly cache?: number;
+  readonly cache?: number | {
+    readonly minutes: number;
+    readonly sliding?: boolean;
+  };
 };
 
 /** Index/unique targets: declared columns plus the synthesized
@@ -588,6 +602,9 @@ export type TableDefinition<
   readonly defaultPageSize?: number;
   /** Read-cache TTL in minutes; 0/omitted = off. See the option type. */
   readonly cache?: number;
+  /** The entity's own `cache.sliding`; absent = the Norm's setting.
+   * @since 1.17.0 */
+  readonly cacheSliding?: boolean;
   /** Normalized effective-dating config; absent = not a temporal table. */
   readonly temporal?: EmittedTemporal;
   /** Normalized audit-replica config; `undefined` = no generated
@@ -750,6 +767,9 @@ export type ViewDefinition<
   readonly defaultPageSize?: number;
   /** Read-cache TTL in minutes; 0/omitted = off. See the option type. */
   readonly cache?: number;
+  /** The entity's own `cache.sliding`; absent = the Norm's setting.
+   * @since 1.17.0 */
+  readonly cacheSliding?: boolean;
 };
 
 /** The emitted QUERY definition (client-side; no DDL, no dbSchema). */
@@ -769,6 +789,9 @@ export type QueryDefinition<
   readonly defaultPageSize?: number;
   /** Read-cache TTL in minutes; 0/omitted = off. See the option type. */
   readonly cache?: number;
+  /** The entity's own `cache.sliding`; absent = the Norm's setting.
+   * @since 1.17.0 */
+  readonly cacheSliding?: boolean;
 };
 
 /** Spec of the synthesized hash sibling. */
@@ -1122,6 +1145,21 @@ function emitForeignKey(
   };
 }
 
+/** Split the `cache` option into the emitted `cache` minutes and
+ * `cacheSliding`. Both are checked when a `Norm` with a `cache` config
+ * uses the entity, as a plain number always was. */
+function emitCache(
+  cache: EntityTableOptions<Record<string, AnyColumnBuilder>>['cache'],
+): { cache?: number; cacheSliding?: boolean } {
+  if (typeof cache !== 'object' || cache === null) {
+    return cache === undefined ? {} : { cache };
+  }
+  return {
+    ...(cache.minutes !== undefined ? { cache: cache.minutes } : {}),
+    ...(cache.sliding !== undefined ? { cacheSliding: cache.sliding } : {}),
+  };
+}
+
 /** Define a VIEW (DB-side; joinable, composable). */
 export function Entity<
   N extends string,
@@ -1229,7 +1267,7 @@ export function Entity(
       ...(o.defaultPageSize !== undefined
         ? { defaultPageSize: o.defaultPageSize }
         : {}),
-      ...(o.cache !== undefined ? { cache: o.cache } : {}),
+      ...emitCache(o.cache),
     });
   }
 
@@ -1347,7 +1385,7 @@ export function Entity(
     ...(o.defaultPageSize !== undefined
       ? { defaultPageSize: o.defaultPageSize }
       : {}),
-    ...(o.cache !== undefined ? { cache: o.cache } : {}),
+    ...emitCache(o.cache),
     ...(temporal !== undefined ? { temporal } : {}),
     ...(audit !== undefined ? { audit } : {}),
   });

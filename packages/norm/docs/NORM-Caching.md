@@ -11,6 +11,7 @@ a table prunes that table's cache.
 ## Table of Contents
 
 - [Enabling caching](#enabling-caching)
+- [Sliding or fixed TTL](#sliding-or-fixed-ttl)
 - [What gets cached](#what-gets-cached)
 - [Invalidation](#invalidation)
 - [Bypassing the cache per call](#bypassing-the-cache-per-call)
@@ -38,7 +39,7 @@ const App = Schema('App', {
     name: Column.varchar(40),
   }, {
     pk: ['id'],
-    cache: 5, // cache reads for 5 minutes (windowed — see below)
+    cache: 5, // cache reads for 5 minutes (sliding, see below)
   }),
 });
 
@@ -50,11 +51,6 @@ const norm = new Norm({
 const db = norm.use(App);
 ```
 
-The TTL is windowed (fixed on `WORKERS_KV`, see
-[Workers KV](#workers-kv)): each cache hit resets the clock, so a hot query
-stays cached as long as it keeps being read. On `REDIS` and `MEMCACHED` a
-hit renews the TTL in the same round trip as the read (`GETEX` on Redis
-6.2+, `gat` on memcached 1.5.3+; older servers take a second round trip).
 `cache: 0` (or omitting it) turns caching off for that entity.
 
 The `Norm`'s `name` roots the cache namespace and is the isolation
@@ -65,6 +61,61 @@ for `MEMORY`, whose store is private to the process, but every other
 engine (`REDIS`, `MEMCACHED`, `WORKERS_KV`) requires an explicit `name`,
 since every process would otherwise call itself `norm-1`; the
 constructor throws `INVALID_CACHE_CONFIG` without one.
+
+## Sliding or fixed TTL
+
+The TTL slides by default: each cache hit resets the clock, so an entry
+read at least once per TTL never expires. One that a failed prune or a
+write outside norm left stale is then served for as long as it keeps being
+read.
+
+`sliding: false` fixes the TTL instead: an entry expires `cache` minutes
+after it was stored, however often it is read, which caps how long a stale
+entry can be served. Set it on the `Norm` for every entity, or on one
+entity with the object form of `cache`. An entity's own `sliding` wins; a
+plain number follows the `Norm`.
+
+```typescript
+import { Column, Entity, Norm, Schema } from '@tundralibs/norm';
+
+const App = Schema('App', {
+  Users: Entity('users', { id: Column.integer() }, {
+    pk: ['id'],
+    cache: 5, // follows the Norm: fixed
+  }),
+  Countries: Entity('countries', { code: Column.varchar(2) }, {
+    pk: ['code'],
+    cache: { minutes: 60, sliding: true }, // slides anyway
+  }),
+});
+
+const norm = new Norm({
+  name: 'app',
+  database: { dialect: 'sqlite', path: './data' },
+  cache: { engine: 'MEMORY', sliding: false },
+});
+const db = norm.use(App);
+```
+
+What each mode does on each engine:
+
+| Engine               | Sliding (default)                                                                                                        | Fixed (`sliding: false`)                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `REDIS` (and Valkey) | A hit renews the TTL in the same round trip as the read: `GETEX` on Redis 6.2+, a second round trip on older servers     | A hit is a plain `GET`; the key keeps the TTL it was stored with                                         |
+| `MEMCACHED`          | A hit renews the TTL in the same round trip as the read: `gat` on memcached 1.5.3+, a second round trip on older servers | A hit is a plain `get`; the key keeps the TTL it was stored with                                         |
+| `MEMORY`             | A hit restarts the entry's timer                                                                                         | The timer runs from the store                                                                            |
+| `WORKERS_KV`         | Not available: KV can extend a TTL only by rewriting the value                                                           | Always, see [Workers KV](#workers-kv)                                                                    |
+| A registered engine  | The entry is stored with cacher's `window: true`, and the engine's own window handling renews it on a hit                | The entry is stored with `window: false` and read with a plain `get`, so the engine has nothing to renew |
+
+On `WORKERS_KV`, `sliding: true` on the `Norm` throws `INVALID_CACHE_CONFIG`
+at `use()` time, and on an entity it is ignored, since a schema does not
+know its engine.
+
+A fixed entity's cache keys differ from a sliding one's. While processes
+that share a `name` disagree on `sliding`, for example during a rolling
+deploy, a fixed one never reads, and so never renews, an entry a sliding
+one stored. Both kinds share the entity's namespace, so a prune clears
+both.
 
 ## What gets cached
 
@@ -117,7 +168,9 @@ arrives after the write lands and before its prune finishes is still
 served the entry from before the write. Once the prune has finished, no
 entry from before the write is left, and none comes back (within the
 per-engine limits [below](#reads-in-flight-during-a-write)). External
-writes and `raw()` do not invalidate at all.
+writes and `raw()` do not invalidate at all: their stale entries last until
+their TTL ends, which a [sliding TTL](#sliding-or-fixed-ttl) can postpone
+for as long as they keep being read.
 
 ### Reads in flight during a write
 
@@ -277,7 +330,7 @@ three things:
 
 | Behaviour    | On Workers KV                                                                                                                                                                                |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| TTL          | Fixed, not windowed: KV can extend a TTL only by rewriting the value. The entity's `cache` minutes still apply                                                                               |
+| TTL          | Fixed, whatever `sliding` says: KV can extend a TTL only by rewriting the value. The entity's `cache` minutes still apply                                                                    |
 | Invalidation | A write's prune reaches other data centres within about 60 seconds, so reads elsewhere can be stale for that long                                                                            |
 | Write rate   | Each prune writes one key, and KV accepts one write per second per key. On a table written faster than that, prunes fail with a `cache-error` warning and entries stay stale until their TTL |
 
@@ -293,7 +346,9 @@ A cache backend is best-effort. If the cache engine is unreachable
 mid-request, the query degrades to the database rather than failing: a
 failed read is a miss (the row is fetched from the source), a failed
 write or prune is skipped, a read whose write stamp cannot be read is
-not cached, and each surfaces a `cache-error` `warning`.
+not cached, and each surfaces a `cache-error` `warning`. A skipped prune
+leaves its entries until their TTL ends; see
+[Sliding or fixed TTL](#sliding-or-fixed-ttl).
 A Redis blip slows requests down; it never takes them down.
 
 ## Events
@@ -317,9 +372,11 @@ Wire these on the [event bus](../README.md#events):
   separator) or `__` (norm's entity separator).
 - An entity keyed `.writes` cannot be cached: norm keeps the write
   stamps under that key. It throws `INVALID_CACHE_CONFIG` at `use()` time.
-- Per-entity `cache` is a non-negative integer number of minutes,
-  capped at 30 days (the cacher expiry ceiling); an invalid value
-  throws `INVALID_CACHE_CONFIG` at `use()` time.
+- Per-entity `cache`, or its `minutes`, is a non-negative integer number
+  of minutes, capped at 30 days (the cacher expiry ceiling); the object
+  form needs `minutes`. `sliding`, on an entity or the `Norm`, is a
+  boolean. An invalid value throws
+  `INVALID_CACHE_CONFIG` at `use()` time.
 - The cache key is derived from the compiled query, so two logically
   equal filters written with a different key order are a benign cache
   miss rather than a correctness problem.

@@ -11,7 +11,11 @@ import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { AbstractEngine, Cacher } from '@tundralibs/cacher';
 import type { CacheValue } from '@tundralibs/cacher';
-import { MemCacher, RedisCacher } from '@tundralibs/cacher/engines';
+import {
+  MemCacher,
+  MemoryCacher,
+  RedisCacher,
+} from '@tundralibs/cacher/engines';
 import type {
   EngineQueryResult,
   EngineTransactionOptions,
@@ -230,10 +234,13 @@ async function readAcross(
 
 type BackendOp = { op: string; ns: string; key?: string; opt?: unknown };
 
-/** Stand in for a Redis or Memcached server: one in-process store behind
+/** Stand in for a cache engine's store: one in-process store behind
  * every instance of `Engine`, with each call recorded. `ns` is the
- * instance name after the Norm's name. */
-function fakeBackend(Engine: typeof RedisCacher | typeof MemCacher) {
+ * instance name after the Norm's name; `opt` is a get's or set's
+ * options. */
+function fakeBackend(
+  Engine: typeof RedisCacher | typeof MemCacher | typeof MemoryCacher,
+) {
   const ops: BackendOp[] = [];
   const store = new Map<string, unknown>();
   const hooks: { beforeSet?: () => Promise<unknown>; fail?: string } = {};
@@ -248,7 +255,13 @@ function fakeBackend(Engine: typeof RedisCacher | typeof MemCacher) {
       ...args: unknown[]
     ) {
       const ns = this.name.replace(/^normcachetest\d+/, '');
-      ops.push({ op, ns, key, ...(op === 'get' ? { opt: args[0] } : {}) });
+      ops.push({
+        op,
+        ns,
+        key,
+        ...(op === 'get' ? { opt: args[0] } : {}),
+        ...(op === 'set' ? { opt: args[1] } : {}),
+      });
       if (hooks.fail === ns) throw new Error('backend down');
       if (op === 'set') await hooks.beforeSet?.();
       return run(`${this.name}:${key}`, ...args);
@@ -283,6 +296,13 @@ const NoCacheUsers = Entity('users', {
   id: Column.integer(),
   name: Column.varchar(40),
 }, { pk: ['id'] }); // no cache
+
+/** `Users` with the object form of `cache`. */
+const usersCaching = (cache: { minutes: number; sliding?: boolean }) =>
+  Entity('users', {
+    id: Column.integer(),
+    name: Column.varchar(40),
+  }, { pk: ['id'], cache });
 
 describe('norm read cache', () => {
   describe('codec', () => {
@@ -1106,6 +1126,131 @@ describe('norm read cache', () => {
         NormError,
       );
     });
+    it('rejects a bad minutes or a non-boolean sliding in the object form', () => {
+      for (
+        const cache of [
+          { minutes: 1.5 },
+          { minutes: -1 },
+          { minutes: '5' },
+          { minutes: 5, sliding: 'no' },
+          { sliding: false },
+        ]
+      ) {
+        const Bad = usersCaching(cache as { minutes: number });
+        const err = asserts.assertThrows(
+          () => setup({ Bad }, { engine: 'MEMORY' }),
+          NormError,
+        );
+        asserts.assertEquals(
+          (err as NormError).code,
+          'INVALID_CACHE_CONFIG',
+          JSON.stringify(cache),
+        );
+      }
+    });
+    it('rejects a non-boolean sliding on the Norm', () => {
+      const err = asserts.assertThrows(
+        () =>
+          setup({ Users }, {
+            engine: 'MEMORY',
+            sliding: 'no' as unknown as boolean,
+          }),
+        NormError,
+      );
+      asserts.assertEquals((err as NormError).code, 'INVALID_CACHE_CONFIG');
+    });
+  });
+});
+
+describe('norm read cache with a fixed TTL', () => {
+  /** The options of every `set` and `get` on the Users entry over a miss
+   * and a hit, through a stand-in for `Engine`. */
+  const entryOps = async (
+    [engine, Engine]: readonly [
+      string,
+      typeof RedisCacher | typeof MemCacher | typeof MemoryCacher,
+    ],
+    users: typeof Users,
+    sliding?: boolean,
+  ) => {
+    const { ops, restore } = fakeBackend(Engine);
+    try {
+      const { db, exec } = setup({ Users: users }, {
+        engine,
+        ...(engine !== 'MEMORY' ? { options: { host: 'cache.test' } } : {}),
+        ...(sliding !== undefined ? { sliding } : {}),
+      });
+      exec.selectRows = [{ id: 1, name: 'a' }];
+      await db.repo('Users').find();
+      await db.repo('Users').find();
+      asserts.assertEquals(exec.selects(), 1, 'second read must hit');
+      const entry = ops.filter((o) => o.ns === '__Users');
+      return {
+        set: entry.filter((o) => o.op === 'set').map((o) => o.opt),
+        get: entry.filter((o) => o.op === 'get').map((o) => o.opt),
+      };
+    } finally {
+      restore();
+    }
+  };
+  const fixed = { set: [{ expiry: 300, window: false }], get: [{}, {}] };
+
+  for (
+    const backend of [
+      ['REDIS', RedisCacher],
+      ['MEMCACHED', MemCacher],
+      ['MEMORY', MemoryCacher],
+    ] as const
+  ) {
+    // MEMORY renews a windowed entry itself; Redis and Memcached are asked
+    // to in the read (GETEX / gat).
+    const renew = backend[0] === 'MEMORY' ? {} : { expiry: 300 };
+
+    it(`${backend[0]}: sliding: false stores without a window and reads without renewing`, async () => {
+      asserts.assertEquals(await entryOps(backend, Users, false), fixed);
+    });
+
+    it(`${backend[0]}: by default an entry slides`, async () => {
+      asserts.assertEquals(await entryOps(backend, Users), {
+        set: [{ expiry: 300, window: true }],
+        get: [renew, renew],
+      });
+    });
+  }
+
+  it("an entity's sliding overrides the Norm's; without one it follows the Norm", async () => {
+    const redis = ['REDIS', RedisCacher] as const;
+    const slides = {
+      set: [{ expiry: 300, window: true }],
+      get: [{ expiry: 300 }, { expiry: 300 }],
+    };
+    for (
+      const [users, sliding, want] of [
+        [usersCaching({ minutes: 5, sliding: true }), false, slides],
+        [usersCaching({ minutes: 5, sliding: false }), undefined, fixed],
+        [usersCaching({ minutes: 5 }), false, fixed],
+      ] as const
+    ) {
+      asserts.assertEquals(
+        await entryOps(redis, users as typeof Users, sliding),
+        want,
+      );
+    }
+  });
+
+  it('a fixed Norm misses the entries of a sliding Norm with the same name', async () => {
+    const name = nextConn();
+    const sliding = setup({ Users }, { engine: 'MEMORY' }, { name });
+    const fixed = setup({ Users }, { engine: 'MEMORY', sliding: false }, {
+      name,
+    });
+    sliding.exec.selectRows = fixed.exec.selectRows = [{ id: 1, name: 'a' }];
+    await sliding.db.repo('Users').find();
+    await fixed.db.repo('Users').find();
+    await fixed.db.repo('Users').find();
+    await sliding.db.repo('Users').find();
+    asserts.assertEquals(fixed.exec.selects(), 1, 'one miss, then its own');
+    asserts.assertEquals(sliding.exec.selects(), 1, 'its entry is still there');
   });
 });
 
@@ -1223,7 +1368,7 @@ describe('norm read cache on Redis and Memcached', () => {
   }
 
   it('the stand-in leaves the real engines as they were', () => {
-    for (const Engine of [RedisCacher, MemCacher]) {
+    for (const Engine of [RedisCacher, MemCacher, MemoryCacher]) {
       asserts.assertEquals(
         ['get', 'set', 'delete', 'clear'].filter((op) =>
           Object.hasOwn(Engine.prototype, op)
@@ -1236,7 +1381,8 @@ describe('norm read cache on Redis and Memcached', () => {
 });
 
 describe('norm read cache on Workers KV', () => {
-  it('caches with a fixed TTL, since KV cannot slide one', async () => {
+  /** An in-process KV binding that records each put's TTL. */
+  const kv = () => {
     const store = new Map<string, string>();
     const ttls: (number | undefined)[] = [];
     const binding = {
@@ -1248,19 +1394,56 @@ describe('norm read cache on Workers KV', () => {
       },
       delete: (k: string) => Promise.resolve(void store.delete(k)),
     };
-    const { db, exec, events } = setup({ Users }, {
+    return { binding, ttls };
+  };
+
+  for (
+    const [label, users] of [
+      ['', Users],
+      [
+        ', ignoring an entity sliding: true',
+        usersCaching({
+          minutes: 5,
+          sliding: true,
+        }),
+      ],
+    ] as const
+  ) {
+    it(`caches with a fixed TTL, since KV cannot slide one${label}`, async () => {
+      const { binding, ttls } = kv();
+      const { db, exec, events } = setup({ Users: users as typeof Users }, {
+        engine: 'WORKERS_KV',
+        options: { binding },
+      });
+      exec.selectRows = [{ id: 1, name: 'a' }];
+      await db.repo('Users').find();
+      const r2 = await db.repo('Users').find();
+      asserts.assertEquals(exec.selects(), 1, 'second read must hit KV');
+      asserts.assertEquals(r2.data, [{ id: 1, name: 'a' }]);
+      asserts.assertEquals(ttls, [300], 'the entity TTL, as a fixed expiry');
+      asserts.assertEquals(
+        events.filter((e) => e.event === 'warning').length,
+        0,
+      );
+    });
+  }
+
+  it('rejects sliding: true on the Norm', () => {
+    const { binding } = kv();
+    const err = asserts.assertThrows(
+      () =>
+        setup({ Users }, {
+          engine: 'WORKERS_KV',
+          options: { binding },
+          sliding: true,
+        }),
+      NormError,
+    );
+    asserts.assertEquals((err as NormError).code, 'INVALID_CACHE_CONFIG');
+    setup({ Users }, {
       engine: 'WORKERS_KV',
       options: { binding },
-    });
-    exec.selectRows = [{ id: 1, name: 'a' }];
-    await db.repo('Users').find();
-    const r2 = await db.repo('Users').find();
-    asserts.assertEquals(exec.selects(), 1, 'second read must hit KV');
-    asserts.assertEquals(r2.data, [{ id: 1, name: 'a' }]);
-    asserts.assertEquals(ttls, [300], 'the entity TTL, as a fixed expiry');
-    asserts.assertEquals(
-      events.filter((e) => e.event === 'warning').length,
-      0,
-    );
+      sliding: false,
+    }); // what KV does anyway: accepted
   });
 });
