@@ -12,7 +12,7 @@ import {
 } from './mod.ts';
 import { createAuthenticator } from './fixtures/authenticator.ts';
 import { PactError } from '../errors/mod.ts';
-import type { PactStoredPasskey } from '../types/mod.ts';
+import type { PactPasskeyAlgorithm, PactStoredPasskey } from '../types/mod.ts';
 
 const RP_ID = 'example.dev';
 const ORIGIN = 'https://app.example.dev';
@@ -27,10 +27,25 @@ const UV_REQUIRED = normalizePasskeyConfig({
   origins: [ORIGIN],
   userVerification: 'REQUIRED',
 });
+const ALL_ALGORITHMS: readonly PactPasskeyAlgorithm[] = [
+  'ES256',
+  'ES384',
+  'ES512',
+  'RS256',
+  'RS384',
+  'RS512',
+];
+const ALL = normalizePasskeyConfig({
+  rpId: RP_ID,
+  rpName: 'Example',
+  origins: [ORIGIN],
+  algorithms: ALL_ALGORITHMS,
+});
 const CHALLENGE = 'dGVzdC1jaGFsbGVuZ2UtMzItYnl0ZXMtbG9uZyEh';
 
 async function registered(
-  algorithm: 'ES256' | 'RS256' = 'ES256',
+  algorithm: PactPasskeyAlgorithm = 'ES256',
+  config = CONFIG,
 ): Promise<{
   authenticator: Awaited<ReturnType<typeof createAuthenticator>>;
   passkey: PactStoredPasskey;
@@ -42,7 +57,7 @@ async function registered(
       origin: ORIGIN,
     }),
     CHALLENGE,
-    CONFIG,
+    config,
   );
   return { authenticator, passkey: { ...verified, userId: 'u1' } };
 }
@@ -75,7 +90,7 @@ describe('normalizePasskeyConfig', () => {
         userVerification: 'preferred',
       },
       { rpId: RP_ID, rpName: 'x', origins: [ORIGIN], algorithms: [] },
-      { rpId: RP_ID, rpName: 'x', origins: [ORIGIN], algorithms: ['ES512'] },
+      { rpId: RP_ID, rpName: 'x', origins: [ORIGIN], algorithms: ['EdDSA'] },
       { rpId: RP_ID, rpName: 'x', origins: [ORIGIN], timeout: -1 },
     ];
     for (const bad of cases) {
@@ -125,6 +140,39 @@ describe('verifyRegistrationCeremony', () => {
       CONFIG,
     );
     asserts.assertStrictEquals(verified.algorithm, 'RS256');
+  });
+
+  it('should accept the P-384, P-521 and RSA-SHA-2 variants when enabled', async () => {
+    const expected: [PactPasskeyAlgorithm, string, string | undefined][] = [
+      ['ES384', 'EC', 'P-384'],
+      ['ES512', 'EC', 'P-521'],
+      ['RS384', 'RSA', undefined],
+      ['RS512', 'RSA', undefined],
+    ];
+    for (const [algorithm, kty, crv] of expected) {
+      const { passkey } = await registered(algorithm, ALL);
+      asserts.assertStrictEquals(passkey.algorithm, algorithm);
+      const jwk = JSON.parse(passkey.publicKey) as JsonWebKey;
+      asserts.assertStrictEquals(jwk.kty, kty, algorithm);
+      asserts.assertStrictEquals(jwk.crv, crv, algorithm);
+    }
+  });
+
+  it('should keep the extra algorithms off by default', async () => {
+    const authenticator = await createAuthenticator(RP_ID, 'ES384');
+    await asserts.assertRejects(
+      async () =>
+        await verifyRegistrationCeremony(
+          await authenticator.registrationResponse({
+            challenge: CHALLENGE,
+            origin: ORIGIN,
+          }),
+          CHALLENGE,
+          CONFIG,
+        ),
+      PactError,
+      "algorithm 'ES384' is not enabled",
+    );
   });
 
   it('should reject every tampered ceremony input with a reason', async () => {
@@ -239,9 +287,9 @@ describe('verifyRegistrationCeremony', () => {
 });
 
 describe('verifyAssertionCeremony', () => {
-  it('should validate a genuine assertion for both algorithms', async () => {
-    for (const algorithm of ['ES256', 'RS256'] as const) {
-      const { authenticator, passkey } = await registered(algorithm);
+  it('should validate a genuine assertion for every algorithm', async () => {
+    for (const algorithm of ALL_ALGORITHMS) {
+      const { authenticator, passkey } = await registered(algorithm, ALL);
       const verdict = await verifyAssertionCeremony(
         await authenticator.assertionResponse({
           challenge: CHALLENGE,
@@ -258,6 +306,18 @@ describe('verifyAssertionCeremony', () => {
         1,
         algorithm,
       );
+      const tampered = await verifyAssertionCeremony(
+        await authenticator.assertionResponse({
+          challenge: CHALLENGE,
+          origin: ORIGIN,
+          signCount: 2,
+          tamper: true,
+        }),
+        CHALLENGE,
+        CONFIG,
+        passkey,
+      );
+      asserts.assertFalse(tampered.valid, `${algorithm} tampered`);
     }
   });
 
@@ -520,6 +580,34 @@ describe('hostile registration payloads', () => {
         name,
       );
     }
+  });
+
+  it('should refuse a key on another curve than its algorithm names', async () => {
+    const p256 = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    );
+    const jwk = await crypto.subtle.exportKey('jwk', p256.publicKey);
+    const { decodeBase64Url } = await import('@std/encoding');
+    await asserts.assertRejects(
+      async () =>
+        await verifyRegistrationCeremony(
+          await hostileRegistration(
+            new Map<number, unknown>([
+              [1, 2],
+              [3, -35], // ES384
+              [-1, 1], // P-256
+              [-2, decodeBase64Url(jwk.x!)],
+              [-3, decodeBase64Url(jwk.y!)],
+            ]),
+          ),
+          CHALLENGE,
+          ALL,
+        ),
+      PactError,
+      'credential public key failed sanity checks',
+    );
   });
 
   it('should reject a CBOR nesting bomb quickly with a typed error', async () => {

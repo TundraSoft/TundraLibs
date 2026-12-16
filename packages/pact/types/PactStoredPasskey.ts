@@ -1,3 +1,5 @@
+import type { PactPasskeyAlgorithm } from './PactPasskeyAlgorithm.ts';
+
 /**
  * One registered passkey (WebAuthn credential) as the app stores it —
  * a user may hold several, one per authenticator. Nothing here is
@@ -11,7 +13,7 @@ export type PactStoredPasskey = {
   /** JSON-serialized JWK public key, as produced at registration. */
   readonly publicKey: string;
   /** Signature algorithm, by JWS name. */
-  readonly algorithm: 'ES256' | 'RS256';
+  readonly algorithm: PactPasskeyAlgorithm;
   /** Last accepted signature counter (0 for synced passkeys). */
   readonly signCount: number;
   /** Authenticator transports reported at registration — echoed into

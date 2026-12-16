@@ -35,6 +35,7 @@ export type {
   PactOAuthRedirect,
   PactOAuthTokens,
   PactOptions,
+  PactPasskeyAlgorithm,
   PactPasskeyAssertionResponse,
   PactPasskeyConfig,
   PactPasskeyCreationOptions,

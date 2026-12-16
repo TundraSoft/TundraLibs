@@ -1759,6 +1759,33 @@ describe('Pact passkeys', () => {
     asserts.assertStrictEquals(dup.code, 'PASSKEY_REGISTRATION_FAILED');
   });
 
+  it('should offer the configured algorithms in their order', async () => {
+    const ordered = Pact.create({
+      ...BASE,
+      hooks: {
+        getUser: store.hooks.getUser,
+        getPasskey: () => null,
+        getPasskeys: () => [],
+        savePasskey: () => {},
+        updatePasskeyCounter: () => {},
+      },
+      options: {
+        cache: { ttl: { session: 5 } },
+        passkeys: {
+          rpId: RP_ID,
+          rpName: 'Example',
+          origins: [ORIGIN],
+          algorithms: ['ES512', 'RS384'],
+        },
+      },
+    });
+    const begin = await ordered.beginPasskeyRegistration('ada');
+    asserts.assertEquals(
+      begin.options.pubKeyCredParams.map((p) => p.alg),
+      [-36, -258],
+    );
+  });
+
   it('should refuse registration for unknown or inactive users', async () => {
     for (const userId of ['ghost', 'sam']) {
       const error = await asserts.assertRejects(
