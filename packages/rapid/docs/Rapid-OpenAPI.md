@@ -416,8 +416,15 @@ stylesheet) — with `secureHeaders()`, extend its `contentSecurityPolicy`.
 - **The document knows nothing about your middleware.** An
   `authorize()`-guarded route without `security` on its declaration documents
   no requirement. Declare it.
-- **Try-it is same-origin.** The forms call the page's own origin; a
-  `servers` entry pointing elsewhere is documentation, not a target.
+- **Try-it is same-origin.** The rapid viewer's forms call the page's own
+  origin and never read `servers`. When the app has `server.api.prefix`,
+  each form calls the prefix plus the documented path (`/api/guides`),
+  which is the api surface. An api surface on another host or port, such
+  as one reached only through `server.api.hosts`, is another origin, so
+  try-it cannot call it. Scalar and Swagger UI send
+  requests to the document's `servers` instead: give `openapi()`
+  `servers: [{ url: '/api' }]` for them, which also becomes the default
+  `baseURL` of a `rapid sdk` client.
 - **Cookie API keys cannot be typed in.** The browser sends the cookie it
   has; the control exists to show what is expected. Sign in through the login
   form (or the app) to get it set.

@@ -62,6 +62,11 @@ export type DocsPartOptions = {
     path: string;
     fields: readonly [identifier: string, password: string];
   };
+  /**
+   * A path put in front of each operation's path when its try-it form
+   * calls it, such as `'/api'`. The page still shows the documented path.
+   */
+  base?: string;
 };
 
 /** What the default page template receives from the `docs()` handler. */
@@ -70,7 +75,7 @@ export type DocsPageData = {
   title: string;
   /** No core and no layout wrap the page — emit a full document. */
   standalone: boolean;
-  tryIt: false | { login?: DocsPartOptions['login'] };
+  tryIt: false | Pick<DocsPartOptions, 'login' | 'base'>;
   /** The JSON document's URL, for the download link. */
   spec?: string;
   /** Where the try-it script is served. */
@@ -234,7 +239,8 @@ export function DocsOperation(
       html`
         <form class="docs-try" data-docs-try data-method="${method
           .toUpperCase()}"
-          data-path="${path}" data-security="${security}" ${// `security: []` is the route saying it is public: try-it sends
+          data-path="${(options.base ?? '') +
+            path}" data-security="${security}" ${// `security: []` is the route saying it is public: try-it sends
           // it no credential.
           op.security?.length === 0 ? ' data-public' : ''}>
             ${each(params, (p) =>
@@ -491,7 +497,12 @@ export function DocsPage(data: DocsPageData, view: RapidView): Html {
     when(tryIt, () =>
       DocsAuth(doc, data.tryIt === false ? {} : { login: data.tryIt.login }))
   }
-  ${DocsReference(doc, { tryIt })}
+  ${
+    DocsReference(doc, {
+      tryIt,
+      base: data.tryIt === false ? undefined : data.tryIt.base,
+    })
+  }
   ${DocsSchemas(doc)}
   ${when(tryIt, () => html`<script src="${data.scriptPath}" defer></script>`)}
 </div>`;

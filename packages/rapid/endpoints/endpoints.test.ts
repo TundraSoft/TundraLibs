@@ -14,8 +14,10 @@ import {
   metrics,
   openapi,
   type OpenApiSecuritySchemes,
+  type OpenApiServer,
   ready,
 } from './mod.ts';
+import { mountedDocumentOptions } from './openapi.ts';
 import { assertSecuritySchemes, buildOpenApi } from '../utils/mod.ts';
 import { html, render, template } from '../ui/mod.ts';
 import { RapidError } from '../errors/mod.ts';
@@ -864,6 +866,87 @@ describe('rapid.endpoints.docs — gates and pins', () => {
       const script = await app.fetch(new Request('http://app/__rapid/docs.js'));
       asserts.assertEquals(script.status, 404);
       asserts.assertEquals((await script.json()).code, 'RAPID_NOT_FOUND');
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
+describe('rapid.endpoints.docs — try-it on an api prefix', () => {
+  const boot = async (api?: { prefix: string }) => {
+    const app = await Application.initialize({
+      name: 'docs-prefix',
+      mode: 'DEVELOPMENT',
+      server: {
+        port: 0,
+        hostname: '127.0.0.1',
+        requireResponse: false,
+        ...(api !== undefined ? { api } : {}),
+      },
+      ui: { prefer: 'html' },
+      logger: { handlers: [] },
+    });
+    app.get('/guides', (ctx) => ({ content: { surface: ctx.surface } }));
+    return app;
+  };
+
+  it('the forms call the api prefix whatever servers says; an app without a prefix keeps the documented path', async () => {
+    const cases: [
+      api: { prefix: string } | undefined,
+      servers: OpenApiServer[] | undefined,
+      target: string,
+      surface: string,
+    ][] = [
+      [{ prefix: '/api' }, undefined, '/api/guides', 'api'],
+      [{ prefix: '/api' }, [{ url: '/api' }], '/api/guides', 'api'],
+      [
+        { prefix: '/api' },
+        [{ url: 'https://api.example.com' }],
+        '/api/guides',
+        'api',
+      ],
+      [undefined, undefined, '/guides', 'ui'],
+    ];
+    for (const [api, servers, target, surface] of cases) {
+      const app = await boot(api);
+      const shared = { tryIt: true, ...(servers ? { servers } : {}) };
+      docs(app, shared);
+      docs(app, {
+        ...shared,
+        path: '/docs-custom',
+        render: (doc, _view, opts) => DocsReference(doc, opts),
+      });
+      try {
+        for (const page of ['/docs', '/docs-custom']) {
+          const flat =
+            (await (await app.fetch(new Request(`http://app${page}`)))
+              .text()).replace(/\s+/g, ' ');
+          asserts.assertStringIncludes(
+            flat,
+            `data-method="GET" data-path="${target}"`,
+            `${page} with ${JSON.stringify({ api, servers })}`,
+          );
+          asserts.assertStringIncludes(flat, '<code>/guides</code>');
+        }
+        const reply = await app.fetch(new Request(`http://app${target}`));
+        asserts.assertEquals((await reply.json()).surface, surface);
+      } finally {
+        await app.stop();
+      }
+    }
+  });
+
+  it('adds no servers to the document or to what rapid sdk reads', async () => {
+    const app = await boot({ prefix: '/api' });
+    app.get('/openapi.json', openapi());
+    docs(app, { tryIt: true });
+    try {
+      const doc = await (await app.fetch(
+        new Request('http://app/api/openapi.json'),
+      )).json();
+      asserts.assert('/guides' in doc.paths);
+      asserts.assertEquals('servers' in doc, false);
+      asserts.assertEquals(mountedDocumentOptions(app).servers, []);
     } finally {
       await app.stop();
     }
