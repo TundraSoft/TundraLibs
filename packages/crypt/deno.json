@@ -9,6 +9,7 @@
     "./digest": "./digest/mod.ts",
     "./encrypt": "./encrypt/mod.ts",
     "./generators": "./generators/mod.ts",
+    "./JWE": "./JWE/mod.ts",
     "./JWT": "./JWT/mod.ts",
     "./OTP": "./OTP/mod.ts",
     "./sign": "./sign/mod.ts"

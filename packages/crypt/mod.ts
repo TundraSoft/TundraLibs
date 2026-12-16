@@ -6,6 +6,7 @@
  * - Encryption/Decryption (AES, RSA)
  * - Signing/Verification (HMAC, RSA)
  * - JWT (issue, verify)
+ * - JWE (direct AES-GCM encrypt, decrypt)
  * - OTP (HOTP, TOTP)
  * - Generators (keys, secrets, BIP39)
  *
@@ -119,6 +120,21 @@ export {
   validateBIP39Mnemonic,
   validateSeedPhrase,
 } from './generators/mod.ts';
+
+export {
+  decodeJWEHeader,
+  decryptJWE,
+  encryptJWE,
+  type JWEDecryptOptions,
+  type JWEDecryptResult,
+  type JWEEncryption,
+  type JWEEncryptOptions,
+  JWEError,
+  type JWEErrorMeta,
+  type JWEErrorReason,
+  JWEErrorReasons,
+  type JWEHeader,
+} from './JWE/mod.ts';
 
 export {
   issueJWT,
