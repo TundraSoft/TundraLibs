@@ -1,6 +1,10 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
-import { EnumGuardian, GuardianError } from '../../mod.ts';
+import { EnumGuardian, GuardianError, type GuardianInfer } from '../../mod.ts';
+
+type Equal<X, Y> = (<T>() => T extends X ? 1 : 2) extends
+  (<T>() => T extends Y ? 1 : 2) ? true : false;
+type Expect<T extends true> = T;
 
 describe('guardian.EnumGuardian', () => {
   describe('basic functionality', () => {
@@ -39,6 +43,18 @@ describe('guardian.EnumGuardian', () => {
       const guardian = new EnumGuardian(values);
 
       asserts.assertEquals(guardian.allowedValues, values);
+    });
+
+    it('should infer the literal union from a bare array', () => {
+      const guardian = new EnumGuardian(['red', 'green']);
+      type _guardian = Expect<
+        Equal<typeof guardian, EnumGuardian<'red' | 'green'>>
+      >;
+
+      // @ts-expect-error - 'blue' is not in the allowed list
+      const blue: GuardianInfer<typeof guardian> = 'blue';
+
+      asserts.assertThrows(() => guardian.parse(blue), GuardianError);
     });
   });
 

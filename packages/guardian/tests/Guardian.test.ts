@@ -4,6 +4,10 @@ import { Guardian } from '../Guardian.ts';
 import { GuardianError } from '../errors/Base.ts';
 import * as guards from '../guards/mod.ts';
 
+type Equal<X, Y> = (<T>() => T extends X ? 1 : 2) extends
+  (<T>() => T extends Y ? 1 : 2) ? true : false;
+type Expect<T extends true> = T;
+
 describe('guardian.Guardian', () => {
   describe('factory methods', () => {
     it('should create string guardian', () => {
@@ -51,6 +55,61 @@ describe('guardian.Guardian', () => {
     it('should create enum guardian', () => {
       const enumGuard = Guardian.enum(['red', 'green', 'blue']);
       asserts.assertEquals(enumGuard.parse('red'), 'red');
+    });
+
+    // The `Expect<Equal<…>>` aliases and the `@ts-expect-error` lines are
+    // the assertions: they fail `deno check` if enum() widens to `string`.
+    describe('enum literal inference', () => {
+      it('infers the literal union from a bare array', () => {
+        const role = Guardian.enum(['admin', 'user']);
+        type _role = Expect<
+          Equal<Guardian.infer<typeof role>, 'admin' | 'user'>
+        >;
+
+        // @ts-expect-error - 'guest' is not in the allowed list
+        const guest: Guardian.infer<typeof role> = 'guest';
+
+        asserts.assertEquals(role.parse('admin'), 'admin');
+        asserts.assertThrows(() => role.parse(guest), GuardianError);
+      });
+
+      it('infers the same union when the list is written as const', () => {
+        const role = Guardian.enum(['admin', 'user'] as const);
+        type _role = Expect<
+          Equal<Guardian.infer<typeof role>, 'admin' | 'user'>
+        >;
+
+        asserts.assertEquals(role.parse('user'), 'user');
+      });
+
+      it('infers number, bigint, boolean, null and mixed literals', () => {
+        const priority = Guardian.enum([1, 2, 3]);
+        const size = Guardian.enum([8n, 16n]);
+        const on = Guardian.enum([true]);
+        const mixed = Guardian.enum(['auto', 0, false, null, undefined]);
+        type _priority = Expect<
+          Equal<Guardian.infer<typeof priority>, 1 | 2 | 3>
+        >;
+        type _size = Expect<Equal<Guardian.infer<typeof size>, 8n | 16n>>;
+        type _on = Expect<Equal<Guardian.infer<typeof on>, true>>;
+        type _mixed = Expect<
+          Equal<
+            Guardian.infer<typeof mixed>,
+            'auto' | 0 | false | null | undefined
+          >
+        >;
+
+        // @ts-expect-error - 4 is not in the allowed list
+        const four: Guardian.infer<typeof priority> = 4;
+
+        asserts.assertThrows(() => priority.parse(four), GuardianError);
+        asserts.assertEquals(size.parse(16n), 16n);
+        asserts.assertThrows(() => on.parse(false), GuardianError);
+        for (const member of ['auto', 0, false, null, undefined]) {
+          asserts.assertStrictEquals(mixed.parse(member), member);
+        }
+        asserts.assertThrows(() => mixed.parse(''), GuardianError);
+      });
     });
 
     it('should create unknown guardian', () => {

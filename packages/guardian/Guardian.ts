@@ -432,6 +432,9 @@ export class Guardian {
    * Creates an enum validator that accepts only values from the provided list.
    * This is the preferred way to handle literal values and enums.
    *
+   * An array literal infers the union of its members without `as const`
+   * (since 1.6.0); a list held in a `string[]` variable still infers `string`.
+   *
    * @template T - The enum/literal value type
    * @param allowedValues - Readonly array of allowed enum values or literals
    * @param metaData - Optional metadata for the validator
@@ -446,16 +449,16 @@ export class Guardian {
    * const colorSchema = Guardian.enum(Object.values(Color));
    * colorSchema.parse('red'); // 'red'
    *
-   * // String literals
-   * const statusSchema = Guardian.enum(['pending', 'approved', 'rejected'] as const);
+   * // String literals: EnumGuardian<'pending' | 'approved' | 'rejected'>
+   * const statusSchema = Guardian.enum(['pending', 'approved', 'rejected']);
    * statusSchema.parse('pending'); // 'pending'
    *
-   * // Number literals
-   * const prioritySchema = Guardian.enum([1, 2, 3, 4, 5] as const);
+   * // Number literals: EnumGuardian<1 | 2 | 3 | 4 | 5>
+   * const prioritySchema = Guardian.enum([1, 2, 3, 4, 5]);
    * prioritySchema.parse(3); // 3
    * ```
    */
-  static enum<T>(
+  static enum<const T>(
     allowedValues: readonly T[],
     metaData?: GuardianMetaData,
   ): EnumGuardian<T> {
