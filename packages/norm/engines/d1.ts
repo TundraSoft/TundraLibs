@@ -1,8 +1,8 @@
 /**
  * @module
  *
- * Registers the `d1` dialect — SQLite over Cloudflare D1's REST API.
- * Import for its side effect:
+ * Registers the `d1` dialect — SQLite over Cloudflare D1's REST API, or
+ * through a Worker's D1 binding. Import for its side effect:
  *
  * ```ts
  * import '@tundralibs/norm/engines/d1';
@@ -20,10 +20,13 @@
  * });
  * ```
  *
- * Edge-safe: `fetch()` only, no native SQLite binding. The engine reuses
- * the SQLite OQL translator, so norm's SQL generation is identical to the
- * `sqlite` dialect; only the transport differs (one-shot REST, so no
- * pooling and no transactions).
+ * Inside a Worker, give a bare `d1://` URL and the binding instead:
+ * `new Norm('app', 'd1://', { database: { binding: env.DB } })`.
+ *
+ * Edge-safe: `fetch()` or the Worker's binding, no native SQLite library.
+ * The engine reuses the SQLite OQL translator, so norm's SQL generation is
+ * identical to the `sqlite` dialect; only the transport differs (one
+ * request per statement, so no pooling and no transactions).
  *
  * @since 1.2.0
  */

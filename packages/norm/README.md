@@ -4,7 +4,8 @@ A typed, cross-runtime ORM built on [OQL](https://github.com/TundraSoft/TundraLi
 [@tundralibs/drivers](https://github.com/TundraSoft/TundraLibs/wiki/drivers). One schema declaration
 drives your types, validation, migrations, and at-rest column
 encryption, across PostgreSQL, MariaDB/MySQL, SQLite, and MongoDB, and,
-on edge runtimes, Neon, Turso, and Cloudflare D1 over HTTP.
+on edge runtimes, Neon, Turso, and Cloudflare D1 over HTTP, or D1
+through a Worker's binding.
 
 [![JSR](https://jsr.io/badges/@tundralibs/norm)](https://jsr.io/@tundralibs/norm)
 [![JSR Score](https://jsr.io/badges/@tundralibs/norm/score)](https://jsr.io/@tundralibs/norm)
@@ -87,7 +88,8 @@ build, not only a module-graph check.
 Bundling is not the same as running:
 
 - `neon`, `turso`, and `d1` are fetch-only. They need no sockets and
-  work in a Worker and in a browser.
+  work in a Worker and in a browser. Inside a Worker, `d1` can use the
+  Worker's D1 binding instead of fetch.
 - `postgres` is a hand-rolled wire protocol over
   `@tundralibs/compat/net`, which has a Workers backend
   (`cloudflare:sockets`) and has been confirmed connecting there. A
@@ -232,8 +234,25 @@ const norm = new Norm({
 });
 ```
 
-`neon`, `turso`, and `d1` are one-shot fetch calls with no pooling and no
-transactions; `norm.capabilities.transactions` (also on the handle, as
+Inside a Worker, `d1` can run through the Worker's D1 binding instead,
+with no account id, database id or API token. Give a bare `d1://` URL and
+pass the binding as `database.binding`. Cloudflare's `D1Database` type
+fits `D1Binding` as is, and so does a session from `env.DB.withSession()`,
+which is how D1 reads from its replicas. See the
+[drivers D1 guide](https://github.com/TundraSoft/TundraLibs/wiki/Drivers-D1#inside-a-worker-the-workers-binding).
+
+```typescript
+import '@tundralibs/norm/engines/d1';
+import { Norm } from '@tundralibs/norm/core';
+import type { D1Binding } from '@tundralibs/drivers/d1';
+
+declare const env: { DB: D1Binding }; // the Worker's D1 binding
+
+const norm = new Norm('app', 'd1://', { database: { binding: env.DB } });
+```
+
+`neon`, `turso`, and `d1` send one request per statement, with no pooling
+and no transactions; `norm.capabilities.transactions` (also on the handle, as
 `db.capabilities`) is `false` there. `postgres` and `maria`
 are real connections and carry no such limit. `mongo` is unverified on
 Workers, and `sqlite` cannot run there at all. A dialect whose module was
@@ -269,6 +288,7 @@ const norm = new Norm('app', env.DATABASE_URL, {
 | `libsql://host`                                 | `turso`    | the URL, as `url`                                                                              |
 | `mongodb://`, `mongodb+srv://`                  | `mongo`    | the whole URL, as `uri`, its query included; the path names the database                       |
 | `d1://<accountId>/<databaseId>`                 | `d1`       | accountId, databaseId                                                                          |
+| `d1://`                                         | `d1`       | nothing: pass the Worker's D1 binding as `options.database.binding`                            |
 | `sqlite://<parent>/<name>`, `sqlite://:memory:` | `sqlite`   | `path`, the parent folder; the last segment must be the instance name                          |
 
 Credentials are percent-decoded. If `options.database` repeats anything
