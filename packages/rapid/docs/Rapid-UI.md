@@ -117,7 +117,7 @@ same documented rule as the reply envelope's `cookies`/`redirect`.
 fragments — see [The three tiers](#the-three-tiers): resolution is route
 (`layout` either form, `false` to opt out) → `@Module({ layout })` → the
 app default → none (straight into the core). The CORE — not a layout —
-owns `htmlDocument({ lang?, title?, meta?, head?, body })`, the
+owns `htmlDocument({ lang?, title?, meta?, head?, body, bodyEnd? })`, the
 doctype/charset/viewport/`<title>` preamble every page needs (skip it
 and browsers quirks-mode the page); `view.runtimePath` is where the swap
 runtime is served, for the core's script tag.
@@ -273,7 +273,8 @@ Pages compose from exactly three tiers — no deeper chaining exists:
 1. **The core** (`ui: { core }`) — the DOCUMENT: `<head>` (meta, css,
    js), body open, body-end scripts. App-level, optional, and
    irreplaceable below the app: every page renders inside it. Its
-   per-page "edits" are its data slots — `title` and `meta`.
+   per-page "edits" are its data slots — `title`, `meta`, `head` and
+   `bodyEnd`.
 2. **The module/route layout** — the PAGE SHAPE (nav, header, footer, a
    content slot), always nesting inside the core. Resolution: route
    `layout` → the `@Module`'s → the app default → none (straight into
@@ -293,8 +294,11 @@ const CoreShell = template<RapidCoreData>((d, view) =>
   htmlDocument({
     title: d.title ?? 'Acme',
     meta: d.meta,
-    head: html`<link rel="stylesheet" href="${view.asset('/site.css')}">`,
+    head: html`<link rel="stylesheet" href="${
+      view.asset('/site.css')
+    }">${d.head}`,
     body: html`${d.body}<script src="${view.runtimePath}"></script>`,
+    bodyEnd: d.bodyEnd,
   })
 );
 
@@ -333,9 +337,25 @@ show a heading; either may ignore it. On swap replies it rides the
     render: PostPage,
     title: (p) => p.title,
     meta: (p) => ({ description: p.summary, 'og:title': p.title }),
+    head: (p) => html`<link rel="preload" as="image" href="${p.cover}">`,
+    bodyEnd: (_p, view) =>
+      html`<script src="${view.asset('/ads.js')}" async></script>`,
   },
 })
 ```
+
+`head` and `bodyEnd` carry markup only some pages need, such as a preload
+or an ad script: `Html`, or a function of the handler's content and the
+`view` returning `Html`. They reach the CORE only, and `htmlDocument`
+renders `head` inside `<head>` and `bodyEnd` just before `</body>`. Like
+`meta`, they are resolved only for a page rendered inside a core: a swap,
+a page without a core and an error page never call them.
+
+A value that is not `Html` is `RAPID_CONFIG` at registration, and a
+function returning one is `RAPID_RESPONSE_INVALID`, so a plain string
+never reaches the page unescaped. Inline JSON-LD needs `raw()`, because a
+browser does not decode the entities `html` writes inside `<script>`.
+Write `<` as `\u003c` in the JSON first so a value cannot close the tag.
 
 A swap always gets the bare fragment — both tiers apply to full pages
 only.

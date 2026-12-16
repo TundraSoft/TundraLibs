@@ -115,11 +115,12 @@ describe('rapid.ui.html', () => {
     );
   });
 
-  it('htmlDocument emits a standards-mode document with an escaped title', () => {
+  it('htmlDocument emits a standards-mode document with an escaped title, head in <head> and bodyEnd before </body>', () => {
     const out = render(htmlDocument({
       title: 'A <b>title</b>',
       head: html`<style>b{}</style>`,
       body: html`<main>hi</main>`,
+      bodyEnd: html`<script src="/a.js"></script>`,
     }));
     asserts.assert(out.startsWith('<!doctype html><html lang="en">'));
     asserts.assertStringIncludes(out, '<meta charset="utf-8">');
@@ -129,7 +130,10 @@ describe('rapid.ui.html', () => {
       '<title>A &lt;b&gt;title&lt;/b&gt;</title>',
     );
     asserts.assertStringIncludes(out, '<style>b{}</style></head>');
-    asserts.assertStringIncludes(out, '<body><main>hi</main></body></html>');
+    asserts.assertStringIncludes(
+      out,
+      '<body><main>hi</main><script src="/a.js"></script></body></html>',
+    );
   });
 
   it('withQuery merges, overrides, deletes, and encodes', () => {

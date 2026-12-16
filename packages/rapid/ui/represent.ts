@@ -384,6 +384,22 @@ function callChecked<T>(fn: () => T, what: string): T {
 }
 
 /**
+ * A route's `head`/`bodyEnd` for the core: a static value passed the
+ * registration check, a function's result must be `Html` like any
+ * render result.
+ */
+function slotOf(
+  slot: RapidRouteTemplate['head'],
+  data: unknown,
+  view: RapidView,
+  name: 'head' | 'bodyEnd',
+): Html | undefined {
+  if (typeof slot !== 'function') return slot;
+  const what = `the route ${name} callback`;
+  return assertHtml(callChecked(() => slot(data, view), what), what);
+}
+
+/**
  * Represent one handler reply for one request — SYNCHRONOUS, so the
  * zero-middleware sync fast path stays promise-free. Returns the reply
  * unchanged for the JSON outcome; otherwise replaces ONLY `content`
@@ -557,8 +573,8 @@ export function represent<S extends RapidContextState>(
     // fragment). Module tier: route → @Module → app default, `false`
     // opting out; its output nests inside the CORE (the document tier,
     // app-level, never overridden below) when one is configured. `title`
-    // is handed to BOTH tiers; `meta` reaches only the core, `layoutData`
-    // only the layout (as `page`).
+    // is handed to BOTH tiers; `meta`, `head` and `bodyEnd` reach only the
+    // core, `layoutData` only the layout (as `page`).
     const layout = template.layout === false
       ? undefined
       : template.layout ?? appUi?.layout;
@@ -587,12 +603,21 @@ export function represent<S extends RapidContextState>(
       const meta = typeof metaOf === 'function'
         ? callChecked(() => metaOf(returned.content), 'the route meta callback')
         : metaOf;
+      const head = slotOf(template.head, returned.content, view, 'head');
+      const bodyEnd = slotOf(
+        template.bodyEnd,
+        returned.content,
+        view,
+        'bodyEnd',
+      );
       markup = renderChecked(
         core,
         {
           body: markup,
           ...(title !== undefined ? { title } : {}),
           ...(meta !== undefined ? { meta } : {}),
+          ...(head !== undefined ? { head } : {}),
+          ...(bodyEnd !== undefined ? { bodyEnd } : {}),
         },
         view,
         `core '${core.name || ''}'`,

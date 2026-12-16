@@ -6,6 +6,7 @@
  */
 
 import { RapidError } from '../errors/mod.ts';
+import { isHtml } from '../ui/html.ts';
 import type {
   RapidRouteOptions,
   RapidRouteTemplate,
@@ -25,7 +26,8 @@ export const isTemplate = (value: unknown): value is RapidTemplate<unknown> =>
  *
  * @throws {RapidError} RAPID_CONFIG on a non-template `template`/
  *   `layout`, a `meta`/`layoutData` that is neither a record nor a
- *   function, or a `prefer` outside `'json' | 'html'`.
+ *   function, a `head`/`bodyEnd` that is neither `Html` nor a function,
+ *   or a `prefer` outside `'json' | 'html'`.
  */
 export function normalizeRouteTemplate(
   template: NonNullable<RapidRouteOptions['template']>,
@@ -43,6 +45,8 @@ export function normalizeRouteTemplate(
       : {},
     ...(given?.title !== undefined ? { title: given.title } : {}),
     ...(given?.meta !== undefined ? { meta: given.meta } : {}),
+    ...(given?.head !== undefined ? { head: given.head } : {}),
+    ...(given?.bodyEnd !== undefined ? { bodyEnd: given.bodyEnd } : {}),
     ...(given?.layoutData !== undefined
       ? { layoutData: given.layoutData }
       : {}),
@@ -78,6 +82,18 @@ export function normalizeRouteTemplate(
     throw new RapidError('RAPID_CONFIG', {
       message: `route '${label}': meta must be a record or (data) => record`,
     });
+  }
+  // A static slot is checked once here; a function's result per render.
+  for (const slot of ['head', 'bodyEnd'] as const) {
+    const value = config[slot];
+    if (
+      value !== undefined && typeof value !== 'function' && !isHtml(value)
+    ) {
+      throw new RapidError('RAPID_CONFIG', {
+        message:
+          `route '${label}': ${slot} must be Html or (data, view) => Html`,
+      });
+    }
   }
   if (
     config.layoutData !== undefined &&

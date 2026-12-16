@@ -944,10 +944,11 @@ layout-wrapped page — \`Accept\` is never consulted; the api surface
 (\`raw()\` is the only opt-out); \`template(fn, name)\` builds a view; the frozen
 \`view\` bag exposes \`requestId\`, \`path\`, \`query\`, \`asset()\`, \`csrfToken\` and
 nothing from \`ctx.auth\` unless the app's \`view\` projection names it. The
-object form of \`template\` adds \`title\` (both tiers), \`meta\` (the core
-only) and \`layoutData\` (a record or a function of the content, handed to the
-module layout as \`page\` — a breadcrumb, a back link); a layout is a
-\`RapidTemplate<RapidLayoutData>\` (\`{ body, title?, page? }\`). The
+object form of \`template\` adds \`title\` (both tiers), \`meta\`, \`head\` and
+\`bodyEnd\` (the core only; \`head\`/\`bodyEnd\` are \`Html\` or
+\`(data, view) => Html\`) and \`layoutData\` (a record or a function of the
+content, handed to the module layout as \`page\` — a breadcrumb, a back link); a
+layout is a \`RapidTemplate<RapidLayoutData>\` (\`{ body, title?, page? }\`). The
 factory's \`ui\` option (\`core\`, \`layout\`, \`errorTemplates\`, \`view\`, \`assets\`)
 is code; the YAML \`ui:\` block (\`enabled\`, \`prefer\`, \`live\`, \`history\`,
 header/cookie names, \`compose\` caps) is data. The runtime script (\`/__rapid/ui.js\`) handles
@@ -1250,7 +1251,8 @@ import type { RapidCoreData } from '@tundralibs/rapid';
 /**
  * The CORE — the document tier: <head> (meta/css), body, the swap
  * runtime. App-level and irreplaceable; module/route layouts nest
- * inside it. \`title\`/\`meta\` arrive from the route's template options.
+ * inside it. \`title\`/\`meta\`/\`head\`/\`bodyEnd\` arrive from the route's
+ * template options.
  */
 export const CoreShell = template<RapidCoreData>((d, view) =>
   htmlDocument({
@@ -1258,8 +1260,9 @@ export const CoreShell = template<RapidCoreData>((d, view) =>
     meta: d.meta,
     head: html\`{{vendorLink}}<link rel="stylesheet" href="\${
       view.asset('/public/site.css')
-    }">\`,
+    }">\${d.head}\`,
     body: html\`\${d.body}<script src="\${view.runtimePath}"></script>\`,
+    bodyEnd: d.bodyEnd,
   }), 'CoreShell');
 `;
 

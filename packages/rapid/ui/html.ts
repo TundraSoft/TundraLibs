@@ -124,9 +124,10 @@ export function render(markup: Html): string {
  * Wrap page content in a minimal, standards-mode HTML document —
  * doctype, `lang`, charset, viewport, `<title>` — the preamble every
  * layout otherwise hand-writes (and, when skipped, quirks-modes the
- * page). `head` extends `<head>` (styles, meta); everything is built
- * from `html` pieces, so interpolations stay escaped and no file is
- * ever read (Workers-safe).
+ * page). `head` extends `<head>` (styles, meta) and `bodyEnd` follows
+ * `body` just before `</body>`; everything is built from `html` pieces,
+ * so interpolations stay escaped and no file is ever read (Workers-safe).
+ * A {@link RapidCoreData} passes straight in.
  *
  * @example
  * ```ts
@@ -155,6 +156,8 @@ export function htmlDocument(
     meta?: Readonly<Record<string, string>>;
     head?: Html;
     body: Html;
+    /** Markup after `body`, just before `</body>`. @since 0.20.0 */
+    bodyEnd?: Html;
   },
 ): Html {
   // Built from SHORT pieces: a formatter reflowing a long template
@@ -177,7 +180,7 @@ export function htmlDocument(
     raw('"><head>' + meta)
   }<title>${doc.title ?? ''}</title>${pageMeta}${doc.head ?? ''}${
     raw('</head><body>')
-  }${doc.body}${raw('</body></html>')}`;
+  }${doc.body}${doc.bodyEnd ?? ''}${raw('</body></html>')}`;
 }
 
 /**

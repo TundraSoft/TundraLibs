@@ -639,6 +639,9 @@ describe('rapid.cli init scaffold', () => {
       f['views/core.ts']!,
       "view.asset('/public/vendor/pico.min.css')",
     );
+    // The route's head and bodyEnd reach the document.
+    asserts.assertStringIncludes(f['views/core.ts']!, '">${d.head}`,');
+    asserts.assertStringIncludes(f['views/core.ts']!, 'bodyEnd: d.bodyEnd,');
     // The barrel exports both modules.
     asserts.assertStringIncludes(f['modules/mod.ts']!, 'export { Home }');
     // The home module is a templated page route.
