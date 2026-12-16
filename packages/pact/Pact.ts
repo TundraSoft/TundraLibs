@@ -3,11 +3,11 @@ import {
   generateBase32Secret,
   generateHexSecret,
   hkdf,
-  randomInt,
 } from '@tundralibs/crypt/generators';
 import {
   constantTimeEqual,
   generateOTPAuthURL,
+  generateTOTP,
   verifyTOTP,
 } from '@tundralibs/crypt/OTP';
 import {
@@ -60,6 +60,7 @@ import type {
   PactStoredSigningKey,
   PactStoredUser,
   PactVerifiedCredentials,
+  PactVerifiedMagicLink,
   PactVerifiedOAuth,
   PermissionBits,
 } from './types/mod.ts';
@@ -98,8 +99,12 @@ const TOTP_PERIOD_MS = 30_000;
  */
 const PACT_ID = /^\S(.*\S)?$/s;
 
-/** Wrong guesses a verification code survives before it is burned. */
+/** Guesses a verification code allows; the last wrong one burns it. */
 const CODE_ATTEMPTS = 5;
+
+/** ISO-8601 timestamp with an explicit timezone (never local-time ambiguous). */
+const ISO_TZ_DATE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 /** Separates a tenant from a module in a grant key (`acme::POST`). */
 const TENANT_SEP = '::';
@@ -297,6 +302,7 @@ export class Pact<B extends PermissionBits, M extends string>
       },
       reset: { ttl: 15 },
       verification: { ttl: 1440 },
+      magicLink: { ttl: 15 },
       mfa: { maxAttempts: 5, window: 15 },
     });
     this.bits = Object.freeze({ ...bits });
@@ -564,7 +570,17 @@ export class Pact<B extends PermissionBits, M extends string>
         );
       }
     }
-    return ids.map((id, i) => cached[i] ?? found.get(id) ?? null);
+    const resolvedCached = await Promise.all(
+      cached.map(async (entry) =>
+        entry !== undefined && entry !== null &&
+          await this.__isKeyOwnerActive(entry)
+          ? entry
+          : entry === undefined
+          ? undefined
+          : null
+      ),
+    );
+    return ids.map((id, i) => resolvedCached[i] ?? found.get(id) ?? null);
   }
 
   /**
@@ -1017,6 +1033,7 @@ export class Pact<B extends PermissionBits, M extends string>
     }
     const existing = await getUser({ by: 'IDENTIFIER', identifier });
     if (existing !== null && verified && client.linkVerifiedEmail) {
+      if (!this.__activeStatusSet.has(existing.status)) return existing;
       const link = this._hooks.linkOAuth;
       if (link === undefined) {
         throw new PactError('MISSING_HOOK', { hook: 'linkOAuth' });
@@ -1232,10 +1249,14 @@ export class Pact<B extends PermissionBits, M extends string>
     // current-generation token look like theft).
     const session = await this.__getSessionAuthoritative(payload.sid);
     if (session === null) throw new PactError('INVALID_CREDENTIALS');
-    if (this.__sessionExpired(session)) {
+    const expiresAt = this.__parseDate(session.expiresAt);
+    if (expiresAt === null || expiresAt.getTime() <= Date.now()) {
       await this.__dropSession(payload.sid);
       throw new PactError('SESSION_EXPIRED');
     }
+    const rotatedAt = session.rotatedAt === undefined
+      ? null
+      : this.__parseDate(session.rotatedAt);
     const presented = payload.gen ?? -1;
     const current = session.generation ?? 0;
     const graceMs = (cfg.refresh?.grace ?? 30) * 1000;
@@ -1244,13 +1265,14 @@ export class Pact<B extends PermissionBits, M extends string>
       issueAt = current + 1;
       await this.__storeSession({
         ...session,
+        expiresAt,
         generation: issueAt,
         rotatedAt: new Date(),
       });
     } else if (
       presented === current - 1 && graceMs > 0 &&
-      session.rotatedAt !== undefined &&
-      Date.now() - session.rotatedAt.getTime() <= graceMs
+      rotatedAt !== null &&
+      Date.now() - rotatedAt.getTime() <= graceMs
     ) {
       // Concurrent-refresh race: both callers end up on the CURRENT
       // generation; no rotation, no reuse verdict.
@@ -1271,7 +1293,7 @@ export class Pact<B extends PermissionBits, M extends string>
         session.userId,
         payload.sid,
         issueAt,
-        session.expiresAt,
+        expiresAt,
       ),
     };
   }
@@ -1390,15 +1412,17 @@ export class Pact<B extends PermissionBits, M extends string>
    *
    * `kind: 'CODE'` mints a six-digit code to type instead of a link
    * token, checked by {@link verifyEmailCode}. A user holds one code at a
-   * time — a new one replaces the last — and each code survives five
-   * wrong guesses. Every new code restores that budget, so bound how
+   * time — a new one replaces the last — and each code allows five
+   * guesses: the fifth wrong one burns it. Every new code restores that
+   * budget, so bound how
    * often your resend endpoint mints one. `ttl` (minutes) overrides
    * `verification.ttl` for this token.
    *
    * @throws {PactError} `MISSING_HOOK` without `getUser` +
    *   `saveResetToken` (+ `consumeResetToken` for a code);
-   *   `INVALID_OPTION` for a `ttl` that is not a whole number of minutes
-   *   up to 30 days.
+   *   `INVALID_OPTION` for options that are not an object, a `kind`
+   *   other than `'LINK'` or `'CODE'`, or a `ttl` that is not a whole
+   *   number of minutes up to 30 days.
    */
   public async requestEmailVerification(
     identifier: string,
@@ -1408,6 +1432,23 @@ export class Pact<B extends PermissionBits, M extends string>
     if (getUser === undefined || saveResetToken === undefined) {
       throw new PactError('MISSING_HOOK', {
         hook: 'getUser and saveResetToken',
+      });
+    }
+    if (
+      options === null || typeof options !== 'object' || Array.isArray(options)
+    ) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'requestEmailVerification',
+        reason: 'options must be an object',
+      });
+    }
+    if (
+      options.kind !== undefined && options.kind !== 'LINK' &&
+      options.kind !== 'CODE'
+    ) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'requestEmailVerification.kind',
+        reason: "must be 'LINK' or 'CODE'",
       });
     }
     const code = options.kind === 'CODE';
@@ -1431,7 +1472,7 @@ export class Pact<B extends PermissionBits, M extends string>
       });
       return { token, expiresAt };
     }
-    const token = String(randomInt(0, 999_999)).padStart(6, '0');
+    const token = await this.__newCode();
     const id = await this.__codeRecordId(user.id);
     // Through the single-use contract, not an upsert: the old code is
     // consumed, then the new one stored.
@@ -1453,8 +1494,9 @@ export class Pact<B extends PermissionBits, M extends string>
    * `code` is the live one for `identifier`, else `null` — an unknown
    * identifier, no code, an expired code, or a wrong guess. A right code
    * is spent; a wrong guess spends one of the code's five attempts, and
-   * the fifth burns it. As with {@link verifyEmail}, the status change is
-   * the application's write.
+   * the fifth burns it. `code` must be a string — any other type returns
+   * `null`. As with {@link verifyEmail}, the status change is the
+   * application's write.
    *
    * @throws {PactError} `MISSING_HOOK` without `getUser` +
    *   `saveResetToken` + `consumeResetToken`.
@@ -1472,6 +1514,12 @@ export class Pact<B extends PermissionBits, M extends string>
         hook: 'getUser, saveResetToken and consumeResetToken',
       });
     }
+    if (
+      typeof identifier !== 'string' || identifier.length === 0 ||
+      typeof code !== 'string'
+    ) {
+      return null;
+    }
     const user = await getUser({ by: 'IDENTIFIER', identifier });
     if (user === null) return null;
     const record = await consumeResetToken(await this.__codeRecordId(user.id));
@@ -1481,10 +1529,18 @@ export class Pact<B extends PermissionBits, M extends string>
     ) {
       return null;
     }
-    const presented = await sha256(`${user.id}:${String(code).trim()}`);
+    const presented = await sha256(`${user.id}:${code.trim()}`);
     if (constantTimeEqual(presented, record.code)) return user.id;
     const attempts = (record.attempts ?? 0) + 1;
-    if (attempts < CODE_ATTEMPTS) await saveResetToken({ ...record, attempts });
+    if (attempts < CODE_ATTEMPTS) {
+      const expiresAt = record.expiresAt instanceof Date
+        ? record.expiresAt
+        : new Date(record.expiresAt);
+      await saveResetToken(
+        { ...record, expiresAt, attempts },
+        { ifAbsent: true },
+      );
+    }
     return null;
   }
 
@@ -1546,6 +1602,198 @@ export class Pact<B extends PermissionBits, M extends string>
     return true;
   }
 
+  /**
+   * Begin a magic-link (or 6-digit email-OTP) authentication: mint a
+   * single-use token (stored by sha-256, shown once) for the application
+   * to deliver out-of-band. Pact never queries `users` or mints a session
+   * here — {@link verifyMagicLink} / {@link verifyMagicLinkCode} simply
+   * confirm the identifier (and any `metadata`), leaving login, signup,
+   * invite handling, MFA, and {@link createSession} to the application.
+   *
+   * `kind: 'CODE'` mints a six-digit code to type instead of a link
+   * token, checked by {@link verifyMagicLinkCode}. An identifier holds
+   * one code at a time — a new one replaces the last — and each code
+   * allows five guesses: the fifth wrong one burns it. Every new code
+   * restores that budget and
+   * authenticates the identifier, so rate-limit how often your resend
+   * endpoint mints one (per identifier and per IP). `ttl` (minutes)
+   * overrides `magicLink.ttl` for this token. `identifier` is stored as
+   * passed and matched exactly: normalise it (trim, lowercase an email)
+   * before this call and {@link verifyMagicLinkCode}.
+   *
+   * @throws {PactError} `MISSING_HOOK` without `saveMagicLink` (+
+   *   `consumeMagicLink` for a code); `INVALID_OPTION` for an empty
+   *   identifier, bad `kind`, bad `metadata`, or out-of-range `ttl`.
+   */
+  public async requestMagicLink(
+    identifier: string,
+    options: {
+      kind?: 'LINK' | 'CODE';
+      ttl?: number;
+      metadata?: Readonly<Record<string, unknown>>;
+    } = {},
+  ): Promise<{ token: string; expiresAt: Date }> {
+    const { saveMagicLink, consumeMagicLink } = this._hooks;
+    if (saveMagicLink === undefined) {
+      throw new PactError('MISSING_HOOK', { hook: 'saveMagicLink' });
+    }
+    if (
+      options === null || typeof options !== 'object' || Array.isArray(options)
+    ) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'requestMagicLink',
+        reason: 'options must be an object',
+      });
+    }
+    if (
+      options.kind !== undefined && options.kind !== 'LINK' &&
+      options.kind !== 'CODE'
+    ) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'requestMagicLink.kind',
+        reason: "must be 'LINK' or 'CODE'",
+      });
+    }
+    const code = options.kind === 'CODE';
+    if (code && consumeMagicLink === undefined) {
+      throw new PactError('MISSING_HOOK', { hook: 'consumeMagicLink' });
+    }
+    if (typeof identifier !== 'string' || identifier.trim().length === 0) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'identifier',
+        reason: 'must be a non-empty string',
+      });
+    }
+    if (options.ttl !== undefined) {
+      this.__validateTtlGroup('requestMagicLink', options);
+    }
+    if (
+      options.metadata !== undefined &&
+      (options.metadata === null || typeof options.metadata !== 'object' ||
+        Array.isArray(options.metadata))
+    ) {
+      throw new PactError('INVALID_OPTION', {
+        option: 'requestMagicLink.metadata',
+        reason: 'must be an object',
+      });
+    }
+    const ttl = options.ttl ?? this._getOption('magicLink')?.ttl ?? 15;
+    const expiresAt = new Date(Date.now() + ttl * 60_000);
+    const metadata = options.metadata !== undefined
+      ? { ...options.metadata }
+      : undefined;
+    if (!code) {
+      const token = this.generateMagicLinkToken();
+      await saveMagicLink({
+        id: await sha256(token),
+        identifier,
+        expiresAt,
+        ...(metadata !== undefined ? { metadata } : {}),
+      });
+      return { token, expiresAt };
+    }
+    const token = await this.__newCode();
+    const id = await this.__magicLinkCodeRecordId(identifier);
+    // Through the single-use contract, not an upsert: the old code is
+    // consumed, then the new one stored.
+    await consumeMagicLink!(id);
+    await saveMagicLink({
+      id,
+      identifier,
+      expiresAt,
+      code: await sha256(`${identifier}:${token}`),
+      attempts: 0,
+      ...(metadata !== undefined ? { metadata } : {}),
+    });
+    return { token, expiresAt };
+  }
+
+  /**
+   * Complete a link-kind magic-link verification: consume the token
+   * (single-use) and return the authenticated `{ identifier, metadata? }`,
+   * or `null` on an invalid, malformed, expired, or already-used token.
+   * Non-link inputs (including code-record preimages) are rejected before
+   * touching storage.
+   *
+   * @throws {PactError} `MISSING_HOOK` without `consumeMagicLink`.
+   */
+  public async verifyMagicLink(
+    token: string,
+  ): Promise<PactVerifiedMagicLink | null> {
+    const { consumeMagicLink } = this._hooks;
+    if (consumeMagicLink === undefined) {
+      throw new PactError('MISSING_HOOK', { hook: 'consumeMagicLink' });
+    }
+    if (!this.__isMagicLinkToken(token)) return null;
+    const record = await consumeMagicLink(await sha256(token));
+    if (
+      record === null || record.code !== undefined ||
+      this.__sessionExpired(record)
+    ) {
+      return null;
+    }
+    return {
+      identifier: record.identifier,
+      ...(record.metadata !== undefined ? { metadata: record.metadata } : {}),
+    };
+  }
+
+  /**
+   * Complete a code-kind magic-link verification (see
+   * {@link requestMagicLink}): returns `{ identifier, metadata? }` when
+   * `code` matches the live code for `identifier`, else `null`. A right
+   * code is spent; a wrong guess spends one of the code's five attempts,
+   * and the fifth burns it. `code` must be a string — any other type
+   * returns `null`.
+   *
+   * @throws {PactError} `MISSING_HOOK` without `saveMagicLink` +
+   *   `consumeMagicLink`.
+   */
+  public async verifyMagicLinkCode(
+    identifier: string,
+    code: string,
+  ): Promise<PactVerifiedMagicLink | null> {
+    const { saveMagicLink, consumeMagicLink } = this._hooks;
+    if (saveMagicLink === undefined || consumeMagicLink === undefined) {
+      throw new PactError('MISSING_HOOK', {
+        hook: 'saveMagicLink and consumeMagicLink',
+      });
+    }
+    if (
+      typeof identifier !== 'string' || identifier.length === 0 ||
+      typeof code !== 'string'
+    ) {
+      return null;
+    }
+    const record = await consumeMagicLink(
+      await this.__magicLinkCodeRecordId(identifier),
+    );
+    if (
+      record === null || record.code === undefined ||
+      record.identifier !== identifier || this.__sessionExpired(record)
+    ) {
+      return null;
+    }
+    const presented = await sha256(`${identifier}:${code.trim()}`);
+    if (constantTimeEqual(presented, record.code)) {
+      return {
+        identifier: record.identifier,
+        ...(record.metadata !== undefined ? { metadata: record.metadata } : {}),
+      };
+    }
+    const attempts = (record.attempts ?? 0) + 1;
+    if (attempts < CODE_ATTEMPTS) {
+      const expiresAt = record.expiresAt instanceof Date
+        ? record.expiresAt
+        : new Date(record.expiresAt);
+      await saveMagicLink(
+        { ...record, expiresAt, attempts },
+        { ifAbsent: true },
+      );
+    }
+    return null;
+  }
+
   /** Generate one API key pair: `<prefix>_ak_` id + `<prefix>_as_`
    * secret. {@link issueApiKey} calls this; use it directly when the app
    * owns persistence. */
@@ -1568,9 +1816,33 @@ export class Pact<B extends PermissionBits, M extends string>
     return this._generateSecret('ev', 32);
   }
 
+  /** Generate one `<prefix>_ml_` magic-link token (store only its
+   * sha-256 — see {@link requestMagicLink}). */
+  public generateMagicLinkToken(): string {
+    return this._generateSecret('ml', 32);
+  }
+
   /** The one code record a user holds: keyed by the user, not the code. */
   private async __codeRecordId(userId: string): Promise<string> {
     return await sha256(`email-verification-code:${userId}`);
+  }
+
+  /** The one magic-link code record an identifier holds. */
+  private async __magicLinkCodeRecordId(identifier: string): Promise<string> {
+    return await sha256(`magic-link-code:${identifier}`);
+  }
+
+  /**
+   * Magic-link token shape guard (`<prefix>_ml_...`): checked before
+   * `consumeMagicLink` so non-link inputs (notably the deterministic
+   * preimage `magic-link-code:<identifier>` or reset/verification tokens)
+   * can never consume or burn a live code.
+   */
+  private __isMagicLinkToken(token: string): boolean {
+    if (typeof token !== 'string') return false;
+    const prefix = this._getOption('secretPrefix') ?? 'pact';
+    const minLength = prefix.length + 5;
+    return token.length >= minLength && token.startsWith(`${prefix}_ml_`);
   }
 
   /**
@@ -2188,6 +2460,7 @@ export class Pact<B extends PermissionBits, M extends string>
           break;
         case 'reset':
         case 'verification':
+        case 'magicLink':
           this.__validateTtlGroup(key, value as { ttl?: number });
           break;
         case 'mfa':
@@ -2255,7 +2528,9 @@ export class Pact<B extends PermissionBits, M extends string>
       });
     }
     const cached = await this._cacheGet<PactPrincipal<M>>('principal', id);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) {
+      return await this.__isKeyOwnerActive(cached) ? cached : null;
+    }
     const epoch = this.__revocationEpoch;
     // Actor ids share one namespace, so an id that is not a user may be
     // an API key or a signing key — without this fallback, id-based authz
@@ -2919,7 +3194,7 @@ export class Pact<B extends PermissionBits, M extends string>
   private async __getApiKey(keyId: string): Promise<PactStoredApiKey | null> {
     // Fail closed on junk ids — see PACT_ID. The cache trims its keys, so
     // a padded id would otherwise read the real key's warm entry.
-    if (!PACT_ID.test(keyId)) return null;
+    if (typeof keyId !== 'string' || !PACT_ID.test(keyId)) return null;
     const cached = await this._cacheGet<PactStoredApiKey>('apiKey', keyId);
     if (cached !== undefined) return cached;
     const hook = this._hooks.getApiKey;
@@ -3113,12 +3388,53 @@ export class Pact<B extends PermissionBits, M extends string>
   }
 
   /**
-   * A NaN expiry (tampered/corrupt Date) must count as expired, not
-   * immortal: `NaN <= now` is false, so the naive compare fails open.
+   * Re-check owner liveness for a cached API-key principal so suspending
+   * a user (`invalidatePrincipal(ownerId)`) immediately revokes their
+   * keys even while the key's own principal cache entry is still warm.
+   */
+  private async __isKeyOwnerActive(
+    principal: PactPrincipal<M>,
+  ): Promise<boolean> {
+    if (principal.kind !== 'APIKEY' || principal.userId === undefined) {
+      return true;
+    }
+    const { getPrincipal, getUser } = this._hooks;
+    if (getPrincipal === undefined && getUser === undefined) return true;
+    return (await this.__ownerPrincipal(principal.userId)) !== null;
+  }
+
+  /**
+   * A fresh 6-digit email code: crypt's TOTP over a one-off random
+   * secret. The secret is dropped; only a hash of the code is stored.
+   */
+  private async __newCode(): Promise<string> {
+    return await generateTOTP(generateBase32Secret(20));
+  }
+
+  /**
+   * Parse a `Date` or explicit-timezone ISO-8601 string into a valid
+   * `Date`, or `null` for NaN, timezone-less strings, or corrupt values.
+   */
+  private __parseDate(raw: unknown): Date | null {
+    const at = raw instanceof Date
+      ? raw.getTime()
+      : typeof raw === 'string' && ISO_TZ_DATE.test(raw)
+      ? Date.parse(raw)
+      : Number.NaN;
+    return Number.isFinite(at) ? new Date(at) : null;
+  }
+
+  /**
+   * A NaN or non-Date expiry (tampered/corrupt record) must count as
+   * expired, not immortal or a raw TypeError: `NaN <= now` is false, so
+   * the naive compare fails open. ISO-8601 strings with an explicit
+   * timezone (`Z` or `±HH:MM`, e.g. from `JSON.stringify(Date)`) are
+   * parsed defensively; timezone-less strings (such as SQL timestamps)
+   * and unparseable values fail closed as expired.
    */
   private __sessionExpired(record: { expiresAt: Date }): boolean {
-    const at = record.expiresAt.getTime();
-    return !Number.isFinite(at) || at <= Date.now();
+    const parsed = this.__parseDate(record.expiresAt);
+    return parsed === null || parsed.getTime() <= Date.now();
   }
 
   /**

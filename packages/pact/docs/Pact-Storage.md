@@ -93,6 +93,15 @@ CREATE TABLE reset_tokens (                 -- password reset AND email verifica
   code           TEXT,                      -- verification codes only: sha-256 of the code
   attempts       INTEGER                    -- verification codes only: wrong guesses so far
 );
+
+CREATE TABLE magic_links (                  -- optional: magic links and email OTP
+  id             TEXT PRIMARY KEY,          -- sha-256 of the token or code key
+  identifier     TEXT NOT NULL,             -- usually an email; not a users FK
+  expires_at     TIMESTAMP NOT NULL,
+  code           TEXT,                      -- codes only: sha-256 of the code
+  attempts       INTEGER,                   -- codes only: wrong guesses so far
+  metadata       JSON
+);
 ```
 
 ## Exact requirements
@@ -181,6 +190,17 @@ both directions. `created_at` columns are app-only; pact never reads them.
 | `code`       | TEXT      | NULL     | `.code?` · `string`                  | Code-kind email verification only; returned verbatim           |
 | `attempts`   | INTEGER   | NULL     | `.attempts?` · `number`              | Code-kind email verification only; returned verbatim           |
 
+### magic_links _(optional — or back `saveMagicLink` / `consumeMagicLink` with Redis `SET … PXAT` + `GETDEL`, reviving `expiresAt` with `new Date(...)` and honoring `options?.ifAbsent` via `NX`)_
+
+| Column       | Type      | Null     | Hook field · TS type                     | Requirement                                                   |
+| ------------ | --------- | -------- | ---------------------------------------- | ------------------------------------------------------------- |
+| `id`         | TEXT      | NOT NULL | `PactStoredMagicLink.id` · `string`      | Primary key; 64 hex chars (sha-256 of token or code key)      |
+| `identifier` | TEXT      | NOT NULL | `.identifier` · `string`                 | Identifier (typically email) being authenticated              |
+| `expires_at` | TIMESTAMP | NOT NULL | `.expiresAt` · `Date`                    | Absolute window end; `consumeMagicLink` deletes on first read |
+| `code`       | TEXT      | NULL     | `.code?` · `string`                      | Code-kind magic link only; returned verbatim                  |
+| `attempts`   | INTEGER   | NULL     | `.attempts?` · `number`                  | Code-kind magic link only; returned verbatim                  |
+| `metadata`   | JSON      | NULL     | `.metadata?` · `Record<string, unknown>` | Optional app context echoed back by `verifyMagicLink*`        |
+
 ## Hook implementation sketch
 
 ```ts ignore
@@ -240,9 +260,11 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
   // getSigningKey: getApiKey over signing_keys, with nothing to decrypt.
   // createUser, saveApiKey, revokeApiKey, saveSigningKey,
   // revokeSigningKey, setPassword,
-  // saveResetToken, consumeResetToken: single-statement writes on the
-  // tables above. consumeResetToken is DELETE ... RETURNING (or a
-  // SELECT + DELETE in one transaction) — return-and-delete is what
+  // saveResetToken, consumeResetToken, saveMagicLink, consumeMagicLink:
+  // single-statement writes on the tables above. The save hooks upsert
+  // on id (INSERT ... ON CONFLICT (id) DO UPDATE), or DO NOTHING when
+  // options?.ifAbsent is true. The consume hooks are DELETE ... RETURNING
+  // (or a SELECT + DELETE in one transaction) — return-and-delete is what
   // makes action tokens single-use.
 };
 ```
@@ -280,6 +302,11 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
 - **reset_tokens** — rows are short-lived (default 15-minute reset window,
   24-hour verification window) and deleted on consumption; the same expiry
   sweep applies.
+- **magic_links** — rows live for `magicLink.ttl` (default 15 minutes) and
+  are deleted on consumption; links and codes nobody redeems stay until the
+  same expiry sweep removes them. `identifier` is stored as passed and
+  matched exactly, so normalise it (trim, lowercase an email) before both
+  `requestMagicLink` and `verifyMagicLinkCode`.
 
 ---
 

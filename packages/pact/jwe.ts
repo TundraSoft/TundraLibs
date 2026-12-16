@@ -88,6 +88,7 @@ export async function encryptJwe(
 export function parseJweHeader(
   jwe: string,
 ): { alg?: unknown; enc?: unknown; kid?: unknown } | null {
+  if (typeof jwe !== 'string') return null;
   const first = jwe.split('.', 1)[0];
   if (first === undefined || first === '') return null;
   try {
@@ -115,6 +116,7 @@ export async function decryptJwe(
   const reject = (reason: string): never => {
     throw new PactError('ENCRYPTION_INVALID', { reason });
   };
+  if (typeof jwe !== 'string') return reject('not a compact JWE');
   const parts = jwe.split('.');
   if (parts.length !== 5) return reject('not a compact JWE');
   const [headerB64, encryptedKey, ivB64, ctB64, tagB64] = parts as [

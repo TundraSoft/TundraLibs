@@ -370,7 +370,11 @@ export class IdTokenVerifier {
       if (!Array.isArray(doc.keys)) {
         throw new Error('JWKS document has no `keys` array');
       }
-      const keys = (doc.keys as RemoteJWK[]).slice(0, MAX_JWKS_KEYS);
+      const keys = doc.keys
+        .filter((k): k is RemoteJWK =>
+          k !== null && typeof k === 'object' && !Array.isArray(k)
+        )
+        .slice(0, MAX_JWKS_KEYS);
       this.__cache = { uri, keys, fetchedAt: Date.now() };
       return keys;
     })();
@@ -471,7 +475,10 @@ export class IdTokenVerifier {
     // Fail-closed once the caller opts in, mirroring `expectedState`: a
     // provider that drops the nonce cannot silently disable the replay
     // guard.
-    if (context.nonce !== undefined && payload.nonce !== context.nonce) {
+    if (
+      context.nonce !== undefined &&
+      (context.nonce === '' || payload.nonce !== context.nonce)
+    ) {
       fail('nonce mismatch', { nonce: payload.nonce });
     }
   }

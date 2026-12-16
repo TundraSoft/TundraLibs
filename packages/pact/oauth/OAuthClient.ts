@@ -41,6 +41,10 @@ const HOSTNAME = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/;
 /** Safe single path segment for tenant / authServer / realm templates. */
 const PATH_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
+/** Single URL path segment that cannot traverse (`'.'` and `'..'` rejected). */
+const isPathSegment = (value: string): boolean =>
+  PATH_SEGMENT.test(value) && value !== '.' && value !== '..';
+
 /** AWS region identifier (e.g. `eu-west-1`, `us-gov-west-1`). */
 const AWS_REGION = /^[a-z0-9-]+$/;
 
@@ -62,6 +66,9 @@ const MICROSOFT_GUID =
 
 /** The `emailTrust` policies. */
 const EMAIL_TRUST: ReadonlySet<string> = new Set(['CLAIM', 'ALWAYS', 'NEVER']);
+
+/** The `idToken` availability policies. */
+const ID_TOKEN_POLICY: ReadonlySet<string> = new Set(['PREFERRED', 'REQUIRED']);
 
 /** Supported token-endpoint client authentication methods. */
 const CLIENT_AUTH: ReadonlySet<string> = new Set(['AUTO', 'POST', 'BASIC']);
@@ -277,6 +284,15 @@ function resolveProvider(
       reason: "must be 'CLAIM', 'ALWAYS' or 'NEVER'",
     });
   }
+  if (
+    config.idToken !== undefined &&
+    !ID_TOKEN_POLICY.has(config.idToken)
+  ) {
+    throw new PactError('INVALID_OPTION', {
+      option: `oauth.${name}.idToken`,
+      reason: "must be 'PREFERRED' or 'REQUIRED'",
+    });
+  }
   if (config.profile !== undefined && typeof config.profile !== 'function') {
     throw new PactError('INVALID_OPTION', {
       option: `oauth.${name}.profile`,
@@ -322,7 +338,7 @@ function resolveProvider(
         reason: 'only the MICROSOFT kind accepts tenant',
       });
     }
-    if (!PATH_SEGMENT.test(config.tenant)) {
+    if (!isPathSegment(config.tenant)) {
       throw new PactError('INVALID_OPTION', {
         option: `oauth.${name}.tenant`,
         reason: 'must contain only A-Z, a-z, 0-9, dot, underscore, or hyphen',
@@ -460,7 +476,7 @@ function resolveProvider(
       });
     }
     if (
-      config.authServer !== undefined && !PATH_SEGMENT.test(config.authServer)
+      config.authServer !== undefined && !isPathSegment(config.authServer)
     ) {
       throw new PactError('INVALID_OPTION', {
         option: `oauth.${name}.authServer`,
@@ -535,7 +551,7 @@ function resolveProvider(
         true,
       ),
     );
-    if (config.realm === undefined || !PATH_SEGMENT.test(config.realm)) {
+    if (config.realm === undefined || !isPathSegment(config.realm)) {
       throw new PactError('INVALID_OPTION', {
         option: `oauth.${name}.realm`,
         reason:
@@ -790,7 +806,7 @@ export class OAuthClient extends RESTler {
     // `state` is rejected — dropping the param cannot bypass the check.
     if (
       params.expectedState !== undefined &&
-      params.state !== params.expectedState
+      (params.expectedState === '' || params.state !== params.expectedState)
     ) {
       throw new PactError('OAUTH_STATE_MISMATCH', { provider: this.__name });
     }
@@ -798,7 +814,11 @@ export class OAuthClient extends RESTler {
     // Verify the id_token whenever an OIDC provider returns one (or the
     // caller supplied expectedNonce), retaining the verified claims so
     // callers can inspect provider-specific claims (Microsoft `tid` /
-    // `xms_edov`, Google `hd`) without re-decoding.
+    // `xms_edov`, Google `hd`) without re-decoding. Under
+    // `idToken: 'REQUIRED'` an OIDC provider that omits `id_token` fails
+    // the login; otherwise identity comes from userinfo.
+    const requireIdToken = this.__preset.oidc === true &&
+      this.__config.idToken === 'REQUIRED';
     let idTokenClaims: Record<string, unknown> | undefined;
     if (
       tokens.idToken !== undefined &&
@@ -806,6 +826,11 @@ export class OAuthClient extends RESTler {
         params.expectedNonce !== undefined)
     ) {
       idTokenClaims = await this.__idTokenIdentity(tokens, params);
+    } else if (requireIdToken) {
+      throw new PactError('OAUTH_IDTOKEN_INVALID', {
+        provider: this.__name,
+        reason: 'provider returned no id_token',
+      });
     }
     let raw: Record<string, unknown>;
     if (this.__preset.identity === 'id_token') {
@@ -1012,7 +1037,7 @@ export class OAuthClient extends RESTler {
    */
   private __assertMicrosoftIssuer(claims: Record<string, unknown>): void {
     const tid = claims.tid;
-    if (typeof tid !== 'string' || !PATH_SEGMENT.test(tid)) {
+    if (typeof tid !== 'string' || !isPathSegment(tid)) {
       throw new PactError('OAUTH_IDTOKEN_INVALID', {
         provider: this.__name,
         reason: 'Microsoft id_token is missing a valid tid claim',

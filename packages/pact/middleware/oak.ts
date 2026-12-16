@@ -85,7 +85,7 @@ function finished(body: unknown): Uint8Array | string | null | undefined {
   if (
     body instanceof ReadableStream || body instanceof Blob ||
     body instanceof FormData || Symbol.asyncIterator in body ||
-    'readable' in body
+    (body as { readable?: unknown }).readable instanceof ReadableStream
   ) return undefined;
   return JSON.stringify(body);
 }

@@ -391,4 +391,11 @@ describe('failureResponse', () => {
     asserts.assertStrictEquals(failureResponse(new TypeError('boom')), null);
     asserts.assertStrictEquals(failureResponse('junk'), null);
   });
+
+  it('should map MFA_LOCKED to 429', () => {
+    const res = failureResponse(
+      new PactError('MFA_LOCKED', { userId: 'u1', attempts: 5, window: 15 }),
+    );
+    asserts.assertEquals(res, { status: 429, body: { error: 'MFA_LOCKED' } });
+  });
 });

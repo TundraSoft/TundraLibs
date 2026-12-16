@@ -99,5 +99,13 @@ describe('jwe', () => {
     }
     asserts.assertStrictEquals(parseJweHeader(''), null);
     asserts.assertStrictEquals(parseJweHeader('%%%.x'), null);
+    asserts.assertStrictEquals(
+      parseJweHeader(null as unknown as string),
+      null,
+    );
+    await rejects(
+      decryptJwe(SECRET, 'k1', null as unknown as string, ['A256GCM']),
+      'not a compact JWE',
+    );
   });
 });

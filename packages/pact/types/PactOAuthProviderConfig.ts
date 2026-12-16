@@ -119,9 +119,10 @@ export type PactOAuthProviderConfig = {
   allowedDomains?: readonly string[];
   /**
    * id_token availability policy: `'PREFERRED'` degrades to
-   * claim-validated decoding when the provider's key set is unreachable;
-   * `'REQUIRED'` fails the login instead. Signature and claim failures
-   * are fatal under both.
+   * claim-validated decoding when the provider's key set is unreachable,
+   * and reads identity from userinfo when no `id_token` is returned;
+   * `'REQUIRED'` fails the login in both cases. Signature and claim
+   * failures are fatal under both.
    * @default 'PREFERRED'
    */
   idToken?: 'PREFERRED' | 'REQUIRED';

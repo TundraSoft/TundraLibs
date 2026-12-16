@@ -12,6 +12,7 @@ where the trust boundaries sit.
 - [HMAC requests](#hmac-requests)
 - [Public-key signed requests](#public-key-signed-requests)
 - [TOTP](#totp)
+- [Magic links & email OTP](#magic-links--email-otp)
 - [Password hashing](#password-hashing)
 - [Content signing](#content-signing)
 - [Trust boundaries](#trust-boundaries)
@@ -30,6 +31,7 @@ the shipped [middleware](../middleware/Pact-Middleware.md) does via
 | `PERMISSION_DENIED`                                                                                 | 403                                              |
 | `USER_EXISTS`                                                                                       | 409                                              |
 | `ENCRYPTION_INVALID`                                                                                | 400                                              |
+| `MFA_LOCKED`                                                                                        | 429                                              |
 | Everything else (`MISSING_HOOK`, `INVALID_GRANTS`, ...)                                             | 500 — config/storage faults, never auth verdicts |
 
 ## Enumeration resistance
@@ -50,9 +52,11 @@ a token minted for one flow is rejected — and consumed — by the other.
 
 `requestEmailVerification(identifier, { kind: 'CODE' })` mints a six-digit
 code to type instead of a link, checked by `verifyEmailCode(identifier,
-code)`. A million codes is guessable without a budget, so a user holds one
-code at a time, a new one replaces the last, and each survives five wrong
-guesses before it is burned. A new code restores the budget, so rate-limit
+code)`. The code comes from crypt's `generateTOTP` over a fresh random
+secret that is never stored; magic-link codes are made the same way.
+A million codes is guessable without a budget, so a user holds one
+code at a time, a new one replaces the last, and each allows five guesses:
+the fifth wrong one burns it. A new code restores the budget, so rate-limit
 the endpoint that sends one: five sends allow 25 guesses at a million codes.
 The stored row keeps the code's sha-256 and the guess count in `code` and
 `attempts` ([Storage](Pact-Storage.md)). A short `ttl` suits a code better
@@ -143,6 +147,26 @@ works once:
 
 Run more than one process? Implement all three hooks, or the protections
 hold per process only.
+
+## Magic links & email OTP
+
+`requestMagicLink` / `verifyMagicLink` / `verifyMagicLinkCode` authenticate
+an identifier without touching `users`; login, signup, status checks, MFA,
+and `createSession` stay in application code:
+
+- **Single use.** `consumeMagicLink` must return and delete atomically
+  (Redis `GETDEL` or SQL `DELETE … WHERE id = $1 RETURNING *`). Link tokens
+  carry a `<prefix>_ml_` shape guard checked before storage so code-record
+  preimages cannot burn a live 6-digit code.
+- **Link scanners.** Email security scanners prefetch `GET` URLs and can
+  burn single-use links before the user clicks. Render a confirmation button
+  on `GET` and consume the token on `POST`, or use `kind: 'CODE'` for a
+  6-digit OTP.
+- **Code guessing and resends.** Each 6-digit code allows five guesses —
+  the fifth wrong one burns it — and retry write-backs pass `{ ifAbsent: true }` so
+  an overlapping wrong guess cannot overwrite a fresh code. Because every
+  new code restores the five-guess budget and authenticates the identifier,
+  rate-limit your resend endpoint per identifier and per IP.
 
 ## Password hashing
 

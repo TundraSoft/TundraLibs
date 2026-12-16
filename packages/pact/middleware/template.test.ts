@@ -126,4 +126,17 @@ describe('contentDigest', () => {
       text,
     );
   });
+
+  it('accepts @target-uri and @request-target in place of @path', () => {
+    const uri = compileTemplate(
+      '${@method}\n${@target-uri}\n${x-timestamp}\n${content-digest}',
+      'request',
+    );
+    asserts.assert(uri.keys.includes('@target-uri'));
+    const target = compileTemplate(
+      '${@method}\n${@request-target}\n${x-timestamp}\n${content-digest}',
+      'request',
+    );
+    asserts.assert(target.keys.includes('@request-target'));
+  });
 });

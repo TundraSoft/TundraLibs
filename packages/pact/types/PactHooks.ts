@@ -2,6 +2,7 @@ import type { PactCreateUserInput } from './PactCreateUserInput.ts';
 import type { PactOAuthProfile } from './PactOAuthProfile.ts';
 import type { PactPrincipal } from './PactPrincipal.ts';
 import type { PactStoredApiKey } from './PactStoredApiKey.ts';
+import type { PactStoredMagicLink } from './PactStoredMagicLink.ts';
 import type { PactStoredPasskey } from './PactStoredPasskey.ts';
 import type { PactStoredResetToken } from './PactStoredResetToken.ts';
 import type { PactStoredSession } from './PactStoredSession.ts';
@@ -185,9 +186,20 @@ export type PactHooks<M extends string = string> = {
     nonce: string,
     ttl: number,
   ) => boolean | Promise<boolean>;
-  /** Persist a single-use action token — password reset or email
-   * verification, told apart by `purpose` (already keyed by sha-256). */
-  saveResetToken?: (record: PactStoredResetToken) => void | Promise<void>;
+  /**
+   * Persist a single-use action token — password reset or email
+   * verification, told apart by `purpose` (already keyed by sha-256). For
+   * code-kind email verification, upsert on `id` (`INSERT … ON CONFLICT
+   * (id) DO UPDATE …`) so concurrent resends replace cleanly, and when
+   * `options?.ifAbsent` is `true` (retry write-back from
+   * `verifyEmailCode`), write only if no record already exists (`ON
+   * CONFLICT (id) DO NOTHING` / Redis `NX`) so an overlapping resend is
+   * never overwritten or rejected.
+   */
+  saveResetToken?: (
+    record: PactStoredResetToken,
+    options?: { readonly ifAbsent?: boolean },
+  ) => void | Promise<void>;
   /**
    * Return AND delete the action token in one motion — single use by
    * construction. `null` when absent or already consumed. It must be
@@ -199,6 +211,31 @@ export type PactHooks<M extends string = string> = {
   consumeResetToken?: (
     id: string,
   ) => PactStoredResetToken | null | Promise<PactStoredResetToken | null>;
+  /**
+   * Persist a single-use magic-link or email-OTP verification record
+   * (already keyed by sha-256). Store it wherever suits the deployment —
+   * Redis/KV with TTL (`SET … PXAT …`) or a SQL table (`INSERT … ON
+   * CONFLICT (id) DO UPDATE …` so concurrent code resends replace cleanly)
+   * — without coupling to `users`. When `options?.ifAbsent` is `true`
+   * (retry write-back from `verifyMagicLinkCode`), write only if no record
+   * already exists for `record.id` (`SET … NX` in Redis, `INSERT … ON
+   * CONFLICT (id) DO NOTHING` in SQL) so an overlapping resend is never
+   * overwritten and never raises a duplicate-key error.
+   */
+  saveMagicLink?: (
+    record: PactStoredMagicLink,
+    options?: { readonly ifAbsent?: boolean },
+  ) => void | Promise<void>;
+  /**
+   * Return AND delete a magic-link record in one atomic step — single use
+   * by construction (e.g. Redis `GETDEL` or SQL `DELETE … WHERE id = $1
+   * RETURNING *`). Return `null` when absent or already consumed. When
+   * deserializing JSON (e.g. from Redis), revive `expiresAt` as a `Date`
+   * (`new Date(parsed.expiresAt)`).
+   */
+  consumeMagicLink?: (
+    id: string,
+  ) => PactStoredMagicLink | null | Promise<PactStoredMagicLink | null>;
   /**
    * Fetch one passkey by credential id (base64url). Return `null` for
    * no match — never throw for absence. Required, with the other three

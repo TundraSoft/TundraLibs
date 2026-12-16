@@ -41,6 +41,7 @@ immediate.
 | `setPassword` / password reset             | `setPassword` (+ `saveResetToken` / `consumeResetToken` for the reset flow)                                                                                            |
 | Custom password hashing (not PBKDF2)       | `hashPassword` + `verifyPassword`, together — checked at construction ([Security](Pact-Security.md#password-hashing))                                                  |
 | Email verification                         | `getUser` + `saveResetToken` / `consumeResetToken` — the status change is yours (no status hook)                                                                       |
+| Magic links & email OTP                    | `saveMagicLink` / `consumeMagicLink` — verifies the identifier (+ optional `metadata`) without touching `users`; login, signup, and `createSession` stay in app code   |
 | `verifyMFA` / `attemptMFA`                 | `getUser`, plus `claimTotpStep` + `countMfaAttempt` + `resetMfaAttempts` when more than one process runs (otherwise tracked per process)                               |
 | OAuth login / `verifyOAuth`                | `getUser` (+ `createUser` when `autoProvision` is on, `linkOAuth` when `linkVerifiedEmail` is on, and optionally `oauthIdentifier`)                                    |
 | Passkeys (all four ceremonies)             | `getPasskey` + `getPasskeys` + `savePasskey` + `updatePasskeyCounter` + `getUser` — checked at construction; `finishPasskeyLogin` additionally needs the session store |
@@ -49,17 +50,19 @@ immediate.
 
 All shapes are exported from `@tundralibs/pact/types`.
 
-| Type                   | Purpose                                                                                                                 |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `PactStoredUser`       | `id`, `status`, `passwordHash?`, `mfaSecret?`, `grants`, `metadata?`                                                    |
-| `PactStoredApiKey`     | `id`, `userId?`, `status`, `secret` (raw at this boundary), `grants`, `metadata?`                                       |
-| `PactStoredSigningKey` | `id`, `userId?`, `status`, `publicKey` (JWK string), `algorithm`, `grants`, `metadata?`                                 |
-| `PactStoredSession`    | `id` (token sha-256), `userId`, `expiresAt`, `generation?`, `rotatedAt?`, `metadata?`                                   |
-| `PactStoredResetToken` | `id` (token sha-256), `userId`, `purpose` (`PASSWORD_RESET` \| `EMAIL_VERIFICATION`), `expiresAt`, `code?`, `attempts?` |
-| `PactStoredPasskey`    | `id` (credential id), `userId`, `publicKey` (JWK string), `algorithm`, `signCount`, `transports?`, `metadata?`          |
-| `PactUserQuery`        | `{by:'ID'}` \| `{by:'IDENTIFIER'}` \| `{by:'OAUTH', provider, subject}`                                                 |
-| `PactCreateUserInput`  | What `createUser` receives, including the OAuth link on JIT provisioning                                                |
-| `PactPrincipal`        | What `getPrincipal` returns: `kind`, `id`, per-module bigint `grants` (keys may be tenant-scoped)                       |
+| Type                    | Purpose                                                                                                                 |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `PactStoredUser`        | `id`, `status`, `passwordHash?`, `mfaSecret?`, `grants`, `metadata?`                                                    |
+| `PactStoredApiKey`      | `id`, `userId?`, `status`, `secret` (raw at this boundary), `grants`, `metadata?`                                       |
+| `PactStoredSigningKey`  | `id`, `userId?`, `status`, `publicKey` (JWK string), `algorithm`, `grants`, `metadata?`                                 |
+| `PactStoredSession`     | `id` (token sha-256), `userId`, `expiresAt`, `generation?`, `rotatedAt?`, `metadata?`                                   |
+| `PactStoredResetToken`  | `id` (token sha-256), `userId`, `purpose` (`PASSWORD_RESET` \| `EMAIL_VERIFICATION`), `expiresAt`, `code?`, `attempts?` |
+| `PactStoredMagicLink`   | `id` (token sha-256), `identifier`, `expiresAt`, `code?`, `attempts?`, `metadata?`                                      |
+| `PactVerifiedMagicLink` | `{ identifier, metadata? }` returned by `verifyMagicLink` / `verifyMagicLinkCode`                                       |
+| `PactStoredPasskey`     | `id` (credential id), `userId`, `publicKey` (JWK string), `algorithm`, `signCount`, `transports?`, `metadata?`          |
+| `PactUserQuery`         | `{by:'ID'}` \| `{by:'IDENTIFIER'}` \| `{by:'OAUTH', provider, subject}`                                                 |
+| `PactCreateUserInput`   | What `createUser` receives, including the OAuth link on JIT provisioning                                                |
+| `PactPrincipal`         | What `getPrincipal` returns: `kind`, `id`, per-module bigint `grants` (keys may be tenant-scoped)                       |
 
 `grants` on stored records is the serialized form — a JSON object of module
 name to decimal bit-string, produced by `serializeGrants` and parsed by
@@ -103,13 +106,30 @@ points:
   conditional/keyed write), not a blind upsert of arbitrary ids: session ids
   are pact-minted, and a blind upsert lets a deleted session be resurrected
   by a late write racing a logout.
-- **`consumeResetToken(id)`** returns and deletes in one motion, which is
-  what makes action tokens single-use even under concurrent attempts. It
-  must be atomic, e.g. `DELETE … WHERE id = $1 RETURNING *`; a read then a
-  delete lets two concurrent resets both succeed. Return the record
-  whatever its `purpose`: pact checks the purpose after consumption, so a
-  reset token presented to `verifyEmail` (or the reverse) is rejected and
-  burned in the same motion.
+- **`saveResetToken(record, options?)` / `consumeResetToken(id)`** carry the
+  atomic single-use contract: `consumeResetToken` returns and deletes in one
+  motion (e.g. `DELETE … WHERE id = $1 RETURNING *`; a read then a delete
+  lets two concurrent resets both succeed). Return the record whatever its
+  `purpose`: pact checks the purpose after consumption, so a reset token
+  presented to `verifyEmail` (or the reverse) is rejected and burned in the
+  same motion. When `options?.ifAbsent` is `true` (attempt write-back from
+  `verifyEmailCode`), write only if the key is absent (`ON CONFLICT (id) DO
+  NOTHING` in SQL, `NX` in Redis) so a concurrent resend is never
+  overwritten or rejected.
+- **`saveMagicLink(record, options?)` / `consumeMagicLink(id)`** carry the
+  same atomic return-and-delete contract without coupling to `users`, so
+  Redis/KV (`SET ml:<id> <json> PXAT <ms>` + `GETDEL ml:<id>`, reviving
+  `expiresAt: new Date(parsed.expiresAt)` on read) or a SQL table
+  (`DELETE … WHERE id = $1 RETURNING *` and `INSERT … ON CONFLICT (id) DO
+  UPDATE` on save) both work for existing users and new signups alike. When
+  `options?.ifAbsent` is `true` (attempt write-back from
+  `verifyMagicLinkCode`), write only if the key is absent (`NX` in Redis,
+  `ON CONFLICT (id) DO NOTHING` in SQL) so a concurrent resend is never
+  overwritten or rejected. For link tokens, have your `GET` route
+  render a confirmation form and consume on `POST` so email link scanners
+  cannot burn single-use links; for `kind: 'CODE'`, rate-limit your resend
+  endpoint per identifier and per IP because every new code restores the
+  five-guess budget.
 - **`claimTotpStep(userId, step)`** atomically stores `step` as the user's
   last accepted TOTP step only if it is later than the stored one, and
   returns whether it did: `UPDATE users SET totp_step = $2 WHERE id = $1

@@ -206,7 +206,8 @@ account ([Tenants](Pact-Tenants.md#one-account-per-tenant)). Then:
 
 - With `linkVerifiedEmail` and a verified email that matches an existing
   identifier: the `linkOAuth` hook stores the link on that account, and the
-  login proceeds as that user.
+  login proceeds as that user. An inactive account is not linked; the login
+  fails with `NOT_ACTIVE`.
 - With `autoProvision`: `createUser` runs with the link and normalized
   profile. An existing user with that identifier makes provisioning throw
   `USER_EXISTS`, so a first OAuth login never claims an established account
@@ -266,9 +267,10 @@ concrete tenant GUIDs pin both `iss` and `tid`, domain-style tenants (such as
 accounts only. The `idToken` option sets the
 availability policy: `'PREFERRED'` (default) degrades to claim-validated
 decoding when the key set is unreachable, emitting the `idTokenUnverified`
-event; `'REQUIRED'` fails the login instead. Signature and claim failures are
-fatal under both policies, and the OIDC nonce is enforced whenever
-`expected.nonce` is supplied.
+event, and reads identity from userinfo when the provider returns no
+`id_token`; `'REQUIRED'` fails the login in both cases. Signature and claim
+failures are fatal under both policies, and the OIDC nonce is checked on every
+returned `id_token` whenever `expected.nonce` is supplied.
 
 ## RP-Initiated Logout
 
