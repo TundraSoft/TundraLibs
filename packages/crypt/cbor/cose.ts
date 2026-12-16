@@ -6,8 +6,9 @@
  * integer labels. `coseToJwk` turns the decoded map into a
  * Web-Crypto-importable {@link JsonWebKey} plus the algorithm it is bound
  * to, so a caller can `crypto.subtle.importKey('jwk', …)` and verify an
- * assertion signature. Supports the two key types WebAuthn authenticators
- * use in practice: EC2 (P-256/384/521 — `ES*`) and RSA (`RS*`).
+ * assertion signature. Supports the key types WebAuthn authenticators
+ * use: EC2 (P-256/384/521 — `ES*`), RSA (`RS*`) and OKP (Ed25519 —
+ * `EdDSA`).
  *
  * @module
  */
@@ -26,11 +27,17 @@ const LABEL_X_OR_E = -2;
 const LABEL_Y = -3;
 
 /** COSE key types. */
+const KTY_OKP = 1;
 const KTY_EC2 = 2;
 const KTY_RSA = 3;
 
+/** COSE OKP curve label for Ed25519, and its public key size. */
+const CRV_ED25519 = 6;
+const ED25519_KEY_BYTES = 32;
+
 /** COSE alg label → JWS name. */
 const ALG_BY_LABEL: Record<number, CoseAlgorithm> = {
+  [-8]: 'EdDSA',
   [-7]: 'ES256',
   [-35]: 'ES384',
   [-36]: 'ES512',
@@ -53,13 +60,15 @@ const isBytes = (v: CBORValue): v is Uint8Array => v instanceof Uint8Array;
  * JWK plus its algorithm.
  *
  * The algorithm comes from the COSE `alg` label when present, otherwise it
- * is derived — from the curve for EC2, defaulting to `RS256` for RSA.
+ * is derived — from the curve for EC2, `EdDSA` for OKP, defaulting to
+ * `RS256` for RSA.
  *
  * @param coseKey - the decoded COSE_Key map.
  * @returns the importable {@link CoseKeyResult}.
  * @throws {@link CBORError} when the value is not a map, the key type is
- *   unsupported (only EC2 and RSA), the curve is unknown, or a required
- *   field is missing or not a byte string.
+ *   unsupported (only EC2, RSA and OKP), the curve is unknown (OKP:
+ *   Ed25519 only), or a required field is missing or not a byte string
+ *   (an Ed25519 `x` must be 32 bytes).
  */
 export function coseToJwk(coseKey: CBORValue): CoseKeyResult {
   if (!(coseKey instanceof Map)) {
@@ -108,6 +117,21 @@ export function coseToJwk(coseKey: CBORValue): CoseKeyResult {
         e: encodeBase64Url(e),
       },
       algorithm: declaredAlg ?? 'RS256',
+    };
+  }
+
+  if (kty === KTY_OKP) {
+    const crvLabel = coseKey.get(LABEL_CRV_OR_N);
+    const x = coseKey.get(LABEL_X_OR_E);
+    if (crvLabel !== CRV_ED25519) {
+      throw new CBORError(`unsupported COSE OKP curve ${String(crvLabel)}`);
+    }
+    if (!isBytes(x) || x.length !== ED25519_KEY_BYTES) {
+      throw new CBORError('COSE OKP key needs a 32-byte Ed25519 x');
+    }
+    return {
+      jwk: { kty: 'OKP', crv: 'Ed25519', x: encodeBase64Url(x) },
+      algorithm: declaredAlg ?? 'EdDSA',
     };
   }
 

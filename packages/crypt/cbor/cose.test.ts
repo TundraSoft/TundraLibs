@@ -91,6 +91,90 @@ describe('crypt.cbor coseToJwk — EC2', () => {
   });
 });
 
+describe('crypt.cbor coseToJwk — OKP', () => {
+  it('round-trips an Ed25519 key: COSE → decode → jwk → import → verify', async () => {
+    const pair = await crypto.subtle.generateKey('Ed25519', true, [
+      'sign',
+      'verify',
+    ]) as CryptoKeyPair;
+    const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+    // {1:1 (OKP), 3:-8 (EdDSA), -1:6 (Ed25519), -2:x}
+    const cose = new Map<CBORValue, CBORValue>([
+      [1, 1],
+      [3, -8],
+      [-1, 6],
+      [-2, decodeBase64Url(jwk.x!)],
+    ]);
+
+    const result = coseToJwk(decodeCBOR(encodeCBOR(cose)));
+    asserts.assertEquals(result, {
+      jwk: { kty: 'OKP', crv: 'Ed25519', x: jwk.x },
+      algorithm: 'EdDSA',
+    });
+
+    const signature = await crypto.subtle.sign(
+      'Ed25519',
+      pair.privateKey,
+      MESSAGE,
+    );
+    const imported = await crypto.subtle.importKey(
+      'jwk',
+      result.jwk,
+      'Ed25519',
+      false,
+      ['verify'],
+    );
+    asserts.assert(
+      await crypto.subtle.verify('Ed25519', imported, signature, MESSAGE),
+    );
+  });
+
+  it('reads the credential key of the WebAuthn L3 packed EdDSA vector', () => {
+    // The COSE key at the end of that vector's authData.
+    const hex = 'a401010327200621582044e06ddd331c36a8dc667bab52bcae63' +
+      '486c916aa5e339e6acebaa84934bf832';
+    const bytes = new Uint8Array(
+      hex.match(/../g)!.map((byte) => parseInt(byte, 16)),
+    );
+    const result = coseToJwk(decodeCBOR(bytes));
+    asserts.assertEquals(result.algorithm, 'EdDSA');
+    asserts.assertEquals(result.jwk.crv, 'Ed25519');
+    asserts.assertEquals(
+      result.jwk.x,
+      'ROBt3TMcNqjcZnurUryuY0hskWql4znmrOuqhJNL-DI',
+    );
+  });
+
+  it('derives EdDSA when the alg label is absent', () => {
+    const cose = new Map<CBORValue, CBORValue>([
+      [1, 1],
+      [-1, 6],
+      [-2, new Uint8Array(32)],
+    ]);
+    asserts.assertEquals(coseToJwk(cose).algorithm, 'EdDSA');
+  });
+
+  it('rejects Ed448, a missing x, and an x of the wrong size', () => {
+    const okp = (crv: CBORValue, x?: CBORValue) =>
+      new Map<CBORValue, CBORValue>([
+        [1, 1],
+        [-1, crv],
+        ...(x === undefined ? [] : [[-2, x] as [CBORValue, CBORValue]]),
+      ]);
+    asserts.assertThrows(
+      () => coseToJwk(okp(7, new Uint8Array(57))),
+      CBORError,
+      'unsupported COSE OKP curve 7',
+    );
+    asserts.assertThrows(() => coseToJwk(okp(6)), CBORError, '32-byte');
+    asserts.assertThrows(
+      () => coseToJwk(okp(6, new Uint8Array(31))),
+      CBORError,
+      '32-byte',
+    );
+  });
+});
+
 describe('crypt.cbor coseToJwk — RSA', () => {
   it('round-trips an RS256 key: COSE → decode → jwk → import → verify', async () => {
     const pair = await crypto.subtle.generateKey(

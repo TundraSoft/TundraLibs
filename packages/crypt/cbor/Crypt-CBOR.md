@@ -75,10 +75,10 @@ const { value: coseKey } = decodeCBORItem(authData, credentialPublicKeyOffset);
 ### `coseToJwk(coseKey)`
 
 Convert a decoded COSE key (a CBOR `Map`) into a Web-Crypto-importable JWK
-plus the algorithm it is bound to. Supports EC2 (`ES256`/`ES384`/`ES512`)
-and RSA (`RS256`…). The algorithm comes from the COSE `alg` label when
-present, otherwise it is derived (from the curve for EC2, defaulting to
-`RS256` for RSA).
+plus the algorithm it is bound to. Supports EC2 (`ES256`/`ES384`/`ES512`),
+RSA (`RS256`…) and OKP (Ed25519 only, `EdDSA`). The algorithm comes from the
+COSE `alg` label when present, otherwise it is derived (from the curve for
+EC2, `EdDSA` for OKP, defaulting to `RS256` for RSA).
 
 ```typescript
 import { coseToJwk, decodeCBORItem } from '@tundralibs/crypt/cbor';
