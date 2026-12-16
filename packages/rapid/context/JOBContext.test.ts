@@ -103,4 +103,13 @@ describe('rapid.context.JOBContext', () => {
     ctx.response = { status: 201, content: { id: 7 } };
     asserts.assertEquals(ctx.respond(), { status: 201, content: { id: 7 } });
   });
+
+  it('a reply notice is dropped unchecked — the outcome carries nothing of it', async () => {
+    const ctx = await make();
+    ctx.response = {
+      content: 'x',
+      notice: { text: '', kind: 'loud' as 'info' },
+    };
+    asserts.assertEquals(ctx.respond(), { status: 200, content: 'x' });
+  });
 });

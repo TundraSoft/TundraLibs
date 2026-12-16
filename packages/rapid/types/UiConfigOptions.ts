@@ -77,4 +77,13 @@ export type RapidUiConfigOptions = {
    * `<body>`. @default 'rapid-redirect'
    */
   redirectHeader?: string;
+  /**
+   * The response header carrying a swap reply's `notice`, as JSON
+   * (`{"text":…,"kind":…}`) with every character from U+007F up
+   * escaped as `\uXXXX`. The bundled runtime reads a rename via
+   * `data-notice-header` on `<body>`. @default 'rapid-notice'
+   *
+   * @since 0.19.0
+   */
+  noticeHeader?: string;
 };

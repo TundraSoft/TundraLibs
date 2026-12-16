@@ -23,6 +23,7 @@ export type {
   RapidFormError,
   RapidFormResult,
   RapidLayoutData,
+  RapidNotice,
   RapidRouteTemplate,
   RapidTemplate,
   RapidUiConfigOptions,

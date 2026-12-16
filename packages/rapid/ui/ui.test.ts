@@ -451,6 +451,32 @@ describe('rapid.ui.app', () => {
     await app.stop();
   });
 
+  it('a renamed noticeHeader carries the notice; an invalid name dies with RAPID_CONFIG', async () => {
+    const bad = await make();
+    const err = asserts.assertThrows(() => bad.ui({ noticeHeader: 'x toast' }));
+    asserts.assertEquals((err as { code?: string }).code, 'RAPID_CONFIG');
+    await bad.stop();
+    const app = await make();
+    app.ui({ noticeHeader: 'x-toast' });
+    app.post('/save', { template: Item }, () => ({
+      content: { name: 'n' },
+      notice: { text: 'Saved', kind: 'success' },
+    }));
+    const res = await app.fetch(
+      new Request('http://app/save', {
+        method: 'POST',
+        headers: { 'rapid-swap': '1' },
+      }),
+    );
+    asserts.assertEquals(res.headers.get('rapid-notice'), null);
+    asserts.assertEquals(
+      JSON.parse(res.headers.get('x-toast')!),
+      { text: 'Saved', kind: 'success' },
+    );
+    await res.body?.cancel();
+    await app.stop();
+  });
+
   it('ctx.isSwap mirrors the representer decision, config included', async () => {
     const seen: boolean[] = [];
     const app = await make();
@@ -754,6 +780,16 @@ describe('rapid.ui.app', () => {
       UI_RUNTIME,
       "emit(swapped, 'rapid:swapped', detail)",
     );
+    // The notice header, renamable like the others, read only after the
+    // swap's own event.
+    asserts.assertStringIncludes(
+      UI_RUNTIME,
+      "cfg.noticeHeader || 'rapid-notice'",
+    );
+    asserts.assert(
+      UI_RUNTIME.indexOf("emit(swapped, 'rapid:notice'") >
+        UI_RUNTIME.indexOf("emit(swapped, 'rapid:swapped', detail)"),
+    );
   });
 });
 
@@ -809,9 +845,13 @@ describe('rapid.ui runtime — executed against a minimal DOM shim', () => {
     swap(url: string, target: unknown, opts?: unknown): Promise<boolean>;
     refresh(target: unknown): Promise<boolean>;
   };
-  const boot = (fetchImpl: typeof fetch, xhrImpl?: unknown) => {
+  const boot = (
+    fetchImpl: typeof fetch,
+    xhrImpl?: unknown,
+    dataset: Record<string, string> = {},
+  ) => {
     const document = {
-      body: { dataset: {} },
+      body: { dataset },
       cookie: 'csrf=tok; other=1',
       readyState: 'complete',
       activeElement: null,
@@ -979,6 +1019,76 @@ describe('rapid.ui runtime — executed against a minimal DOM shim', () => {
       ['rapid:error', 400],
       ['rapid:error', 400],
     ]);
+  });
+
+  const notices = (target: FakeElement) =>
+    target.events
+      .filter((e) => e.type === 'rapid:notice')
+      .map((e) => e.detail as { text: string; kind: string });
+
+  it('rapid:notice follows rapid:swapped on the swapped node, bubbling, with the parsed { text, kind }', async () => {
+    const { rapid } = boot(
+      (() =>
+        Promise.resolve(
+          htmlResponse('<p>ok</p>', {
+            'rapid-notice': '{"text":"Saved \\u2713","kind":"success"}',
+          }),
+        )) as typeof fetch,
+    );
+    const target = new FakeElement();
+    asserts.assertEquals(await rapid.swap('/save', target), true);
+    asserts.assertEquals(
+      target.events.map((e) => e.type),
+      ['rapid:request', 'rapid:swapped', 'rapid:notice'],
+    );
+    asserts.assertEquals(target.events[2]!.bubbles, true);
+    asserts.assertEquals(notices(target), [
+      { text: 'Saved \u2713', kind: 'success' },
+    ]);
+  });
+
+  it('a malformed notice header is ignored, never thrown — the swap still lands', async () => {
+    const values = [
+      'Saved',
+      '{"text":5,"kind":"info"}',
+      '{"text":"x","kind":"loud"}',
+      'null',
+    ];
+    const { rapid } = boot(
+      (() =>
+        Promise.resolve(
+          htmlResponse('<p>ok</p>', { 'rapid-notice': values.shift()! }),
+        )) as typeof fetch,
+    );
+    const target = new FakeElement();
+    for (let i = 0; i < 4; i++) {
+      asserts.assertEquals(await rapid.swap('/save', target), true);
+    }
+    asserts.assertEquals(notices(target), []);
+  });
+
+  it('a renamed header is read from <body data-notice-header>; a listed refusal notifies, an error page never does', async () => {
+    const bodies = [
+      refusal(422, { 'x-toast': '{"text":"Fix it","kind":"error"}' }),
+      refusal(400, {
+        'rapid-error': '1',
+        'x-toast': '{"text":"Saved","kind":"info"}',
+      }),
+      htmlResponse('<p>ok</p>', {
+        'rapid-notice': '{"text":"Saved","kind":"info"}',
+      }),
+    ];
+    const { rapid } = boot(
+      (() => Promise.resolve(bodies.shift()!)) as typeof fetch,
+      undefined,
+      { noticeHeader: 'x-toast' },
+    );
+    const target = new FakeElement();
+    const opts = { method: 'post', swapStatus: [400, 422] };
+    asserts.assertEquals(await rapid.swap('/f', target, opts), true);
+    asserts.assertEquals(await rapid.swap('/f', target, opts), false);
+    asserts.assertEquals(await rapid.swap('/f', target, opts), true);
+    asserts.assertEquals(notices(target), [{ text: 'Fix it', kind: 'error' }]);
   });
 
   it('refresh() repeats the swapStatus of the GET swap it replays', async () => {

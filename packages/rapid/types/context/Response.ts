@@ -7,6 +7,7 @@
 
 import type { StatusCode } from '@tundralibs/compat/http';
 import type { CookieOptions } from '../../utils/cookies.ts';
+import type { RapidNotice } from '../Notice.ts';
 
 /**
  * The response payload — CLOSED over the known transport keys (no index
@@ -102,4 +103,16 @@ export type RapidContextResponse = {
    * route serves the no-JS form, the swap and the API client.
    */
   redirect?: string | { url: string; permanent?: boolean };
+  /**
+   * A short confirmation for the user ("Saved"). Owned by the
+   * representer of a TEMPLATED route on the ui surface: a swap sends it
+   * as the `ui.noticeHeader` response header (the bundled runtime fires
+   * `rapid:notice`), a page hands it to templates as `view.notice`.
+   * DROPPED everywhere else — JSON replies, the api surface, JOB and
+   * SOCKET — without being checked. Not combinable with `redirect` on
+   * the ui surface yet (RAPID_RESPONSE_INVALID).
+   *
+   * @since 0.19.0
+   */
+  notice?: RapidNotice;
 };

@@ -96,6 +96,7 @@ const KEYS = group<RapidApplicationOptions>({
     swapHeader: null,
     swapUnless: null,
     redirectHeader: null,
+    noticeHeader: null,
     compose: group<NonNullable<Ui['compose']>>({
       maxParts: null,
       concurrency: null,

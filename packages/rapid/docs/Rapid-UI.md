@@ -7,12 +7,12 @@ mechanism for server-rendered pages with fragment swaps.
 
 ## The decision table — deterministic; `Accept` never picks a route's representation
 
-| Request                                        | Representation                        |
-| ---------------------------------------------- | ------------------------------------- |
-| on the `api` surface (`server.api`)            | **JSON** — always; `redirect` dropped |
-| `rapid-swap` header present (our runtime)      | HTML **fragment** — always            |
-| absent, resolved `prefer` = `'json'` (default) | **JSON**, the reply goes out as-is    |
-| absent, resolved `prefer` = `'html'`           | HTML **page** (layout ▸ core)         |
+| Request                                        | Representation                                     |
+| ---------------------------------------------- | -------------------------------------------------- |
+| on the `api` surface (`server.api`)            | **JSON** — always; `redirect` and `notice` dropped |
+| `rapid-swap` header present (our runtime)      | HTML **fragment** — always                         |
+| absent, resolved `prefer` = `'json'` (default) | **JSON**, the reply goes out as-is                 |
+| absent, resolved `prefer` = `'html'`           | HTML **page** (layout ▸ core)                      |
 
 `prefer` resolves route → `ui.prefer` → `'json'`. A fragment and a
 page are both `text/html`, so `Accept` could never tell them apart; ignoring
@@ -137,8 +137,8 @@ UI configuration is split by NATURE, typed disjoint, at
 - **The DATA half** — serializable, so a config-driven app sets it in
   `Application.yaml` under `ui:` (per replica): `enabled`, `runtimePath`,
   `live`, `history`, `prefer`, `csrfCookie`, the contract headers
-  (`swapHeader` / `swapUnless` / `redirectHeader`), and the `compose` caps
-  (`maxParts` / `concurrency` / `timeout`).
+  (`swapHeader` / `swapUnless` / `redirectHeader` / `noticeHeader`), and
+  the `compose` caps (`maxParts` / `concurrency` / `timeout`).
 - **The CODE half** — templates and functions YAML can never name
   (config names code, never imports it): `core`, `layout`, `view`,
   `errorTemplate`/`errorTemplates`, `assets`. Config-driven apps pass it
@@ -342,12 +342,13 @@ only.
 ## The view bag
 
 Every template receives a frozen, read-only `view` as its second parameter:
-`{ requestId, runtimePath, path, query, asset, csrfToken?, paging? }`
+`{ requestId, runtimePath, path, query, asset, csrfToken?, paging?, notice? }`
 (`paging` is the reply's result-set window — `{ page, size, total? }` —
-present only when the handler set the `paging` key, and the one field here
-that comes from the RESPONSE rather than the request; it exists because a
+present only when the handler set the `paging` key; it exists because a
 template can read neither response headers nor `ctx`, so a server-rendered
-pager would otherwise have nothing to count with. `csrfToken` is
+pager would otherwise have nothing to count with. `notice` is the reply's
+`notice`, kind defaulted, on a page only — see [Notices](#notices). These
+two come from the RESPONSE rather than the request. `csrfToken` is
 the token valid for THIS response — what `csrf()` issued or confirmed on the
 way in, else the request's `csrf` cookie — in a per-response MASKED form:
 render it verbatim into a hidden field or meta tag and send it back as-is,
@@ -465,7 +466,9 @@ Requests carry `rapid-swap: 1` (the only header the representer reads) plus
   detail `{ url, loaded, total }` (`total` is `0` when the browser can't
   compute it). It tracks bytes LEAVING the browser, so it reaches 100%
   before the server has parsed the body and answered — keep the pending
-  state until `rapid:swapped` / `rapid:error`.
+  state until `rapid:swapped` / `rapid:error`. `rapid:notice` (`{ text,
+  kind }`) follows `rapid:swapped` on the same node when the reply carried
+  a notice — see [Notices](#notices).
 - **Request hygiene, built in:** ONE request per target — a newer swap
   aborts an in-flight GET (last write wins, so racing clicks can't land
   out of order), while an in-flight non-GET is never aborted (the side
@@ -508,6 +511,51 @@ Requests carry `rapid-swap: 1` (the only header the representer reads) plus
   **dynamic-update patterns** below. Everything further (polling,
   history) stays app JS over the runtime's events — the attribute
   surface is deliberately frozen.
+
+### Notices
+
+A handler confirms what it did with a reply `notice` — `{ text, kind? }`,
+`kind` one of `'success' | 'info' | 'warning' | 'error'` (default `'info'`)
+and `text` 1 to 256 characters (`text.length`). The representer delivers it
+on a templated route on the ui surface:
+
+- **Swap:** the response carries the `rapid-notice` header (renamed by
+  `ui.noticeHeader`; the runtime follows `data-notice-header` on `<body>`):
+  `JSON.stringify({ text, kind })` with every character from U+007F up
+  escaped as `\uXXXX`, so the value is plain ASCII. The runtime fires
+  `rapid:notice` on the swapped node after `rapid:swapped` — a listed
+  `data-swap-status` refusal included, never alongside `rapid:error`. A
+  malformed header is ignored.
+- **Page:** templates get `view.notice`; a fragment never does, so a toast
+  cannot show twice. A page carrying one is sent `Cache-Control: private`
+  (unless the handler set its own) and `Vary: Cookie`.
+
+A JSON reply, the api surface, JOB and SOCKET drop it unchecked. A bad
+`text` or `kind` where it is delivered, or a ui-surface reply carrying both
+`notice` and `redirect`, is `RAPID_RESPONSE_INVALID` (a notice cannot
+survive a redirect yet). `html` escapes `view.notice.text`; a toast script
+must set it with `textContent`, never `innerHTML`:
+
+```ts
+import { Application } from '@tundralibs/rapid';
+import { html, template } from '@tundralibs/rapid/ui';
+
+const Row = template<{ name: string }>((d) => html`<li>${d.name}</li>`);
+const app = await Application.initialize({ name: 'notes' });
+app.post('/items', { template: Row }, () => ({
+  content: { name: 'milk' },
+  notice: { text: 'Saved', kind: 'success' },
+}));
+```
+
+```js ignore
+// your page script, beside the runtime
+document.addEventListener('rapid:notice', (e) => {
+  const toast = document.querySelector('#toast');
+  toast.textContent = e.detail.text;
+  toast.dataset.kind = e.detail.kind;
+});
+```
 
 ### Lazy regions — skeleton first
 

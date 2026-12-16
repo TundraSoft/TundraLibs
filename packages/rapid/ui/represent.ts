@@ -18,6 +18,7 @@ import type { HTTPContext } from '../context/HTTPContext.ts';
 import type {
   RapidContextResponse,
   RapidContextState,
+  RapidNotice,
   RapidRouteTemplate,
   RapidTemplate,
   RapidView,
@@ -47,6 +48,7 @@ export { isTemplate, normalizeRouteTemplate } from '../utils/routeTemplate.ts';
 export function buildView<S extends RapidContextState>(
   ctx: HTTPContext<S>,
   paging?: RapidContextResponse['paging'],
+  notice?: Readonly<Required<RapidNotice>>,
 ): RapidView {
   const url = new URL(ctx.url);
   // The token VALID FOR THIS RESPONSE: what csrf() issued or confirmed on
@@ -84,7 +86,7 @@ export function buildView<S extends RapidContextState>(
       Object.fromEntries(url.searchParams),
     ) as Readonly<Record<string, string>>,
     ...(csrfToken !== undefined ? { csrfToken } : {}),
-    // The reply's window — the one RESPONSE-derived field in the bag.
+    // The reply's window — RESPONSE-derived, like the notice below.
     // Page and size fall back to the resolved request window, exactly as
     // the HTTP headers do, so the two faces of a route never disagree.
     ...(paging === undefined ? {} : {
@@ -94,6 +96,7 @@ export function buildView<S extends RapidContextState>(
         ...(paging.total === undefined ? {} : { total: paging.total }),
       }),
     }),
+    ...(notice === undefined ? {} : { notice }),
     ...extra,
   });
 }
@@ -171,6 +174,58 @@ function stampVary<S extends RapidContextState>(
   ctx.setHeader('vary', vary!);
   return vary!;
 }
+
+/** The kinds a reply `notice` may name. */
+const NOTICE_KINDS: ReadonlySet<string> = new Set([
+  'success',
+  'info',
+  'warning',
+  'error',
+]);
+/** The longest notice `text` (its `length`) a reply may carry. */
+const NOTICE_MAX_LENGTH = 256;
+/** Every UTF-16 unit a header value must not carry raw: DEL and above. */
+const NOT_HEADER_SAFE = /[\u007f-\uffff]/g;
+
+/**
+ * A reply `notice`, checked and with its kind defaulted. Called only
+ * where the notice is delivered — a swap's header, a page's view — so
+ * every other face drops it unchecked.
+ *
+ * @throws {RapidError} RAPID_RESPONSE_INVALID when `text` is not a
+ *   string of 1 to 256 characters or `kind` is not one of the four.
+ */
+function noticeOf(notice: RapidNotice): Readonly<Required<RapidNotice>> {
+  // Typed, but a JS handler or a module's untyped reply can send anything.
+  const { text, kind = 'info' } = (notice ?? {}) as Record<string, unknown>;
+  if (
+    typeof text !== 'string' || text === '' || text.length > NOTICE_MAX_LENGTH
+  ) {
+    throw new RapidError('RAPID_RESPONSE_INVALID', {
+      message:
+        `a reply notice's text must be a string of 1 to ${NOTICE_MAX_LENGTH} characters`,
+    });
+  }
+  if (typeof kind !== 'string' || !NOTICE_KINDS.has(kind)) {
+    throw new RapidError('RAPID_RESPONSE_INVALID', {
+      message:
+        "a reply notice's kind must be 'success', 'info', 'warning' or 'error'",
+    });
+  }
+  return Object.freeze({ text, kind: kind as Required<RapidNotice>['kind'] });
+}
+
+/**
+ * The notice header's value: JSON with every unit from U+007F up
+ * escaped as `\uXXXX`, so it is printable ASCII that `JSON.parse`
+ * reads back exactly. JSON already escapes CR and LF, so the value can
+ * never split the header.
+ */
+const noticeHeaderValue = (notice: Readonly<Required<RapidNotice>>): string =>
+  JSON.stringify({ text: notice.text, kind: notice.kind }).replace(
+    NOT_HEADER_SAFE,
+    (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
 
 /** A template/layout render result must be `Html` — reject loudly. */
 function assertHtml(value: unknown, what: string): Html {
@@ -252,11 +307,15 @@ function callChecked<T>(fn: () => T, what: string): T {
  * templated response so an intermediary cache never serves a fragment
  * to a navigation (or vice versa). On the `api` surface none of that
  * happens: the reply is JSON with no swap Vary, and a reply `redirect`
- * — a page-flow directive — is dropped in favour of the content.
+ * — a page-flow directive — is dropped in favour of the content. A
+ * reply `notice` reaches only HTML: a fragment's notice header, a
+ * page's `view.notice`.
  *
  * @throws {RapidError} RAPID_RESPONSE_INVALID when an HTML
  *   representation is asked of a stream/`Uint8Array` content — a
- *   template consumes data, not bytes.
+ *   template consumes data, not bytes — when a ui-surface reply carries
+ *   both `notice` and `redirect`, or when an HTML reply's `notice` is
+ *   malformed.
  */
 export function represent<S extends RapidContextState>(
   returned: RapidContextResponse,
@@ -293,6 +352,14 @@ export function represent<S extends RapidContextState>(
 
   const swap = isSwap(ctx, appUi);
   if (returned.redirect !== undefined) {
+    if (returned.notice !== undefined) {
+      // Neither face can deliver both: the 3xx has no body, and the
+      // runtime leaves the page on the redirect header.
+      throw new RapidError('RAPID_RESPONSE_INVALID', {
+        message:
+          'a reply cannot carry both notice and redirect yet — the redirect would lose the notice',
+      });
+    }
     // A redirect has no body to template. A navigation keeps the
     // ordinary 301/302; a swap gets `200` + the redirect header instead
     // — fetch() follows 3xx transparently and would hand the runtime the
@@ -376,13 +443,19 @@ export function represent<S extends RapidContextState>(
     });
   }
 
-  const view = buildView(ctx, returned.paging);
+  const notice = returned.notice === undefined
+    ? undefined
+    : noticeOf(returned.notice);
+  // A fragment's notice rides its header, never the view — a template
+  // showing it too would toast twice.
+  const view = buildView(ctx, returned.paging, swap ? undefined : notice);
   ctx.meter?.representation(swap ? 'fragment' : 'page');
-  // An identity-bearing view — a csrf token, or the app's `view`
-  // projection (which typically reads ctx.auth) — makes the rendered
-  // HTML per-user: a shared cache must never hand one user's page (and
-  // token) to another.
-  const personal = view.csrfToken !== undefined || appUi?.view !== undefined;
+  // An identity-bearing view — a csrf token, the app's `view` projection
+  // (which typically reads ctx.auth), or a notice answering this user's
+  // action — makes the rendered HTML per-user: a shared cache must never
+  // hand one user's page (and token) to another.
+  const personal = view.csrfToken !== undefined ||
+    appUi?.view !== undefined || view.notice !== undefined;
   let markup = renderChecked(
     template.render,
     returned.content,
@@ -452,6 +525,12 @@ export function represent<S extends RapidContextState>(
   );
   if (!headers.has('content-type')) {
     headers.set('content-type', 'text/html; charset=UTF-8');
+  }
+  if (swap && notice !== undefined) {
+    headers.set(
+      appUi?.noticeHeader ?? 'rapid-notice',
+      noticeHeaderValue(notice),
+    );
   }
   let finalVary = vary;
   if (personal) {

@@ -422,6 +422,48 @@ describe('rapid.http.surface', () => {
     await app.stop();
   });
 
+  it('the api surface drops a reply notice unchecked: no header, the JSON body unchanged', async () => {
+    const app = await surfaceApp();
+    app.post('/save', { template: { render: List, prefer: 'html' } }, () => ({
+      content: { items: ['saved'] },
+      notice: { text: 'Saved' },
+    }));
+    // Malformed and beside a redirect — both refused on the ui surface.
+    app.post('/odd', { template: List }, () => ({
+      content: { items: [] },
+      redirect: '/console',
+      notice: { text: '', kind: 'loud' as 'info' },
+    }));
+    for (const headers of [{}, { 'rapid-swap': '1' }] as HeadersInit[]) {
+      const save = await app.fetch(
+        new Request('http://example.test/api/save', {
+          method: 'POST',
+          headers,
+        }),
+      );
+      asserts.assertEquals(save.status, 200);
+      asserts.assertEquals(save.headers.get('rapid-notice'), null);
+      asserts.assertEquals(await save.json(), { items: ['saved'] });
+    }
+    const odd = await app.fetch(
+      new Request('http://example.test/api/odd', { method: 'POST' }),
+    );
+    asserts.assertEquals(odd.status, 200);
+    asserts.assertEquals(await odd.json(), { items: [] });
+    const ui = await app.fetch(
+      new Request('http://example.test/save', {
+        method: 'POST',
+        headers: { 'rapid-swap': '1' },
+      }),
+    );
+    asserts.assertEquals(
+      JSON.parse(ui.headers.get('rapid-notice')!),
+      { text: 'Saved', kind: 'info' },
+    );
+    await ui.body?.cancel();
+    await app.stop();
+  });
+
   it('a uiOnly route is a TRUE no-match on the api surface: its route middleware never runs and 405/OPTIONS do not list it', async () => {
     const app = await surfaceApp({ methodNotAllowed: true });
     const ran: string[] = [];
