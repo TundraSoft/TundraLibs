@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.4](https://github.com/TundraSoft/TundraLibs/compare/radrouter-v1.3.3...radrouter-v1.3.4) (2026-12-16)
+
+
+### Bug Fixes
+
+* error classes keep their names in bundles without keepNames ([#1249](https://github.com/TundraSoft/TundraLibs/issues/1249)) ([d1025c6](https://github.com/TundraSoft/TundraLibs/commit/d1025c611935ebadbe54d0fa28c3a60b3e7eea5d))
+
 ## [1.3.3](https://github.com/TundraSoft/TundraLibs/compare/radrouter-v1.3.2...radrouter-v1.3.3) (2026-12-10)
 
 

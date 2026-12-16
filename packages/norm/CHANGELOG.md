@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.17.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.16.0...norm-v1.17.0) (2026-12-16)
+
+
+### Features
+
+* **norm:** a cached read can expire a fixed time after it was stored ([#1279](https://github.com/TundraSoft/TundraLibs/issues/1279)) ([02744e3](https://github.com/TundraSoft/TundraLibs/commit/02744e3180dc2e394e40a93018e06a125fb9a26e)), closes [#1272](https://github.com/TundraSoft/TundraLibs/issues/1272)
+* **norm:** filterOn and projectOn type-check a column picked at run time ([#1281](https://github.com/TundraSoft/TundraLibs/issues/1281)) ([eff19ca](https://github.com/TundraSoft/TundraLibs/commit/eff19caac33b1b8b56b5d5a76e0bdd937575f359))
+* **norm:** rotateKey lists the primary keys of undecryptable cells and finds them in a dry run ([#1246](https://github.com/TundraSoft/TundraLibs/issues/1246)) ([d25e364](https://github.com/TundraSoft/TundraLibs/commit/d25e364b48eb1ebdf1da0482a4ce79fcbae24f2f))
+* **norm:** status reports a half-applied version, clearProgress deletes its checkpoint, and verify checks primary keys and foreign-key actions ([#1250](https://github.com/TundraSoft/TundraLibs/issues/1250)) ([dd8be42](https://github.com/TundraSoft/TundraLibs/commit/dd8be427e3070f5d386e328d5b68c35f26a4f8b6))
+* **norm:** upsert mirrors audit rows a foreign-key action changes, and re-reads missed conflicts in one query ([#1247](https://github.com/TundraSoft/TundraLibs/issues/1247)) ([f526b31](https://github.com/TundraSoft/TundraLibs/commit/f526b31a28339d172c5615c5e6b61bef6b9ae1d7))
+
+
+### Bug Fixes
+
+* error classes keep their names in bundles without keepNames ([#1249](https://github.com/TundraSoft/TundraLibs/issues/1249)) ([d1025c6](https://github.com/TundraSoft/TundraLibs/commit/d1025c611935ebadbe54d0fa28c3a60b3e7eea5d))
+* **norm:** a MariaDB binary column reads as a plain Uint8Array ([#1228](https://github.com/TundraSoft/TundraLibs/issues/1228)) ([8f00644](https://github.com/TundraSoft/TundraLibs/commit/8f00644d4397f0c5fd0c021c72b7087b95e3f1eb))
+* **norm:** a scoped upsert's scope check reads '@' key values as data ([#1251](https://github.com/TundraSoft/TundraLibs/issues/1251)) ([adcd048](https://github.com/TundraSoft/TundraLibs/commit/adcd048040b5aa79dd84bf3f243d9b096d427e22))
+* **norm:** a SQLite rebuild waits for the version's index changes, and every call reads snapshots again ([#1248](https://github.com/TundraSoft/TundraLibs/issues/1248)) ([4ca3068](https://github.com/TundraSoft/TundraLibs/commit/4ca30681da7c688f116dfd8408b50a1cb8c25553))
+* **norm:** cuid2 loads on Workers, two 1.15 definitions work again, misuse throws norm errors ([#1243](https://github.com/TundraSoft/TundraLibs/issues/1243)) ([18a3b55](https://github.com/TundraSoft/TundraLibs/commit/18a3b55a4fad57e41860e23021330bcec73d1f4d))
+* **norm:** every engine locks migrations across hosts, and rollback reads its head inside the locks ([#1242](https://github.com/TundraSoft/TundraLibs/issues/1242)) ([59ce61b](https://github.com/TundraSoft/TundraLibs/commit/59ce61b9ac659e17917f2e37b13313e8fc7de03f))
+* **norm:** EXISTS filters keep JSON lists with their relation, and audit follows timestamp and expression keys ([#1241](https://github.com/TundraSoft/TundraLibs/issues/1241)) ([fd89518](https://github.com/TundraSoft/TundraLibs/commit/fd895182d044bac7d1a055c58392eaf284dcd82e))
+* **norm:** on a one-connection pool a second advisory-lock caller waits for the first ([#1255](https://github.com/TundraSoft/TundraLibs/issues/1255)) ([46893b1](https://github.com/TundraSoft/TundraLibs/commit/46893b105d26bbd12c374497275556bad683e000))
+* **norm:** truncate keeps audit and temporal history, and a lifted relation filter reads null and patterns as a join does ([#1254](https://github.com/TundraSoft/TundraLibs/issues/1254)) ([e403d75](https://github.com/TundraSoft/TundraLibs/commit/e403d7517c28b79710e1537a5780d7cbc9e933c5))
+
+
+### Documentation
+
+* **norm:** correct the review findings in the norm docs ([#1239](https://github.com/TundraSoft/TundraLibs/issues/1239)) ([765926b](https://github.com/TundraSoft/TundraLibs/commit/765926b9ce995c3a2cfc0a835360297d911d27af))
+* **norm:** file the unreleased 1.16.1 upgrade notes under 1.17.0 ([#1259](https://github.com/TundraSoft/TundraLibs/issues/1259)) ([33ca797](https://github.com/TundraSoft/TundraLibs/commit/33ca79704fb02c9609d616f73d6171e597b6580b))
+* **norm:** the d1 dialect runs through a Worker's D1 binding ([#1276](https://github.com/TundraSoft/TundraLibs/issues/1276)) ([dac72f8](https://github.com/TundraSoft/TundraLibs/commit/dac72f856c5c286fde1c379cb4c49e709a4fa21e))
+* **norm:** the MariaDB repair query and the migration notes cover MySQL ([#1258](https://github.com/TundraSoft/TundraLibs/issues/1258)) ([eb82572](https://github.com/TundraSoft/TundraLibs/commit/eb82572d1203e44d43ba87b1d24f245eea393408))
+
 ## [1.16.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.15.1...norm-v1.16.0) (2026-12-10)
 
 

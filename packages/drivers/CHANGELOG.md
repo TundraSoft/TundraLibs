@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.12.0](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.11.0...drivers-v1.12.0) (2026-12-16)
+
+
+### Features
+
+* **drivers:** D1Engine runs through a Workers binding inside a Worker ([#1271](https://github.com/TundraSoft/TundraLibs/issues/1271)) ([e48f023](https://github.com/TundraSoft/TundraLibs/commit/e48f0236173f97c25e973d058b72e9bb3c53206b))
+* **drivers:** MongoDB fails a TLS mismatch at once and accepts pool.min above 10 ([#1236](https://github.com/TundraSoft/TundraLibs/issues/1236)) ([2814ce3](https://github.com/TundraSoft/TundraLibs/commit/2814ce3204b7a6abdd63871fec559b160ddb2ede))
+* **drivers:** the maria engine runs its OQL methods on MySQL ([#1257](https://github.com/TundraSoft/TundraLibs/issues/1257)) ([9d8f027](https://github.com/TundraSoft/TundraLibs/commit/9d8f0277866eba825c6728362743e7101c5dd849))
+
+
+### Bug Fixes
+
+* **drivers:** an undecodable MariaDB value names its column on mariadb 3.5.6 ([#1277](https://github.com/TundraSoft/TundraLibs/issues/1277)) ([74a996c](https://github.com/TundraSoft/TundraLibs/commit/74a996ccde16dd38ec0122fd33f6ea72278d5e24))
+* **drivers:** SELECT … INTO counts as a write ([#1252](https://github.com/TundraSoft/TundraLibs/issues/1252)) ([4777987](https://github.com/TundraSoft/TundraLibs/commit/4777987893b20aafd28125c2416fabc94ab262a3))
+* error classes keep their names in bundles without keepNames ([#1249](https://github.com/TundraSoft/TundraLibs/issues/1249)) ([d1025c6](https://github.com/TundraSoft/TundraLibs/commit/d1025c611935ebadbe54d0fa28c3a60b3e7eea5d))
+
+
+### Documentation
+
+* **drivers:** complete the 1.11.0 upgrade notes and fix the MariaDB repair query ([#1238](https://github.com/TundraSoft/TundraLibs/issues/1238)) ([b130207](https://github.com/TundraSoft/TundraLibs/commit/b1302079d42318cf349a5e1323885fe9d92b3eea))
+
 ## [1.11.0](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.10.0...drivers-v1.11.0) (2026-12-10)
 
 

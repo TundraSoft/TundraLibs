@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.0](https://github.com/TundraSoft/TundraLibs/compare/guardian-v1.4.0...guardian-v1.5.0) (2026-12-16)
+
+
+### Features
+
+* **guardian:** strict(message) sets the unknown-key text; unknown-key errors keep their toJSON message ([#1235](https://github.com/TundraSoft/TundraLibs/issues/1235)) ([263eec2](https://github.com/TundraSoft/TundraLibs/commit/263eec262f906e3515f2d5736e32a6a5591e0823))
+
+
+### Bug Fixes
+
+* error classes keep their names in bundles without keepNames ([#1249](https://github.com/TundraSoft/TundraLibs/issues/1249)) ([d1025c6](https://github.com/TundraSoft/TundraLibs/commit/d1025c611935ebadbe54d0fa28c3a60b3e7eea5d))
+
 ## [1.4.0](https://github.com/TundraSoft/TundraLibs/compare/guardian-v1.3.3...guardian-v1.4.0) (2026-12-10)
 
 

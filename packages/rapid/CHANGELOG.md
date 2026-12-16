@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.19.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.18.0...rapid-v0.19.0) (2026-12-16)
+
+
+### Features
+
+* **rapid:** a notice beside a redirect reaches the next page through a signed cookie ([#1280](https://github.com/TundraSoft/TundraLibs/issues/1280)) ([fb6ad5c](https://github.com/TundraSoft/TundraLibs/commit/fb6ad5c32075832f8282f99213af40d274501560))
+* **rapid:** a reply can carry a notice that a swap or a page shows ([#1278](https://github.com/TundraSoft/TundraLibs/issues/1278)) ([e14d1dd](https://github.com/TundraSoft/TundraLibs/commit/e14d1dd87e9da69298b455cc69191e93be89ff39))
+
+
+### Bug Fixes
+
+* error classes keep their names in bundles without keepNames ([#1249](https://github.com/TundraSoft/TundraLibs/issues/1249)) ([d1025c6](https://github.com/TundraSoft/TundraLibs/commit/d1025c611935ebadbe54d0fa28c3a60b3e7eea5d))
+* **rapid:** Back to a swap that data-swap-status let through swaps it again ([#1237](https://github.com/TundraSoft/TundraLibs/issues/1237)) ([ac2efba](https://github.com/TundraSoft/TundraLibs/commit/ac2efba7d0d3b46ce97dc83c387d96e50e21c1b5))
+
 ## [0.18.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.17.0...rapid-v0.18.0) (2026-12-10)
 
 
