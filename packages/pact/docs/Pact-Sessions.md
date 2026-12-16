@@ -99,8 +99,8 @@ A `BEARER` authentication returns the record it validated against as
 `session` on the auth context, next to `sessionId`. Under `JWT` it is the
 refresh-family record. Its `metadata` is the app's own data, as passed to
 `createSession` or stored by the hooks. With the session hooks and a `session` cache TTL the record may be a cached copy up
-to that TTL stale. `session` is undefined for the `APIKEY`, `BASIC` and
-`HMAC` schemes.
+to that TTL stale. `session` is undefined for the `APIKEY`, `BASIC`,
+`HMAC` and `SIGNATURE` schemes.
 
 ## Logout and revocation
 

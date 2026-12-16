@@ -40,9 +40,11 @@ import type {
   PactPasskeyRegistrationResponse,
   PactPasskeyRequestOptions,
   PactPrincipal,
+  PactRequestSigningAlgorithm,
   PactStoredApiKey,
   PactStoredPasskey,
   PactStoredSession,
+  PactStoredSigningKey,
   PactStoredUser,
   PactVerifiedCredentials,
   PactVerifiedOAuth,
@@ -54,6 +56,7 @@ import { MemoryMfaGuard } from './MemoryMfaGuard.ts';
 import { MemoryNonceStore } from './MemoryNonceStore.ts';
 import { deserializeGrants, serializeGrants } from './grants.ts';
 import { OAuthClient } from './oauth/mod.ts';
+import { normalizeSigningKey, verifyRequestSignature } from './signingKeys.ts';
 import {
   COSE_BY_ALGORITHM,
   type NormalizedPasskeyConfig,
@@ -493,8 +496,8 @@ export class Pact<B extends PermissionBits, M extends string>
    * actors on its rows. Cached principals are served first; the rest go
    * to the `getPrincipals` hook in one call when it exists, else one
    * lookup each. An id the user side does not return is still tried as
-   * an API key. Every distinct requested id is a key of the result,
-   * `null` when it does not resolve.
+   * an API key, then a signing key. Every distinct requested id is a key
+   * of the result, `null` when it does not resolve.
    *
    * @throws {PactError} `MISSING_HOOK` as in {@link hasPermission}.
    */
@@ -514,7 +517,7 @@ export class Pact<B extends PermissionBits, M extends string>
 
   /**
    * The `getPrincipals` path of {@link principalsOf}, in `ids` order:
-   * cache first, one hook call for the misses, the API-key fallback for
+   * cache first, one hook call for the misses, the key fallback for
    * the ids it left out, then the cache filled with what resolved.
    */
   private async __resolveBatch(
@@ -662,6 +665,69 @@ export class Pact<B extends PermissionBits, M extends string>
     this.__revocationEpoch++;
     await this._cacheInvalidate('apiKey', keyId);
     // The key may also live in the principal cache via id-based authz.
+    await this._cacheInvalidate('principal', keyId);
+  }
+
+  /**
+   * Register a client's public key for the SIGNATURE scheme: check it,
+   * hand the normalized record to the `saveSigningKey` hook, and return
+   * the new `<prefix>_sk_` key id. The client keeps the private key and
+   * signs requests with `algorithm`, which is fixed for the key.
+   *
+   * @param input.publicKey - A public JWK, as an object or JWK JSON.
+   *
+   * @throws {PactError} `MISSING_HOOK` without `saveSigningKey`;
+   *   `INVALID_OPTION` for an unknown `algorithm`, or a key that is not a
+   *   JWK, carries a private member (`d`, `p`, `q`, `dp`, `dq`, `qi`,
+   *   `k`), does not match `algorithm` (Ed25519 for `EdDSA`, P-256/P-384/
+   *   P-521 for `ES256`/`ES384`/`ES512`, RSA for `RS256`/`PS256`), is RSA
+   *   under 2048 bits, or cannot be imported; `INVALID_GRANTS` for a mask
+   *   that is not a non-negative bigint.
+   */
+  public async registerSigningKey(input: {
+    publicKey: JsonWebKey | string;
+    algorithm: PactRequestSigningAlgorithm;
+    userId?: string;
+    grants?: Readonly<Partial<Record<PactGrantKey<M>, bigint>>>;
+    status?: string;
+    metadata?: Readonly<Record<string, unknown>>;
+  }): Promise<{ keyId: string }> {
+    const save = this._hooks.saveSigningKey;
+    if (save === undefined) {
+      throw new PactError('MISSING_HOOK', { hook: 'saveSigningKey' });
+    }
+    const publicKey = await normalizeSigningKey(
+      input.publicKey,
+      input.algorithm,
+    );
+    const keyId = this._generateSecret('sk', 16);
+    await save({
+      id: keyId,
+      userId: input.userId,
+      status: input.status ?? this.activeStatuses[0]!,
+      publicKey,
+      algorithm: input.algorithm,
+      grants: serializeGrants(input.grants ?? {}),
+      metadata: input.metadata,
+    });
+    return { keyId };
+  }
+
+  /**
+   * Revoke a signing key via the `revokeSigningKey` hook, then evict its
+   * cache entries so the revocation takes effect immediately rather than
+   * after the TTL.
+   *
+   * @throws {PactError} `MISSING_HOOK` without `revokeSigningKey`.
+   */
+  public async revokeSigningKey(keyId: string): Promise<void> {
+    const revoke = this._hooks.revokeSigningKey;
+    if (revoke === undefined) {
+      throw new PactError('MISSING_HOOK', { hook: 'revokeSigningKey' });
+    }
+    await revoke(keyId);
+    this.__revocationEpoch++;
+    await this._cacheInvalidate('signingKey', keyId);
     await this._cacheInvalidate('principal', keyId);
   }
 
@@ -1062,6 +1128,13 @@ export class Pact<B extends PermissionBits, M extends string>
             credential.payload,
           );
           return await this.__authHmac(credential);
+        case 'SIGNATURE':
+          this.__requireCredentialStrings(
+            credential.keyId,
+            credential.signature,
+            credential.payload,
+          );
+          return await this.__authSignature(credential);
         default:
           throw new PactError('INVALID_CREDENTIALS');
       }
@@ -1917,11 +1990,11 @@ export class Pact<B extends PermissionBits, M extends string>
   }
 
   /**
-   * Record that the API key `keyId` used `nonce`, for `ttl` seconds, and
+   * Record that the key `keyId` used `nonce`, for `ttl` seconds, and
    * return whether this is its first use — `false` means a replay. The
-   * HMAC middleware calls it for every signed request whose template
-   * signs `${x-nonce}`; call it yourself when you verify signed requests
-   * by hand. Goes through the `claimNonce` hook, or process memory
+   * HMAC and SIGNATURE middleware call it for every signed request whose
+   * template signs `${x-nonce}`; call it yourself when you verify signed
+   * requests by hand. Goes through the `claimNonce` hook, or process memory
    * without it (one process only).
    */
   public async claimNonce(
@@ -2119,21 +2192,22 @@ export class Pact<B extends PermissionBits, M extends string>
   ): Promise<PactPrincipal<M> | null> {
     // Fail closed on junk ids — see PACT_ID.
     if (typeof id !== 'string' || !PACT_ID.test(id)) return null;
-    const { getApiKey, getPrincipal, getUser } = this._hooks;
+    const { getApiKey, getPrincipal, getSigningKey, getUser } = this._hooks;
     if (
       getPrincipal === undefined && getUser === undefined &&
-      getApiKey === undefined
+      getApiKey === undefined && getSigningKey === undefined
     ) {
       throw new PactError('MISSING_HOOK', {
-        hook: 'getPrincipal, getUser, or getApiKey',
+        hook: 'getPrincipal, getUser, getApiKey, or getSigningKey',
       });
     }
     const cached = await this._cacheGet<PactPrincipal<M>>('principal', id);
     if (cached !== undefined) return cached;
     const epoch = this.__revocationEpoch;
     // Actor ids share one namespace, so an id that is not a user may be
-    // an API key — without this fallback, id-based authz would silently
-    // be user-only and every key-authenticated request would 403.
+    // an API key or a signing key — without this fallback, id-based authz
+    // would silently be user-only and every key-authenticated request
+    // would 403.
     const principal = await this.__resolveUserActor(id) ??
       await this.__resolveKeyActor(id);
     if (principal === null) return null;
@@ -2144,17 +2218,17 @@ export class Pact<B extends PermissionBits, M extends string>
   }
 
   /**
-   * API-key resolution — no cache read. Owner linkage: a key owned by a
-   * user who can no longer authorize must not authorize either. The
-   * owner is resolved WITHOUT the key fallback, so a crafted
+   * API-key, then signing-key resolution — no cache read. Owner linkage: a
+   * key owned by a user who can no longer authorize must not authorize
+   * either. The owner is resolved WITHOUT the key fallback, so a crafted
    * userId-points-at-a-key cycle fails closed instead of recursing.
    */
   private async __resolveKeyActor(
     id: string,
   ): Promise<PactPrincipal<M> | null> {
-    const { getApiKey, getPrincipal, getUser } = this._hooks;
-    if (getApiKey === undefined) return null;
-    const key = await this.__getApiKey(id);
+    const { getApiKey, getPrincipal, getSigningKey, getUser } = this._hooks;
+    const key = (getApiKey === undefined ? null : await this.__getApiKey(id)) ??
+      (getSigningKey === undefined ? null : await this.__getSigningKey(id));
     if (key === null) return null;
     const principal = this.__keyToPrincipal(key);
     if (
@@ -2209,7 +2283,9 @@ export class Pact<B extends PermissionBits, M extends string>
    *   `INVALID_GRANTS` when the owner exists, is active, but carries
    *   corrupt grants.
    */
-  private async __requireActiveOwner(key: PactStoredApiKey): Promise<void> {
+  private async __requireActiveOwner(
+    key: PactStoredApiKey | PactStoredSigningKey,
+  ): Promise<void> {
     const { getPrincipal, getUser } = this._hooks;
     if (
       key.userId === undefined ||
@@ -2687,6 +2763,29 @@ export class Pact<B extends PermissionBits, M extends string>
     return { principal: this.__bind(principal, epoch), via: 'HMAC' };
   }
 
+  /** SIGNATURE scheme: verify the caller-canonicalized payload with the
+   * stored public key under the stored algorithm; malformed material is
+   * a 401, never a 500. */
+  private async __authSignature(
+    credential: Extract<PactCredential, { scheme: 'SIGNATURE' }>,
+  ): Promise<PactAuthContext<M, B>> {
+    const epoch = this.__revocationEpoch;
+    const key = await this.__getSigningKey(credential.keyId);
+    if (
+      key === null ||
+      !await verifyRequestSignature(
+        key,
+        credential.payload,
+        credential.signature,
+      )
+    ) {
+      throw new PactError('INVALID_CREDENTIALS');
+    }
+    const principal = this.__keyPrincipal(key);
+    await this.__requireActiveOwner(key);
+    return { principal: this.__bind(principal, epoch), via: 'SIGNATURE' };
+  }
+
   /**
    * Read-through session lookup: cache first, then the getSession hook
    * (caching the hit). Cache-only mode treats the session engine as the
@@ -2731,11 +2830,37 @@ export class Pact<B extends PermissionBits, M extends string>
   }
 
   /**
-   * Whitelist an API-key record into its principal — fail-closed null
-   * on a non-active status or corrupt grants (the resolution-path
-   * contract, mirroring __toPrincipal).
+   * Read-through signing-key lookup: cache first, then the getSigningKey
+   * hook.
    */
-  private __keyToPrincipal(key: PactStoredApiKey): PactPrincipal<M> | null {
+  private async __getSigningKey(
+    keyId: string,
+  ): Promise<PactStoredSigningKey | null> {
+    const cached = await this._cacheGet<PactStoredSigningKey>(
+      'signingKey',
+      keyId,
+    );
+    if (cached !== undefined) return cached;
+    const hook = this._hooks.getSigningKey;
+    if (hook === undefined) {
+      throw new PactError('MISSING_HOOK', { hook: 'getSigningKey' });
+    }
+    const epoch = this.__revocationEpoch;
+    const key = await hook(keyId);
+    if (key !== null && this.__revocationEpoch === epoch) {
+      await this._cacheSet('signingKey', keyId, key);
+    }
+    return key;
+  }
+
+  /**
+   * Whitelist an API-key or signing-key record into its principal —
+   * fail-closed null on a non-active status or corrupt grants (the
+   * resolution-path contract, mirroring __toPrincipal).
+   */
+  private __keyToPrincipal(
+    key: PactStoredApiKey | PactStoredSigningKey,
+  ): PactPrincipal<M> | null {
     if (!this.__activeStatusSet.has(key.status)) return null;
     try {
       const grants = deserializeGrants(key.grants) as Readonly<
@@ -2754,10 +2879,13 @@ export class Pact<B extends PermissionBits, M extends string>
   }
 
   /**
-   * The throwing variant for the APIKEY/HMAC authenticate schemes,
-   * where the failure REASON matters (NOT_ACTIVE vs corrupt storage).
+   * The throwing variant for the APIKEY/HMAC/SIGNATURE authenticate
+   * schemes, where the failure REASON matters (NOT_ACTIVE vs corrupt
+   * storage).
    */
-  private __keyPrincipal(key: PactStoredApiKey): PactPrincipal<M> {
+  private __keyPrincipal(
+    key: PactStoredApiKey | PactStoredSigningKey,
+  ): PactPrincipal<M> {
     if (!this.__activeStatusSet.has(key.status)) {
       throw new PactError('NOT_ACTIVE', {
         status: key.status,
@@ -2767,7 +2895,9 @@ export class Pact<B extends PermissionBits, M extends string>
     const principal = this.__keyToPrincipal(key);
     if (principal === null) {
       throw new PactError('INVALID_GRANTS', {
-        reason: `stored grants for API key '${key.id}' are malformed`,
+        reason: `stored grants for ${
+          'publicKey' in key ? 'signing key' : 'API key'
+        } '${key.id}' are malformed`,
       });
     }
     return principal;

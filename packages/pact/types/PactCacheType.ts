@@ -3,4 +3,4 @@
  * (`pact__<type>`) so one category can be bulk-invalidated without
  * touching the others.
  */
-export type PactCacheType = 'apiKey' | 'principal' | 'session';
+export type PactCacheType = 'apiKey' | 'principal' | 'session' | 'signingKey';

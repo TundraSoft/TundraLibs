@@ -26,7 +26,7 @@ export const MAX_TTL_MINUTES = 43200;
  * (untyped) configs — a typo'd type must throw, not silently create a
  * junk namespace. */
 export const PACT_CACHE_TYPES: ReadonlySet<string> = new Set(
-  ['apiKey', 'principal', 'session'] satisfies PactCacheType[],
+  ['apiKey', 'principal', 'session', 'signingKey'] satisfies PactCacheType[],
 );
 
 const TAG = '$$pactEnc';

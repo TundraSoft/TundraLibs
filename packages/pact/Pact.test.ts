@@ -1,8 +1,8 @@
 /**
  * @fileoverview Tests for the Pact engine: definition validation, id-based
  * authorization, opt-in caching, register/API-key sugar, login/sessions,
- * the credential seam, the four authenticate schemes, JWT refresh
- * rotation, events, MFA, and content signing.
+ * the credential seam, the five authenticate schemes, public-key signing
+ * keys, JWT refresh rotation, events, MFA, and content signing.
  * @module
  */
 import * as asserts from '@std/asserts';
@@ -11,16 +11,18 @@ import { Cacher } from '@tundralibs/cacher';
 import { pbkdf2Hash, pbkdf2Verify, sha256 } from '@tundralibs/crypt/digest';
 import { decodeJWT } from '@tundralibs/crypt/JWT';
 import { generateTOTP } from '@tundralibs/crypt/OTP';
-import { signHMAC } from '@tundralibs/crypt/sign';
+import { signEC, signEd25519, signHMAC, signRSA } from '@tundralibs/crypt/sign';
 import { Pact } from './mod.ts';
 import { PactError } from './errors/mod.ts';
 import { deserializeGrants, serializeGrants } from './grants.ts';
 import type {
   PactPrincipal,
+  PactRequestSigningAlgorithm,
   PactStoredApiKey,
   PactStoredPasskey,
   PactStoredResetToken,
   PactStoredSession,
+  PactStoredSigningKey,
   PactStoredUser,
 } from './types/mod.ts';
 import { createAuthenticator } from './passkeys/fixtures/authenticator.ts';
@@ -1644,6 +1646,393 @@ describe('Pact key-bound seams', () => {
     asserts.assert(await pact.claimNonce('k2', 'n', 60));
     asserts.assert(await pact.claimNonce('k1', 'gone', 0));
     asserts.assert(await pact.claimNonce('k1', 'gone', 60));
+  });
+});
+
+// =============================================================================
+// Signing keys (SIGNATURE scheme)
+// =============================================================================
+
+/**
+ * A fresh key pair for `algorithm` as JWKs. `alg` is dropped so one RSA
+ * pair can sign under either RSA scheme.
+ */
+async function signingPair(
+  algorithm: PactRequestSigningAlgorithm,
+  modulusLength = 2048,
+): Promise<{ publicKey: JsonWebKey; privateKey: JsonWebKey }> {
+  const curves = { ES256: 'P-256', ES384: 'P-384', ES512: 'P-521' } as const;
+  const params = algorithm === 'EdDSA'
+    ? { name: 'Ed25519' }
+    : algorithm === 'RS256' || algorithm === 'PS256'
+    ? {
+      name: algorithm === 'RS256' ? 'RSASSA-PKCS1-v1_5' : 'RSA-PSS',
+      modulusLength,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    }
+    : { name: 'ECDSA', namedCurve: curves[algorithm] };
+  const pair = await crypto.subtle.generateKey(params, true, [
+    'sign',
+    'verify',
+  ]) as CryptoKeyPair;
+  const jwk = async (key: CryptoKey): Promise<JsonWebKey> => {
+    const { alg: _alg, ...rest } = await crypto.subtle.exportKey('jwk', key);
+    return rest;
+  };
+  return {
+    publicKey: await jwk(pair.publicKey),
+    privateKey: await jwk(pair.privateKey),
+  };
+}
+
+/** Sign `payload` with crypt as a SIGNATURE client does under `algorithm`. */
+function signAs(
+  algorithm: PactRequestSigningAlgorithm,
+  payload: string,
+  privateKey: JsonWebKey,
+): Promise<string> {
+  switch (algorithm) {
+    case 'EdDSA':
+      return signEd25519(payload, privateKey);
+    case 'RS256':
+      return signRSA(payload, privateKey, { scheme: 'PKCS1' });
+    case 'PS256':
+      return signRSA(payload, privateKey, { scheme: 'PSS' });
+    default:
+      return signEC(payload, privateKey);
+  }
+}
+
+describe('Pact signing keys', () => {
+  const PAYLOAD = 'POST\n/orders\n1725450000\nsha-256=:abc=:';
+  const store = makeStore();
+  store.seed('sk-owner', 'sk-owner@example.dev');
+  store.seed('sk-locked', 'sk-locked@example.dev', { status: 'LOCKED' });
+  const signingKeys = new Map<string, PactStoredSigningKey>();
+  let lookups = 0;
+  const hooks = {
+    ...store.hooks,
+    saveSigningKey: (key: PactStoredSigningKey) => {
+      signingKeys.set(key.id, key);
+    },
+    getSigningKey: (id: string) => {
+      lookups++;
+      return signingKeys.get(id) ?? null;
+    },
+    revokeSigningKey: (id: string) => {
+      signingKeys.delete(id);
+    },
+  };
+  const pact = Pact.create({ ...BASE, hooks });
+  const pairs = new Map<
+    PactRequestSigningAlgorithm,
+    Promise<{ publicKey: JsonWebKey; privateKey: JsonWebKey }>
+  >();
+  /** One key pair per algorithm for the whole block. */
+  const pairFor = (algorithm: PactRequestSigningAlgorithm) => {
+    if (!pairs.has(algorithm)) pairs.set(algorithm, signingPair(algorithm));
+    return pairs.get(algorithm)!;
+  };
+  const register = async (
+    algorithm: PactRequestSigningAlgorithm,
+    extra: { userId?: string; status?: string } = {},
+  ) => {
+    const pair = await pairFor(algorithm);
+    const { keyId } = await pact.registerSigningKey({
+      publicKey: pair.publicKey,
+      algorithm,
+      grants: { Post: 3n },
+      ...extra,
+    });
+    return { keyId, privateKey: pair.privateKey };
+  };
+
+  it('verifies a request signed under each algorithm into the key principal', async () => {
+    const members = {
+      EdDSA: ['kty', 'crv', 'x'],
+      ES256: ['kty', 'crv', 'x', 'y'],
+      ES384: ['kty', 'crv', 'x', 'y'],
+      ES512: ['kty', 'crv', 'x', 'y'],
+      RS256: ['kty', 'n', 'e'],
+      PS256: ['kty', 'n', 'e'],
+    } as const;
+    for (const algorithm of Object.keys(members) as (keyof typeof members)[]) {
+      const { keyId, privateKey } = await register(algorithm, {
+        userId: 'sk-owner',
+      });
+      asserts.assert(keyId.startsWith('pact_sk_'), keyId);
+      const stored = signingKeys.get(keyId)!;
+      asserts.assertStrictEquals(stored.algorithm, algorithm);
+      asserts.assertEquals(
+        Object.keys(JSON.parse(stored.publicKey)),
+        [...members[algorithm]],
+        'only the key members are stored',
+      );
+      const ctx = await pact.authenticate({
+        scheme: 'SIGNATURE',
+        keyId,
+        payload: PAYLOAD,
+        signature: await signAs(algorithm, PAYLOAD, privateKey),
+      });
+      asserts.assertStrictEquals(ctx.via, 'SIGNATURE', algorithm);
+      asserts.assertStrictEquals(ctx.principal.kind, 'APIKEY');
+      asserts.assertStrictEquals(ctx.principal.id, keyId);
+      asserts.assertStrictEquals(ctx.principal.userId, 'sk-owner');
+      asserts.assertEquals(ctx.principal.grants, { Post: 3n });
+      asserts.assert(await ctx.principal.hasPermission('Post', 'EDIT'));
+      asserts.assertFalse(await ctx.principal.hasPermission('Post', 'DELETE'));
+    }
+  });
+
+  it('accepts the public key as JWK JSON', async () => {
+    const pair = await pairFor('ES256');
+    const { keyId } = await pact.registerSigningKey({
+      publicKey: JSON.stringify(pair.publicKey),
+      algorithm: 'ES256',
+    });
+    const ctx = await pact.authenticate({
+      scheme: 'SIGNATURE',
+      keyId,
+      payload: PAYLOAD,
+      signature: await signEC(PAYLOAD, pair.privateKey),
+    });
+    asserts.assertStrictEquals(ctx.principal.id, keyId);
+  });
+
+  it('refuses a tampered payload, another key, an unknown key id, and malformed signatures', async () => {
+    const { keyId, privateKey } = await register('EdDSA');
+    const signature = await signEd25519(PAYLOAD, privateKey);
+    const other = await signingPair('EdDSA');
+    const cases = [
+      { keyId, payload: `${PAYLOAD}x`, signature },
+      {
+        keyId,
+        payload: PAYLOAD,
+        signature: await signEd25519(PAYLOAD, other.privateKey),
+      },
+      { keyId: 'pact_sk_unknown', payload: PAYLOAD, signature },
+      { keyId, payload: PAYLOAD, signature: 'not base64!' },
+      { keyId, payload: PAYLOAD, signature: btoa('short') },
+      { keyId, payload: PAYLOAD, signature: '' },
+    ];
+    for (const fields of cases) {
+      await expectCode(
+        pact.authenticate({ scheme: 'SIGNATURE', ...fields }),
+        'INVALID_CREDENTIALS',
+      );
+    }
+  });
+
+  it('verifies under the stored algorithm only: a signature made under another one is refused', async () => {
+    const rsa = await pairFor('RS256');
+    const pkcs1 = await pact.registerSigningKey({
+      publicKey: rsa.publicKey,
+      algorithm: 'RS256',
+    });
+    const pss = await pact.registerSigningKey({
+      publicKey: rsa.publicKey,
+      algorithm: 'PS256',
+    });
+    const ec = await register('ES256');
+    const cases = [
+      {
+        keyId: pkcs1.keyId,
+        signature: await signRSA(PAYLOAD, rsa.privateKey, { scheme: 'PSS' }),
+      },
+      {
+        keyId: pss.keyId,
+        signature: await signRSA(PAYLOAD, rsa.privateKey, { scheme: 'PKCS1' }),
+      },
+      {
+        keyId: ec.keyId,
+        signature: await signEC(PAYLOAD, ec.privateKey, {
+          hashAlgorithm: 'SHA-384',
+        }),
+      },
+    ];
+    for (const fields of cases) {
+      await expectCode(
+        pact.authenticate({ scheme: 'SIGNATURE', payload: PAYLOAD, ...fields }),
+        'INVALID_CREDENTIALS',
+      );
+    }
+  });
+
+  it('gates on key status and the owner after verification, like HMAC', async () => {
+    const suspended = await register('EdDSA', { status: 'SUSPENDED' });
+    const signature = await signEd25519(PAYLOAD, suspended.privateKey);
+    const notActive = await expectCode(
+      pact.authenticate({
+        scheme: 'SIGNATURE',
+        keyId: suspended.keyId,
+        payload: PAYLOAD,
+        signature,
+      }),
+      'NOT_ACTIVE',
+    );
+    asserts.assertStringIncludes(notActive.message, "'SUSPENDED'");
+    // Not an oracle: an unproven request learns nothing about the status.
+    await expectCode(
+      pact.authenticate({
+        scheme: 'SIGNATURE',
+        keyId: suspended.keyId,
+        payload: `${PAYLOAD}x`,
+        signature,
+      }),
+      'INVALID_CREDENTIALS',
+    );
+    const locked = await register('EdDSA', { userId: 'sk-locked' });
+    const ownerLocked = await expectCode(
+      pact.authenticate({
+        scheme: 'SIGNATURE',
+        keyId: locked.keyId,
+        payload: PAYLOAD,
+        signature: await signEd25519(PAYLOAD, locked.privateKey),
+      }),
+      'NOT_ACTIVE',
+    );
+    asserts.assertStringIncludes(ownerLocked.message, "'LOCKED'");
+  });
+
+  it('resolves signing keys by id, and revocation reaches a held principal', async () => {
+    const { keyId, privateKey } = await register('ES384', {
+      userId: 'sk-owner',
+    });
+    const ctx = await pact.authenticate({
+      scheme: 'SIGNATURE',
+      keyId,
+      payload: PAYLOAD,
+      signature: await signEC(PAYLOAD, privateKey),
+    });
+    asserts.assert(await pact.hasPermission(keyId, 'Post', 'READ'));
+    await pact.revokeSigningKey(keyId);
+    asserts.assertFalse(signingKeys.has(keyId));
+    asserts.assertFalse(await ctx.principal.hasPermission('Post', 'READ'));
+    asserts.assertFalse(await pact.hasPermission(keyId, 'Post', 'READ'));
+    await expectCode(
+      pact.authenticate({
+        scheme: 'SIGNATURE',
+        keyId,
+        payload: PAYLOAD,
+        signature: await signEC(PAYLOAD, privateKey),
+      }),
+      'INVALID_CREDENTIALS',
+    );
+  });
+
+  it('caches key records under the signingKey TTL and evicts them on revoke', async () => {
+    const cached = Pact.create({
+      ...BASE,
+      hooks,
+      options: { cache: { ttl: { signingKey: 5 } } },
+    });
+    const pair = await pairFor('EdDSA');
+    const { keyId } = await cached.registerSigningKey({
+      publicKey: pair.publicKey,
+      algorithm: 'EdDSA',
+    });
+    const credential = {
+      scheme: 'SIGNATURE',
+      keyId,
+      payload: PAYLOAD,
+      signature: await signEd25519(PAYLOAD, pair.privateKey),
+    } as const;
+    const before = lookups;
+    await cached.authenticate(credential);
+    await cached.authenticate(credential);
+    asserts.assertStrictEquals(lookups - before, 1);
+    await cached.revokeSigningKey(keyId);
+    await expectCode(cached.authenticate(credential), 'INVALID_CREDENTIALS');
+  });
+
+  it('collapses a corrupt stored key to INVALID_CREDENTIALS', async () => {
+    const { keyId, privateKey } = await register('EdDSA');
+    const signature = await signEd25519(PAYLOAD, privateKey);
+    const good = signingKeys.get(keyId)!;
+    for (
+      const corrupt of [
+        { ...good, publicKey: 'not json' },
+        { ...good, publicKey: 'null' },
+        { ...good, algorithm: 'HS256' as PactRequestSigningAlgorithm },
+        { ...good, algorithm: 'ES256' as const },
+      ]
+    ) {
+      signingKeys.set(keyId, corrupt);
+      await expectCode(
+        pact.authenticate({
+          scheme: 'SIGNATURE',
+          keyId,
+          payload: PAYLOAD,
+          signature,
+        }),
+        'INVALID_CREDENTIALS',
+      );
+    }
+  });
+
+  it('registerSigningKey refuses private members, mismatched keys, small RSA keys, and garbage', async () => {
+    const ed = await pairFor('EdDSA');
+    const p256 = await pairFor('ES256');
+    const p384 = await pairFor('ES384');
+    const rsa = await pairFor('RS256');
+    const small = await signingPair('RS256', 1024);
+    const cases: [
+      JsonWebKey | string,
+      PactRequestSigningAlgorithm,
+      string,
+    ][] = [
+      [ed.privateKey, 'EdDSA', "private member 'd'"],
+      [rsa.privateKey, 'RS256', "private member 'd'"],
+      [{ ...rsa.publicKey, qi: 'AQAB' }, 'RS256', "private member 'qi'"],
+      [{ kty: 'oct', k: 'c2VjcmV0' }, 'EdDSA', "private member 'k'"],
+      [p384.publicKey, 'ES256', 'ES256 needs an EC P-256 key'],
+      [p256.publicKey, 'ES384', 'ES384 needs an EC P-384 key'],
+      [ed.publicKey, 'ES256', 'ES256 needs an EC P-256 key'],
+      [p256.publicKey, 'RS256', 'RS256 needs an RSA key'],
+      [rsa.publicKey, 'EdDSA', 'EdDSA needs an Ed25519 key'],
+      [small.publicKey, 'RS256', 'at least 2048 bits, got 1024'],
+      [small.publicKey, 'PS256', 'at least 2048 bits, got 1024'],
+      [{ ...rsa.publicKey, alg: 'RS256' }, 'PS256', 'crypt cannot import'],
+      [{ kty: 'EC', crv: 'P-256' }, 'ES256', 'crypt cannot import'],
+      [{ kty: 'OKP', crv: 'Ed25519', x: '!!' }, 'EdDSA', 'crypt cannot import'],
+      ['not json', 'EdDSA', 'not JWK JSON'],
+      ['[1]', 'EdDSA', 'not a JWK'],
+      ['null', 'EdDSA', 'not a JWK'],
+      [{ kty: 'XYZ' }, 'EdDSA', 'EdDSA needs an Ed25519 key'],
+      [ed.publicKey, 'HS256' as PactRequestSigningAlgorithm, "'HS256'"],
+    ];
+    const saved = signingKeys.size;
+    for (const [publicKey, algorithm, reason] of cases) {
+      const error = await expectCode(
+        pact.registerSigningKey({ publicKey, algorithm }),
+        'INVALID_OPTION',
+      );
+      asserts.assertStringIncludes(error.message, reason);
+    }
+    asserts.assertStrictEquals(signingKeys.size, saved, 'nothing was saved');
+  });
+
+  it('throws MISSING_HOOK for each signing-key call without its hook', async () => {
+    const bare = Pact.create({ ...BASE, hooks: store.hooks });
+    const pair = await pairFor('EdDSA');
+    await expectCode(
+      bare.registerSigningKey({
+        publicKey: pair.publicKey,
+        algorithm: 'EdDSA',
+      }),
+      'MISSING_HOOK',
+    );
+    await expectCode(bare.revokeSigningKey('pact_sk_x'), 'MISSING_HOOK');
+    await expectCode(
+      bare.authenticate({
+        scheme: 'SIGNATURE',
+        keyId: 'pact_sk_x',
+        payload: PAYLOAD,
+        signature: 'AA==',
+      }),
+      'MISSING_HOOK',
+    );
   });
 });
 

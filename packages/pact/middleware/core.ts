@@ -29,6 +29,7 @@ import {
   readCarrier,
   requestPayload,
   resolveOptions,
+  signedCredential,
 } from './shared.ts';
 import { contentDigest } from './template.ts';
 
@@ -38,6 +39,7 @@ const CHALLENGE_NAME = {
   BASIC: 'Basic',
   APIKEY: 'ApiKey',
   HMAC: 'HMAC',
+  SIGNATURE: 'Signature',
 } as const;
 const JOSE = 'application/jose';
 /** Longest nonce accepted: room for any random token, not for a payload. */
@@ -231,7 +233,7 @@ export function createPactMiddleware<
       // Freshness is checked before the body is digested, so a stale or
       // forged signed request costs no hashing and no key lookup.
       if (
-        carrier.kind === 'hmac' &&
+        carrier.kind === 'signed' &&
         !isFreshTimestamp(
           req.header(config.hmac.timestampHeader),
           config.hmac.maxSkew,
@@ -241,7 +243,7 @@ export function createPactMiddleware<
       }
       // A signed nonce makes each request single-use; an unsigned one
       // could be rewritten by whoever replays it, so it is only echoed.
-      const nonce = carrier.kind === 'hmac' && signsNonce
+      const nonce = carrier.kind === 'signed' && signsNonce
         ? req.header(config.hmac.nonceHeader) ?? ''
         : null;
       if (nonce !== null && (nonce === '' || nonce.length > MAX_NONCE_LENGTH)) {
@@ -255,13 +257,7 @@ export function createPactMiddleware<
         if (payload === null) {
           return { ok: false, denial: deny(401, 'INVALID_CREDENTIALS') };
         }
-        credential = {
-          scheme: 'HMAC',
-          keyId: carrier.keyId,
-          signature: carrier.signature,
-          payload,
-          algorithm: config.hmac.algorithm,
-        };
+        credential = signedCredential(carrier, payload, config);
       }
       let auth: PactAuthContext<M, B>;
       try {
@@ -269,7 +265,10 @@ export function createPactMiddleware<
       } catch (error) {
         return { ok: false, denial: denyFrom(error) };
       }
-      if (credential.scheme !== 'APIKEY' && credential.scheme !== 'HMAC') {
+      if (
+        credential.scheme !== 'APIKEY' && credential.scheme !== 'HMAC' &&
+        credential.scheme !== 'SIGNATURE'
+      ) {
         return { ok: true, auth };
       }
       const keyId = credential.keyId;
@@ -281,6 +280,9 @@ export function createPactMiddleware<
       ) {
         return { ok: false, denial: deny(401, 'NONCE_REUSED') };
       }
+      // pact holds no shared secret for a signing key: nothing to open
+      // the payload with or to sign and encrypt the response with.
+      if (credential.scheme === 'SIGNATURE') return { ok: true, auth };
       const opened = await openPayload(keyId, req);
       if (opened !== undefined && !(opened instanceof Uint8Array)) {
         return { ok: false, denial: opened.denial };
