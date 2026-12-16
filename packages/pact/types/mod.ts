@@ -35,6 +35,7 @@ export type { PactPasskeyCreationOptions } from './PactPasskeyCreationOptions.ts
 export type { PactPasskeyRegistrationResponse } from './PactPasskeyRegistrationResponse.ts';
 export type { PactPasskeyRequestOptions } from './PactPasskeyRequestOptions.ts';
 export type { PactPrincipal } from './PactPrincipal.ts';
+export type { PactSessionSigningAlgorithm } from './PactSessionSigningAlgorithm.ts';
 export type { PactStoredApiKey } from './PactStoredApiKey.ts';
 export type { PactStoredPasskey } from './PactStoredPasskey.ts';
 export type { PactStoredResetToken } from './PactStoredResetToken.ts';

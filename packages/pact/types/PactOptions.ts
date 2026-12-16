@@ -1,7 +1,9 @@
 import type { PBKDF2Hash } from '@tundralibs/crypt/digest';
+import type { SigningKey } from '@tundralibs/crypt/JWT';
 import type { PactCacheConfig } from './PactCacheConfig.ts';
 import type { PactOAuthProviderConfig } from './PactOAuthProviderConfig.ts';
 import type { PactPasskeyConfig } from './PactPasskeyConfig.ts';
+import type { PactSessionSigningAlgorithm } from './PactSessionSigningAlgorithm.ts';
 
 /**
  * Tunable behavior only — the structural definition (bits,
@@ -31,9 +33,9 @@ export type PactOptions = {
    * Session behavior. `ttl` (minutes, absolute, never sliding) is the
    * session lifetime — under `strategy: 'JWT'` it becomes the
    * ACCESS-token lifetime while `refresh.ttl` bounds the family. The
-   * JWT strategy requires an HS256 `secret` of at least 32 characters
-   * and enables `refresh()` rotation with reuse detection
-   * (`refresh.grace` seconds absorb concurrent-refresh races).
+   * JWT strategy requires an HS256 `secret` of at least 32 characters,
+   * unless `signing` is set, and enables `refresh()` rotation with reuse
+   * detection (`refresh.grace` seconds absorb concurrent-refresh races).
    * @default { ttl: 480, strategy: 'OPAQUE', refresh: { ttl: 10080, grace: 30 } }
    */
   session?: {
@@ -41,6 +43,27 @@ export type PactOptions = {
     strategy?: 'OPAQUE' | 'JWT';
     secret?: string;
     refresh?: { ttl?: number; grace?: number };
+    /**
+     * Sign JWT-strategy tokens with `privateKey` under `algorithm` instead
+     * of HS256 with `secret`, so other services can verify access tokens
+     * with the public key alone (`Pact.jwks()` publishes it). Tokens carry
+     * `kid` in their header — by default the RFC 7638 thumbprint of
+     * `publicKey`. `previous` lists retired public keys whose tokens
+     * still verify, for rotation. Requires `strategy: 'JWT'`. Keys are
+     * loaded on first use: one that fails to load, or does not fit its
+     * algorithm, throws `INVALID_OPTION` there.
+     */
+    signing?: {
+      algorithm: PactSessionSigningAlgorithm;
+      privateKey: SigningKey;
+      publicKey: SigningKey;
+      kid?: string;
+      previous?: readonly {
+        algorithm: PactSessionSigningAlgorithm;
+        publicKey: SigningKey;
+        kid?: string;
+      }[];
+    };
   };
   /**
    * Passkey (WebAuthn) relying-party configuration — see
