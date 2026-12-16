@@ -337,6 +337,66 @@ describe('createPactMiddleware — HMAC', () => {
     asserts.assert((await echoing.authenticate(await signed(unsigned))).ok);
   });
 
+  it('refuses a padded key id even when the trimmed id is warm in the cache', async () => {
+    const cached = Pact.create({
+      bits: { READ: 1n },
+      modulePermissions: { Post: ['READ'] },
+      hooks: {
+        getApiKey: (id) =>
+          id === 'k1'
+            ? {
+              id: 'k1',
+              status: 'ACTIVE',
+              secret: 's1',
+              grants: serializeGrants({ Post: 1n }),
+            }
+            : null,
+      },
+      options: { cache: { ttl: { apiKey: 60 } } },
+    });
+    const core = createPactMiddleware(cached, { hmac: {} });
+    asserts.assert((await core.authenticate(await signed())).ok);
+    // The default template does not sign x-key-id, so only the id changes.
+    for (const padded of ['k1\u00A0', '\u00A0k1']) {
+      const verdict = await core.authenticate(
+        await signed({ headers: { 'x-key-id': padded } }),
+      );
+      asserts.assert(!verdict.ok, JSON.stringify(padded));
+      asserts.assertEquals(verdict.denial.body, {
+        error: 'INVALID_CREDENTIALS',
+      });
+    }
+  });
+
+  it('claims a nonce under the resolved key, whatever spelling of its id was sent', async () => {
+    // A store that looks ids up case-insensitively resolves 'K1' to 'k1'.
+    const lenient = Pact.create({
+      bits: { READ: 1n },
+      modulePermissions: { Post: ['READ'] },
+      hooks: {
+        getApiKey: (id) =>
+          id.toLowerCase() === 'k1'
+            ? {
+              id: 'k1',
+              status: 'ACTIVE',
+              secret: 's1',
+              grants: serializeGrants({ Post: 1n }),
+            }
+            : null,
+      },
+    });
+    const core = createPactMiddleware(lenient, {
+      hmac: { template: NONCE_TEMPLATE },
+    });
+    const once = { nonce: 'n-case', signNonce: true };
+    asserts.assert((await core.authenticate(await signed(once))).ok);
+    const replay = await core.authenticate(
+      await signed({ ...once, headers: { 'x-key-id': 'K1' } }),
+    );
+    asserts.assert(!replay.ok);
+    asserts.assertEquals(replay.denial.body, { error: 'NONCE_REUSED' });
+  });
+
   it('claims nonces through the claimNonce hook for the whole timestamp window', async () => {
     const claims: [string, string, number][] = [];
     const hooked = Pact.create({

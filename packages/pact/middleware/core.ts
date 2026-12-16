@@ -275,9 +275,15 @@ export function createPactMiddleware<
       const keyId = credential.keyId;
       // Claimed only once the signature holds, so a forged request cannot
       // spend a nonce. The window covers every timestamp still accepted.
+      // Keyed by the resolved principal, not the id as sent, so no
+      // spelling of the key id gets a fresh nonce space.
       if (
         nonce !== null &&
-        !(await pact.claimNonce(keyId, nonce, 2 * config.hmac.maxSkew))
+        !(await pact.claimNonce(
+          auth.principal.id,
+          nonce,
+          2 * config.hmac.maxSkew,
+        ))
       ) {
         return { ok: false, denial: deny(401, 'NONCE_REUSED') };
       }

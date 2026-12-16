@@ -2716,6 +2716,9 @@ export class Pact<B extends PermissionBits, M extends string>
    * Read-through API-key lookup: cache first, then the getApiKey hook.
    */
   private async __getApiKey(keyId: string): Promise<PactStoredApiKey | null> {
+    // Fail closed on junk ids — see PACT_ID. The cache trims its keys, so
+    // a padded id would otherwise read the real key's warm entry.
+    if (!PACT_ID.test(keyId)) return null;
     const cached = await this._cacheGet<PactStoredApiKey>('apiKey', keyId);
     if (cached !== undefined) return cached;
     const hook = this._hooks.getApiKey;
