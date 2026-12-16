@@ -51,7 +51,9 @@ a token minted for one flow is rejected — and consumed — by the other.
 
 `requestEmailVerification(identifier, { kind: 'CODE' })` mints a six-digit
 code to type instead of a link, checked by `verifyEmailCode(identifier,
-code)`. A million codes is guessable without a budget, so a user holds one
+code)`. The code comes from crypt's `generateTOTP` over a fresh random
+secret that is never stored; magic-link codes are made the same way.
+A million codes is guessable without a budget, so a user holds one
 code at a time, a new one replaces the last, and each allows five guesses:
 the fifth wrong one burns it. A new code restores the budget, so rate-limit
 the endpoint that sends one: five sends allow 25 guesses at a million codes.

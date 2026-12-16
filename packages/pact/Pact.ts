@@ -3,11 +3,11 @@ import {
   generateBase32Secret,
   generateHexSecret,
   hkdf,
-  randomInt,
 } from '@tundralibs/crypt/generators';
 import {
   constantTimeEqual,
   generateOTPAuthURL,
+  generateTOTP,
   verifyTOTP,
 } from '@tundralibs/crypt/OTP';
 import { issueJWT, JWTError, verifyJWT } from '@tundralibs/crypt/JWT';
@@ -1347,7 +1347,7 @@ export class Pact<B extends PermissionBits, M extends string>
       });
       return { token, expiresAt };
     }
-    const token = String(randomInt(0, 999_999)).padStart(6, '0');
+    const token = await this.__newCode();
     const id = await this.__codeRecordId(user.id);
     // Through the single-use contract, not an upsert: the old code is
     // consumed, then the new one stored.
@@ -1567,7 +1567,7 @@ export class Pact<B extends PermissionBits, M extends string>
       });
       return { token, expiresAt };
     }
-    const token = String(randomInt(0, 999_999)).padStart(6, '0');
+    const token = await this.__newCode();
     const id = await this.__magicLinkCodeRecordId(identifier);
     // Through the single-use contract, not an upsert: the old code is
     // consumed, then the new one stored.
@@ -3164,6 +3164,14 @@ export class Pact<B extends PermissionBits, M extends string>
     const { getPrincipal, getUser } = this._hooks;
     if (getPrincipal === undefined && getUser === undefined) return true;
     return (await this.__ownerPrincipal(principal.userId)) !== null;
+  }
+
+  /**
+   * A fresh 6-digit email code: crypt's TOTP over a one-off random
+   * secret. The secret is dropped; only a hash of the code is stored.
+   */
+  private async __newCode(): Promise<string> {
+    return await generateTOTP(generateBase32Secret(20));
   }
 
   /**
