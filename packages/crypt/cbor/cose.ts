@@ -67,8 +67,9 @@ const isBytes = (v: CBORValue): v is Uint8Array => v instanceof Uint8Array;
  * @returns the importable {@link CoseKeyResult}.
  * @throws {@link CBORError} when the value is not a map, the key type is
  *   unsupported (only EC2, RSA and OKP), the curve is unknown (OKP:
- *   Ed25519 only), or a required field is missing or not a byte string
- *   (an Ed25519 `x` must be 32 bytes).
+ *   Ed25519 only), a required field is missing or not a byte string
+ *   (an Ed25519 `x` must be 32 bytes), or an OKP key declares an `alg`
+ *   other than EdDSA.
  */
 export function coseToJwk(coseKey: CBORValue): CoseKeyResult {
   if (!(coseKey instanceof Map)) {
@@ -128,6 +129,9 @@ export function coseToJwk(coseKey: CBORValue): CoseKeyResult {
     }
     if (!isBytes(x) || x.length !== ED25519_KEY_BYTES) {
       throw new CBORError('COSE OKP key needs a 32-byte Ed25519 x');
+    }
+    if (declaredAlg !== undefined && declaredAlg !== 'EdDSA') {
+      throw new CBORError(`COSE OKP key cannot use ${declaredAlg}`);
     }
     return {
       jwk: { kty: 'OKP', crv: 'Ed25519', x: encodeBase64Url(x) },

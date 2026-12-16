@@ -154,7 +154,7 @@ describe('crypt.cbor coseToJwk — OKP', () => {
     asserts.assertEquals(coseToJwk(cose).algorithm, 'EdDSA');
   });
 
-  it('rejects Ed448, a missing x, and an x of the wrong size', () => {
+  it('rejects Ed448, a missing x, an x of the wrong size, and a non-EdDSA alg', () => {
     const okp = (crv: CBORValue, x?: CBORValue) =>
       new Map<CBORValue, CBORValue>([
         [1, 1],
@@ -171,6 +171,13 @@ describe('crypt.cbor coseToJwk — OKP', () => {
       () => coseToJwk(okp(6, new Uint8Array(31))),
       CBORError,
       '32-byte',
+    );
+    const es256 = okp(6, new Uint8Array(32));
+    es256.set(3, -7); // alg ES256 on an Ed25519 key
+    asserts.assertThrows(
+      () => coseToJwk(es256),
+      CBORError,
+      'COSE OKP key cannot use ES256',
     );
   });
 });
