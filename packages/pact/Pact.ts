@@ -52,6 +52,7 @@ import type {
   PactPasskeyRegistrationResponse,
   PactPasskeyRequestOptions,
   PactPrincipal,
+  PactSessionSigningAlgorithm,
   PactStoredApiKey,
   PactStoredPasskey,
   PactStoredSession,
@@ -1213,7 +1214,13 @@ export class Pact<B extends PermissionBits, M extends string>
    * @throws {PactError} `INVALID_OPTION` when `session.signing` is not
    *   configured, or when one of its keys fails to load.
    */
-  public async jwks(): Promise<{ keys: (JsonWebKey & { kid: string })[] }> {
+  public async jwks(): Promise<{
+    keys: (JsonWebKey & {
+      kid: string;
+      alg: PactSessionSigningAlgorithm;
+      use: 'sig';
+    })[];
+  }> {
     const signing = this._getOption('session')?.signing;
     if (signing === undefined) {
       throw new PactError('INVALID_OPTION', {
@@ -3092,6 +3099,16 @@ export class Pact<B extends PermissionBits, M extends string>
         });
       }
       validateSessionSigning(value.signing);
+      // Optional beside signing, but content signing still keys off it.
+      if (
+        value.secret !== undefined &&
+        (typeof value.secret !== 'string' || value.secret.length < 32)
+      ) {
+        throw new PactError('INVALID_OPTION', {
+          option: 'session.secret',
+          reason: 'when set beside signing, must be at least 32 characters',
+        });
+      }
     }
     if (value.refresh !== undefined) {
       this.__validateTtlGroup('session.refresh', value.refresh);

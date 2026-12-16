@@ -1723,6 +1723,14 @@ describe('Pact asymmetric session signing', () => {
         },
         'session.signing.previous[0].publicKey',
       ],
+      [
+        { signing: { algorithm: 'ES256', ...ES256 }, secret: '' },
+        'session.secret',
+      ],
+      [
+        { signing: { algorithm: 'ES256', ...ES256 }, secret: 'x'.repeat(31) },
+        'session.secret',
+      ],
     ];
     for (const [session, option] of cases) {
       const error = expectThrowCode(
@@ -1731,6 +1739,10 @@ describe('Pact asymmetric session signing', () => {
       );
       asserts.assertStrictEquals(error.context.option, option);
     }
+    signed(makeStore(), {
+      signing: { algorithm: 'ES256', ...ES256 },
+      secret: 'x'.repeat(32),
+    });
   });
 
   it('throws INVALID_OPTION on first use for a duplicate kid or a bad key', async () => {

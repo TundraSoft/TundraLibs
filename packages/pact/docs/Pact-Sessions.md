@@ -64,7 +64,7 @@ access token keeps working.
 `session.signing` signs access and refresh tokens with a private key
 instead of HS256, so other services can verify access tokens with the
 public key alone. `secret` becomes optional; content signing without an
-explicit key still needs it.
+explicit key still needs it, so when set it must still be 32+ characters.
 
 ```ts
 import { Pact } from '@tundralibs/pact';
@@ -196,7 +196,7 @@ rotation fields — see [Storage](Pact-Storage.md).
 | ----------------------- | -------- | ------------------------------------------------- |
 | `session.strategy`      | `OPAQUE` | Session strategy                                  |
 | `session.ttl`           | `480`    | Minutes: opaque session / JWT access lifetime     |
-| `session.secret`        | —        | JWT HS256 secret, 32+ chars, unless `signing` set |
+| `session.secret`        | —        | HS256 secret, 32+ chars; optional given `signing` |
 | `session.signing`       | —        | Key pair signing JWTs instead of `secret`         |
 | `session.refresh.ttl`   | `10080`  | Minutes the refresh family lives (7 days)         |
 | `session.refresh.grace` | `30`     | Seconds a previous-generation refresh re-issues   |

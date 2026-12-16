@@ -20,7 +20,11 @@ type SessionSigning = NonNullable<
 export type SessionKey = {
   kid: string;
   algorithm: PactSessionSigningAlgorithm;
-  jwk: JsonWebKey & { kid: string };
+  jwk: JsonWebKey & {
+    kid: string;
+    alg: PactSessionSigningAlgorithm;
+    use: 'sig';
+  };
 };
 
 type KeyType = 'RSA' | 'EC' | 'OKP';
