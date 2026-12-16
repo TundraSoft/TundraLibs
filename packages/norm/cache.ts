@@ -120,6 +120,20 @@ export type NormCacheConfig = {
   /** Options forwarded verbatim to `Cacher.create` for every per-entity
    * instance (e.g. a Redis host/port/password). */
   readonly options?: CacherOptions & Record<string, unknown>;
+  /**
+   * Whether a cache hit renews the entry's TTL. `true` resets the clock
+   * on each hit, so an entry read at least once per TTL never expires.
+   * `false` fixes the TTL from the store, so an entry a failed prune or a
+   * write outside norm left stale is gone within the TTL. An entity's own
+   * `cache: { minutes, sliding }` overrides this.
+   *
+   * `WORKERS_KV` is always fixed, so `true` with that engine throws
+   * `INVALID_CACHE_CONFIG`.
+   *
+   * @default true
+   * @since 1.17.0
+   */
+  readonly sliding?: boolean;
 };
 
 /**
@@ -127,9 +141,12 @@ export type NormCacheConfig = {
  * {@link buildCachePlan}.
  */
 export type CachePlan = {
-  /** Entity key → windowed TTL in SECONDS. Only entities with
-   * `cache > 0` appear. */
+  /** Entity key → TTL in SECONDS. Only entities with `cache > 0`
+   * appear. */
   readonly ttlSeconds: ReadonlyMap<string, number>;
+  /** Entity key → its own `sliding` choice, where it made one. The rest
+   * follow {@link NormCacheConfig.sliding}. */
+  readonly sliding: ReadonlyMap<string, boolean>;
   /** Entity keys with caching enabled (`ttlSeconds` key set). */
   readonly cacheable: ReadonlySet<string>;
   /** Source entity key → the cacheable VIEW / QUERY keys that read from
@@ -266,14 +283,16 @@ export class QueryCache {
   private readonly __name: string;
   private readonly __options: CacherOptions & Record<string, unknown>;
   private readonly __plan: CachePlan;
+  private readonly __sliding: boolean;
   private readonly __warn: (entity: string, message: string) => void;
 
   /**
    * @param name - The owning `Norm`'s `name`: the namespace root and the
    *   isolation boundary between Norms sharing a cache engine.
    * @throws {NormError} `INVALID_CACHE_CONFIG` when `name` is missing or
-   *   contains a reserved separator, or an entity keyed `.writes` is
-   *   cached.
+   *   contains a reserved separator, an entity keyed `.writes` is
+   *   cached, or `cfg.sliding` is not a boolean or is `true` on an
+   *   engine whose TTL is always fixed.
    */
   public constructor(
     name: string | undefined,
@@ -308,14 +327,36 @@ export class QueryCache {
     }
     this.__name = trimmed;
     this.engineName = (cfg.engine ?? 'MEMORY').trim().toUpperCase();
+    if (cfg.sliding !== undefined && typeof cfg.sliding !== 'boolean') {
+      throw new NormError(
+        `new Norm({ cache }): 'sliding' must be a boolean; got ${
+          JSON.stringify(cfg.sliding)
+        }.`,
+        { code: 'INVALID_CACHE_CONFIG' },
+      );
+    }
+    if (cfg.sliding === true && FIXED_TTL_ENGINES.has(this.engineName)) {
+      throw new NormError(
+        `new Norm({ cache }): 'sliding: true' cannot apply on the ` +
+          `'${this.engineName}' cache engine, whose TTL is always fixed.`,
+        { code: 'INVALID_CACHE_CONFIG' },
+      );
+    }
     this.__options = { ...(cfg.options ?? {}) };
     this.__plan = plan;
+    this.__sliding = cfg.sliding ?? true;
     this.__warn = warn ?? (() => {});
   }
 
   /** Whether reads on this entity are cached. */
   public enabledFor(entityKey: string): boolean {
     return this.__plan.cacheable.has(entityKey);
+  }
+
+  /** Whether this entity's TTL is fixed: its entries are stored without a
+   * window and read without renewal. */
+  private __fixed(entityKey: string): boolean {
+    return !(this.__plan.sliding.get(entityKey) ?? this.__sliding);
   }
 
   /** The cacher instance backing one entity's namespace (get-or-create). */
@@ -349,13 +390,18 @@ export class QueryCache {
   }
 
   /** Hash a query IR (plus the read's `decrypt` mode, which changes the
-   * cached shape) into a cache key. */
+   * cached shape) into a cache key. A fixed-TTL entity's keys also carry
+   * the mode, so it never reads, and thereby renews, an entry that a
+   * sliding Norm of the same name stored. */
   public keyFor(
     entityKey: string,
     q: unknown,
     decrypt: boolean,
   ): Promise<string> {
-    return digest(`${entityKey} ${decrypt ? 1 : 0} ${stringifyQuery(q)}`);
+    const mode = this.__fixed(entityKey) ? '\0fixed' : '';
+    return digest(
+      `${entityKey} ${decrypt ? 1 : 0}${mode} ${stringifyQuery(q)}`,
+    );
   }
 
   /**
@@ -368,7 +414,8 @@ export class QueryCache {
       const ttl = this.__plan.ttlSeconds.get(entityKey);
       const raw = await this.__engineFor(entityKey).get<unknown>(
         key,
-        ttl !== undefined && RENEW_ON_READ_ENGINES.has(this.engineName)
+        ttl !== undefined && RENEW_ON_READ_ENGINES.has(this.engineName) &&
+          !this.__fixed(entityKey)
           ? { expiry: ttl }
           : {},
       );
@@ -403,7 +450,8 @@ export class QueryCache {
   }
 
   /** Store a value under this entity's windowed TTL (each read resets
-   * the clock), or a fixed TTL on an engine in {@link FIXED_TTL_ENGINES}.
+   * the clock), or a fixed TTL when the entity's is fixed or the engine
+   * is in {@link FIXED_TTL_ENGINES}.
    * Nothing is stored when the entity was written since `slot` was
    * taken: the value predates that write, and its prune has already run.
    * No-op if the entity is not cacheable; a backend failure is swallowed
@@ -421,7 +469,8 @@ export class QueryCache {
       const engine = this.__engineFor(entityKey);
       await engine.set(slot.key, encodeForCache(value), {
         expiry: ttl,
-        window: !FIXED_TTL_ENGINES.has(this.engineName),
+        window: !this.__fixed(entityKey) &&
+          !FIXED_TTL_ENGINES.has(this.engineName),
       });
       stored = engine;
       // The check and the store are two steps. A write that pruned
@@ -543,6 +592,33 @@ function ttlSecondsOf(key: string, def: AnyDefinition): number | undefined {
   return seconds;
 }
 
+/** Read an entity's validated `cache.sliding`, or `undefined` when it
+ * follows the Norm's setting. */
+function slidingOf(key: string, def: AnyDefinition): boolean | undefined {
+  const { cache, cacheSliding: sliding } = def as {
+    cache?: unknown;
+    cacheSliding?: unknown;
+  };
+  if (sliding === undefined) return undefined;
+  if (typeof sliding !== 'boolean') {
+    throw new NormError(
+      `Entity '${key}': cache.sliding must be a boolean; got ${
+        JSON.stringify(sliding)
+      }.`,
+      { code: 'INVALID_CACHE_CONFIG' },
+    );
+  }
+  // Typed as required, but plain JS can leave it out: caching would be
+  // silently off while the entity asked for a TTL mode.
+  if (cache === undefined) {
+    throw new NormError(
+      `Entity '${key}': cache.sliding is set but cache.minutes is missing.`,
+      { code: 'INVALID_CACHE_CONFIG' },
+    );
+  }
+  return sliding;
+}
+
 /** Physical `${schema}\0${table}` and bare-`table` indices → entity
  * key, for resolving a stored query's source tables back to entities. */
 function tableIndex(
@@ -595,15 +671,19 @@ function collectSources(
  * transitively through composed views, with a cycle guard).
  *
  * @throws {NormError} `INVALID_CACHE_CONFIG` on a malformed or
- *   out-of-range per-entity `cache` value.
+ *   out-of-range per-entity `cache` value, a non-boolean
+ *   `cache.sliding`, or a `cache.sliding` without `cache.minutes`.
  */
 export function buildCachePlan(
   registry: Record<string, AnyDefinition>,
 ): CachePlan {
   const ttlSeconds = new Map<string, number>();
+  const sliding = new Map<string, boolean>();
   for (const [key, def] of Object.entries(registry)) {
     const seconds = ttlSecondsOf(key, def);
     if (seconds !== undefined) ttlSeconds.set(key, seconds);
+    const choice = slidingOf(key, def);
+    if (choice !== undefined) sliding.set(key, choice);
   }
   const cacheable = new Set(ttlSeconds.keys());
 
@@ -654,6 +734,7 @@ export function buildCachePlan(
 
   return {
     ttlSeconds,
+    sliding,
     cacheable,
     invalidates,
     ...foreignKeyDependents(registry),
