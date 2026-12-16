@@ -93,6 +93,8 @@ export type DocsOptions = OpenApiDocumentOptions & {
    * viewer), served by rapid's own script at `/__rapid/docs.js`. The
    * object form adds a sign-in form posting JSON to `login.path` and
    * reading `token` from the reply (a `pactAuth` `login()` route fits).
+   * The forms call this origin, with `server.api.prefix` in front of
+   * each path; `servers` does not change them.
    * @default false
    */
   tryIt?: boolean | {
@@ -265,13 +267,15 @@ export function docs<S extends RapidContextState = RapidContextState>(
       ? load()
       : Promise.reject(new RapidError('RAPID_NOT_FOUND'));
   const title = options.title ?? `${app.option('name')} API`;
+  // Try-it calls this origin and never reads `servers`: on this origin
+  // the documented paths answer as the api surface under its prefix.
+  const base = app.apiSurface?.prefix;
   const tryIt: DocsPageData['tryIt'] = options.tryIt === undefined ||
       options.tryIt === false || viewer !== 'rapid'
     ? false
-    : options.tryIt === true
-    ? {}
     : {
-      ...(options.tryIt.login !== undefined
+      ...(typeof options.tryIt === 'object' &&
+          options.tryIt.login !== undefined
         ? {
           login: {
             path: options.tryIt.login.path,
@@ -279,6 +283,7 @@ export function docs<S extends RapidContextState = RapidContextState>(
           },
         }
         : {}),
+      ...(base !== undefined ? { base } : {}),
     };
   const cache = new Map<string, Record<string, unknown>>();
 
@@ -295,12 +300,9 @@ export function docs<S extends RapidContextState = RapidContextState>(
           : body;
       }
       if (options.render !== undefined) {
-        const partOptions: DocsPartOptions = {
-          tryIt: page.tryIt !== false,
-          ...(page.tryIt !== false && page.tryIt.login
-            ? { login: page.tryIt.login }
-            : {}),
-        };
+        const partOptions: DocsPartOptions = page.tryIt === false
+          ? { tryIt: false }
+          : { tryIt: true, ...page.tryIt };
         const body = html`${options.render(page.doc, view, partOptions)}${
           page.tryIt !== false
             ? html`<script src="${page.scriptPath}" defer></script>`
