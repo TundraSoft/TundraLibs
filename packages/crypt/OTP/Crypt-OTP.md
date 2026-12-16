@@ -189,6 +189,19 @@ console.log(parsed.accountName); // 'user@example.com'
 console.log(parsed.period); // 30 (default)
 ```
 
+### `constantTimeEqual()`
+
+Compares two strings, or two byte arrays, without leaking through timing
+where they first differ — for codes, digests and secrets. Different lengths,
+or a string against a byte array, compare unequal.
+
+```typescript
+import { constantTimeEqual } from '@tundralibs/crypt/OTP';
+
+constantTimeEqual('123456', '123456'); // true
+constantTimeEqual(new Uint8Array([1, 2]), new Uint8Array([1, 3])); // false
+```
+
 ## Examples
 
 ### TOTP 2FA Setup

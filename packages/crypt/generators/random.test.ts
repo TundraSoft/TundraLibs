@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertThrows } from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
-import { randomFloat, randomInt, randomNumber } from './random.ts';
+import { randomBytes, randomFloat, randomInt, randomNumber } from './random.ts';
 
 describe('crypt.random', () => {
   describe('randomInt', () => {
@@ -253,5 +253,22 @@ describe('crypt.random', () => {
     }
 
     assert(maxRun <= 5, `Suspicious run length detected: ${maxRun}`);
+  });
+
+  describe('randomBytes', () => {
+    it('fills every byte, past one getRandomValues call', () => {
+      assertEquals(randomBytes(12).length, 12);
+      const big = randomBytes(70_000);
+      assertEquals(big.length, 70_000);
+      // The tail lies beyond the first 65,536-byte chunk; all zeros there
+      // would mean the second chunk was never filled.
+      assert(big.subarray(65_536).some((b) => b !== 0));
+    });
+
+    it('rejects lengths that are not positive integers', () => {
+      for (const bad of [0, -1, 1.5, Number.NaN, Number.MAX_VALUE]) {
+        assertThrows(() => randomBytes(bad), TypeError, 'positive integer');
+      }
+    });
   });
 });

@@ -270,9 +270,9 @@ export const generate = async (
 };
 
 /**
- * Compares two strings in constant time — for OTP codes, hex digests, API
- * secrets, or any value where a mismatch position must not leak through
- * timing.
+ * Compares two strings, or two byte arrays, in constant time — for OTP codes,
+ * hex digests, API secrets, or any value where a mismatch position must not
+ * leak through timing.
  *
  * Using `===` (or any byte-by-byte compare that short-circuits on the first
  * mismatch) leaks timing information about how many leading characters of a
@@ -282,20 +282,31 @@ export const generate = async (
  * running time depends only on the input lengths, not on their contents. A
  * length mismatch returns `false` (after still scanning every character).
  *
- * @param {string} a - First string.
- * @param {string} b - Second string.
- * @returns {boolean} `true` only when the strings are identical.
+ * Byte arrays are compared the same way, byte by byte; a string is never
+ * equal to a byte array.
+ *
+ * @param a - First string or byte array.
+ * @param b - Second value, of the same kind.
+ * @returns `true` only when the values are identical.
  */
-export const constantTimeEqual = (a: string, b: string): boolean => {
+export function constantTimeEqual(a: string, b: string): boolean;
+export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean;
+export function constantTimeEqual(
+  a: string | Uint8Array,
+  b: string | Uint8Array,
+): boolean {
+  if (typeof a !== typeof b) return false;
+  const at = (value: string | Uint8Array, i: number): number =>
+    typeof value === 'string' ? value.charCodeAt(i) || 0 : value[i] ?? 0;
   const length = Math.max(a.length, b.length);
   // A length difference alone must make the result false, but we still scan
   // the full length so the timing does not reveal where they diverge.
   let diff = a.length ^ b.length;
   for (let i = 0; i < length; i++) {
-    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+    diff |= at(a, i) ^ at(b, i);
   }
   return diff === 0;
-};
+}
 
 /**
  * OTP type for otpauth URL generation

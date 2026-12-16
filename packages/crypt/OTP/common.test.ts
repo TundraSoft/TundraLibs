@@ -307,6 +307,27 @@ describe('crypt.OTP.common', () => {
     asserts.assertEquals(otp2, otp3);
   });
 
+  it('constantTimeEqual - byte arrays, and never a string against bytes', () => {
+    const bytes = (...values: number[]) => new Uint8Array(values);
+    asserts.assertEquals(
+      constantTimeEqual(bytes(1, 2, 3), bytes(1, 2, 3)),
+      true,
+    );
+    asserts.assertEquals(
+      constantTimeEqual(bytes(1, 2, 3), bytes(1, 2, 4)),
+      false,
+    );
+    asserts.assertEquals(constantTimeEqual(bytes(1, 2), bytes(1, 2, 0)), false);
+    asserts.assertEquals(constantTimeEqual(bytes(), bytes()), true);
+    asserts.assertEquals(
+      constantTimeEqual(
+        '\u0001' as unknown as Uint8Array,
+        bytes(1),
+      ),
+      false,
+    );
+  });
+
   it('constantTimeEqual - Matching and mismatching codes', () => {
     // Identical strings compare equal.
     asserts.assertEquals(constantTimeEqual('123456', '123456'), true);

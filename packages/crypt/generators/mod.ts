@@ -21,6 +21,7 @@ export {
   generateAlphanumericSecret,
   generateBase32Secret,
   generateBase64Secret,
+  generateBase64UrlSecret,
   generateHexSecret,
   generatePassword,
   generateToken,
@@ -66,6 +67,7 @@ export {
 
 // Export random number generators
 export {
+  randomBytes,
   randomFloat,
   randomInt,
   randomNumber,
