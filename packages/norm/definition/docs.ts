@@ -17,7 +17,7 @@
  * @since 1.0.0
  */
 
-import { type ColumnSpec, isExpressionValue } from './Column.ts';
+import { BINARY_TYPES, type ColumnSpec, isExpressionValue } from './Column.ts';
 import type { AnyDefinition } from './schema.ts';
 import {
   entitiesOf,
@@ -55,11 +55,13 @@ function typeOf(spec: ColumnSpec): string {
   return spec.type;
 }
 
-/** Human rendering of a default slot. */
-function defaultOf(v: unknown): string {
+/** Human rendering of a default slot. A binary column's bytes, kept as
+ * hex, print as a `0x` literal. */
+function defaultOf(spec: ColumnSpec, v: unknown): string {
   if (v === undefined) return '';
   if (typeof v === 'function') return '(generated)';
   if (isExpressionValue(v)) return `expr:${v.$$_expression}`;
+  if (BINARY_TYPES.has(spec.type) && typeof v === 'string') return `0x${v}`;
   return JSON.stringify(v);
 }
 
@@ -312,8 +314,8 @@ export function toMarkdown(input: DocInput): string {
         def.columns as Record<string, ColumnSpec>,
       )
     ) {
-      const ins = defaultOf(spec.default?.insert);
-      const upd = defaultOf(spec.default?.update);
+      const ins = defaultOf(spec, spec.default?.insert);
+      const upd = defaultOf(spec, spec.default?.update);
       // Positional — an update-only default must not read as an
       // insert default.
       const defaults = ins === '' && upd === ''

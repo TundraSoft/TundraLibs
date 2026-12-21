@@ -449,6 +449,9 @@ fits is stored as the column's guardian returns it (trimmed or
 lower-cased by a `.guard()` that does so, a `time()` as `HH:MM:SS`),
 and encrypted and hashed where the column is. A default is stored as
 the same value written by the caller would be.
+A `Uint8Array` literal on a binary column is copied when the column is
+declared, and each row gets its own copy, so changing either array later
+leaves the default alone.
 
 An `ExpressionDefault` is `{ $$_expression: string, args?: unknown }`.
 The database evaluates it, so no `.guard()` and no `beforeWrite` applies

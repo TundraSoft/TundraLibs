@@ -184,8 +184,9 @@ export interface ColumnSpec<
    */
   readonly comment?: string;
   /** Canonicalized defaults per slot: `insert` fires when the payload
-   * omits the column, `update` on every update. Bigints and Dates are
-   * stored as strings; generators and DB expressions pass through. */
+   * omits the column, `update` on every update. Bigints, Dates and
+   * bytes are stored as strings, bytes as hex; generators and DB
+   * expressions pass through. */
   readonly default?: {
     readonly insert?: unknown;
     readonly update?: unknown;
@@ -253,12 +254,25 @@ export function isExpressionValue(v: unknown): v is ExpressionDefault {
   return typeof v === 'object' && v !== null && '$$_expression' in v;
 }
 
+/** Column types whose JS value is `Uint8Array`. @internal */
+export const BINARY_TYPES: ReadonlySet<string> = new Set([
+  'BLOB',
+  'BINARY',
+  'VARBINARY',
+]);
+
 /** Canonicalize a default for storage: bigint → string, Date → ISO
- * string; functions and DB expressions pass through untouched. */
-function storeDefault(v: unknown): unknown {
+ * string, bytes on a binary column of type `type` → hex string;
+ * functions and DB expressions pass through untouched. The string is
+ * norm's own copy: changing the caller's `Date` or `Uint8Array` later
+ * does not change the default. */
+function storeDefault(v: unknown, type: string): unknown {
   if (typeof v === 'function' || isExpressionValue(v)) return v;
   if (typeof v === 'bigint') return v.toString();
   if (v instanceof Date) return v.toISOString();
+  if (v instanceof Uint8Array && BINARY_TYPES.has(type)) {
+    return Array.from(v, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
   return v;
 }
 
@@ -327,7 +341,10 @@ export class ColumnBuilder<
     v: DefaultInput<NonNullable<T>>,
   ): _KeepHidden<this, ColumnBuilder<T, true>> {
     return new ColumnBuilder<T, true>(this._with<T, true>({
-      default: { ...this.spec.default, insert: storeDefault(v) },
+      default: {
+        ...this.spec.default,
+        insert: storeDefault(v, this.spec.type),
+      },
     })) as _KeepHidden<this, ColumnBuilder<T, true>>;
   }
 
@@ -338,7 +355,10 @@ export class ColumnBuilder<
    */
   public defaultOnUpdate(v: DefaultInput<NonNullable<T>>): this {
     return this._clone({
-      default: { ...this.spec.default, update: storeDefault(v) },
+      default: {
+        ...this.spec.default,
+        update: storeDefault(v, this.spec.type),
+      },
     });
   }
 
@@ -501,7 +521,10 @@ export class StringColumnBuilder<
     v: DefaultInput<NonNullable<T>>,
   ): _KeepHidden<this, StringColumnBuilder<T, true>> {
     return new StringColumnBuilder<T, true>(this._with<T, true>({
-      default: { ...this.spec.default, insert: storeDefault(v) },
+      default: {
+        ...this.spec.default,
+        insert: storeDefault(v, this.spec.type),
+      },
     })) as _KeepHidden<this, StringColumnBuilder<T, true>>;
   }
 }
@@ -538,7 +561,10 @@ export class EncryptedColumnBuilder<
     v: DefaultInput<NonNullable<T>>,
   ): _KeepHidden<this, EncryptedColumnBuilder<T, true>> {
     return new EncryptedColumnBuilder<T, true>(this._with<T, true>({
-      default: { ...this.spec.default, insert: storeDefault(v) },
+      default: {
+        ...this.spec.default,
+        insert: storeDefault(v, this.spec.type),
+      },
     })) as _KeepHidden<this, EncryptedColumnBuilder<T, true>>;
   }
 
@@ -599,7 +625,10 @@ export class HashedColumnBuilder<
     v: DefaultInput<NonNullable<T>>,
   ): _KeepHidden<this, HashedColumnBuilder<T, true>> {
     return new HashedColumnBuilder<T, true>(this._with<T, true>({
-      default: { ...this.spec.default, insert: storeDefault(v) },
+      default: {
+        ...this.spec.default,
+        insert: storeDefault(v, this.spec.type),
+      },
     })) as _KeepHidden<this, HashedColumnBuilder<T, true>>;
   }
 }
@@ -626,7 +655,10 @@ export class NumberColumnBuilder<
     v: DefaultInput<NonNullable<T>>,
   ): _KeepHidden<this, NumberColumnBuilder<T, true>> {
     return new NumberColumnBuilder<T, true>(this._with<T, true>({
-      default: { ...this.spec.default, insert: storeDefault(v) },
+      default: {
+        ...this.spec.default,
+        insert: storeDefault(v, this.spec.type),
+      },
     })) as _KeepHidden<this, NumberColumnBuilder<T, true>>;
   }
 }
@@ -653,7 +685,10 @@ export class DateColumnBuilder<
     v: DefaultInput<NonNullable<T>>,
   ): _KeepHidden<this, DateColumnBuilder<T, true>> {
     return new DateColumnBuilder<T, true>(this._with<T, true>({
-      default: { ...this.spec.default, insert: storeDefault(v) },
+      default: {
+        ...this.spec.default,
+        insert: storeDefault(v, this.spec.type),
+      },
     })) as _KeepHidden<this, DateColumnBuilder<T, true>>;
   }
 }
@@ -690,7 +725,10 @@ export class DigestColumnBuilder<
     v: DefaultInput<NonNullable<T>>,
   ): _KeepHidden<this, DigestColumnBuilder<T, true>> {
     return new DigestColumnBuilder<T, true>(this._with<T, true>({
-      default: { ...this.spec.default, insert: storeDefault(v) },
+      default: {
+        ...this.spec.default,
+        insert: storeDefault(v, this.spec.type),
+      },
     })) as _KeepHidden<this, DigestColumnBuilder<T, true>>;
   }
 
@@ -808,7 +846,10 @@ export class JsonColumnBuilder<
     v: DefaultInput<NonNullable<T>>,
   ): _KeepHidden<this, JsonColumnBuilder<T, true>> {
     return new JsonColumnBuilder<T, true>(this._with<T, true>({
-      default: { ...this.spec.default, insert: storeDefault(v) },
+      default: {
+        ...this.spec.default,
+        insert: storeDefault(v, this.spec.type),
+      },
     })) as _KeepHidden<this, JsonColumnBuilder<T, true>>;
   }
 
@@ -859,7 +900,10 @@ export class EnumColumnBuilder<
     v: DefaultInput<NonNullable<T>>,
   ): _KeepHidden<this, EnumColumnBuilder<T, true>> {
     return new EnumColumnBuilder<T, true>(this._with<T, true>({
-      default: { ...this.spec.default, insert: storeDefault(v) },
+      default: {
+        ...this.spec.default,
+        insert: storeDefault(v, this.spec.type),
+      },
     })) as _KeepHidden<this, EnumColumnBuilder<T, true>>;
   }
 
@@ -1133,7 +1177,9 @@ export const Column = {
   enum: columnEnum,
   /** Raw bytes (`BLOB`). Values ride as `Uint8Array`. Binary columns
    * cannot `encrypt()` — the crypto codec is text-canonical; encrypt
-   * the encoded text form instead if you need that. */
+   * the encoded text form instead if you need that. A `Uint8Array`
+   * literal `default()` / `defaultOnUpdate()` is copied when declared,
+   * and every row gets a fresh `Uint8Array` of those bytes. */
   blob: (): ColumnBuilder<Uint8Array> =>
     new ColumnBuilder<Uint8Array>({ type: 'BLOB' }),
   /** Fixed-length raw bytes (`BINARY(n)`). Values ride as `Uint8Array`;

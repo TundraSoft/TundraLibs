@@ -38,7 +38,7 @@ import {
 } from '@tundralibs/guardian';
 import { asUtc, isDateText, rollsOver, toTimeOfDay } from './calendar.ts';
 import type { ColumnSpec } from './definition/mod.ts';
-import { isExpressionValue } from './definition/Column.ts';
+import { BINARY_TYPES, isExpressionValue } from './definition/Column.ts';
 import { NormValidationError, type ValidationIssue } from './errors/mod.ts';
 
 // Re-exported for the runtime importers (compile.ts / Repo.ts) that
@@ -177,7 +177,7 @@ function buildBase(spec: ColumnSpec) {
     );
   }
 
-  if (type === 'BLOB' || type === 'BINARY' || type === 'VARBINARY') {
+  if (BINARY_TYPES.has(type)) {
     if (spec.guard !== undefined) return spec.guard;
     return Guardian.unknown().refine(
       (v) => v instanceof Uint8Array,
@@ -192,14 +192,23 @@ function buildBase(spec: ColumnSpec) {
 
 /**
  * Rehydrate a stored literal default to the column's JS value type
- * (bigint-as-string → BigInt, ISO string → Date). Functions pass
- * through untouched (called by the Guardian per parse).
+ * (bigint-as-string → BigInt, ISO string → Date, hex → a generator of
+ * a fresh `Uint8Array` per use, so a row that changes its bytes cannot
+ * change the default). Functions pass through untouched (called by the
+ * Guardian per parse).
  */
 export function rehydrateDefault(spec: ColumnSpec, v: unknown): unknown {
   if (typeof v === 'function') return v;
   if (spec.type === 'BIGINT' && typeof v === 'string') return BigInt(v);
   if (DATE_TYPES.has(spec.type) && typeof v === 'string') {
     return new Date(asUtc(v));
+  }
+  if (BINARY_TYPES.has(spec.type) && typeof v === 'string') {
+    return () =>
+      Uint8Array.from(
+        { length: v.length / 2 },
+        (_, i) => Number.parseInt(v.slice(i * 2, i * 2 + 2), 16),
+      );
   }
   return v;
 }
