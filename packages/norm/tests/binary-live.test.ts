@@ -3,14 +3,17 @@
  * MongoDB: a `Uint8Array` is written as its bytes, read back as a plain
  * `Uint8Array`, and finds, updates and deletes its row as a filter value,
  * directly, under `$eq` and in `$in`; an upsert on a binary conflict key
- * matches the stored row by its bytes. Engines that are unreachable are
- * skipped, not failed, unless `LIVE_DB_REQUIRED=true`.
+ * matches the stored row by its bytes; a `Uint8Array` default fills a row
+ * that leaves its column out, each row with its own copy of the bytes.
+ * Engines that are unreachable are skipped, not failed, unless
+ * `LIVE_DB_REQUIRED=true`.
  *
  * Each server gets a database of its own, dropped afterwards.
  *
  * @module
  */
 
+import { Buffer } from 'node:buffer';
 import { afterAll, describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { makeTempDir, removeDir } from '@tundralibs/compat/file';
@@ -65,7 +68,20 @@ const Files = Entity('bin_files', {
   unique: { tag: ['tag'] },
   fk: { Owner: { model: 'Owners', on: { ownerId: 'id' } } },
 });
-const open = (norm: Norm) => norm.use(Schema('Binary', { Owners, Files }));
+// Changed below, after the column copied it.
+const MARK = new Uint8Array([0xca, 0xfe]);
+const Stamps = Entity('bin_stamps', {
+  id: Column.integer(),
+  note: Column.integer().nullable(),
+  mark: Column.binary(2).default(MARK),
+  // Reverses the array it is given in place, as a careless transform
+  // might: a default handed out twice would come back unreversed.
+  seal: Column.varbinary(4).beforeWrite((v) => v.reverse())
+    .default(new Uint8Array([1, 2, 3])).defaultOnUpdate(Buffer.from([7, 8])),
+}, { pk: ['id'] });
+MARK.fill(0);
+const open = (norm: Norm) =>
+  norm.use(Schema('Binary', { Owners, Files, Stamps }));
 type Db = ReturnType<typeof open>;
 
 type Admin = {
@@ -279,6 +295,22 @@ for (const fx of FIXTURES) {
       const r = await files().delete({ '@tag': { $eq: tag() } });
       asserts.assertEquals(r.count, 1);
       asserts.assertEquals((await files().find({})).data, []);
+    });
+
+    it('fills a left-out binary column with its default, a fresh copy per row', async () => {
+      const stamps = db!.repo('Stamps');
+      const first = await stamps.insert({ id: 1 });
+      // What a row received is the caller's to change.
+      (first.data[0]!.mark as Uint8Array).fill(0);
+      await stamps.insert({ id: 2 });
+      for (let i = 0; i < 2; i++) {
+        await stamps.update({ note: i }, { '@id': 2 });
+      }
+      const rows = (await stamps.find({}, { orderBy: { '@id': 'ASC' } })).data;
+      asserts.assertEquals(
+        rows.map((r) => [bytesOf(r.mark), bytesOf(r.seal)]),
+        [[[0xca, 0xfe], [3, 2, 1]], [[0xca, 0xfe], [8, 7]]],
+      );
     });
   });
 }

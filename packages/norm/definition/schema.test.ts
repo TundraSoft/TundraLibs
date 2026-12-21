@@ -355,6 +355,7 @@ describe('norm.schema (Schema + use + docs)', () => {
       id: Column.integer().comment('surrogate key'),
       status: Column.enum(['on', 'off']),
       touched: Column.timestamp().defaultOnUpdate(() => new Date()),
+      mark: Column.binary(2).default(new Uint8Array([0, 255])),
     }, {
       pk: ['id'],
       comment: 'hook demo',
@@ -379,6 +380,8 @@ describe('norm.schema (Schema + use + docs)', () => {
     asserts.assertStringIncludes(md, 'expr:UUID');
     // Defaults stay positional: update-only ≠ insert-only.
     asserts.assertStringIncludes(md, '— / (generated)');
+    // Bytes print as a binary literal, not as a JSON string.
+    asserts.assertStringIncludes(md, '| 0x00ff / — |');
   });
 
   it('docs render VIEW logical FKs + reverse edges (M2M-via-view)', () => {

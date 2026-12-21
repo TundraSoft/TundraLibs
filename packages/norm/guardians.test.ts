@@ -5,6 +5,7 @@
  * paths — direct, no repo pipeline.
  */
 
+import { Buffer } from 'node:buffer';
 import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { Guardian, GuardianError } from '@tundralibs/guardian';
@@ -239,6 +240,38 @@ describe('norm.guardians (cell guardians + validateRows)', () => {
     const fn = () => 7;
     asserts.assertEquals(rehydrateDefault(Specs.int, fn), fn);
     asserts.assertEquals(rehydrateDefault(Specs.int, 7), 7);
+  });
+
+  it('a binary default: kept as declared, a fresh plain Uint8Array per use', () => {
+    for (
+      const col of [Column.blob(), Column.binary(2), Column.varbinary(4)]
+    ) {
+      const declared = new Uint8Array([1, 2]);
+      const def = Entity('bin_default', {
+        id: Column.integer(),
+        b: col.default(declared).defaultOnUpdate(Buffer.from([3, 4])),
+        e: col.default(new Uint8Array(0)),
+      }, { pk: ['id'] });
+      // Changing the caller's array after defining it changes nothing.
+      declared[0] = 9;
+      const { insert, update } = buildWriteGuardians(
+        def.columns as unknown as Record<string, ColumnSpec>,
+      );
+      const first = insert.parse({ id: 1 }) as { b: Uint8Array };
+      first.b[1] = 9;
+      const second = insert.parse({ id: 2 }) as { b: Uint8Array; e: unknown };
+      asserts.assertEquals([...second.b], [1, 2]);
+      asserts.assertEquals(second.e, new Uint8Array(0));
+      const touched = update.parse({}) as { b: Uint8Array };
+      asserts.assertStrictEquals(
+        Object.getPrototypeOf(touched.b),
+        Uint8Array.prototype,
+      );
+      asserts.assertEquals([...touched.b], [3, 4]);
+    }
+    // Only a binary column turns bytes into hex.
+    const forced = Column.json().default(new Uint8Array(2) as never);
+    asserts.assertInstanceOf(forced.spec.default?.insert, Uint8Array);
   });
 
   it('rehydrateDefault: a date-time default that names no offset is UTC', () => {
