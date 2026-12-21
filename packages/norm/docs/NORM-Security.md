@@ -58,8 +58,8 @@ upsert keys need a deterministic digest rather than the ciphertext
 itself.
 
 The whole surface is correct by construction. `.hash()` exists only
-after `.encrypt()`; `.guard()` must chain before `.encrypt()` because it
-constrains the plaintext; and `Column.hash(algo)` exposes no
+after `.encrypt()`; `.guard()` chains before or after `.encrypt()` and
+checks the plaintext; and `Column.hash(algo)` exposes no
 `.encrypt()`. Invalid combinations do not type-check.
 
 This page expands the

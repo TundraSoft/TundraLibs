@@ -71,7 +71,7 @@ describe('norm.definition-edges (builders + validation + emitters)', () => {
     );
   });
 
-  it('encrypt() on every value kind: logical type kept, validators must precede', () => {
+  it('encrypt() on every value kind: logical type kept, guards kept', () => {
     const E = Entity('vault', {
       id: Column.integer(),
       bornAt: Column.timestamp()

@@ -25,9 +25,8 @@
  * and decodes it back on read, and migrations project the PHYSICAL
  * column to TEXT.
  *
- * Chain-order rule: `encrypt()` narrows the surface to the encrypted
- * builder, so `.guard()` must come BEFORE `encrypt()` — it runs against
- * the plaintext. Everything else (`nullable` / `default` / `comment` /
+ * `.guard()` may chain before or after `encrypt()`: either way it runs
+ * against the plaintext, in the column's own type. Everything else (`nullable` / `default` / `comment` /
  * `hidden` / `beforeWrite` / …) preserves the builder kind — and the
  * `.hidden()` brand — and chains anywhere.
  *
@@ -486,7 +485,8 @@ export class ColumnBuilder<
    * type is unchanged while the PHYSICAL column becomes TEXT.
    * Implies the column is not filterable — random-IV ciphertext never
    * matches an equality predicate (chain `.hash()` for lookups).
-   * Validators constrain the plaintext, so they must chain BEFORE.
+   * `.guard()` checks the plaintext before encryption, whichever side
+   * of `encrypt()` it chains on.
    */
   public encrypt(): _KeepHidden<this, EncryptedColumnBuilder<T, Opt>> {
     return new EncryptedColumnBuilder<T, Opt>(
@@ -498,7 +498,7 @@ export class ColumnBuilder<
 /**
  * String-kind builder — keeps `T extends string` through the chain, so
  * `.guard()` (inherited from {@linkcode ColumnBuilder}) stays pinned to
- * `StringGuardian` and must precede `encrypt()` (it constrains the
+ * `StringGuardian`, before or after `encrypt()` (it constrains the
  * PLAINTEXT).
  */
 export class StringColumnBuilder<
@@ -531,8 +531,8 @@ export class StringColumnBuilder<
 
 /**
  * Encrypted builder (any value kind) — the only place `hash()`
- * exists. Validators are gone from this surface by design: they
- * constrain the PLAINTEXT and must chain before `encrypt()`.
+ * exists. `.guard()` (inherited) still checks the PLAINTEXT, pinned to
+ * the plaintext type's guardian.
  */
 export class EncryptedColumnBuilder<
   T = string,
