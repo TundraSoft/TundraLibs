@@ -19,6 +19,8 @@ import {
   addForeignKey,
   addIndex,
   assign,
+  blankDefault,
+  defaultFormsFor,
   editColumn,
   editEntity,
   exampleOf,
@@ -26,6 +28,7 @@ import {
   flagStates,
   keyColumnChoices,
   kindOf,
+  literalFromText,
   moveColumn,
   removeColumn,
   removeEntity,
@@ -379,6 +382,7 @@ function generalCard(ctx, entity) {
       ctx.commit(renameEntity(ctx.design, entity.key, to), to);
     },
   });
+  keyInput.maxLength = ctx.catalogue.maxKeyLength;
   const fields = [
     field('Key (name in code)', 'ed-key', keyInput),
     field(
@@ -1278,32 +1282,49 @@ function defaultEditor(ctx, entity, col, slot) {
   const form = d === undefined
     ? ''
     : ctx.catalogue.defaultForms.find((f) => f in d) ?? '';
+  const forms = defaultFormsFor(ctx.catalogue, col);
+  if (form !== '' && !forms.includes(form)) forms.unshift(form);
   const edit = (fn) =>
     ctx.commit(editColumn(ctx.design, entity.key, col.name, fn));
-  const blank = {
-    value: '',
-    bigint: '0',
-    date: new Date(0).toISOString(),
-    expression: 'NOW',
-    code: '() => undefined',
-  };
   const id = `cd-${slot}`;
+  const kind = factoryOf(ctx, col.use)?.valueKind;
+  const values = Array.isArray(col.values) ? col.values : col.values?.bigint;
   let control = null;
-  if (form === 'value') {
+  if ((form === 'value' || form === 'bigint') && Array.isArray(values)) {
+    control = select({
+      id: `${id}-${form}`,
+      value: String(d[form]),
+      ariaLabel: `${slot} value`,
+      path: `${base}.${form}`,
+      options: values.map((v) => ({ value: String(v), label: String(v) })),
+      onChange: (v) =>
+        edit((c) => (c[slot] = {
+          [form]: values.find((x) => String(x) === v) ?? v,
+        })),
+    });
+  } else if (form === 'value' && kind === 'boolean') {
+    control = segmented({
+      id: `${id}-value`,
+      ariaLabel: `${slot} value`,
+      value: String(d.value),
+      options: [{ value: 'true', label: 'true' }, {
+        value: 'false',
+        label: 'false',
+      }],
+      onChange: (v) => edit((c) => (c[slot] = { value: v === 'true' })),
+    });
+  } else if (form === 'value') {
+    const label = ctx.catalogue.literalDefaults[kind]?.label;
     control = input({
       id: `${id}-value`,
-      value: JSON.stringify(d.value),
-      ariaLabel: `${slot} value as JSON`,
+      value: typeof d.value === 'string' ? d.value : JSON.stringify(d.value),
+      ariaLabel: `${slot} value${label ? `, ${label}` : ''}`,
+      placeholder: label,
       path: `${base}.value`,
-      onCommit: (v) => {
-        let parsed;
-        try {
-          parsed = JSON.parse(v);
-        } catch {
-          parsed = v;
-        }
-        edit((c) => (c[slot] = { value: parsed }));
-      },
+      onCommit: (v) =>
+        edit((c) => (c[slot] = {
+          value: literalFromText(ctx.catalogue, col, v),
+        })),
     });
   } else if (form === 'expression') {
     control = el(
@@ -1364,10 +1385,16 @@ function defaultEditor(ctx, entity, col, slot) {
       value: form,
       options: [
         { value: '', label: 'none' },
-        ...ctx.catalogue.defaultForms.map((f) => ({ value: f, label: f })),
+        ...forms.map((f) => ({ value: f, label: f })),
       ],
       onChange: (v) =>
-        edit((c) => assign(c, slot, v === '' ? undefined : { [v]: blank[v] })),
+        edit((c) =>
+          assign(
+            c,
+            slot,
+            v === '' ? undefined : blankDefault(ctx.catalogue, col, v),
+          )
+        ),
     }),
     control,
   );

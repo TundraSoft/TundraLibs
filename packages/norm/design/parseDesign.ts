@@ -28,7 +28,8 @@ type Json = Record<string, unknown>;
 
 /** What an entity key and the schema name must match. */
 export const KEY_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
-const MAX_KEY_LENGTH = 64;
+/** The longest entity key. */
+export const MAX_KEY_LENGTH = 64;
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 /** A canonical integer: `007n` does not parse. */
 const BIGINT_TEXT = /^(0|-?[1-9]\d*)$/;
@@ -462,7 +463,7 @@ function checkDefault(
 
 /** What a literal default must be on each kind of column: the form, and
  * for `value` the JavaScript type, the column's TypeScript type allows. */
-const LITERALS: Record<
+export const LITERALS: Record<
   Exclude<CatalogueFactory['valueKind'], 'enum'>,
   { form: string; fits?: (v: unknown) => boolean; label?: string } | undefined
 > = {

@@ -1352,6 +1352,8 @@ import {
   addForeignKey,
   addIndex,
   assign,
+  blankDefault,
+  defaultFormsFor,
   editColumn,
   editEntity,
   exampleOf,
@@ -1359,6 +1361,7 @@ import {
   flagStates,
   keyColumnChoices,
   kindOf,
+  literalFromText,
   moveColumn,
   removeColumn,
   removeEntity,
@@ -1712,6 +1715,7 @@ function generalCard(ctx, entity) {
       ctx.commit(renameEntity(ctx.design, entity.key, to), to);
     },
   });
+  keyInput.maxLength = ctx.catalogue.maxKeyLength;
   const fields = [
     field('Key (name in code)', 'ed-key', keyInput),
     field(
@@ -2611,32 +2615,49 @@ function defaultEditor(ctx, entity, col, slot) {
   const form = d === undefined
     ? ''
     : ctx.catalogue.defaultForms.find((f) => f in d) ?? '';
+  const forms = defaultFormsFor(ctx.catalogue, col);
+  if (form !== '' && !forms.includes(form)) forms.unshift(form);
   const edit = (fn) =>
     ctx.commit(editColumn(ctx.design, entity.key, col.name, fn));
-  const blank = {
-    value: '',
-    bigint: '0',
-    date: new Date(0).toISOString(),
-    expression: 'NOW',
-    code: '() => undefined',
-  };
   const id = \`cd-\${slot}\`;
+  const kind = factoryOf(ctx, col.use)?.valueKind;
+  const values = Array.isArray(col.values) ? col.values : col.values?.bigint;
   let control = null;
-  if (form === 'value') {
+  if ((form === 'value' || form === 'bigint') && Array.isArray(values)) {
+    control = select({
+      id: \`\${id}-\${form}\`,
+      value: String(d[form]),
+      ariaLabel: \`\${slot} value\`,
+      path: \`\${base}.\${form}\`,
+      options: values.map((v) => ({ value: String(v), label: String(v) })),
+      onChange: (v) =>
+        edit((c) => (c[slot] = {
+          [form]: values.find((x) => String(x) === v) ?? v,
+        })),
+    });
+  } else if (form === 'value' && kind === 'boolean') {
+    control = segmented({
+      id: \`\${id}-value\`,
+      ariaLabel: \`\${slot} value\`,
+      value: String(d.value),
+      options: [{ value: 'true', label: 'true' }, {
+        value: 'false',
+        label: 'false',
+      }],
+      onChange: (v) => edit((c) => (c[slot] = { value: v === 'true' })),
+    });
+  } else if (form === 'value') {
+    const label = ctx.catalogue.literalDefaults[kind]?.label;
     control = input({
       id: \`\${id}-value\`,
-      value: JSON.stringify(d.value),
-      ariaLabel: \`\${slot} value as JSON\`,
+      value: typeof d.value === 'string' ? d.value : JSON.stringify(d.value),
+      ariaLabel: \`\${slot} value\${label ? \`, \${label}\` : ''}\`,
+      placeholder: label,
       path: \`\${base}.value\`,
-      onCommit: (v) => {
-        let parsed;
-        try {
-          parsed = JSON.parse(v);
-        } catch {
-          parsed = v;
-        }
-        edit((c) => (c[slot] = { value: parsed }));
-      },
+      onCommit: (v) =>
+        edit((c) => (c[slot] = {
+          value: literalFromText(ctx.catalogue, col, v),
+        })),
     });
   } else if (form === 'expression') {
     control = el(
@@ -2697,10 +2718,16 @@ function defaultEditor(ctx, entity, col, slot) {
       value: form,
       options: [
         { value: '', label: 'none' },
-        ...ctx.catalogue.defaultForms.map((f) => ({ value: f, label: f })),
+        ...forms.map((f) => ({ value: f, label: f })),
       ],
       onChange: (v) =>
-        edit((c) => assign(c, slot, v === '' ? undefined : { [v]: blank[v] })),
+        edit((c) =>
+          assign(
+            c,
+            slot,
+            v === '' ? undefined : blankDefault(ctx.catalogue, col, v),
+          )
+        ),
     }),
     control,
   );
@@ -4116,6 +4143,79 @@ export function setColumnType(design, key, name, use, catalogue) {
     if (col.hash === true && col.encrypt !== true) delete col.hash;
     e.columns[i] = col;
   });
+}
+
+/** The literal forms the catalogue knows (\`value\`, \`bigint\`, \`date\`). */
+const literalForms = (catalogue) =>
+  new Set(
+    Object.values(catalogue.literalDefaults).filter(Boolean).map((r) => r.form),
+  );
+
+/** The literal default form of \`column\`: its value kind's, or for an enum
+ * the one its values take; undefined when it takes none. */
+function literalFormOf(catalogue, column) {
+  const factory = catalogueFactory(catalogue, column.use);
+  if (factory === undefined) return undefined;
+  if (factory.valueKind === 'enum') {
+    return Array.isArray(column.values?.bigint) ? 'bigint' : 'value';
+  }
+  return catalogue.literalDefaults[factory.valueKind]?.form;
+}
+
+/** The default forms \`column\` may take: its literal form first, then the
+ * non-literal ones (\`expression\`, \`code\`). */
+export function defaultFormsFor(catalogue, column) {
+  const literal = literalFormOf(catalogue, column);
+  const others = catalogue.defaultForms.filter((f) =>
+    !literalForms(catalogue).has(f)
+  );
+  return literal === undefined ? others : [literal, ...others];
+}
+
+const BLANK_VALUES = {
+  string: '',
+  time: '00:00:00',
+  number: 0,
+  boolean: false,
+  json: {},
+};
+
+/** A starting default of \`form\` for \`column\`, one parseDesign accepts. */
+export function blankDefault(catalogue, column, form) {
+  if (form === 'code') return { code: '() => undefined' };
+  if (form === 'expression') return { expression: 'NOW' };
+  if (form === 'date') return { date: '1970-01-01T00:00:00Z' };
+  const kind = catalogueFactory(catalogue, column.use)?.valueKind;
+  if (kind === 'enum') {
+    const values = Array.isArray(column.values)
+      ? column.values
+      : column.values?.bigint ?? [];
+    return { [form]: values[0] ?? '' };
+  }
+  if (form === 'bigint') return { bigint: '0' };
+  return { value: copy(BLANK_VALUES[kind] ?? '') };
+}
+
+/** Text typed for a \`value\` default, as the value \`column\` takes. Text
+ * that does not convert is kept, for the check to report. */
+export function literalFromText(catalogue, column, text) {
+  const kind = catalogueFactory(catalogue, column.use)?.valueKind;
+  const numeric = kind === 'number' ||
+    (kind === 'enum' && column.values?.every?.((v) => typeof v === 'number'));
+  if (numeric && text.trim() !== '' && Number.isFinite(Number(text))) {
+    return Number(text);
+  }
+  if (kind === 'boolean' && (text === 'true' || text === 'false')) {
+    return text === 'true';
+  }
+  if (kind === 'json') {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  }
+  return text;
 }
 
 /** Apply \`fn\` to a copy of column \`name\` of entity \`key\`. */

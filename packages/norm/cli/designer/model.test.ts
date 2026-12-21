@@ -294,6 +294,71 @@ describe('model: columns', () => {
   });
 });
 
+describe('model: defaults', () => {
+  const columns: Any[] = [
+    { name: 'a', use: 'varchar', length: 10 },
+    { name: 'b', use: 'integer' },
+    { name: 'c', use: 'bigint' },
+    { name: 'd', use: 'timestamp' },
+    { name: 'e', use: 'boolean' },
+    { name: 'f', use: 'json' },
+    { name: 'g', use: 'enum', values: ['on', 'off'] },
+    { name: 'h', use: 'enum', values: { bigint: ['1', '2'] } },
+    { name: 'i', use: 'time' },
+  ];
+
+  it('offers each column the literal form its value kind takes, then expression and code', () => {
+    const forms = (col: Any) => m.defaultFormsFor(CATALOGUE, col);
+    asserts.assertEquals(forms(columns[0]), ['value', 'expression', 'code']);
+    asserts.assertEquals(forms(columns[2]), ['bigint', 'expression', 'code']);
+    asserts.assertEquals(forms(columns[3]), ['date', 'expression', 'code']);
+    asserts.assertEquals(forms(columns[7]), ['bigint', 'expression', 'code']);
+    asserts.assertEquals(forms({ name: 'x', use: 'blob' }), [
+      'expression',
+      'code',
+    ]);
+  });
+
+  it('starts every offered form with a default parseDesign accepts', () => {
+    for (const col of columns) {
+      for (const form of m.defaultFormsFor(CATALOGUE, col)) {
+        const design = {
+          format: 1,
+          name: 'Shop',
+          entities: [{
+            key: 'Items',
+            name: 'items',
+            columns: [
+              { name: 'id', use: 'integer' },
+              { ...col, default: m.blankDefault(CATALOGUE, col, form) },
+            ],
+            pk: ['id'],
+          }],
+        };
+        asserts.assertEquals(
+          [col.use, form, parseDesign(design).issues],
+          [col.use, form, []],
+        );
+      }
+    }
+  });
+
+  it('reads typed text as the value the column takes, keeping text that does not convert', () => {
+    const read = (col: Any, text: string) =>
+      m.literalFromText(CATALOGUE, col, text);
+    asserts.assertStrictEquals(read(columns[1], '42'), 42);
+    asserts.assertStrictEquals(read(columns[1], 'x'), 'x');
+    asserts.assertStrictEquals(read(columns[0], '42'), '42');
+    asserts.assertStrictEquals(read(columns[4], 'true'), true);
+    asserts.assertEquals(read(columns[5], '{"a":1}'), { a: 1 });
+    asserts.assertStrictEquals(read(columns[5], '{'), '{');
+    asserts.assertStrictEquals(
+      read({ name: 'x', use: 'enum', values: [1, 2] }, '2'),
+      2,
+    );
+  });
+});
+
 describe('model: keys, groups, layout, paths', () => {
   it('adds a foreign key on the target primary key, with a fresh alias', () => {
     let d = m.addForeignKey(SHOP, 'Orders', 'Users');

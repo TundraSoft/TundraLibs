@@ -11,6 +11,8 @@ import {
   type DesignEntity,
   type DesignForeignKey,
   KEY_PATTERN,
+  LITERALS,
+  MAX_KEY_LENGTH,
   RESERVED_KEYS,
 } from '../../design/mod.ts';
 
@@ -55,7 +57,17 @@ export function designerCatalogue(): Record<string, unknown> {
     defaultForms: Object.keys(DEFAULT_FORMS),
     digestAlgorithms: COLUMN_CATALOGUE.find((f) => f.name === 'hash')!
       .params.find((p) => p.name === 'algorithm')!.choices,
+    // The literal default each value kind takes (parseDesign's rule):
+    // its form and, for `value`, what the value must be; null for none.
+    // An enum column's form follows its values, so it is not listed.
+    literalDefaults: Object.fromEntries(
+      Object.entries(LITERALS).map(([kind, rule]) => [
+        kind,
+        rule === undefined ? null : { form: rule.form, label: rule.label },
+      ]),
+    ),
     keyPattern: KEY_PATTERN.source,
+    maxKeyLength: MAX_KEY_LENGTH,
     reservedKeys: RESERVED_KEYS,
   };
 }

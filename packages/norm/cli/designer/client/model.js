@@ -378,6 +378,79 @@ export function setColumnType(design, key, name, use, catalogue) {
   });
 }
 
+/** The literal forms the catalogue knows (`value`, `bigint`, `date`). */
+const literalForms = (catalogue) =>
+  new Set(
+    Object.values(catalogue.literalDefaults).filter(Boolean).map((r) => r.form),
+  );
+
+/** The literal default form of `column`: its value kind's, or for an enum
+ * the one its values take; undefined when it takes none. */
+function literalFormOf(catalogue, column) {
+  const factory = catalogueFactory(catalogue, column.use);
+  if (factory === undefined) return undefined;
+  if (factory.valueKind === 'enum') {
+    return Array.isArray(column.values?.bigint) ? 'bigint' : 'value';
+  }
+  return catalogue.literalDefaults[factory.valueKind]?.form;
+}
+
+/** The default forms `column` may take: its literal form first, then the
+ * non-literal ones (`expression`, `code`). */
+export function defaultFormsFor(catalogue, column) {
+  const literal = literalFormOf(catalogue, column);
+  const others = catalogue.defaultForms.filter((f) =>
+    !literalForms(catalogue).has(f)
+  );
+  return literal === undefined ? others : [literal, ...others];
+}
+
+const BLANK_VALUES = {
+  string: '',
+  time: '00:00:00',
+  number: 0,
+  boolean: false,
+  json: {},
+};
+
+/** A starting default of `form` for `column`, one parseDesign accepts. */
+export function blankDefault(catalogue, column, form) {
+  if (form === 'code') return { code: '() => undefined' };
+  if (form === 'expression') return { expression: 'NOW' };
+  if (form === 'date') return { date: '1970-01-01T00:00:00Z' };
+  const kind = catalogueFactory(catalogue, column.use)?.valueKind;
+  if (kind === 'enum') {
+    const values = Array.isArray(column.values)
+      ? column.values
+      : column.values?.bigint ?? [];
+    return { [form]: values[0] ?? '' };
+  }
+  if (form === 'bigint') return { bigint: '0' };
+  return { value: copy(BLANK_VALUES[kind] ?? '') };
+}
+
+/** Text typed for a `value` default, as the value `column` takes. Text
+ * that does not convert is kept, for the check to report. */
+export function literalFromText(catalogue, column, text) {
+  const kind = catalogueFactory(catalogue, column.use)?.valueKind;
+  const numeric = kind === 'number' ||
+    (kind === 'enum' && column.values?.every?.((v) => typeof v === 'number'));
+  if (numeric && text.trim() !== '' && Number.isFinite(Number(text))) {
+    return Number(text);
+  }
+  if (kind === 'boolean' && (text === 'true' || text === 'false')) {
+    return text === 'true';
+  }
+  if (kind === 'json') {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  }
+  return text;
+}
+
 /** Apply `fn` to a copy of column `name` of entity `key`. */
 export function editColumn(design, key, name, fn) {
   return editEntity(design, key, (e) => {

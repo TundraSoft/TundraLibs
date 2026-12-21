@@ -204,6 +204,10 @@ describe('startDesigner', () => {
       asserts.assert(body.digestAlgorithms.includes('SHA-256'));
       asserts.assert(body.reservedKeys.length > 0);
       asserts.assert(new RegExp(body.keyPattern).test('Users'));
+      asserts.assertEquals(body.maxKeyLength, 64);
+      asserts.assertEquals(body.literalDefaults.bigint, { form: 'bigint' });
+      asserts.assertEquals(body.literalDefaults.number.form, 'value');
+      asserts.assertEquals(body.literalDefaults.binary, null);
     });
   });
 

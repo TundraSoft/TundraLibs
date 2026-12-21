@@ -12,5 +12,11 @@ export {
 export { buildDesign, type BuiltDesign, checkDesign } from './checkDesign.ts';
 export { generateModels } from './generateModels.ts';
 export { generatedState, withGeneratedHeader } from './header.ts';
-export { KEY_PATTERN, parseDesign, RESERVED_KEYS } from './parseDesign.ts';
+export {
+  KEY_PATTERN,
+  LITERALS,
+  MAX_KEY_LENGTH,
+  parseDesign,
+  RESERVED_KEYS,
+} from './parseDesign.ts';
 export type * from './types/mod.ts';
