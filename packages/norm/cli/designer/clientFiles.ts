@@ -447,10 +447,12 @@ import {
   badge,
   closeDialog,
   codeBlock,
+  commitOnLeave,
   el,
   empty,
   keepFocus,
   openDialog,
+  settleFields,
   toast,
 } from './kit.js';
 import {
@@ -491,6 +493,14 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+/**
+ * \`action\`, run only once the focused field has committed its text
+ * (\`settleFields\`): every action that reads the design goes through
+ * here. While a field holds refused text the action does not run.
+ */
+const settled = (action) => (...args) =>
+  settleFields() ? action(...args) : undefined;
 
 /** Call the API. Resolves \`{ status, data }\`; never throws on an HTTP error. */
 async function api(method, path, body, headers = {}) {
@@ -662,7 +672,7 @@ function fillSidebar(list) {
                       ? 'true'
                       : undefined,
                   },
-                  on: { click: () => selectEntity(e.key, true) },
+                  on: { click: () => pickEntity(e.key, true) },
                 },
                 el(
                   'span',
@@ -708,8 +718,8 @@ function renderDiagramTab() {
     selected: state.selected,
     errorKeys: new Set(errorsByEntity().keys()),
     tint: (e) => tintOf(e.dbSchema),
-    onSelect: (key) => selectEntity(key, false),
-    onOpen: (key) => selectEntity(key, true),
+    onSelect: (key) => pickEntity(key, false),
+    onOpen: (key) => pickEntity(key, true),
     onMove: (key, x, y) =>
       commit(setLayout(state.design, key, x, y), { what: 'layout' }),
   });
@@ -896,11 +906,11 @@ async function check() {
   renderMarkers();
 }
 
-function selectEntity(key, openEditor) {
+const pickEntity = settled((key, openEditor) => {
   state.selected = key;
   if (openEditor) $('tab-editor').click();
   show(regionsFor({ what: 'entity' }));
-}
+});
 
 function add(type) {
   const { design, key } = addEntity(state.design, type, state.catalogue);
@@ -995,7 +1005,7 @@ async function loadDesign() {
 // One save at a time: a Save pressed during another waits for it, then
 // sends with the etag it returned, or does nothing when that save failed
 // or nothing changed since.
-const save = oneAtATime(saveNow);
+const save = settled(oneAtATime(saveNow));
 
 async function saveNow(previous) {
   if (previous !== undefined && (!previous || state.design === state.saved)) {
@@ -1154,17 +1164,28 @@ function wire() {
       save();
     }
   });
-  $('nd-export').addEventListener('click', () => {
-    const blob = new Blob([\`\${JSON.stringify(state.design, null, 2)}\\n\`], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = el('a', { href: url, download: 'norm.design.json' });
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
+  $('nd-export').addEventListener(
+    'click',
+    settled(() => {
+      const blob = new Blob([\`\${JSON.stringify(state.design, null, 2)}\\n\`], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = el('a', { href: url, download: 'norm.design.json' });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }),
+  );
+  // The import prompt opens only once the focused field has committed
+  // (capture: before the kit's opener sees the click).
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest?.('[data-modal-open="#nd-import"]')) return;
+    if (settleFields()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
   // A file is checked as soon as it is chosen, so a bad one is reported
   // before the replace question is asked.
   $('nd-import-file').addEventListener('change', async () => {
@@ -1196,17 +1217,11 @@ function wire() {
   });
   // The design's name commits like the editor's fields (kit.js): when
   // focus leaves it or Enter is pressed, if it differs from the design.
-  const designName = $('nd-design-name');
-  const commitName = () => {
-    const to = designName.value.trim();
-    if (to !== '' && to !== state.design.name) {
+  commitOnLeave($('nd-design-name'), () => state.design.name, (v) => {
+    const to = v.trim();
+    if (to !== '') {
       commit({ ...state.design, name: to }, { what: 'design-name' });
     }
-    designName.value = state.design.name;
-  };
-  designName.addEventListener('blur', commitName);
-  designName.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.isComposing) commitName();
   });
   $('nd-arrange').addEventListener(
     'click',
@@ -1217,7 +1232,7 @@ function wire() {
     resetView();
     renderDiagramTab();
   });
-  $('nd-preview-refresh').addEventListener('click', refreshPreview);
+  $('nd-preview-refresh').addEventListener('click', settled(refreshPreview));
   $('nd-json').addEventListener('input', () => (state.jsonEdited = true));
   $('nd-json-reset').addEventListener('click', () => {
     state.jsonEdited = false;
@@ -1235,6 +1250,15 @@ function wire() {
   });
   $('nd-tabs').addEventListener('tabs:change', (e) => {
     const id = e.detail?.tab?.id;
+    // Typing still in a field shows in Preview and JSON; refused text
+    // keeps the editor in front, its field focused.
+    if (id === 'tab-preview' || id === 'tab-json') {
+      if (!settleFields()) {
+        $('tab-editor').click();
+        settleFields();
+        return;
+      }
+    }
     if (id === 'tab-preview') refreshPreview();
     if (id === 'tab-json') fillJson();
     if (id === 'tab-diagram') renderDiagramTab();
@@ -1263,7 +1287,7 @@ function wire() {
     await save();
   });
   globalThis.addEventListener('beforeunload', (e) => {
-    if (!state.dirty) return;
+    if (settleFields() && !state.dirty) return;
     e.preventDefault();
     e.returnValue = '';
   });
@@ -4043,6 +4067,7 @@ export function suggestInput(opts) {
     if (!input.isConnected || input.value.trim() === opts.read()) return;
     opts.onCommit(input.value.trim());
   };
+  REPORTERS.set(input, commit);
   const root = el(
     'div',
     {
@@ -4161,6 +4186,31 @@ export function switchControl(opts) {
   );
 }
 
+/** Each field's report of its text (see \`commitOnLeave\`). */
+const REPORTERS = new WeakMap();
+/** Fields whose text was refused and is still shown. */
+const REFUSED = new Set();
+
+/**
+ * Commit the focused field's text, so an action that reads the design
+ * (save, export, preview, another entity, the leave-page check) never
+ * misses typing that has not left its field. False when a field holds
+ * refused text: it keeps its text and error and takes focus, and the
+ * action must stop.
+ */
+export function settleFields(active = globalThis.document?.activeElement) {
+  REPORTERS.get(active)?.();
+  for (const node of REFUSED) {
+    if (!node.isConnected) {
+      REFUSED.delete(node);
+      continue;
+    }
+    if (node !== active) node.focus({ preventScroll: false });
+    return false;
+  }
+  return true;
+}
+
 /**
  * Report \`node\`'s text through \`onCommit\` when focus leaves it or Enter
  * is pressed (Cmd or Ctrl+Enter in a textarea) and the text differs from
@@ -4169,12 +4219,18 @@ export function switchControl(opts) {
  * control commits as surely as typed text. \`onCommit\` returning \`false\`
  * refuses the text: it stays, marked invalid. Otherwise the field shows
  * the design's value again (trimmed, or put back when it was ignored).
+ * \`settleFields\` runs the same report before an action reads the design.
  */
-function commitOnLeave(node, read, onCommit) {
+export function commitOnLeave(node, read, onCommit) {
   const refused = (on) => {
     node.toggleAttribute('data-refused', on);
-    if (on) node.setAttribute('aria-invalid', 'true');
-    else node.removeAttribute('aria-invalid');
+    if (on) {
+      node.setAttribute('aria-invalid', 'true');
+      REFUSED.add(node);
+    } else {
+      node.removeAttribute('aria-invalid');
+      REFUSED.delete(node);
+    }
   };
   const report = () => {
     // A control a rebuild took away hands its text to its replacement.
@@ -4188,6 +4244,7 @@ function commitOnLeave(node, read, onCommit) {
     const now = read();
     if (node.value !== now) node.value = now;
   };
+  REPORTERS.set(node, report);
   node.addEventListener('blur', report);
   node.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;

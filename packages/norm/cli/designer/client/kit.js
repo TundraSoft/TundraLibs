@@ -277,6 +277,7 @@ export function suggestInput(opts) {
     if (!input.isConnected || input.value.trim() === opts.read()) return;
     opts.onCommit(input.value.trim());
   };
+  REPORTERS.set(input, commit);
   const root = el(
     'div',
     {
@@ -395,6 +396,31 @@ export function switchControl(opts) {
   );
 }
 
+/** Each field's report of its text (see `commitOnLeave`). */
+const REPORTERS = new WeakMap();
+/** Fields whose text was refused and is still shown. */
+const REFUSED = new Set();
+
+/**
+ * Commit the focused field's text, so an action that reads the design
+ * (save, export, preview, another entity, the leave-page check) never
+ * misses typing that has not left its field. False when a field holds
+ * refused text: it keeps its text and error and takes focus, and the
+ * action must stop.
+ */
+export function settleFields(active = globalThis.document?.activeElement) {
+  REPORTERS.get(active)?.();
+  for (const node of REFUSED) {
+    if (!node.isConnected) {
+      REFUSED.delete(node);
+      continue;
+    }
+    if (node !== active) node.focus({ preventScroll: false });
+    return false;
+  }
+  return true;
+}
+
 /**
  * Report `node`'s text through `onCommit` when focus leaves it or Enter
  * is pressed (Cmd or Ctrl+Enter in a textarea) and the text differs from
@@ -403,12 +429,18 @@ export function switchControl(opts) {
  * control commits as surely as typed text. `onCommit` returning `false`
  * refuses the text: it stays, marked invalid. Otherwise the field shows
  * the design's value again (trimmed, or put back when it was ignored).
+ * `settleFields` runs the same report before an action reads the design.
  */
-function commitOnLeave(node, read, onCommit) {
+export function commitOnLeave(node, read, onCommit) {
   const refused = (on) => {
     node.toggleAttribute('data-refused', on);
-    if (on) node.setAttribute('aria-invalid', 'true');
-    else node.removeAttribute('aria-invalid');
+    if (on) {
+      node.setAttribute('aria-invalid', 'true');
+      REFUSED.add(node);
+    } else {
+      node.removeAttribute('aria-invalid');
+      REFUSED.delete(node);
+    }
   };
   const report = () => {
     // A control a rebuild took away hands its text to its replacement.
@@ -422,6 +454,7 @@ function commitOnLeave(node, read, onCommit) {
     const now = read();
     if (node.value !== now) node.value = now;
   };
+  REPORTERS.set(node, report);
   node.addEventListener('blur', report);
   node.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;
