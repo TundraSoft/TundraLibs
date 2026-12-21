@@ -38,7 +38,7 @@ const auditV1: SnapEntity = {
   name: 'user_audit',
   auditOf: 'Users',
   columns: {
-    auditId: { type: 'VARCHAR', length: 26 },
+    _auditId: { type: 'VARCHAR', length: 26 },
     Id: { type: 'VARCHAR', length: 40 },
     Name: { type: 'VARCHAR', length: 30 },
     LegacyNote: { type: 'VARCHAR', length: 100 },
@@ -46,7 +46,7 @@ const auditV1: SnapEntity = {
     EffectiveFrom: { type: 'DATETIME' },
     EffectiveTo: { type: 'DATETIME' },
   },
-  primaryKeys: ['auditId'],
+  primaryKeys: ['_auditId'],
   uniques: { users_audit_current: ['Id', 'EffectiveTo'] },
 };
 
@@ -60,7 +60,7 @@ const usersV2: SnapEntity = {
 const auditV2: SnapEntity = {
   ...auditV1,
   columns: {
-    auditId: auditV1.columns.auditId!,
+    _auditId: auditV1.columns._auditId!,
     Id: auditV1.columns.Id!,
     Name: auditV1.columns.Name!,
     EffectiveFrom: auditV1.columns.EffectiveFrom!,

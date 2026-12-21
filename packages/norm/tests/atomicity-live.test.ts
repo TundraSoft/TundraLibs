@@ -61,7 +61,7 @@ const TABLES = ['atom_task_audit', 'atom_tasks', 'atom_fees'];
 const ddl = (q: (name: string) => string, time: string): string[] => [
   `CREATE TABLE atom_tasks (${q('Id')} INTEGER PRIMARY KEY, ` +
   `${q('Status')} VARCHAR(10) NOT NULL)`,
-  `CREATE TABLE atom_task_audit (${q('auditId')} VARCHAR(26) PRIMARY KEY, ` +
+  `CREATE TABLE atom_task_audit (${q('_auditId')} VARCHAR(26) PRIMARY KEY, ` +
   `${q('Id')} INTEGER NOT NULL, ${q('Status')} VARCHAR(10) NOT NULL, ` +
   `${q('EffectiveFrom')} ${time} NOT NULL, ` +
   `${q('EffectiveTo')} ${time} NOT NULL, ` +

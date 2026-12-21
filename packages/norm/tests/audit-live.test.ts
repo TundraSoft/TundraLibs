@@ -86,7 +86,7 @@ const FIXTURES: Fixture[] = [
         Id TEXT PRIMARY KEY, Name TEXT NOT NULL,
         Email TEXT NOT NULL, Email_hash TEXT NOT NULL)`,
       audit: `CREATE TABLE audit_users_audit (
-        auditId TEXT PRIMARY KEY, Id TEXT NOT NULL, Name TEXT NOT NULL,
+        _auditId TEXT PRIMARY KEY, Id TEXT NOT NULL, Name TEXT NOT NULL,
         Email TEXT NOT NULL, Email_hash TEXT NOT NULL,
         EffectiveFrom TEXT NOT NULL, EffectiveTo TEXT NOT NULL,
         UNIQUE (Id, EffectiveTo))`,
@@ -108,7 +108,7 @@ const FIXTURES: Fixture[] = [
         "Id" VARCHAR(40) PRIMARY KEY, "Name" VARCHAR(30) NOT NULL,
         "Email" TEXT NOT NULL, "Email_hash" VARCHAR(64) NOT NULL)`,
       audit: `CREATE TABLE audit_users_audit (
-        "auditId" VARCHAR(26) PRIMARY KEY, "Id" VARCHAR(40) NOT NULL,
+        "_auditId" VARCHAR(26) PRIMARY KEY, "Id" VARCHAR(40) NOT NULL,
         "Name" VARCHAR(30) NOT NULL, "Email" TEXT NOT NULL,
         "Email_hash" VARCHAR(64) NOT NULL,
         "EffectiveFrom" TIMESTAMP NOT NULL, "EffectiveTo" TIMESTAMP NOT NULL,
@@ -131,7 +131,7 @@ const FIXTURES: Fixture[] = [
         '`Id` VARCHAR(40) PRIMARY KEY, `Name` VARCHAR(30) NOT NULL, ' +
         '`Email` TEXT NOT NULL, `Email_hash` VARCHAR(64) NOT NULL)',
       audit: 'CREATE TABLE audit_users_audit (' +
-        '`auditId` VARCHAR(26) PRIMARY KEY, `Id` VARCHAR(40) NOT NULL, ' +
+        '`_auditId` VARCHAR(26) PRIMARY KEY, `Id` VARCHAR(40) NOT NULL, ' +
         '`Name` VARCHAR(30) NOT NULL, `Email` TEXT NOT NULL, ' +
         '`Email_hash` VARCHAR(64) NOT NULL, ' +
         '`EffectiveFrom` DATETIME(6) NOT NULL, `EffectiveTo` DATETIME(6) NOT NULL, ' +
@@ -227,7 +227,7 @@ for (const [i, fx] of FIXTURES.entries()) {
       };
       asserts.assertExists(auditSnap);
       asserts.assertEquals(auditSnap.kind, 'TABLE');
-      asserts.assertEquals(auditSnap.primaryKeys, ['auditId']);
+      asserts.assertEquals(auditSnap.primaryKeys, ['_auditId']);
       asserts.assertEquals(auditSnap.foreignKeys, undefined);
       asserts.assert('Email_hash' in auditSnap.columns);
     });
