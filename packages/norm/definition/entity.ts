@@ -243,7 +243,10 @@ export type EntityTableOptions<
    * exposed entities (see `Schema()` / `use()`).
    */
   readonly dbSchema?: string;
-  /** Documentation + DDL comment (`COMMENT ON TABLE …`). */
+  /**
+   * Documentation only: `toMarkdown` renders it. It is never sent to the
+   * database.
+   */
   readonly comment?: string;
   /** Whole-row hooks (see {@linkcode TableHooks}). */
   readonly hooks?: TableHooks<C>;

@@ -178,7 +178,10 @@ export interface ColumnSpec<
   readonly disableInsert?: true;
   /** Rejected in update payloads. */
   readonly disableUpdate?: true;
-  /** Documentation + DDL comment (`COMMENT ON COLUMN …`). */
+  /**
+   * Documentation only: `toMarkdown` and `toMermaidERD` render it. It is never
+   * sent to the database.
+   */
   readonly comment?: string;
   /** Canonicalized defaults per slot: `insert` fires when the payload
    * omits the column, `update` on every update. Bigints and Dates are
@@ -339,7 +342,9 @@ export class ColumnBuilder<
     });
   }
 
-  /** Documentation + DDL comment for this column. */
+  /**
+   * Documentation only: kept on the definition, never sent to the database.
+   */
   public comment(text: string): this {
     return this._clone({ comment: text });
   }
