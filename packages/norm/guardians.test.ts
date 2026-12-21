@@ -6,10 +6,13 @@
  */
 
 import { Buffer } from 'node:buffer';
-import { describe, it } from '@tundralibs/compat/test';
+import { afterAll, beforeAll, describe, it } from '@tundralibs/compat/test';
+import { makeTempDir, removeDir } from '@tundralibs/compat/file';
 import * as asserts from '@std/asserts';
 import { Guardian, GuardianError } from '@tundralibs/guardian';
-import { Column, Entity } from './mod.ts';
+import '@tundralibs/norm/engines/sqlite';
+import { Column, Entity, Norm, type NormDb, Schema } from './mod.ts';
+import { Migrator } from './migrations/mod.ts';
 import {
   buildCellGuardian,
   buildWriteGuardians,
@@ -471,5 +474,104 @@ describe('norm.guardians (cell guardians + validateRows)', () => {
     // Sparse payload validates; the update-slot default fills.
     asserts.assertEquals(update.parse({ name: 'n' }), { name: 'n', rev: 3 });
     asserts.assertEquals(update.parse({}), { rev: 3 });
+  });
+});
+
+/** What each guard below was handed, by column. */
+const seen: Record<string, unknown[]> = {};
+const recorder = (name: string) => (v: unknown) => {
+  (seen[name] ??= []).push(v);
+  return true;
+};
+const atLeast10 = (name: string) =>
+  Guardian.number().min(10).test(recorder(name)) as never;
+const after2020 = (name: string) =>
+  Guardian.date().min(new Date('2020-01-01T00:00:00Z'))
+    .test(recorder(name)) as never;
+
+const GuardOrder = Entity('guard_order', {
+  id: Column.integer(),
+  intFirst: Column.integer().guard(atLeast10('intFirst')).encrypt(),
+  intLast: Column.integer().encrypt().guard(atLeast10('intLast')),
+  tsFirst: Column.timestamp().guard(after2020('tsFirst')).encrypt(),
+  tsLast: Column.timestamp().encrypt().guard(after2020('tsLast')),
+}, { pk: ['id'] });
+const GuardOrderApp = Schema('GuardOrder', { GuardOrder });
+
+describe('norm: guard() on either side of encrypt() checks the plaintext (live sqlite)', () => {
+  let norm: Norm;
+  let db: NormDb<(typeof GuardOrderApp)['entities']>;
+  const dirs: string[] = [];
+  const dir = async () => {
+    dirs.push(await makeTempDir({ prefix: 'norm-guard-order-' }));
+    return dirs[dirs.length - 1]!;
+  };
+
+  beforeAll(async () => {
+    norm = new Norm({
+      database: { dialect: 'sqlite', path: await dir() },
+      secret: 'guard-order-live-secret',
+    });
+    db = norm.use(GuardOrderApp);
+    await norm.connect();
+    const mig = new Migrator(db, { dir: await dir() });
+    await mig.snapshot();
+    await mig.apply();
+  });
+
+  afterAll(async () => {
+    await norm.disconnect();
+    for (const d of dirs) await removeDir(d, { recursive: true });
+  });
+
+  it('refuses a bad value and stores a good one as ciphertext, in both orders', async () => {
+    const good = {
+      intFirst: 42,
+      intLast: 43,
+      tsFirst: new Date('2026-01-02T03:04:05Z'),
+      tsLast: new Date('2026-02-03T04:05:06Z'),
+    };
+    const bad = {
+      intFirst: 1,
+      intLast: 2,
+      tsFirst: new Date('2001-01-01T00:00:00Z'),
+      tsLast: new Date('2002-01-01T00:00:00Z'),
+    };
+    for (const col of Object.keys(good) as (keyof typeof good)[]) {
+      const err = await asserts.assertRejects(
+        () => db.repo('GuardOrder').insert({ id: 1, ...good, [col]: bad[col] }),
+        NormValidationError,
+      );
+      asserts.assertEquals(err.context.issues.map((i) => i.path), [col]);
+    }
+    asserts.assertEquals((await db.repo('GuardOrder').count()).count, 0);
+
+    await db.repo('GuardOrder').insert({ id: 2, ...good });
+    const row = (await db.raw<Record<string, unknown>>(
+      'SELECT intFirst, intLast, tsFirst, tsLast FROM guard_order',
+    )).data[0]!;
+    for (const [col, plain] of Object.entries(good)) {
+      asserts.assertEquals(typeof row[col], 'string');
+      asserts.assertNotEquals(row[col], String(plain));
+    }
+    asserts.assertEquals(
+      (await db.repo('GuardOrder').getByPK({ id: 2 })).data,
+      { id: 2, ...good },
+    );
+
+    // The guard saw the typed plaintext, never a ciphertext string.
+    for (const col of ['intFirst', 'intLast']) {
+      asserts.assert(seen[col]!.length > 0, col);
+      asserts.assert(seen[col]!.every((v) => typeof v === 'number'), col);
+    }
+    for (const col of ['tsFirst', 'tsLast']) {
+      asserts.assert(seen[col]!.length > 0, col);
+      asserts.assert(seen[col]!.every((v) => v instanceof Date), col);
+    }
+  });
+
+  it('after encrypt() the guard stays pinned to the plaintext type', () => {
+    // @ts-expect-error a timestamp column takes a DateGuardian, not a StringGuardian
+    Column.timestamp().encrypt().guard(Guardian.string());
   });
 });

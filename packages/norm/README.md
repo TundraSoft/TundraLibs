@@ -350,8 +350,8 @@ on the `call` event, so logs correlate one to one.
 ## Defining a schema
 
 `Column.*` builders are immutable and chainable. Invalid combinations do
-not type-check: `hash()` exists only after `encrypt()`, and `.guard()`
-disappears after `encrypt()`.
+not type-check: `hash()` exists only after `encrypt()`. `.guard()` chains
+before or after `encrypt()` and checks the plaintext.
 
 ```typescript
 import { Column } from '@tundralibs/norm';
