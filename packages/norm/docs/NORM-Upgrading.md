@@ -6,6 +6,8 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.19.0](#1190)
+  - [The audit replica's version key is `_auditId`](#the-audit-replicas-version-key-is-_auditid)
 - [1.17.0](#1170)
   - [A `rotateKey` dry run with `skipUndecryptable` decrypts](#a-rotatekey-dry-run-with-skipundecryptable-decrypts)
   - [`verify()` checks primary keys and foreign-key actions](#verify-checks-primary-keys-and-foreign-key-actions)
@@ -56,6 +58,91 @@ changelog has those.
   - [A relation projection without the primary key keeps rows apart](#a-relation-projection-without-the-primary-key-keeps-rows-apart)
   - [A to-one relation that can match several rows returns each row once](#a-to-one-relation-that-can-match-several-rows-returns-each-row-once)
   - [A matched relation row whose projected columns are all NULL is kept](#a-matched-relation-row-whose-projected-columns-are-all-null-is-kept)
+
+## 1.19.0
+
+### The audit replica's version key is `_auditId`
+
+An [audit replica](NORM-Audit.md)'s primary key column was `auditId`
+and is now `_auditId`, so a source column named `auditId` is mirrored
+like any other column. A source column named `_auditId` is refused with
+`INVALID_COLUMN`.
+
+The next `snapshot()` writes a new version. On PostgreSQL, MariaDB,
+MySQL and SQLite its plan renames the column on each audit replica, and
+the primary key moves with it. No row is copied or dropped:
+
+```sql ignore
+ALTER TABLE "user_audit" RENAME COLUMN "auditId" TO "_auditId";
+```
+
+Rows read from `db.repo('UserAudit')` carry `_auditId` instead of
+`auditId`. TypeScript reports `row.auditId` and a filter on `@auditId`
+as errors. Raw SQL that names the replica's `auditId` must name
+`_auditId`.
+
+On MongoDB the plan rebuilds each audit collection instead, as for any
+primary-key change there. The rebuild copies every document with its
+`auditId` value under `_auditId`, so every version is kept. Each copied
+document gets a new `_id`.
+
+A source table that declares its own `auditId` column needs care. The
+previous release wrote that column's value into the replica's version
+key, so the replica's `auditId` column holds the source's values, and
+an update that kept the value failed with a duplicate key. norm keeps
+that column as the replica's `auditId` and adds `_auditId` as a new
+primary key. That is a primary-key change, so the replica is rebuilt on
+every dialect. The rebuild has no value for `_auditId` on existing
+rows, so on a populated replica it fails, and the plan's warnings say
+so. The version stays unapplied, and what the failed run leaves depends
+on the engine:
+
+- PostgreSQL and SQLite roll it back. The replica is unchanged.
+- MariaDB and MySQL keep the original table, with every row, as
+  `<table>__pre_migrate`, next to an empty new `<table>`. The original
+  has lost its unique index on the source key and `EffectiveTo`.
+- MongoDB keeps the original collection as `<table>__pre_migrate`, next
+  to a new `<table>` holding one document.
+
+To undo a failed run on MariaDB or MySQL, drop the new table, rename
+`<table>__pre_migrate` back, and recreate the unique index, here for an
+entity `owned` keyed on `Id`:
+
+```sql ignore
+DROP TABLE owned_audit;
+RENAME TABLE owned_audit__pre_migrate TO owned_audit;
+CREATE UNIQUE INDEX ux_owned_audit_owned_audit_current
+  ON owned_audit (Id, EffectiveTo);
+```
+
+On MongoDB, drop the new collection and rename
+`<table>__pre_migrate` back.
+
+To keep such a replica's rows, copy them aside, let norm drop the
+replica and create it again, and copy them back with each row's old key
+as its `_auditId`. Start with no unapplied version: delete the snapshot
+file of a version that was written but not applied, or that a failed
+run left.
+
+1. Copy the replica aside:
+   `CREATE TABLE owned_audit_hold AS SELECT * FROM owned_audit;`
+2. Remove `audit` from the entity, then `snapshot()` and
+   `apply({ allowDrop: true })` with no other change pending. This drops
+   the replica.
+3. Put `audit` back, then `snapshot()` and `apply()`. This creates the
+   replica with `_auditId`.
+4. Copy the rows back, listing every column of the replica, and drop
+   the copy:
+
+```sql ignore
+INSERT INTO owned_audit (_auditId, auditId, Id, Name, EffectiveFrom, EffectiveTo)
+  SELECT auditId, auditId, Id, Name, EffectiveFrom, EffectiveTo FROM owned_audit_hold;
+DROP TABLE owned_audit_hold;
+```
+
+On MongoDB, copy the collection aside with an `$out` stage in step 1,
+and in step 4 copy it back with a `$project` that sets `_auditId` to
+`'$auditId'` and drops `_id`, followed by a `$merge` into the replica.
 
 ## 1.17.0
 

@@ -20,7 +20,7 @@ import {
 } from './mod.ts';
 
 describe('norm audit', () => {
-  it('generates the replica: source columns + auditId pk + Effective From/To, no FKs', () => {
+  it('generates the replica: source columns + _auditId pk + Effective From/To, no FKs', () => {
     const Users = Entity('users', {
       Id: Column.varchar(40).default(() => crypto.randomUUID()),
       Name: Column.varchar(30),
@@ -40,7 +40,7 @@ describe('norm audit', () => {
     asserts.assertEquals(audit.type, 'AUDIT');
     asserts.assertEquals(audit.name, 'user_audit'); // snake_case of the registry name
     asserts.assertEquals(audit.auditOf, 'Users');
-    asserts.assertEquals(audit.primaryKeys, ['auditId']);
+    asserts.assertEquals(audit.primaryKeys, ['_auditId']);
     asserts.assertEquals(audit.foreignKeys, undefined);
     asserts.assertEquals(
       Object.keys(audit.uniques),
@@ -51,7 +51,7 @@ describe('norm audit', () => {
       'EffectiveTo',
     ]);
     for (
-      const col of ['Id', 'Name', 'auditId', 'EffectiveFrom', 'EffectiveTo']
+      const col of ['Id', 'Name', '_auditId', 'EffectiveFrom', 'EffectiveTo']
     ) {
       asserts.assert(col in audit.columns, `missing column ${col}`);
     }
@@ -124,6 +124,25 @@ describe('norm audit', () => {
     );
   });
 
+  it('rejects a source column or audit column named _auditId', () => {
+    const cases = [
+      [{ _auditId: Column.varchar(26) }, {}, 'collides with the audit'],
+      [{}, { EffectiveFromColumn: '_auditId' }, 'must all differ'],
+    ] as const;
+    for (const [extra, options, message] of cases) {
+      const err = asserts.assertThrows(
+        () =>
+          Entity('bad5', {
+            Id: Column.uuid().default({ $$_expression: 'UUID' }),
+            ...extra,
+          }, { pk: ['Id'], audit: { name: 'Bad5Audit', ...options } }),
+        NormDefinitionError,
+        message,
+      );
+      asserts.assertEquals(err.code, 'INVALID_COLUMN');
+    }
+  });
+
   it('rejects an AuditPK builder with no default', () => {
     asserts.assertThrows(
       () =>
@@ -147,7 +166,9 @@ describe('norm audit', () => {
       AuthorAuditId: Column.varchar(26),
     }, {
       pk: ['Id'],
-      fk: { Author: { model: 'UserAudit4', on: { AuthorAuditId: 'auditId' } } },
+      fk: {
+        Author: { model: 'UserAudit4', on: { AuthorAuditId: '_auditId' } },
+      },
     });
     asserts.assertThrows(
       () => use(Schema('S4', { Users, Posts })),
@@ -198,7 +219,7 @@ describe('norm audit', () => {
         );
         await db.raw(
           `CREATE TABLE user_audit_l (
-            auditId TEXT PRIMARY KEY, Id TEXT NOT NULL, Name TEXT NOT NULL,
+            _auditId TEXT PRIMARY KEY, Id TEXT NOT NULL, Name TEXT NOT NULL,
             EffectiveFrom TEXT NOT NULL, EffectiveTo TEXT NOT NULL,
             UNIQUE (Id, EffectiveTo))`,
         );
@@ -236,6 +257,50 @@ describe('norm audit', () => {
           current.count,
           0,
           'no version should be current after delete',
+        );
+      } finally {
+        await norm.disconnect();
+      }
+    });
+
+    it('a source column named auditId is mirrored with its own values', async () => {
+      const Users = Entity('usersK', {
+        Id: Column.varchar(40),
+        auditId: Column.varchar(40),
+        Name: Column.varchar(30),
+      }, { pk: ['Id'], audit: { name: 'UserAuditK' } });
+      const norm = new Norm({
+        database: { dialect: 'sqlite', path: ':memory:' },
+      });
+      try {
+        const db = norm.use(Schema('SK', { Users }));
+        await norm.connect();
+        await db.raw(
+          `CREATE TABLE usersk (Id TEXT PRIMARY KEY, auditId TEXT NOT NULL,
+            Name TEXT NOT NULL)`,
+        );
+        await db.raw(
+          `CREATE TABLE user_audit_k (
+            _auditId TEXT PRIMARY KEY, Id TEXT NOT NULL,
+            auditId TEXT NOT NULL, Name TEXT NOT NULL,
+            EffectiveFrom TEXT NOT NULL, EffectiveTo TEXT NOT NULL,
+            UNIQUE (Id, EffectiveTo))`,
+        );
+        const users = db.repo('Users');
+        await users.insert({ Id: 'u1', auditId: 'mine', Name: 'Alice' });
+        // Same source value twice: it was the replica's key before.
+        await users.update({ Name: 'Alicia' }, { '@Id': 'u1' });
+        const trail = await db.repo('UserAuditK').find({ '@Id': 'u1' }, {
+          orderBy: { '@EffectiveFrom': 'ASC' },
+        });
+        asserts.assertEquals(trail.data.map((r) => r.auditId), [
+          'mine',
+          'mine',
+        ]);
+        asserts.assertNotEquals(trail.data[0]!._auditId, 'mine');
+        asserts.assertNotEquals(
+          trail.data[0]!._auditId,
+          trail.data[1]!._auditId,
         );
       } finally {
         await norm.disconnect();

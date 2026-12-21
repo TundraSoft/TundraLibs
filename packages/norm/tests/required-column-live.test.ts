@@ -105,7 +105,7 @@ const ddl = (q: (name: string) => string, time: string, key: string) => [
   `NOT NULL, ${q('EffectiveTo')} ${time} NOT NULL)`,
   `CREATE TABLE rq_tasks (${q('Id')} INTEGER PRIMARY KEY, ` +
   `${q('Status')} VARCHAR(10) NOT NULL)`,
-  `CREATE TABLE rq_task_audit (${q('auditId')} VARCHAR(26) PRIMARY KEY, ` +
+  `CREATE TABLE rq_task_audit (${q('_auditId')} VARCHAR(26) PRIMARY KEY, ` +
   `${q('Id')} INTEGER NOT NULL, ${q('Status')} VARCHAR(10) NOT NULL, ` +
   `${q('EffectiveFrom')} ${time} NOT NULL, ` +
   `${q('EffectiveTo')} ${time} NOT NULL)`,

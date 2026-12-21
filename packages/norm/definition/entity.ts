@@ -62,6 +62,13 @@ import {
 } from './Column.ts';
 import type { InsertOf, ReadRowOf, UpdateOf } from './infer.ts';
 
+/** The audit replica's version-key column. A source column may not take
+ * this name. */
+const AUDIT_KEY_COLUMN = '_auditId';
+/** The version key's earlier name. The key column carries it as a
+ * `renamedFrom` hint so the next migration renames the column in place. */
+const LEGACY_AUDIT_KEY_COLUMN = 'auditId';
+
 /** Referential actions norm emits — the cross-dialect-safe subset
  * (SET_DEFAULT excluded: MariaDB/InnoDB silently no-ops it). Applied
  * as ON DELETE / ON UPDATE on the physical FK constraint (TABLE only;
@@ -309,7 +316,7 @@ export type AuditTableOptions<
    * `db.repo(name)`. Required: there is no derived default. */
   readonly name: string;
   /** Column builder for the replica's own primary key — one row per
-   * version, name fixed as `auditId`. Full `Column` control (type,
+   * version, name fixed as `_auditId`. Full `Column` control (type,
    * length, generator); default is a lexically-sortable ULID
    * `varchar(26)`. */
   readonly AuditPK?: AnyColumnBuilder;
@@ -687,14 +694,14 @@ type _AuditAsOfName<O> = O extends
 
 /** The replica's own columns: every one of the source's columns
  * (unscoped — the replica is never written via the public API, so no
- * insert/update pick-list applies), plus the generated `auditId`
+ * insert/update pick-list applies), plus the generated `_auditId`
  * primary key, plus the same EffectiveFrom/EffectiveTo/AsOf trio
  * `_TemporalColumnsOf` injects for a temporal table (same brands, so
  * `RowOf`/`ReadRowOf`/`ValidProjection`'s existing `AsOf`-exclusion
  * applies here with no extra machinery). */
 type _AuditColumnsOf<C extends Record<string, AnyColumnBuilder>, O> =
   & SpecMapOf<C>
-  & { readonly auditId: ColumnSpec<string, true> }
+  & { readonly [AUDIT_KEY_COLUMN]: ColumnSpec<string, true> }
   & { readonly [K in _AuditEffFromName<O>]: ColumnSpec<Date, true> }
   & {
     readonly [K in _AuditEffToName<O>]:
@@ -730,7 +737,7 @@ export type AuditDefinition<
   readonly dbSchema?: string;
   readonly comment?: string;
   readonly columns: _AuditColumnsOf<C, O>;
-  readonly primaryKeys: readonly ['auditId'];
+  readonly primaryKeys: readonly [typeof AUDIT_KEY_COLUMN];
   readonly uniques: Record<string, readonly string[]>;
   /** Never present — structurally declared (`undefined`-typed, not
    * omitted) so call sites that narrow `TableDefinition | ViewDefinition
@@ -1008,13 +1015,23 @@ function buildAudit(
   const from = a.EffectiveFromColumn ?? 'EffectiveFrom';
   const to = a.EffectiveToColumn ?? 'EffectiveTo';
   const asOf = a.asOfColumn ?? 'AsOf';
-  if (new Set([from, to, asOf]).size !== 3) {
+  if (new Set([from, to, asOf, AUDIT_KEY_COLUMN]).size !== 4) {
     throw definitionError(
       name,
       'audit',
       'INVALID_COLUMN',
       `Entity('${name}'): the audit column names (EffectiveFromColumn, ` +
-        `EffectiveToColumn, asOfColumn) must all differ.`,
+        `EffectiveToColumn, asOfColumn, and the version key ` +
+        `'${AUDIT_KEY_COLUMN}') must all differ.`,
+    );
+  }
+  if (AUDIT_KEY_COLUMN in specs) {
+    throw definitionError(
+      name,
+      'audit',
+      'INVALID_COLUMN',
+      `Entity('${name}'): column '${AUDIT_KEY_COLUMN}' collides with the ` +
+        `audit replica's version key — rename it.`,
     );
   }
   for (const c of [from, to, asOf]) {
@@ -1058,7 +1075,12 @@ function buildAudit(
       comment: `Audit ${label} — maintained by norm`,
     }) as ColumnSpec;
   const columns: Record<string, ColumnSpec> = { ...specs };
-  columns['auditId'] = {
+  // A source column named, or renamed from, the legacy key holds the
+  // source's own values in the existing replica, so the hint stays off.
+  const legacyTaken = LEGACY_AUDIT_KEY_COLUMN in specs ||
+    Object.values(specs).some((s) => s.renamedFrom === LEGACY_AUDIT_KEY_COLUMN);
+  columns[AUDIT_KEY_COLUMN] = {
+    ...(legacyTaken ? {} : { renamedFrom: LEGACY_AUDIT_KEY_COLUMN }),
     ...pkSpec,
     disableInsert: true,
     disableUpdate: true,
@@ -1073,7 +1095,7 @@ function buildAudit(
     name: snakeCase(a.name),
     ...(dbSchema !== undefined ? { dbSchema } : {}),
     columns,
-    primaryKeys: ['auditId'],
+    primaryKeys: [AUDIT_KEY_COLUMN],
     uniques: { [`${name}_audit_current`]: [...primaryKeys, to] },
     auditOf: '', // Schema() fills in the source's registry key.
     // Read-side reuse: the replica's EffectiveFrom/EffectiveTo/AsOf are

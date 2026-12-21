@@ -58,7 +58,7 @@
  * ## Audit replicas rotate too
  * An `audit` replica stores its own copy of every version's ciphertext
  * and sibling digest. Rotation walks it like any other table, by its
- * `auditId` key, and rewrites those cells in place: no version is
+ * `_auditId` key, and rewrites those cells in place: no version is
  * opened or closed, and the replica has its own entry in the report.
  *
  * @example
@@ -279,7 +279,7 @@ export async function rotateKey(
     // Only stored tables carry encrypted cells and can be UPDATE-d;
     // views/queries are derived and skipped. An audit replica is a stored
     // table: its versions hold their own copies of the ciphertext, so each
-    // is rewritten in place by `auditId`, opening no new version.
+    // is rewritten in place by `_auditId`, opening no new version.
     if (def.type !== 'TABLE' && def.type !== 'AUDIT') continue;
     const encCols = [...ce.localEncrypted];
     if (encCols.length === 0) continue;

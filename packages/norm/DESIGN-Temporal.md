@@ -228,7 +228,7 @@ const Users = Entity('users', {
   },
 });
 // Generated audit entity 'UserAudit' (table `user_audit`):
-//   auditId        (AuditPK)          -- one per audit row (here: ULID)
+//   _auditId       (AuditPK)          -- one per audit row (here: ULID)
 //   id             (= version key)    -- the main users.id
 //   name, email                       -- mirrored (email stays ciphertext)
 //   EffectiveFrom, EffectiveTo

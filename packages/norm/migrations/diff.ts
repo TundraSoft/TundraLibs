@@ -221,6 +221,7 @@ function pairAndFlags(
   currKey: string,
   reverse: boolean,
   follow: (fk: SnapForeignKey) => SnapForeignKey,
+  dialect: DiffOptions['dialect'],
 ): {
   pairs: Map<string, string>;
   renameColumns: Record<string, string>;
@@ -276,8 +277,15 @@ function pairAndFlags(
         physicalFacts(p);
     }
   }
+  // An audit replica is never a foreign-key target, so renaming its key
+  // column stays a RENAME COLUMN, which keeps the primary key on every
+  // SQL engine. On MongoDB the `_pk` index stays on the old field, so
+  // there the rename rebuilds the collection like any other key change.
+  const keyRenames = cur.auditOf !== undefined && dialect !== 'mongo'
+    ? renameColumns
+    : {};
   const pkChanged = JSON.stringify([...(cur.primaryKeys ?? [])]) !==
-    JSON.stringify([...(pre.primaryKeys ?? [])]);
+    JSON.stringify((pre.primaryKeys ?? []).map((k) => keyRenames[k] ?? k));
   const preFks: Record<string, SnapForeignKey> = {};
   for (const [alias, fk] of Object.entries(pre.foreignKeys ?? {})) {
     preFks[alias] = follow(fk);
@@ -857,6 +865,7 @@ export function diffSnapshots(
         currKey,
         opts.reverse === true,
         follow,
+        dialect,
       );
       tableAnalyses.set(currKey, analysis);
       if (analysis.rebuild && movedTo.delete(physId(pre))) settled = false;

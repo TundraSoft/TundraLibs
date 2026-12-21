@@ -881,7 +881,10 @@ trigger it:
    re-encrypt, or backfill digest siblings.
 2. On dialects without in-place ALTER (SQLite, Turso, D1): type,
    nullability, primary-key, or foreign-key changes. Primary-key changes
-   force a rebuild on all dialects.
+   force a rebuild on all dialects. The exception is a renamed key
+   column of an audit replica, which no foreign key can reference: on
+   PostgreSQL, MariaDB and SQLite it is a `RENAME COLUMN`. On MongoDB it
+   is a rebuild that copies each value under the new name.
 3. On every dialect, a table whose `dbSchema` is removed.
 
 The rebuild runs as an ordered sequence, keeping the original data safe

@@ -59,13 +59,15 @@ The replica (physical table `user_audit`, the snake_case of the
 registry name) carries every column from `Users`, unchanged, plus a
 generated version id and the effective-dating pair:
 
-| auditId | Id     | Name  | Email      | EffectiveFrom       | EffectiveTo         |
-| ------- | ------ | ----- | ---------- | ------------------- | ------------------- |
-| ulid-a  | uuid-1 | Bob   | bob@ex.com | 2026-01-01 09:00:00 | 2026-03-01 14:30:00 |
-| ulid-b  | uuid-1 | Bobby | bob@ex.com | 2026-03-01 14:30:00 | 2099-12-31 23:59:59 |
+| _auditId | Id     | Name  | Email      | EffectiveFrom       | EffectiveTo         |
+| -------- | ------ | ----- | ---------- | ------------------- | ------------------- |
+| ulid-a   | uuid-1 | Bob   | bob@ex.com | 2026-01-01 09:00:00 | 2026-03-01 14:30:00 |
+| ulid-b   | uuid-1 | Bobby | bob@ex.com | 2026-03-01 14:30:00 | 2099-12-31 23:59:59 |
 
-`auditId` is the replica's own primary key (by default a
-lexically-sortable ULID; see [Options](#options)). `Id` is `Users`'s pk,
+`_auditId` is the replica's own primary key (by default a
+lexically-sortable ULID; see [Options](#options)). A source column
+named `_auditId` is a definition error (`INVALID_COLUMN`), as is an
+audit column option set to that name. `Id` is `Users`'s pk,
 now the version key threading a record's history together. `Email`
 stores ciphertext, exactly like the source column; see
 [Cross-engine notes](#cross-engine-notes).
