@@ -1160,12 +1160,16 @@ export const Column = {
    * One-way digest column (`Column.hash('SHA-256')`, default
    * SHA-256): write and filter by plaintext, store only the digest.
    * The VARCHAR length derives from the algorithm (64/96/128).
+   * `'PBKDF2'` is also accepted: a salted `VARCHAR(255)` hash that is not
+   * filterable (see {@linkcode Column.password}).
    *
    * `{ keyed: true }` stores HMAC-`algo` under the instance `hashPepper`
    * instead (same length), so the rows alone cannot be brute-forced
-   * offline. A digest column cannot be migrated to keyed — the plaintext
-   * is gone — so keyed applies to rows written from then on; see
-   * `legacyHashes` for the lookup window.
+   * offline. It needs a `hashPepper` on the `Norm` config (composition
+   * throws without one) and is refused with `'PBKDF2'`. A digest column
+   * cannot be migrated to keyed — the plaintext is gone — so keyed
+   * applies to rows written from then on; see `legacyHashes` for the
+   * lookup window.
    */
   hash: (
     algorithm: DigestAlgorithm = 'SHA-256',
@@ -1193,6 +1197,8 @@ export const Column = {
    *   **not filterable** — read the row and verify with
    *   {@linkcode pbkdf2Verify}(candidate, row.field). Override the KDF via
    *   the instance's `crypto.pbkdf2Hash`.
+   *
+   * Takes no `{ keyed }` option; that is {@linkcode Column.hash} only.
    *
    * Chain `.guard()` either way to enforce a password policy on the
    * plaintext, e.g. `Column.password('PBKDF2')

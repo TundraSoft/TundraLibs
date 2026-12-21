@@ -89,6 +89,11 @@ modifiers. Import it from the package root:
 import { Column } from '@tundralibs/norm';
 ```
 
+A column cannot be named `__proto__`. `Entity()` collects columns by
+plain assignment, and on Node and Bun that assignment sets the object's
+prototype instead of adding a key, so the column is silently dropped; on
+Deno it is kept. Pick another name.
+
 ### Factories
 
 | Factory                                        | SQL type       | TS value     | Notes                                                                                                                                                                                                                                                                                         |
@@ -126,8 +131,8 @@ import { Column } from '@tundralibs/norm';
 | `Column.blob()`                                | `BLOB`         | `Uint8Array` | Raw bytes. The crypto codec is text-canonical, so binary cannot be encrypted; encrypt an encoded text form instead. On MariaDB `BLOB` holds at most 65,535 bytes, and a longer value fails with error 1406 under its default strict mode.                                                     |
 | `Column.binary(length)`                        | `BINARY(n)`    | `Uint8Array` | Fixed-length raw bytes (`BYTEA`/`BINARY`/`BLOB`). Like `blob`, not encryptable.                                                                                                                                                                                                               |
 | `Column.varbinary(length)`                     | `VARBINARY(n)` | `Uint8Array` | Variable-length raw bytes. Like `blob`, not encryptable.                                                                                                                                                                                                                                      |
-| `Column.hash(algorithm?)`                      | `VARCHAR`      | `string`     | One-way [digest column](#digest-columns). Default `'SHA-256'`.                                                                                                                                                                                                                                |
-| `Column.password(algorithm?)`                  | `VARCHAR`      | `string`     | Auth digest: `SHA-*` (deterministic, filterable) or `'PBKDF2'` (salted, verify-based). See [Digest columns](#digest-columns).                                                                                                                                                                 |
+| `Column.hash(algorithm?, { keyed? })`          | `VARCHAR`      | `string`     | One-way [digest column](#digest-columns). `'SHA-256'` (default), `'SHA-384'`, `'SHA-512'`, or `'PBKDF2'`; `{ keyed: true }` makes a SHA digest an HMAC under `hashPepper`.                                                                                                                    |
+| `Column.password(algorithm?)`                  | `VARCHAR`      | `string`     | Auth digest: `SHA-*` (default `'SHA-256'`, deterministic, filterable) or `'PBKDF2'` (salted, verify-based). Takes no `keyed` option. See [Digest columns](#digest-columns).                                                                                                                   |
 | `Column.mask(source, fn)`                      | _(virtual)_    | `string`     | Computed-on-read [mask](#masked-columns); never stored.                                                                                                                                                                                                                                       |
 
 `date`, `datetime`, `timestamp`, and `timestamptz` are typed `Date`, and
@@ -558,7 +563,14 @@ const pin = Column.hash('SHA-256').nullable();
 ```
 
 `algorithm` is one of `'SHA-256'` (default, `VARCHAR(64)`), `'SHA-384'`
-(`VARCHAR(96)`), or `'SHA-512'` (`VARCHAR(128)`). `.guard()` (inherited,
+(`VARCHAR(96)`), `'SHA-512'` (`VARCHAR(128)`), or `'PBKDF2'`
+(`VARCHAR(255)`, salted, not filterable; see `Column.password` below).
+`Column.hash(algorithm, { keyed: true })` stores HMAC-`algorithm` under
+the `hashPepper` of the `Norm` config instead of a plain digest, at the
+same length. It needs a `hashPepper` (composition throws without one)
+and is refused with `'PBKDF2'`; see
+[Peppered digests](NORM-Security.md#peppered-digests--hashpepper).
+`.guard()` (inherited,
 pinned to `StringGuardian`) chains here and constrains the plaintext,
 which is where a password policy goes. `encrypt()` is a hard error,
 since a digest is already one-way.
@@ -567,7 +579,8 @@ since a digest is already one-way.
 > write-and-forget, whereas an encrypted and hashed column is fully
 > readable with an additional lookup digest on the side.
 
-`Column.password(algorithm?)` is the auth-facing digest column. It has
+`Column.password(algorithm?)` is the auth-facing digest column. It takes
+the same algorithms (default `'SHA-256'`) but no `keyed` option, and has
 two modes:
 
 | Mode                                                             | Behaviour                                                                                                                                                               |
@@ -597,7 +610,9 @@ const ok = row && await pbkdf2Verify(candidatePassword, row.secret);
 
 `pbkdf2Verify` is re-exported from `@tundralibs/norm`. The PBKDF2 KDF
 (salt, OWASP-guided iterations) comes from `@tundralibs/crypt` and is
-overridable via the instance's `crypto.pbkdf2Hash`.
+overridable via the instance's `crypto.pbkdf2Hash`. A PBKDF2 column,
+whether built by `password` or `hash`, is unfilterable and cannot be
+indexed; see [Password columns](NORM-Security.md#password-columns--columnpassword).
 
 > **Why not a plain digest for passwords?** A fast SHA-2 digest is cheap
 > to brute-force if the table leaks. `'PBKDF2'` salts and stretches the
