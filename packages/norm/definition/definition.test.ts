@@ -876,7 +876,7 @@ describe('norm.definition (builders + Entity)', () => {
     asserts.assertEquals(Users.name, 'users');
   });
 
-  it('carries entity comments (docs + DDL)', () => {
+  it('carries entity and column comments', () => {
     const Commented = Entity('c', { id: Column.integer().comment('the id') }, {
       pk: ['id'],
       comment: 'a commented table',
