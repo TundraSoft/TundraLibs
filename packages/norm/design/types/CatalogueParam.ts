@@ -28,4 +28,6 @@ export type CatalogueParam = {
   readonly example: unknown;
   readonly position: number | null;
   readonly inOptions?: true;
+  /** The spec field norm's issues name for it, when not `name`. */
+  readonly specField?: string;
 };

@@ -185,6 +185,28 @@ describe('norm.design catalogue', () => {
     }
   });
 
+  it("names each size parameter as norm's issues name it", () => {
+    for (const f of COLUMN_CATALOGUE) {
+      for (const p of f.params.filter((x) => x.kind === 'integer')) {
+        const args = f.params.map((x) => x.name === p.name ? -1 : x.example);
+        const column = (Column as unknown as Builder)[f.name]!(...args);
+        let paths: string[] = [];
+        try {
+          Entity('t', { id: Column.integer(), c: column as never }, {
+            pk: ['id'],
+          });
+        } catch (e) {
+          if (!(e instanceof NormDefinitionError)) throw e;
+          paths = e.context.issues.map((i) => i.path);
+        }
+        asserts.assert(
+          paths.includes(`columns.c.${p.specField ?? p.name}`),
+          `${f.name}.${p.name}: ${paths.join(', ')}`,
+        );
+      }
+    }
+  });
+
   it('knows every public method of every builder class', () => {
     const known = new Set<string>(CATALOGUE_FLAGS.map((x) => x.name));
     for (const f of COLUMN_CATALOGUE) {

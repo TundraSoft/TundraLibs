@@ -43,8 +43,8 @@ const HELP = `norm <command>
   generate <design.json> [--out ./models] [--force]
         write norm model files (one per entity, plus mod.ts) from a design
         file; an invalid design prints its problems, exits 1 and writes
-        nothing. A file changed by hand since it was generated is kept
-        unless --force; nothing is ever deleted
+        nothing. A file changed by hand or not written by norm generate is
+        kept unless --force, and the run exits 1; nothing is ever deleted
 `;
 
 /** Parse args and dispatch. Returns the exit code. */

@@ -102,6 +102,7 @@ export const COLUMN_CATALOGUE: readonly CatalogueFactory[] = [
       default: 21,
       example: 21,
       position: 0,
+      specField: 'length',
     },
   ]),
   generated('objectId', 'string'),

@@ -159,6 +159,25 @@ describe('norm.design checkDesign', () => {
     asserts.assertMatch(broken[0]!.message, /'table' is required/);
   });
 
+  it("places a size problem at the factory's own parameter, or at the column when norm does not say which", () => {
+    const issues = check(users({}, [
+      { name: 'n', use: 'nanoId', size: 0 },
+      { name: 's', use: 'decimal', precision: 5, scale: 9 },
+      { name: 'p', use: 'numeric', precision: 0, scale: 0 },
+      { name: 'v', use: 'varchar', length: 0 },
+    ]));
+    asserts.assertEquals(paths(issues), [
+      'entities.Users.columns.n.size',
+      'entities.Users.columns.s.scale',
+      'entities.Users.columns.p.precision',
+      'entities.Users.columns.v.length',
+    ]);
+    const thrown = check(
+      users({}, [{ name: 'e', use: 'enum', values: ['a', 1] }]),
+    );
+    asserts.assertEquals(paths(thrown), ['entities.Users.columns.e']);
+  });
+
   it('places a generated default that cannot work at the factory parameter', () => {
     const issues = check(users({}, [{ name: 'c', use: 'cuid2', length: 99 }]));
     asserts.assertEquals(paths(issues), ['entities.Users.columns.c.length']);

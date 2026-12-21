@@ -7,8 +7,10 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import {
+  makeDir,
   makeTempDir,
   pathExists,
+  readDir,
   readTextFile,
   removeDir,
   writeTextFile,
@@ -153,19 +155,24 @@ describe('norm.cli generate', () => {
         "Entity('products'",
       );
 
-      // Edited by hand: kept, and reported.
+      // Edited by hand: kept, reported, and the run fails: the output no
+      // longer matches the design.
       const edited = (await readTextFile(file)) + '// mine\n';
       await writeTextFile(file, edited);
       changed.entities[0]!.name = 'goods';
       await writeTextFile(design, JSON.stringify(changed));
       const kept = await run({});
-      asserts.assertEquals(kept.code, 0);
+      asserts.assertEquals(kept.code, 1);
       asserts.assertEquals(await readTextFile(file), edited);
-      asserts.assertStringIncludes(kept.out.join('\n'), '! kept Items.ts');
+      asserts.assertStringIncludes(kept.out.join('\n'), '✗ kept Items.ts');
+      // The other files are still written.
+      asserts.assertStringIncludes(kept.out[0]!, 'written');
 
       // A file without the header: kept too.
       await writeTextFile(`${dir}/models/mod.ts`, 'export {};\n');
-      asserts.assertStringIncludes((await run({})).out.join('\n'), 'mod.ts');
+      const foreign = await run({});
+      asserts.assertEquals(foreign.code, 1);
+      asserts.assertStringIncludes(foreign.out.join('\n'), 'mod.ts');
       asserts.assertEquals(
         await readTextFile(`${dir}/models/mod.ts`),
         'export {};\n',
@@ -203,6 +210,43 @@ describe('norm.cli generate', () => {
       );
       asserts.assert(await pathExists(`${dir}/models/Tags.ts`));
       asserts.assert(await pathExists(`${dir}/models/helpers.ts`));
+    });
+  });
+
+  it('refuses a missing or empty --out and more than one design file', async () => {
+    await withProject(DESIGN, async (dir, run) => {
+      for (
+        const args of [
+          { out: true },
+          { out: '' },
+          { _: [`${dir}/design.json`, `${dir}/other.json`] },
+          { force: `${dir}/other.json` },
+        ]
+      ) {
+        const r = await run(args);
+        asserts.assertEquals(r.code, 1, JSON.stringify(args));
+        asserts.assertStringIncludes(r.err[0]!, 'usage: norm generate');
+      }
+      asserts.assertEquals(await pathExists(`${dir}/models`), false);
+      asserts.assertEquals(await pathExists('true'), false);
+    });
+  });
+
+  it('stops before writing when a file differs from one it would write only in case', async () => {
+    await withProject(DESIGN, async (dir, run) => {
+      await makeDir(`${dir}/models`);
+      await writeTextFile(`${dir}/models/items.ts`, '// old\n');
+      const r = await run({});
+      asserts.assertEquals(r.code, 1);
+      asserts.assertStringIncludes(r.err[0]!, 'items.ts (for Items.ts)');
+      asserts.assertStringIncludes(r.err[0]!, 'rename or delete it');
+      const names: string[] = [];
+      for await (const e of readDir(`${dir}/models`)) names.push(e.name);
+      asserts.assertEquals(names, ['items.ts']);
+      asserts.assertEquals(
+        await readTextFile(`${dir}/models/items.ts`),
+        '// old\n',
+      );
     });
   });
 });

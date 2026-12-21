@@ -13,7 +13,8 @@ The design is checked by building the real definitions, through the same
 `Column` builders, `Entity()`, `Schema()` and `use()` your code calls, so
 a design that passes builds the same definitions in your app. Any error
 prints every problem found, exits 1 and writes nothing. Warnings print
-and do not stop the run.
+and do not stop the run. The exit code is 0 only when the output
+directory matches the design.
 
 ## Table of Contents
 
@@ -138,9 +139,13 @@ Every entity has these keys:
 | `cache`           | no       | Minutes, or `{ "minutes": n, "sliding": boolean }`. See [Read caching](NORM-Caching.md).                                                                         |
 | `imports`         | no       | Imports the generated file needs, for its [snippets](#code-snippets-and-imports).                                                                                |
 
-Keys must differ ignoring case, since each becomes a file name. A key may
-not be `Column`, `Entity`, `Schema`, `Mod`, `<name>Schema`, or a Windows
-device name (`Con`, `Prn`, `Aux`, `Nul`, `Com1`–`Com9`, `Lpt1`–`Lpt9`).
+Keys are at most 64 characters and must differ ignoring case, since each
+becomes a file name. A key may not be `Column`, `Entity`, `Schema`, `Date`,
+`Mod`, `<name>Schema`, or a Windows device name (`Con`, `Prn`, `Aux`, `Nul`,
+`Com1`–`Com9`, `Lpt1`–`Lpt9`).
+
+A `sentinel` is date text, as for a [`date` default](#defaults). No list or
+field that names a column may name `__proto__`.
 
 A TABLE adds:
 
@@ -213,19 +218,28 @@ A boolean flag set to `false` is the same as leaving it out.
 
 ## Defaults
 
-A default is an object holding exactly one form:
+A default is an object holding exactly one form. A JSON value given to
+`value`, a default's `args` and a `query` may nest at most 64 levels.
 
 | Form                                     | Generated as                                           |
 | ---------------------------------------- | ------------------------------------------------------ |
 | `{ "value": ... }`                       | the JSON value; `null` is refused                      |
-| `{ "bigint": "9007199254740993" }`       | `9007199254740993n`                                    |
+| `{ "bigint": "9007199254740993" }`       | `9007199254740993n`; no leading zeros                  |
 | `{ "date": "2024-01-01T00:00:00.000Z" }` | `new Date('2024-01-01T00:00:00.000Z')`                 |
 | `{ "expression": "NOW", "args": ... }`   | `{ $$_expression: 'NOW', args: ... }`, `args` optional |
 | `{ "code": "() => new Date()" }`         | the snippet                                            |
 
-`value`, `bigint` and `date` defaults are checked against the column,
-unless the column has a `guard`, a `beforeWrite` or a json `schema`,
-whose code would see the value first.
+`date` text has seconds and a zone, `Z` or an offset such as `+05:30`,
+and names a day that exists, so it never reads as local time.
+
+A literal default must have the form and type the column's TypeScript
+type takes: `{ "value" }` holding a string on string and `time` columns, a
+number on number columns, `true` or `false` on `boolean`, an object on
+`json`; `{ "bigint" }` on `bigint` and `simpleId`; `{ "date" }` on date
+columns; one of the declared values, in the same form, on `enum`. Binary
+columns take no literal default. The value is also checked by the column's
+own validation, unless the column has a `guard`, a `beforeWrite` or a json
+`schema`, whose code would see it first.
 
 ## Code snippets and imports
 
@@ -239,7 +253,9 @@ A snippet that names something, such as `Guardian`, needs an import.
 Each `imports` entry is `{ "from": string }` plus at least one of
 `names` (named bindings), `default` (a default binding) and `namespace`
 (`* as`), and `typeOnly` for `import type`. `namespace` cannot be
-combined with `names`.
+combined with `names`, and a type-only import binds a `default` or the
+rest, not both. A binding must be a name a module can declare, not
+`Column`, `Entity`, `Date` or the entity's key, and bound once per entity.
 
 ## Writing the files
 
@@ -249,10 +265,14 @@ a header saying it was generated, with a hash of the rest of the file:
 - A file that does not exist yet is written.
 - A file whose header and hash still match is replaced.
 - Any other file, edited by hand or written by someone else, is kept and
-  reported. `--force` replaces it.
+  reported, and the run exits 1. `--force` replaces it.
+
+If the directory holds a file whose name differs from one to be written
+only in case, such as `users.ts` for `Users.ts`, nothing is written and
+the run exits 1: rename or delete that file first.
 
 Nothing is deleted. A generated file for an entity the design no longer
-holds is listed. Change the design and run `norm generate` again rather
+holds is listed, and does not change the exit code. Change the design and run `norm generate` again rather
 than editing the output; reformatting a generated file also counts as
 editing it.
 

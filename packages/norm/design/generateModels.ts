@@ -90,34 +90,66 @@ function quote(s: string): string {
 const propKey = (k: string): string =>
   k === '__proto__' ? `['__proto__']` : IDENTIFIER.test(k) ? k : quote(k);
 
+/** The entries of a container, keyed for objects. */
+function entriesOf(v: object): [string | undefined, unknown][] {
+  return Array.isArray(v)
+    ? v.map((x) => [undefined, x])
+    : v instanceof Obj
+    ? [...v.entries]
+    : Object.entries(v as Json);
+}
+
+const entryHead = (k: string | undefined): string =>
+  k === undefined ? '' : `${propKey(k)}: `;
+
+/**
+ * `v` on one line, whatever its length. Each container's text is built
+ * once from its children's, so the cost is linear in the size of `v`.
+ */
+function flat(v: unknown, cache: Map<object, string>): string {
+  if (v instanceof Raw) return v.text;
+  if (typeof v === 'string') return quote(v);
+  if (typeof v === 'number') return Object.is(v, -0) ? '-0' : String(v);
+  if (typeof v === 'boolean' || v === null) return String(v);
+  const container = v as object;
+  const known = cache.get(container);
+  if (known !== undefined) return known;
+  const entries = entriesOf(container);
+  const inner = entries.map(([k, x]) => entryHead(k) + flat(x, cache))
+    .join(', ');
+  const text = Array.isArray(v)
+    ? `[${inner}]`
+    : entries.length === 0
+    ? '{}'
+    : `{ ${inner} }`;
+  cache.set(container, text);
+  return text;
+}
+
 /**
  * `v` as source, at `indent` columns, after `used` columns of the same
  * line. Arrays and objects stay on one line when they fit, and break
  * one entry per line, with trailing commas, when they do not.
  */
-function emit(v: unknown, indent: number, used: number): string {
-  if (v instanceof Raw) return v.text;
-  if (typeof v === 'string') return quote(v);
-  if (typeof v === 'number') return Object.is(v, -0) ? '-0' : String(v);
-  if (typeof v === 'boolean' || v === null) return String(v);
-  const entries: [string | undefined, unknown][] = Array.isArray(v)
-    ? v.map((x) => [undefined, x])
-    : v instanceof Obj
-    ? [...v.entries]
-    : Object.entries(v as Json);
+function emit(
+  v: unknown,
+  indent: number,
+  used: number,
+  cache: Map<object, string> = new Map(),
+): string {
+  const one = flat(v, cache);
+  if (
+    typeof v !== 'object' || v === null || v instanceof Raw ||
+    (!one.includes('\n') && used + one.length <= LINE_WIDTH)
+  ) return one;
+  const entries = entriesOf(v);
+  if (entries.length === 0) return one;
   const [open, close] = Array.isArray(v) ? ['[', ']'] : ['{', '}'];
-  if (entries.length === 0) return `${open}${close}`;
-  const item = (k: string | undefined, x: unknown, at: number) => {
-    const head = k === undefined ? '' : `${propKey(k)}: `;
-    return head + emit(x, at, at + head.length);
-  };
-  const flat = entries.map(([k, x]) => item(k, x, indent)).join(', ');
-  const pad = Array.isArray(v) ? flat : ` ${flat} `;
-  if (!flat.includes('\n') && used + pad.length + 2 <= LINE_WIDTH) {
-    return `${open}${pad}${close}`;
-  }
-  const inner = ' '.repeat(indent + 2);
-  const lines = entries.map(([k, x]) => `${inner}${item(k, x, indent + 2)},`);
+  const at = indent + 2;
+  const lines = entries.map(([k, x]) => {
+    const head = entryHead(k);
+    return `${' '.repeat(at)}${head}${emit(x, at, at + head.length, cache)},`;
+  });
   return `${open}\n${lines.join('\n')}\n${' '.repeat(indent)}${close}`;
 }
 

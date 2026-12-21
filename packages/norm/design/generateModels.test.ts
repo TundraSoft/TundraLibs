@@ -14,11 +14,17 @@ import {
   removeDir,
   writeTextFile,
 } from '@tundralibs/compat/file';
+import { COLUMN_CATALOGUE } from './catalogue.ts';
 import { buildDesign } from './checkDesign.ts';
 import { generateModels } from './generateModels.ts';
 import { generatedState } from './header.ts';
 import { parseDesign } from './parseDesign.ts';
-import type { Design } from './types/mod.ts';
+import type {
+  CatalogueFactory,
+  Design,
+  DesignColumn,
+  DesignDefault,
+} from './types/mod.ts';
 
 const FIXTURES = new URL('./fixtures/', import.meta.url);
 let runs = 0;
@@ -240,5 +246,71 @@ describe('norm.design generateModels', () => {
       long.files['mod.ts']!,
       "Schema('App', {\n  Alpha,\n",
     );
+  });
+
+  it('writes a literal default the column type accepts, for every factory that takes one', async () => {
+    const literal: Partial<
+      Record<CatalogueFactory['valueKind'], DesignDefault>
+    > = {
+      string: { value: 'x' },
+      time: { value: '09:00' },
+      number: { value: 1 },
+      bigint: { bigint: '1' },
+      boolean: { value: true },
+      date: { date: '2024-01-01T00:00:00Z' },
+      json: { value: { a: 1 } },
+    };
+    const columns: DesignColumn[] = [{ name: 'id', use: 'integer' }];
+    for (const f of COLUMN_CATALOGUE) {
+      const d = literal[f.valueKind];
+      if (d === undefined || f.refuses.default !== undefined) continue;
+      const params = Object.fromEntries(
+        f.params.filter((p) => p.required && p.position !== null)
+          .map((p) => [p.name, p.example]),
+      );
+      columns.push({ name: f.name, use: f.name, ...params, default: d });
+    }
+    columns.push(
+      { name: 'eS', use: 'enum', values: ['a', 'b'], default: { value: 'b' } },
+      { name: 'eN', use: 'enum', values: [1, 2], default: { value: 2 } },
+      {
+        name: 'eB',
+        use: 'enum',
+        values: { bigint: ['1', '2'] },
+        default: { bigint: '2' },
+      },
+    );
+    const input: Design = {
+      format: 1,
+      name: 'App',
+      entities: [{ key: 'Lit', name: 'lit', columns, pk: ['id'] }],
+    };
+    const { design, issues } = parseDesign(input);
+    asserts.assertEquals(issues, []);
+    asserts.assertEquals(buildDesign(design!).issues, []);
+    await roundTrip(design!, async (_modules, dir) => {
+      if (isDeno) await typeChecks(`${dir}mod.ts`);
+    });
+  });
+
+  it('lays out a deeply nested value in time linear in its size', () => {
+    let value: Record<string, unknown> = { leaf: 'x' };
+    for (let i = 0; i < 59; i++) value = { a: value, b: [1, 2] };
+    const design: Design = {
+      format: 1,
+      name: 'App',
+      entities: [{
+        key: 'Deep',
+        name: 'deep',
+        columns: [
+          { name: 'id', use: 'integer' },
+          { name: 'doc', use: 'json', default: { value } },
+        ],
+        pk: ['id'],
+      }],
+    };
+    asserts.assertEquals(parseDesign(design).issues, []);
+    const text = generateModels(design).files['Deep.ts']!;
+    asserts.assertStringIncludes(text, "leaf: 'x'");
   });
 });

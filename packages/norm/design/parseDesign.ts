@@ -27,8 +27,73 @@ import type {
 type Json = Record<string, unknown>;
 
 const KEY_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
+const MAX_KEY_LENGTH = 64;
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
-const BIGINT_TEXT = /^-?\d+$/;
+/** A canonical integer: `007n` does not parse. */
+const BIGINT_TEXT = /^(0|-?[1-9]\d*)$/;
+/** Date text with seconds and an explicit zone, so it never reads as
+ * local time. */
+const DATE_TEXT =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+/** How deep a JSON value (a default, expression args, a query) may nest:
+ * the checks and the generator walk it. */
+const MAX_DEPTH = 64;
+
+/** Words an import may not bind: reserved, or reserved in strict mode
+ * (a module is strict). */
+const RESERVED_WORDS: ReadonlySet<string> = new Set([
+  'arguments',
+  'await',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'debugger',
+  'default',
+  'delete',
+  'do',
+  'else',
+  'enum',
+  'eval',
+  'export',
+  'extends',
+  'false',
+  'finally',
+  'for',
+  'function',
+  'if',
+  'implements',
+  'import',
+  'in',
+  'instanceof',
+  'interface',
+  'let',
+  'new',
+  'null',
+  'package',
+  'private',
+  'protected',
+  'public',
+  'return',
+  'static',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'typeof',
+  'var',
+  'void',
+  'while',
+  'with',
+  'yield',
+]);
+
+/** Bindings the generated file itself uses. */
+const GENERATED_BINDINGS: readonly string[] = ['Column', 'Entity', 'Date'];
 
 /** Names an entity key may not take, compared case-insensitively: the
  * generated code's own identifiers and file names, and Windows device
@@ -38,6 +103,8 @@ const RESERVED_KEYS: readonly string[] = [
   'entity',
   'schema',
   'mod',
+  // A `{ date }` default writes `new Date(…)` in the entity's own file.
+  'date',
   'con',
   'prn',
   'aux',
@@ -50,6 +117,37 @@ const FK_ACTIONS = ['CASCADE', 'RESTRICT', 'NO_ACTION', 'SET_NULL'] as const;
 
 const isJson = (v: unknown): v is Json =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/** Whether `v` is date text naming an instant that exists. */
+function isDateText(v: unknown): boolean {
+  const m = typeof v === 'string' ? DATE_TEXT.exec(v) : null;
+  if (m === null) return false;
+  const [y, mo, d, h, mi, sec, oh = 0, om = 0] = m.slice(1).map((x) =>
+    x === undefined ? undefined : Number(x)
+  ) as number[];
+  const leap = y! % 4 === 0 && (y! % 100 !== 0 || y! % 400 === 0);
+  const days = mo === 2 && leap ? 29 : DAYS_IN_MONTH[mo! - 1];
+  return days !== undefined && d! >= 1 && d! <= days && h! <= 23 &&
+    mi! <= 59 && sec! <= 59 && oh <= 23 && om <= 59;
+}
+
+/** Whether `v` nests containers deeper than `MAX_DEPTH`. Iterative, so a
+ * value nested past the stack limit is still measured. */
+function tooDeep(v: unknown): boolean {
+  const stack: [unknown, number][] = [[v, 1]];
+  while (stack.length > 0) {
+    const [x, depth] = stack.pop()!;
+    if (typeof x !== 'object' || x === null) continue;
+    if (depth > MAX_DEPTH) return true;
+    for (const child of Object.values(x)) stack.push([child, depth + 1]);
+  }
+  return false;
+}
+
+const DATE_RULE =
+  'must be date text such as 2024-01-31T09:30:00Z: seconds, and Z or an offset such as +05:30, on a day that exists';
 
 const str = (): StringGuardian =>
   Guardian.unknown()
@@ -231,7 +329,10 @@ class Reader {
       guardian.parse(value);
       return true;
     } catch (e) {
-      if (!(e instanceof GuardianError)) throw e;
+      if (!(e instanceof GuardianError)) {
+        this.error(path, 'is not valid');
+        return false;
+      }
       for (const { path: leaf, error } of e.leafErrors()) {
         const keys = leaf.filter((k) => typeof k === 'string');
         const item = leaf.find((k) => typeof k === 'number');
@@ -286,7 +387,21 @@ function checkNames(
   }
 }
 
-function checkDefault(r: Reader, path: string, d: unknown): void {
+/** `__proto__` where a column is named: `value` is a name or a list. */
+function refuseProto(r: Reader, path: string, value: unknown): void {
+  const names = Array.isArray(value) ? value : [value];
+  if (names.includes('__proto__')) {
+    r.error(path, "'__proto__' cannot name a column");
+  }
+}
+
+function checkDefault(
+  r: Reader,
+  path: string,
+  d: unknown,
+  factory: CatalogueFactory,
+  col: Json,
+): void {
   if (!isJson(d)) {
     r.error(path, 'must be an object holding one default form');
     return;
@@ -313,17 +428,110 @@ function checkDefault(r: Reader, path: string, d: unknown): void {
         `${path}.value`,
         'cannot be null: omit the default, or declare the column nullable',
       );
+      return;
+    }
+    if (tooDeep(v)) {
+      r.error(`${path}.value`, `nests deeper than ${MAX_DEPTH} levels`);
+      return;
     }
   } else if (form === 'bigint') {
     if (typeof v !== 'string' || !BIGINT_TEXT.test(v)) {
-      r.error(`${path}.bigint`, 'must be a whole number written as a string');
+      r.error(
+        `${path}.bigint`,
+        'must be a whole number written as a string, without leading zeros',
+      );
+      return;
     }
   } else if (form === 'date') {
-    if (typeof v !== 'string' || Number.isNaN(Date.parse(v))) {
-      r.error(`${path}.date`, 'must be an ISO-8601 date string');
+    if (!isDateText(v)) {
+      r.error(`${path}.date`, DATE_RULE);
+      return;
     }
-  } else if (typeof v !== 'string' || v.trim() === '') {
-    r.error(`${path}.${form}`, 'must be a non-empty string');
+  } else {
+    if (typeof v !== 'string' || v.trim() === '') {
+      r.error(`${path}.${form}`, 'must be a non-empty string');
+    }
+    if (form === 'expression' && tooDeep(d.args)) {
+      r.error(`${path}.args`, `nests deeper than ${MAX_DEPTH} levels`);
+    }
+    return;
+  }
+  checkLiteral(r, path, form, v, factory, col);
+}
+
+/** What a literal default must be on each kind of column: the form, and
+ * for `value` the JavaScript type, the column's TypeScript type allows. */
+const LITERALS: Record<
+  Exclude<CatalogueFactory['valueKind'], 'enum'>,
+  { form: string; fits?: (v: unknown) => boolean; label?: string } | undefined
+> = {
+  string: {
+    form: 'value',
+    fits: (v) => typeof v === 'string',
+    label: 'a string',
+  },
+  time: {
+    form: 'value',
+    fits: (v) => typeof v === 'string',
+    label: 'a string',
+  },
+  number: {
+    form: 'value',
+    fits: (v) => typeof v === 'number' && Number.isFinite(v),
+    label: 'a number',
+  },
+  boolean: {
+    form: 'value',
+    fits: (v) => typeof v === 'boolean',
+    label: 'true or false',
+  },
+  bigint: { form: 'bigint' },
+  date: { form: 'date' },
+  json: { form: 'value', fits: isJson, label: 'an object' },
+  binary: undefined,
+};
+
+/** A literal default (`value`, `bigint` or `date`) against its column. */
+function checkLiteral(
+  r: Reader,
+  path: string,
+  form: string,
+  v: unknown,
+  factory: CatalogueFactory,
+  col: Json,
+): void {
+  const use = `Column.${factory.name}()`;
+  if (factory.valueKind === 'enum') {
+    const values = col.values;
+    const allowed = Array.isArray(values)
+      ? values
+      : isJson(values) && Array.isArray(values.bigint)
+      ? values.bigint
+      : undefined;
+    if (allowed === undefined) return;
+    const want = Array.isArray(values) ? 'value' : 'bigint';
+    if (form !== want) {
+      r.error(path, `${use} with these values takes { ${want} }`);
+    } else if (!allowed.includes(v)) {
+      r.error(
+        `${path}.${form}`,
+        `must be one of the enum's values: ${
+          allowed.map((x) => JSON.stringify(x)).join(', ')
+        }`,
+      );
+    }
+    return;
+  }
+  const rule = LITERALS[factory.valueKind];
+  if (rule === undefined) {
+    r.error(
+      path,
+      `${use} takes no literal default; use { code } or { expression }`,
+    );
+  } else if (form !== rule.form) {
+    r.error(path, `${use} takes { ${rule.form} } as a literal default`);
+  } else if (rule.fits !== undefined && !rule.fits(v)) {
+    r.error(`${path}.value`, `must be ${rule.label} for ${use}`);
   }
 }
 
@@ -340,7 +548,10 @@ function checkValues(r: Reader, path: string, v: unknown): void {
   if (r.shape(path, v, Guardian.object({ bigint: strings() }).strict())) {
     const texts = (v as { bigint: string[] }).bigint;
     if (!texts.every((t) => BIGINT_TEXT.test(t))) {
-      r.error(`${path}.bigint`, 'must hold whole numbers written as strings');
+      r.error(
+        `${path}.bigint`,
+        'must hold whole numbers written as strings, without leading zeros',
+      );
     }
   }
 }
@@ -376,7 +587,12 @@ function readColumn(
     r.error(`${path}.shape`, 'give schema or shape, not both');
   }
   for (const slot of ['default', 'defaultOnUpdate']) {
-    if (col[slot] !== undefined) checkDefault(r, `${path}.${slot}`, col[slot]);
+    if (col[slot] !== undefined) {
+      checkDefault(r, `${path}.${slot}`, col[slot], factory, col);
+    }
+  }
+  for (const field of ['source', 'renamedFrom']) {
+    refuseProto(r, `${path}.${field}`, col[field]);
   }
   if (kind !== 'TABLE' && factory.presetDefault === true) {
     r.error(
@@ -403,35 +619,60 @@ function readColumn(
   }
 }
 
-function readImports(r: Reader, path: string, imports: unknown[]): void {
+function readImports(
+  r: Reader,
+  path: string,
+  imports: unknown[],
+  key: string,
+): void {
+  const bound = new Set<string>();
   imports.forEach((imp, i) => {
-    const at = path;
-    if (!r.shape(at, imp, IMPORT)) return;
-    const { names, default: def, namespace } = imp as {
+    if (!r.shape(path, imp, IMPORT)) return;
+    const { names, default: def, namespace, typeOnly } = imp as {
       names?: string[];
       default?: string;
       namespace?: string;
+      typeOnly?: boolean;
     };
+    const at = `import ${i + 1}`;
     if (names === undefined && def === undefined && namespace === undefined) {
-      r.error(
-        at,
-        `import ${i + 1} binds nothing: give names, default or namespace`,
-      );
+      r.error(path, `${at} binds nothing: give names, default or namespace`);
     }
     if (names !== undefined && namespace !== undefined) {
-      r.error(at, `import ${i + 1}: namespace cannot be combined with names`);
+      r.error(path, `${at}: namespace cannot be combined with names`);
+    }
+    if (typeOnly === true && def !== undefined && (names ?? namespace)) {
+      r.error(
+        path,
+        `${at}: a type-only import binds a default or the rest, not both`,
+      );
     }
     for (const id of [...(names ?? []), def, namespace]) {
-      if (id !== undefined && !IDENTIFIER.test(id)) {
-        r.error(at, `import ${i + 1}: '${id}' is not an identifier`);
+      if (id === undefined) continue;
+      if (!IDENTIFIER.test(id) || RESERVED_WORDS.has(id)) {
+        r.error(path, `${at}: '${id}' is not a name an import can bind`);
+      } else if ([...GENERATED_BINDINGS, key].includes(id)) {
+        r.error(path, `${at}: '${id}' is a name the generated file uses`);
+      } else if (bound.has(id)) {
+        r.error(path, `${at}: '${id}' is already bound by another import`);
       }
+      bound.add(id);
     }
   });
 }
 
-function readEntity(r: Reader, path: string, e: Json, kind: string): void {
+function readEntity(
+  r: Reader,
+  path: string,
+  e: Json,
+  kind: string,
+  key: string,
+): void {
   const shape = ENTITY[kind as keyof typeof ENTITY];
   r.shape(path, e, shape);
+  for (const list of ['pk', 'insert', 'update']) {
+    refuseProto(r, `${path}.${list}`, e[list]);
+  }
 
   if (Array.isArray(e.columns)) {
     const names: unknown[] = [];
@@ -459,12 +700,9 @@ function readEntity(r: Reader, path: string, e: Json, kind: string): void {
       aliases.push(alias);
       const at = `${path}.fk.${alias}`;
       if (r.shape(at, fk, fkShape)) {
-        checkNames(
-          r,
-          `${at}.on`,
-          Object.keys((fk as Json).on as Json),
-          'column',
-        );
+        const on = (fk as Json).on as Json;
+        checkNames(r, `${at}.on`, Object.keys(on), 'column');
+        refuseProto(r, `${at}.on`, Object.values(on));
       }
     });
     checkNames(r, `${path}.fk`, aliases, 'foreign key');
@@ -482,15 +720,21 @@ function readEntity(r: Reader, path: string, e: Json, kind: string): void {
       }
       names.push(name);
       r.shape(`${path}.${list}.${name}`, entry, INDEX);
+      refuseProto(r, `${path}.${list}.${name}.columns`, entry.columns);
     });
     checkNames(r, `${path}.${list}`, names, list);
   }
 
   if (kind === 'TABLE') {
-    if (e.temporal !== undefined) {
-      r.shape(`${path}.temporal`, e.temporal, TEMPORAL);
+    if (
+      e.temporal !== undefined &&
+      r.shape(`${path}.temporal`, e.temporal, TEMPORAL)
+    ) {
+      readTimeColumns(r, `${path}.temporal`, e.temporal as Json);
+      refuseProto(r, `${path}.temporal.key`, (e.temporal as Json).key);
     }
     if (e.audit !== undefined && r.shape(`${path}.audit`, e.audit, AUDIT)) {
+      readTimeColumns(r, `${path}.audit`, e.audit as Json);
       const pk = (e.audit as Json).AuditPK;
       if (pk !== undefined) {
         if (isJson(pk)) {
@@ -517,9 +761,25 @@ function readEntity(r: Reader, path: string, e: Json, kind: string): void {
     if (isCode) r.shape(`${path}.query`, q, code());
     else if (!isJson(q)) {
       r.error(`${path}.query`, 'must be an OQL SELECT object, or { code }');
+    } else if (tooDeep(q)) {
+      r.error(`${path}.query`, `nests deeper than ${MAX_DEPTH} levels`);
     }
   }
-  if (Array.isArray(e.imports)) readImports(r, `${path}.imports`, e.imports);
+  if (Array.isArray(e.imports)) {
+    readImports(r, `${path}.imports`, e.imports, key);
+  }
+}
+
+/** The column names and the sentinel of `temporal` or `audit`. */
+function readTimeColumns(r: Reader, path: string, o: Json): void {
+  for (
+    const field of ['EffectiveFromColumn', 'EffectiveToColumn', 'asOfColumn']
+  ) {
+    refuseProto(r, `${path}.${field}`, o[field]);
+  }
+  if (o.sentinel !== undefined && !isDateText(o.sentinel)) {
+    r.error(`${path}.sentinel`, DATE_RULE);
+  }
 }
 
 /**
@@ -552,16 +812,17 @@ export function parseDesign(input: unknown): DesignParseResult {
     }
     keys.push(key);
     const path = `entities.${key}`;
-    if (!KEY_PATTERN.test(key)) {
+    if (key.length > MAX_KEY_LENGTH) {
+      r.error(`${path}.key`, `must be at most ${MAX_KEY_LENGTH} characters`);
+    } else if (!KEY_PATTERN.test(key)) {
       r.error(
         `${path}.key`,
         'must start with an uppercase letter and hold only letters and digits',
       );
     }
-    const reserved = [
-      ...RESERVED_KEYS,
-      `${String(schemaName)}Schema`.toLowerCase(),
-    ];
+    const reserved = typeof schemaName === 'string'
+      ? [...RESERVED_KEYS, `${schemaName}Schema`.toLowerCase()]
+      : RESERVED_KEYS;
     if (reserved.includes(key.toLowerCase())) {
       r.error(`${path}.key`, `'${key}' is reserved; choose another key`);
     }
@@ -570,7 +831,7 @@ export function parseDesign(input: unknown): DesignParseResult {
       r.error(`${path}.type`, 'must be TABLE, VIEW or QUERY');
       return;
     }
-    readEntity(r, path, e as Json, kind);
+    readEntity(r, path, e as Json, kind, key);
   });
   checkNames(r, 'entities', keys, 'entity', true);
 

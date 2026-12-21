@@ -162,7 +162,8 @@ function buildColumn(
         factory.name
       ]!(...args);
   } catch (e) {
-    c.thrown(`${path}.${factory.params[0]?.name ?? 'use'}`, e);
+    // Norm does not say which parameter a factory refused.
+    c.thrown(path, e);
     return undefined;
   }
   for (const flag of CATALOGUE_FLAGS) {
@@ -276,11 +277,14 @@ function designPath(entity: DesignEntity, path: string): string {
  * generator, so its problem belongs to the factory's parameter. */
 function columnSubpath(col: Omit<DesignColumn, 'name'>, sub: string): string {
   if (sub === '') return '';
+  const params = catalogueFactory(col.use)?.params ?? [];
+  const param = params.find((p) => (p.specField ?? p.name) === sub);
+  if (param !== undefined) return `.${param.name}`;
   if (sub === 'default.insert' && col.default === undefined) {
-    const param = catalogueFactory(col.use)?.params.find((p) =>
-      (col as Json)[p.name] !== undefined
-    );
-    return `.${param?.name ?? 'use'}`;
+    // The factory's own generator: its parameter when it has exactly one,
+    // the column otherwise.
+    const positional = params.filter((p) => p.position !== null);
+    return positional.length === 1 ? `.${positional[0]!.name}` : '';
   }
   const mapped = COLUMN_SUBPATHS[sub] ?? sub;
   return mapped === '' ? '' : `.${mapped}`;

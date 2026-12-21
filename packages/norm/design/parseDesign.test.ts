@@ -149,7 +149,7 @@ describe('norm.design parseDesign', () => {
       ['x', 'default', /one default form/],
       [{ value: null }, 'default.value', /cannot be null/],
       [{ bigint: '1.5' }, 'default.bigint', /whole number/],
-      [{ date: 'soon' }, 'default.date', /ISO-8601/],
+      [{ date: 'soon' }, 'default.date', /date text/],
       [{ value: 'a', args: [] }, 'default.args', /not a known key/],
       [{ expression: '' }, 'default.expression', /non-empty/],
     ];
@@ -386,7 +386,7 @@ describe('norm.design parseDesign', () => {
     asserts.assertEquals(at(issues, 'entities.Users.imports'), [
       'import 1 binds nothing: give names, default or namespace',
       'import 2: namespace cannot be combined with names',
-      "import 3: 'not valid' is not an identifier",
+      "import 3: 'not valid' is not a name an import can bind",
     ]);
   });
 
@@ -402,5 +402,326 @@ describe('norm.design parseDesign', () => {
       message: 'names no entity of the design',
       severity: 'warning',
     }]);
+  });
+
+  it('takes only canonical integers as bigint text', () => {
+    const { issues } = design((d) => {
+      (users(d).columns as Json[]).push(
+        { name: 'b', use: 'bigint', default: { bigint: '007' } },
+        { name: 'z', use: 'bigint', default: { bigint: '-0' } },
+        { name: 'e', use: 'enum', values: { bigint: ['01', '2'] } },
+      );
+      users(d).audit = {
+        name: 'UserAudit',
+        AuditPK: { use: 'bigint', default: { bigint: '007' } },
+      };
+    });
+    for (
+      const path of [
+        'entities.Users.columns.b.default.bigint',
+        'entities.Users.columns.z.default.bigint',
+        'entities.Users.columns.e.values.bigint',
+        'entities.Users.audit.AuditPK.default.bigint',
+      ]
+    ) asserts.assertEquals(at(issues, path).length, 1, path);
+    const ok = design((d) =>
+      (users(d).columns as Json[]).push(
+        { name: 'b', use: 'bigint', default: { bigint: '0' } },
+        { name: 'n', use: 'bigint', default: { bigint: '-120' } },
+      )
+    );
+    asserts.assertEquals(ok.issues, []);
+  });
+
+  it('reserves Date as an entity key: the generated file writes new Date()', () => {
+    const { issues } = design((d) => (users(d).key = 'Date'));
+    asserts.assertEquals(at(issues, 'entities.Date.key'), [
+      "'Date' is reserved; choose another key",
+    ]);
+  });
+
+  it('refuses import bindings a module cannot hold or the file already uses', () => {
+    const { issues } = design((d) =>
+      users(d).imports = [
+        { from: 'a', names: ['class', 'await', 'let', 'static', 'yield'] },
+        { from: 'b', default: 'default' },
+        { from: 'c', names: ['Column', 'Entity', 'Users', 'Date'] },
+        { from: 'd', names: ['x'] },
+        { from: 'e', names: ['x'] },
+        { from: 'f', default: 'D', names: ['y'], typeOnly: true },
+        { from: 'g', default: 'G', namespace: 'H', typeOnly: true },
+      ]
+    );
+    const messages = at(issues, 'entities.Users.imports');
+    for (
+      const word of ['class', 'await', 'let', 'static', 'yield', 'default']
+    ) {
+      asserts.assert(
+        messages.some((m) => m.includes(`'${word}' is not a name`)),
+        word,
+      );
+    }
+    for (const name of ['Column', 'Entity', 'Users', 'Date']) {
+      asserts.assert(
+        messages.includes(
+          `import 3: '${name}' is a name the generated file uses`,
+        ),
+        name,
+      );
+    }
+    asserts.assert(
+      messages.includes("import 5: 'x' is already bound by another import"),
+    );
+    for (const i of [6, 7]) {
+      asserts.assert(
+        messages.includes(
+          `import ${i}: a type-only import binds a default or the rest, not both`,
+        ),
+        String(i),
+      );
+    }
+    const ok = design((d) =>
+      users(d).imports = [
+        { from: 'a', default: 'A', names: ['b'] },
+        { from: 'c', names: ['T'], typeOnly: true },
+      ]
+    );
+    asserts.assertEquals(ok.issues, []);
+  });
+
+  it('refuses a literal default whose form or type the column cannot take', () => {
+    const cases: [Json, string][] = [
+      [{ use: 'varchar', length: 9, default: { value: 5 } }, 'default.value'],
+      [{ use: 'varchar', length: 9, default: { bigint: '5' } }, 'default'],
+      [
+        {
+          use: 'varchar',
+          length: 9,
+          default: { date: '2024-01-01T00:00:00Z' },
+        },
+        'default',
+      ],
+      [{ use: 'time', default: { value: 9 } }, 'default.value'],
+      [{ use: 'integer', default: { value: '5' } }, 'default.value'],
+      [{ use: 'integer', default: { bigint: '5' } }, 'default'],
+      [{ use: 'bit', default: { value: true } }, 'default.value'],
+      [{ use: 'bigint', default: { value: 5 } }, 'default'],
+      [{ use: 'boolean', default: { value: 1 } }, 'default.value'],
+      [
+        { use: 'timestamp', default: { value: '2024-01-01T00:00:00Z' } },
+        'default',
+      ],
+      [{ use: 'json', default: { value: [1] } }, 'default.value'],
+      [{ use: 'blob', default: { value: 'x' } }, 'default'],
+      [
+        { use: 'enum', values: ['a', 'b'], default: { value: 'c' } },
+        'default.value',
+      ],
+      [
+        { use: 'enum', values: [1, 2], default: { value: '1' } },
+        'default.value',
+      ],
+      [
+        { use: 'enum', values: { bigint: ['1'] }, default: { value: 1 } },
+        'default',
+      ],
+      [
+        { use: 'enum', values: { bigint: ['1'] }, default: { bigint: '2' } },
+        'default.bigint',
+      ],
+      [
+        { use: 'integer', defaultOnUpdate: { value: 'now' } },
+        'defaultOnUpdate.value',
+      ],
+    ];
+    for (const [col, path] of cases) {
+      const { issues } = design((d) =>
+        (users(d).columns as Json[]).push({ name: 'c', ...col })
+      );
+      asserts.assertEquals(
+        at(issues, `entities.Users.columns.c.${path}`).length,
+        1,
+        JSON.stringify(col),
+      );
+    }
+  });
+
+  it('takes date text only with seconds, a zone, and a day that exists', () => {
+    const bad = [
+      'x 2024',
+      '1',
+      '2024-02-30T00:00:00Z',
+      '2023-02-29T00:00:00Z',
+      '2024-01-01T00:00:00',
+      '2024-01-01',
+      '2024-01-01T24:00:00Z',
+      '2024-01-01T00:00:00+5:30',
+    ];
+    for (const date of bad) {
+      const { issues } = design((d) =>
+        (users(d).columns as Json[]).push({
+          name: 'd',
+          use: 'date',
+          default: { date },
+        })
+      );
+      asserts.assertEquals(
+        at(issues, 'entities.Users.columns.d.default.date').length,
+        1,
+        date,
+      );
+    }
+    for (
+      const date of ['2024-02-29T00:00:00Z', '2024-01-01T09:30:00.123+05:30']
+    ) {
+      const { issues } = design((d) =>
+        (users(d).columns as Json[]).push({
+          name: 'd',
+          use: 'date',
+          default: { date },
+        })
+      );
+      asserts.assertEquals(issues, [], date);
+    }
+    const sentinels = design((d) => {
+      users(d).temporal = { key: ['email'], sentinel: '9999-12-31' };
+      users(d).audit = { name: 'UserAudit', sentinel: 'never' };
+    }).issues;
+    asserts.assertEquals(
+      at(sentinels, 'entities.Users.temporal.sentinel').length,
+      1,
+    );
+    asserts.assertEquals(
+      at(sentinels, 'entities.Users.audit.sentinel').length,
+      1,
+    );
+  });
+
+  it('returns an issue, and never throws, for a value that cannot become text', () => {
+    const odd = { toString: 1 };
+    const edits: ((d: Json & { entities: Json[] }) => void)[] = [
+      (d) => (d.name = odd),
+      (d) => (d.format = odd),
+      (d) => (users(d).key = odd),
+      (d) => (users(d).type = odd),
+      (d) => (users(d).name = odd),
+      (d) => (column(d).name = odd),
+      (d) => (column(d).use = odd),
+      (d) => (column(d).length = odd),
+      (d) => (column(d).default = { value: odd }),
+      (d) => (users(d).pk = [odd]),
+      (d) => (users(d).fk = [{ alias: odd }]),
+      (d) => (users(d).index = [{ name: 'i', columns: [odd] }]),
+      (d) => (users(d).imports = [{ from: odd, names: ['a'] }]),
+      (d) => (d.layout = { [String('Users')]: odd }),
+    ];
+    for (const edit of edits) {
+      const r = design(edit);
+      asserts.assert(r.issues.length > 0, edit.toString());
+    }
+  });
+
+  it('refuses a JSON value nested deeper than 64 levels, without overflowing', () => {
+    const nest = (depth: number): unknown => {
+      let v: unknown = 1;
+      for (let i = 0; i < depth; i++) v = { a: v };
+      return v;
+    };
+    const deep = nest(10_000);
+    const { design: parsed, issues } = design((d) => {
+      (users(d).columns as Json[]).push(
+        { name: 'j', use: 'json', default: { value: deep } },
+        {
+          name: 't',
+          use: 'timestamp',
+          default: { expression: 'NOW', args: deep },
+        },
+      );
+    });
+    asserts.assertEquals(parsed, undefined);
+    asserts.assertEquals(at(issues, 'entities.Users.columns.j.default.value'), [
+      'nests deeper than 64 levels',
+    ]);
+    asserts.assertEquals(at(issues, 'entities.Users.columns.t.default.args'), [
+      'nests deeper than 64 levels',
+    ]);
+    const query = parseDesign({
+      format: 1,
+      name: 'App',
+      entities: [{
+        key: 'Q',
+        name: 'q',
+        type: 'QUERY',
+        query: { type: 'SELECT', table: 'x', filters: deep },
+        columns: [{ name: 'x', use: 'integer' }],
+      }],
+    });
+    asserts.assertEquals(at(query.issues, 'entities.Q.query'), [
+      'nests deeper than 64 levels',
+    ]);
+    const edge = (depth: number) =>
+      design((d) =>
+        (users(d).columns as Json[]).push({
+          name: 'j',
+          use: 'json',
+          default: { value: nest(depth) },
+        })
+      ).issues;
+    asserts.assertEquals(edge(64), []);
+    asserts.assertEquals(edge(65).length, 1);
+  });
+
+  it("refuses '__proto__' wherever a column is named", () => {
+    const { issues } = design((d) => {
+      users(d).pk = ['id', '__proto__'];
+      users(d).insert = ['__proto__'];
+      users(d).update = ['__proto__'];
+      users(d).index = [{ name: 'i', columns: ['__proto__'] }];
+      users(d).unique = [{ name: 'u', columns: ['__proto__'] }];
+      users(d).temporal = {
+        key: ['__proto__'],
+        EffectiveFromColumn: '__proto__',
+      };
+      users(d).audit = { name: 'UserAudit', asOfColumn: '__proto__' };
+      users(d).fk = [{ alias: 'Me', model: 'Users', on: { id: '__proto__' } }];
+      column(d).renamedFrom = '__proto__';
+      (users(d).columns as Json[]).push({
+        name: 'm',
+        use: 'mask',
+        source: '__proto__',
+        fn: { code: 'f' },
+      });
+    });
+    for (
+      const path of [
+        'pk',
+        'insert',
+        'update',
+        'index.i.columns',
+        'unique.u.columns',
+        'temporal.key',
+        'temporal.EffectiveFromColumn',
+        'audit.asOfColumn',
+        'fk.Me.on',
+        'columns.email.renamedFrom',
+        'columns.m.source',
+      ]
+    ) {
+      asserts.assertEquals(at(issues, `entities.Users.${path}`), [
+        "'__proto__' cannot name a column",
+      ], path);
+    }
+  });
+
+  it('caps an entity key at 64 characters', () => {
+    const key = (n: number) => `K${'a'.repeat(n - 1)}`;
+    asserts.assertEquals(
+      at(
+        design((d) => (users(d).key = key(65))).issues,
+        `entities.${key(65)}.key`,
+      ),
+      ['must be at most 64 characters'],
+    );
+    asserts.assertEquals(design((d) => (users(d).key = key(64))).issues, []);
   });
 });
