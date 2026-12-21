@@ -159,7 +159,9 @@ export async function generateCommand(
   }
   if (stale.length > 0) {
     log(
-      `! ${stale.sort().join(', ')}: generated for an entity the design no ` +
+      `! ${
+        stale.sort((a, b) => a.localeCompare(b)).join(', ')
+      }: generated for an entity the design no ` +
         `longer holds; not deleted`,
     );
   }

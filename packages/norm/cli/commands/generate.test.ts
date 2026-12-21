@@ -193,11 +193,14 @@ describe('norm.cli generate', () => {
     });
   });
 
-  it('lists generated files for entities the design dropped, and deletes nothing', async () => {
+  it('lists generated files for entities the design dropped, sorted, and deletes nothing', async () => {
     const two = structuredClone(DESIGN) as unknown as {
       entities: Record<string, unknown>[];
     };
-    two.entities.push({ ...two.entities[0]!, key: 'Tags', name: 'tags' });
+    two.entities.push(
+      { ...two.entities[0]!, key: 'Tags', name: 'tags' },
+      { ...two.entities[0]!, key: 'Labels', name: 'labels' },
+    );
     await withProject(two, async (dir, run) => {
       await run({});
       await writeTextFile(`${dir}/models/helpers.ts`, 'export const x = 1;\n');
@@ -206,7 +209,7 @@ describe('norm.cli generate', () => {
       asserts.assertEquals(r.code, 0);
       asserts.assertEquals(
         r.out.at(-1),
-        '! Tags.ts: generated for an entity the design no longer holds; not deleted',
+        '! Labels.ts, Tags.ts: generated for an entity the design no longer holds; not deleted',
       );
       asserts.assert(await pathExists(`${dir}/models/Tags.ts`));
       asserts.assert(await pathExists(`${dir}/models/helpers.ts`));
