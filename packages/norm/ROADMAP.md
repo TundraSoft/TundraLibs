@@ -38,8 +38,9 @@ before adopting is tooling rather than new query power.
   and never reads the live schema, so it is greenfield-only, and most
   adoption is brownfield.
 - **CLI.** No `migrate` / `push` / `pull` / `studio`. `generate` writes
-  model files from a design file, not migrations. Deferred sequencing,
-  not a principled decline.
+  model files from a design file, not migrations, and `design` serves a
+  local page that edits a design file. Deferred sequencing, not a
+  principled decline.
 
 ### Capability
 
@@ -117,7 +118,8 @@ before adopting is tooling rather than new query power.
 
 ### Tooling / maintainability
 
-- **Studio / GUI data browser.**
+- **Studio / GUI data browser.** `norm design` edits design files only;
+  nothing browses or edits data.
 - **`Repo.ts` maintainability debt.** A ~4,000-line file (three
   accessor classes) with scattered dialect-string knowledge and ~165
   `as` casts.

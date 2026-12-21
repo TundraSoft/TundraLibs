@@ -25,6 +25,7 @@ directory matches the design.
 - [Defaults](#defaults)
 - [Code snippets and imports](#code-snippets-and-imports)
 - [Writing the files](#writing-the-files)
+- [The designer](#the-designer)
 - [Limits](#limits)
 - [Related documentation](#related-documentation)
 
@@ -275,6 +276,33 @@ Nothing is deleted. A generated file for an entity the design no longer
 holds is listed, and does not change the exit code. Change the design and run `norm generate` again rather
 than editing the output; reformatting a generated file also counts as
 editing it.
+
+## The designer
+
+`norm design` opens a design file in a browser page: a diagram of the
+entities and their foreign keys, an editor for every field above, a live
+problem list from the same checks `norm generate` runs, and a preview of
+the files it would write.
+
+```sh
+deno run -A jsr:@tundralibs/norm/cli design design.json
+```
+
+The file defaults to `./norm.design.json`. A missing or empty file opens
+as an empty design; a missing one is created on the first save, and its
+folder must exist, or the command exits 1 naming it. A path that is a
+symlink is followed, and saves write the file it points to. A file that
+is not valid JSON, not valid UTF-8, or not a design, still opens: the
+page shows its text and the problems so you can fix it. Saves write that one file, atomically, and
+refuse to overwrite it when it changed on disk since it was loaded. The
+designer writes no model files; run `norm generate` for those.
+
+The server binds `127.0.0.1` on a free port (`--port` picks one) and
+prints the address to open, which ends with a token made for this launch;
+requests without it are refused. At launch it downloads the page's UI kit
+files from jsDelivr and checks them against pinned hashes, so it needs
+network access then and exits 1 without it. It is a development aid that
+stops with Ctrl+C, not something to deploy.
 
 ## Limits
 

@@ -26,8 +26,10 @@ import type {
 
 type Json = Record<string, unknown>;
 
-const KEY_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
-const MAX_KEY_LENGTH = 64;
+/** What an entity key and the schema name must match. */
+export const KEY_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
+/** The longest entity key. */
+export const MAX_KEY_LENGTH = 64;
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 /** A canonical integer: `007n` does not parse. */
 const BIGINT_TEXT = /^(0|-?[1-9]\d*)$/;
@@ -98,7 +100,7 @@ const GENERATED_BINDINGS: readonly string[] = ['Column', 'Entity', 'Date'];
 /** Names an entity key may not take, compared case-insensitively: the
  * generated code's own identifiers and file names, and Windows device
  * names (a file `Con.ts` cannot be created there). */
-const RESERVED_KEYS: readonly string[] = [
+export const RESERVED_KEYS: readonly string[] = [
   'column',
   'entity',
   'schema',
@@ -461,7 +463,7 @@ function checkDefault(
 
 /** What a literal default must be on each kind of column: the form, and
  * for `value` the JavaScript type, the column's TypeScript type allows. */
-const LITERALS: Record<
+export const LITERALS: Record<
   Exclude<CatalogueFactory['valueKind'], 'enum'>,
   { form: string; fits?: (v: unknown) => boolean; label?: string } | undefined
 > = {

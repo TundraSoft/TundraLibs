@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>norm design</title>
+    <link rel="stylesheet" href="/ui/ui.css">
+    <link rel="stylesheet" href="/app.css">
+    <script src="/ui/ui.js" defer></script>
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div class="nd-app">
+      <header class="toolbar nd-toolbar">
+        <span class="nd-brand">
+          <svg width="18" height="18" aria-hidden="true">
+            <use href="/ui/icons.svg#icon-table"></use>
+          </svg>
+          <span class="text-truncate" id="nd-title">norm design</span>
+        </span>
+        <button type="button" class="btn btn--sm" id="nd-add-table">
+          <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-plus"></use></svg>
+          Table
+        </button>
+        <button type="button" class="btn btn--outline btn--sm" id="nd-add-view">
+          <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-plus"></use></svg>
+          View
+        </button>
+        <button type="button" class="btn btn--outline btn--sm"
+          id="nd-add-query">
+          <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-plus"></use></svg>
+          Query
+        </button>
+        <div class="toolbar__end">
+          <button type="button" class="btn btn--ghost btn--sm" id="nd-problems"
+            data-sheet-open="#nd-problems-sheet">
+            <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-warning"></use></svg>
+            Problems
+            <span class="count" id="nd-problem-count">0</span>
+          </button>
+          <button type="button" class="btn btn--ghost btn--sm"
+            data-modal-open="#nd-import">
+            <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-upload"></use></svg>
+            Import
+          </button>
+          <button type="button" class="btn btn--ghost btn--sm" id="nd-export">
+            <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-download"></use></svg>
+            Export
+          </button>
+          <button type="button" class="btn btn--ghost btn--sm btn--icon"
+            data-modal-open="#nd-settings" data-tip="Design settings">
+            <svg width="16" height="16" aria-hidden="true">
+              <use href="/ui/icons.svg#icon-settings"></use>
+            </svg>
+            <span class="sr-only">Design settings</span>
+          </button>
+          <button type="button" class="btn btn--ghost btn--sm btn--icon"
+            data-theme-toggle data-tip="Dark mode">
+            <svg width="16" height="16" aria-hidden="true">
+              <use href="/ui/icons.svg#icon-moon"></use>
+            </svg>
+            <span class="sr-only">Dark mode</span>
+          </button>
+          <span class="badge badge--warning nd-unsaved" id="nd-unsaved"
+            role="status">Unsaved</span>
+          <button type="button" class="btn btn--sm" id="nd-save">
+            <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-check"></use></svg>
+            Save
+          </button>
+        </div>
+      </header>
+
+      <div class="nd-body">
+        <nav class="nd-sidebar" aria-label="Entities">
+          <div class="nd-sidebar__head">
+            <span class="nd-sidebar__title">Entities</span>
+          </div>
+          <div id="nd-entity-list"></div>
+        </nav>
+
+        <main class="nd-main" id="main-content">
+          <div class="alert alert--danger nd-raw" id="nd-raw" role="alert"
+            hidden>
+            <span class="alert__icon">
+              <svg width="17" height="17" aria-hidden="true">
+                <use href="/ui/icons.svg#icon-warning"></use>
+              </svg>
+            </span>
+            <div class="alert__body">
+              <div
+                class="alert__title">The design file could not be opened as a design.</div>
+              <div
+                class="alert__text">Fix it in the JSON tab and apply it, or import another design. The problems are listed under Problems.</div>
+            </div>
+          </div>
+          <div class="tabs nd-tabs" id="nd-tabs">
+            <div class="tabs__list" role="tablist" aria-label="Views">
+              <button type="button" class="tabs__tab" role="tab"
+                id="tab-diagram" aria-selected="true" tabindex="0"
+                aria-controls="panel-diagram">Diagram</button>
+              <button type="button" class="tabs__tab" role="tab" id="tab-editor"
+                aria-selected="false" tabindex="-1"
+                aria-controls="panel-editor">Editor</button>
+              <button type="button" class="tabs__tab" role="tab"
+                id="tab-preview" aria-selected="false" tabindex="-1"
+                aria-controls="panel-preview">Preview</button>
+              <button type="button" class="tabs__tab" role="tab" id="tab-json"
+                aria-selected="false" tabindex="-1"
+                aria-controls="panel-json">JSON</button>
+            </div>
+            <div class="tabs__panel nd-panel" role="tabpanel" id="panel-diagram"
+              aria-labelledby="tab-diagram" tabindex="0">
+              <div class="nd-diagram-bar">
+                <button type="button" class="btn btn--outline btn--sm"
+                  id="nd-arrange">Auto-arrange</button>
+                <button type="button" class="btn btn--ghost btn--sm"
+                  id="nd-recenter">Reset view</button>
+                <span
+                  class="nd-hint">Drag a card to move it, drag the background to pan, double-click a card to edit it.</span>
+              </div>
+              <div class="nd-diagram" id="nd-diagram"></div>
+            </div>
+            <div class="tabs__panel nd-panel" role="tabpanel" id="panel-editor"
+              aria-labelledby="tab-editor" tabindex="0" hidden>
+              <div id="nd-editor"></div>
+            </div>
+            <div class="tabs__panel nd-panel" role="tabpanel" id="panel-preview"
+              aria-labelledby="tab-preview" tabindex="0" hidden>
+              <div class="nd-diagram-bar">
+                <button type="button" class="btn btn--outline btn--sm"
+                  id="nd-preview-refresh">
+                  <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-refresh"></use></svg>
+                  Refresh
+                </button>
+                <span
+                  class="nd-hint">The files <code>norm generate</code> would write. Nothing is written here.</span>
+              </div>
+              <div class="stack" id="nd-preview"></div>
+            </div>
+            <div class="tabs__panel nd-panel" role="tabpanel" id="panel-json"
+              aria-labelledby="tab-json" tabindex="0" hidden>
+              <div class="stack">
+                <label class="form-field__label"
+                  for="nd-json">The whole design as JSON</label>
+                <textarea class="input textarea nd-code nd-json" id="nd-json"
+                  rows="24" spellcheck="false"></textarea>
+                <div class="cluster">
+                  <button type="button" class="btn btn--sm"
+                    id="nd-json-apply">Apply</button>
+                  <button type="button" class="btn btn--ghost btn--sm"
+                    id="nd-json-reset">Discard edits</button>
+                </div>
+                <div id="nd-json-error"></div>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <dialog class="modal" id="nd-settings" aria-labelledby="nd-settings-title">
+      <div class="modal__header">
+        <h2 class="modal__title" id="nd-settings-title">Design settings</h2>
+        <button type="button" class="modal__close" data-modal-close
+          aria-label="Close">
+          <svg width="16" height="16" aria-hidden="true">
+            <use href="/ui/icons.svg#icon-x"></use>
+          </svg>
+        </button>
+      </div>
+      <div class="modal__body" data-dropdown-clip>
+        <div class="form-field">
+          <label class="form-field__label"
+            for="nd-design-name">Schema name</label>
+          <input type="text" class="input" id="nd-design-name"
+            spellcheck="false" aria-describedby="nd-design-name-help"
+            data-path="name">
+          <p class="form-field__help"
+            id="nd-design-name-help">The norm schema name: the generated mod.ts exports it as &lt;name&gt;Schema. An uppercase letter, then letters and digits.</p>
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn" data-modal-close>Done</button>
+      </div>
+    </dialog>
+
+    <dialog class="modal" id="nd-import" aria-labelledby="nd-import-title">
+      <div class="modal__header">
+        <h2 class="modal__title" id="nd-import-title">Import a design</h2>
+        <button type="button" class="modal__close" data-modal-close
+          aria-label="Close">
+          <svg width="16" height="16" aria-hidden="true">
+            <use href="/ui/icons.svg#icon-x"></use>
+          </svg>
+        </button>
+      </div>
+      <div class="modal__body" data-dropdown-clip>
+        <div class="form-field">
+          <label class="form-field__label"
+            for="nd-import-file">Design file</label>
+          <div class="file-input" id="nd-import-field" data-file-input=""
+            data-label-empty="No file chosen" data-label-files="{n} files"
+            data-label-size-bytes="{n} B" data-label-size-kb="{n} KB"
+            data-label-size-mb="{n} MB">
+            <input type="file" class="file-input__input" id="nd-import-file"
+              accept=".json,application/json" aria-describedby="nd-import-help">
+            <span class="file-input__face js-only" aria-hidden="true">
+              <span class="file-input__button">
+                <svg width="15" height="15" aria-hidden="true">
+                  <use href="/ui/icons.svg#icon-upload"></use>
+                </svg>
+                <span class="file-input__choose">Choose file</span>
+                <span class="file-input__change">Change</span>
+              </span>
+              <span class="file-input__name"
+                data-file-name>No file chosen</span>
+            </span>
+            <button type="button" class="file-input__clear js-only"
+              data-file-clear aria-label="Remove" hidden>
+              <svg width="15" height="15" aria-hidden="true">
+                <use href="/ui/icons.svg#icon-x"></use>
+              </svg>
+            </button>
+          </div>
+          <p class="form-field__help"
+            id="nd-import-help">It replaces the design open here. Nothing is written until you save.</p>
+        </div>
+        <div id="nd-import-error"></div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--ghost"
+          data-modal-close>Cancel</button>
+        <button type="button" class="btn btn--danger" id="nd-import-go"
+          data-confirm="Replace the design open here with the chosen file?"
+          data-confirm-label="Replace">Replace design</button>
+      </div>
+    </dialog>
+
+    <dialog class="modal" id="nd-conflict" aria-labelledby="nd-conflict-title"
+      data-dialog-dismiss="button">
+      <div class="modal__header">
+        <h2 class="modal__title"
+          id="nd-conflict-title">The file changed on disk</h2>
+      </div>
+      <div class="modal__body" data-dropdown-clip>
+        <p>Something else wrote the design file since this page loaded it. Reload it to see that version (your changes here are lost), or overwrite it with the design open here.</p>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--ghost"
+          id="nd-conflict-cancel">Cancel</button>
+        <button type="button" class="btn btn--outline"
+          id="nd-conflict-reload">Reload from disk</button>
+        <button type="button" class="btn btn--danger"
+          id="nd-conflict-overwrite">Overwrite</button>
+      </div>
+    </dialog>
+
+    <dialog class="sheet sheet--end sheet--md" id="nd-column-sheet"
+      aria-labelledby="nd-column-sheet-title" data-sheet="">
+      <div class="sheet__panel">
+        <span class="sheet__handle" aria-hidden="true"></span>
+        <div class="sheet__header">
+          <h2 class="sheet__title" id="nd-column-sheet-title">Column</h2>
+          <button type="button" class="sheet__close" data-sheet-close
+            aria-label="Close">
+            <svg width="16" height="16" aria-hidden="true">
+              <use href="/ui/icons.svg#icon-x"></use>
+            </svg>
+          </button>
+        </div>
+        <div class="sheet__body" data-dropdown-clip>
+          <div class="stack" id="nd-column-detail"></div>
+        </div>
+        <div class="sheet__footer">
+          <button type="button" class="btn" data-sheet-close="">Done</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="sheet sheet--end sheet--md" id="nd-problems-sheet"
+      aria-labelledby="nd-problems-title" data-sheet="">
+      <div class="sheet__panel">
+        <span class="sheet__handle" aria-hidden="true"></span>
+        <div class="sheet__header">
+          <h2 class="sheet__title" id="nd-problems-title">Problems</h2>
+          <button type="button" class="sheet__close" data-sheet-close
+            aria-label="Close">
+            <svg width="16" height="16" aria-hidden="true">
+              <use href="/ui/icons.svg#icon-x"></use>
+            </svg>
+          </button>
+        </div>
+        <div class="sheet__body" data-dropdown-clip>
+          <div id="nd-problem-list"></div>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="modal modal--phone-center modal--confirm" role="alertdialog"
+      data-confirm-dialog="" data-label-confirm="Confirm" id="confirm-dialog"
+      aria-labelledby="confirm-dialog-title"
+      aria-describedby="confirm-dialog-text">
+      <div class="modal__header">
+        <h2 class="modal__title" id="confirm-dialog-title">Are you sure?</h2>
+        <button type="button" class="modal__close" data-modal-close
+          aria-label="Close">
+          <svg width="16" height="16" aria-hidden="true">
+            <use href="/ui/icons.svg#icon-x"></use>
+          </svg>
+        </button>
+      </div>
+      <div class="modal__body" data-dropdown-clip>
+        <p class="modal__text" id="confirm-dialog-text" data-confirm-text></p>
+        <label class="modal__type" data-confirm-type-field hidden>
+          <span class="modal__type-label" data-confirm-type-label
+            data-label-type="Type {value} to confirm."></span>
+          <input class="input" type="text" autocomplete="off" spellcheck="false"
+            data-confirm-type-input>
+        </label>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn btn--ghost"
+          data-modal-close>Cancel</button>
+        <button type="button" class="btn" data-confirm-ok>
+          <span data-confirm-ok-text>Confirm</span>
+          <span class="btn__hold" aria-hidden="true"
+            data-confirm-ok-fill></span>
+          <span class="sr-only" data-confirm-hold-hint
+            hidden>, press and hold to confirm</span>
+        </button>
+      </div>
+    </dialog>
+
+    <div class="toast-region" id="toast-region" role="status" aria-live="polite"
+      aria-atomic="false" aria-label="Notifications (Alt+T)"
+      data-toast-position="bottom-end" data-toast-hotkey="Alt+T"
+      data-shortcut="Alt+T" data-shortcut-label="Go to the newest notification"
+      aria-keyshortcuts="Alt+T"
+      data-label-reach="Press {key} to reach it."></div>
+  </body>
+</html>

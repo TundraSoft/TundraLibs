@@ -147,12 +147,13 @@ deno run -A jsr:@tundralibs/norm/cli init
 
 ## CLI
 
-| Command                                             | Does                                                                                                                                                                      |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init [--yes]`                                      | Scaffold a schema project in the current directory, or add norm to one that already exists.                                                                               |
-| `upgrade [--dir .]`                                 | Bump `@tundralibs/norm`/`@tundralibs/utils` (and any other `@tundralibs/*` dep) to the latest release, and refresh `norm.agent.md` + its `AGENTS.md`/`CLAUDE.md` pointer. |
-| `ping [dir]`                                        | Open the connection described by `configs/Norm.yaml` and report success/failure (exit 0/1) — a connectivity smoke test, not a query.                                      |
-| `generate <design.json> [--out ./models] [--force]` | Check a [design file](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Design) against norm and write its model files; any error writes nothing.                        |
+| Command                                             | Does                                                                                                                                                                        |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init [--yes]`                                      | Scaffold a schema project in the current directory, or add norm to one that already exists.                                                                                 |
+| `upgrade [--dir .]`                                 | Bump `@tundralibs/norm`/`@tundralibs/utils` (and any other `@tundralibs/*` dep) to the latest release, and refresh `norm.agent.md` + its `AGENTS.md`/`CLAUDE.md` pointer.   |
+| `ping [dir]`                                        | Open the connection described by `configs/Norm.yaml` and report success/failure (exit 0/1) — a connectivity smoke test, not a query.                                        |
+| `generate <design.json> [--out ./models] [--force]` | Check a [design file](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Design) against norm and write its model files; any error writes nothing.                          |
+| `design [design.json] [--port <n>]`                 | Serve a schema designer page on `127.0.0.1` for a design file (default `./norm.design.json`, created on the first save). Needs network access at launch; a development aid. |
 
 `init` has no dialect or runtime prompt: `Entity`/`Schema` never touch a
 dialect, so it lives as DATA in `configs/Norm.yaml` instead: a `NORM_DB`

@@ -5,12 +5,14 @@
  * Commands: `init` (scaffold a norm project in the current directory, or
  * add norm to one that already exists), `upgrade` (bump `@tundralibs/*`
  * dependencies), `ping` (connectivity smoke test against Norm.yaml),
- * `generate` (model files from a design file).
+ * `generate` (model files from a design file), `design` (a local schema
+ * designer page for a design file).
  * @module
  */
 import { argv } from '@tundralibs/compat/cli';
 import type { ParsedArgs } from '@tundralibs/compat/cli';
 import { exit } from '@tundralibs/compat/runtime';
+import { designCommand } from './commands/design.ts';
 import { generateCommand } from './commands/generate.ts';
 import { initCommand } from './commands/init.ts';
 import { pingCommand } from './commands/ping.ts';
@@ -24,7 +26,7 @@ export {
   AI_GUIDE_LINK,
   AI_GUIDE_SECTION,
 } from './templates.ts';
-export { generateCommand };
+export { designCommand, generateCommand };
 
 const HELP = `norm <command>
 
@@ -45,6 +47,11 @@ const HELP = `norm <command>
         file; an invalid design prints its problems, exits 1 and writes
         nothing. A file changed by hand or not written by norm generate is
         kept unless --force, and the run exits 1; nothing is ever deleted
+  design [design.json] [--port <n>]
+        serve a schema designer page on http://127.0.0.1 for a design file
+        (default ./norm.design.json, created on the first save); prints a
+        URL with a per-launch token; needs network access at launch to
+        load the UI kit files; a development aid, stop it with Ctrl+C
 `;
 
 /** Parse args and dispatch. Returns the exit code. */
@@ -60,6 +67,8 @@ export function run(args: ParsedArgs = argv()): Promise<number> {
       return pingCommand((rest._[0] as string | undefined) ?? '.');
     case 'generate':
       return generateCommand(rest);
+    case 'design':
+      return designCommand(rest);
     case undefined:
     case 'help':
     case '--help':
