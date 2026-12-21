@@ -1,0 +1,419 @@
+/**
+ * @fileoverview Tests for the page's pure design logic (client/model.js):
+ * entity and column add, remove, reorder, the rename and delete
+ * consistency rules, flag states, layout, and an edit session the real
+ * `parseDesign` and `checkDesign` accept.
+ * @module
+ */
+import * as asserts from '@std/asserts';
+import { describe, it } from '@tundralibs/compat/test';
+import { checkDesign, parseDesign } from '../../design/mod.ts';
+import { designerCatalogue } from './catalogue.ts';
+import * as m from './client/model.js';
+
+/** The catalogue as the page receives it: through JSON. */
+const CATALOGUE = JSON.parse(JSON.stringify(designerCatalogue()));
+
+// deno-lint-ignore no-explicit-any
+type Any = any;
+
+const SHOP: Any = {
+  format: 1,
+  name: 'Shop',
+  entities: [
+    {
+      key: 'Users',
+      name: 'users',
+      columns: [
+        { name: 'id', use: 'integer' },
+        {
+          name: 'email',
+          use: 'varchar',
+          length: 120,
+          encrypt: true,
+          hash: true,
+        },
+        {
+          name: 'last4',
+          use: 'mask',
+          source: 'email',
+          fn: { code: '(v: string) => v.slice(-4)' },
+        },
+      ],
+      pk: ['id'],
+      unique: [{ name: 'users_email_uq', columns: ['email_hash'] }],
+      index: [{ name: 'users_idx', columns: ['email', 'id'] }],
+      insert: ['email'],
+      update: ['email'],
+    },
+    {
+      key: 'Orders',
+      name: 'orders',
+      columns: [
+        { name: 'id', use: 'integer' },
+        { name: 'userId', use: 'integer' },
+        { name: 'note', use: 'text', nullable: true },
+      ],
+      pk: ['id'],
+      fk: [{
+        alias: 'user',
+        model: 'Users',
+        on: { userId: 'id' },
+        onDelete: 'CASCADE',
+      }],
+      temporal: { key: ['id', 'userId'] },
+    },
+  ],
+  layout: { Users: { x: 10, y: 20 }, Orders: { x: 400, y: 20 } },
+};
+
+const entity = (d: Any, key: string): Any => m.findEntity(d, key);
+
+describe('model: entities', () => {
+  it('adds a TABLE, VIEW and QUERY with fresh keys that parseDesign accepts', () => {
+    let d: Any = m.emptyDesign();
+    for (const type of ['TABLE', 'TABLE', 'VIEW', 'QUERY']) {
+      d = m.addEntity(d, type, CATALOGUE).design;
+    }
+    asserts.assertEquals(d.entities.map((e: Any) => e.key), [
+      'Table1',
+      'Table2',
+      'View1',
+      'Query1',
+    ]);
+    asserts.assertEquals(entity(d, 'Table1').pk, ['id']);
+    asserts.assertEquals(entity(d, 'View1').type, 'VIEW');
+    asserts.assertEquals(entity(d, 'Query1').query.type, 'SELECT');
+    asserts.assertEquals(parseDesign(d).design !== undefined, true);
+  });
+
+  it('removing an entity drops the foreign keys that target it and its layout', () => {
+    const d = m.removeEntity(SHOP, 'Users');
+    asserts.assertEquals(d.entities.map((e: Any) => e.key), ['Orders']);
+    asserts.assertEquals(entity(d, 'Orders').fk, undefined);
+    asserts.assertEquals(d.layout, { Orders: { x: 400, y: 20 } });
+    asserts.assertEquals(SHOP.entities.length, 2, 'the input is left alone');
+    const last = m.removeEntity(m.removeEntity(SHOP, 'Users'), 'Orders');
+    asserts.assertEquals(last.layout, undefined);
+  });
+
+  it('renaming an entity renames the foreign keys that target it and its layout', () => {
+    const d = m.renameEntity(SHOP, 'Users', 'Members');
+    asserts.assertEquals(entity(d, 'Members').name, 'users');
+    asserts.assertEquals(entity(d, 'Orders').fk[0].model, 'Members');
+    asserts.assertEquals(d.layout.Members, { x: 10, y: 20 });
+    asserts.assertEquals(d.layout.Users, undefined);
+    asserts.assertStrictEquals(m.renameEntity(SHOP, 'Users', 'Users'), SHOP);
+  });
+
+  it('moves an entity in the list, and ignores a move past either end', () => {
+    asserts.assertEquals(
+      m.moveEntity(SHOP, 'Orders', -1).entities.map((e: Any) => e.key),
+      ['Orders', 'Users'],
+    );
+    asserts.assertEquals(
+      m.moveEntity(SHOP, 'Orders', 1).entities.map((e: Any) => e.key),
+      ['Users', 'Orders'],
+    );
+  });
+
+  it('changing the kind drops what the new kind cannot hold', () => {
+    const view = entity(
+      m.setEntityType(
+        m.editEntity(SHOP, 'Orders', (e: Any) => {
+          e.hooks = {
+            afterRead: { code: 'r => r' },
+            beforeInsert: { code: 'r => r' },
+          };
+        }),
+        'Orders',
+        'VIEW',
+      ),
+      'Orders',
+    );
+    asserts.assertEquals(view.type, 'VIEW');
+    for (const k of ['pk', 'temporal']) {
+      asserts.assertEquals(view[k], undefined, k);
+    }
+    asserts.assertEquals(view.fk[0].onDelete, undefined);
+    asserts.assertEquals(view.hooks, { afterRead: { code: 'r => r' } });
+    asserts.assertEquals(view.query, {
+      type: 'SELECT',
+      table: '',
+      projection: {},
+    });
+
+    const query = entity(m.setEntityType(SHOP, 'Orders', 'QUERY'), 'Orders');
+    asserts.assertEquals(query.fk, undefined);
+    const table = entity(
+      m.setEntityType(
+        m.setEntityType(SHOP, 'Orders', 'QUERY'),
+        'Orders',
+        'TABLE',
+      ),
+      'Orders',
+    );
+    asserts.assertEquals(table.type, undefined);
+    asserts.assertEquals(table.pk, ['id']);
+    asserts.assertEquals(table.query, undefined);
+  });
+});
+
+describe('model: columns', () => {
+  it('adds, moves and keeps names unique', () => {
+    let d = m.addColumn(SHOP, 'Orders', CATALOGUE).design;
+    const added = m.addColumn(d, 'Orders', CATALOGUE);
+    d = added.design;
+    asserts.assertEquals(added.name, 'column2');
+    asserts.assertEquals(entity(d, 'Orders').columns.at(-1).use, 'varchar');
+    d = m.moveColumn(d, 'Orders', 'column2', -3);
+    asserts.assertStrictEquals(
+      m.moveColumn(d, 'Orders', 'id', -1).entities[1].columns[0].name,
+      'id',
+      'a move past the start does nothing',
+    );
+    asserts.assertEquals(
+      entity(d, 'Orders').columns.map((c: Any) => c.name),
+      ['id', 'column2', 'userId', 'note', 'column1'],
+    );
+  });
+
+  it('renaming a column renames every reference to it', () => {
+    let d = m.renameColumn(SHOP, 'Users', 'email', 'mail');
+    const users = entity(d, 'Users');
+    asserts.assertEquals(users.columns[1].name, 'mail');
+    asserts.assertEquals(users.columns[2].source, 'mail');
+    asserts.assertEquals(users.unique[0].columns, ['mail_hash']);
+    asserts.assertEquals(users.index[0].columns, ['mail', 'id']);
+    asserts.assertEquals([users.insert, users.update], [['mail'], ['mail']]);
+
+    d = m.renameColumn(SHOP, 'Users', 'id', 'uid');
+    asserts.assertEquals(entity(d, 'Users').pk, ['uid']);
+    asserts.assertEquals(entity(d, 'Orders').fk[0].on, { userId: 'uid' });
+
+    d = m.renameColumn(SHOP, 'Orders', 'userId', 'owner');
+    asserts.assertEquals(entity(d, 'Orders').fk[0].on, { owner: 'id' });
+    asserts.assertEquals(entity(d, 'Orders').temporal.key, ['id', 'owner']);
+    asserts.assertStrictEquals(m.renameColumn(SHOP, 'Users', 'id', 'id'), SHOP);
+    asserts.assertStrictEquals(m.renameColumn(SHOP, 'Nope', 'id', 'x'), SHOP);
+  });
+
+  it('removing a column drops its key, index and foreign-key entries', () => {
+    let d = m.removeColumn(SHOP, 'Users', 'email');
+    const users = entity(d, 'Users');
+    asserts.assertEquals(users.unique, undefined, 'the index left empty goes');
+    asserts.assertEquals(users.index[0].columns, ['id']);
+    asserts.assertEquals([users.insert, users.update], [[], []]);
+    asserts.assertEquals(
+      users.columns[1].source,
+      'email',
+      'left for the check',
+    );
+
+    d = m.removeColumn(SHOP, 'Users', 'id');
+    asserts.assertEquals(entity(d, 'Users').pk, []);
+    asserts.assertEquals(
+      entity(d, 'Orders').fk,
+      undefined,
+      'pairs on the target side',
+    );
+
+    d = m.removeColumn(SHOP, 'Orders', 'userId');
+    asserts.assertEquals(
+      entity(d, 'Orders').fk,
+      undefined,
+      'pairs on the local side',
+    );
+    asserts.assertEquals(entity(d, 'Orders').temporal.key, ['id']);
+  });
+
+  it('lists <col>_hash as a key column only for an encrypted, hashed column', () => {
+    asserts.assertEquals(m.keyColumnChoices(entity(SHOP, 'Users')), [
+      'id',
+      'email',
+      'email_hash',
+      'last4',
+    ]);
+  });
+
+  it('says which flags a column may set, and why not', () => {
+    const states = (col: Any, kind = 'TABLE') =>
+      Object.fromEntries(
+        m.flagStates(CATALOGUE, col, kind).map((f: Any) => [f.name, f]),
+      );
+    const mask = states({
+      name: 'x',
+      use: 'mask',
+      source: 'a',
+      fn: { code: 'f' },
+    });
+    asserts.assertEquals(mask.encrypt.allowed, false);
+    asserts.assertEquals(
+      mask.encrypt.reason,
+      'a mask is computed and never stored',
+    );
+    const plain = states({ name: 'x', use: 'varchar' });
+    asserts.assertEquals(plain.hash.allowed, false);
+    asserts.assertEquals(plain.hash.reason, 'needs encrypt');
+    asserts.assertEquals(
+      states({ name: 'x', use: 'varchar', encrypt: true }).hash.allowed,
+      true,
+    );
+    asserts.assertEquals(plain.default.allowed, true);
+    asserts.assertEquals(
+      states({ name: 'x', use: 'varchar' }, 'VIEW').default.reason,
+      'not on a VIEW column',
+    );
+    const json = states({ name: 'x', use: 'json', schema: { code: 'S' } });
+    asserts.assertEquals(json.guard.allowed, false, 'a form adds refusals');
+  });
+
+  it('changing the type keeps shared params, prefills required ones and drops refused flags', () => {
+    let d = m.setColumnType(SHOP, 'Users', 'email', 'char', CATALOGUE);
+    asserts.assertEquals(entity(d, 'Users').columns[1], {
+      name: 'email',
+      use: 'char',
+      length: 120,
+      encrypt: true,
+      hash: true,
+    });
+    d = m.setColumnType(SHOP, 'Users', 'email', 'mask', CATALOGUE);
+    const mask = entity(d, 'Users').columns[1];
+    asserts.assertEquals(mask.encrypt, undefined);
+    asserts.assertEquals(mask.hash, undefined);
+    asserts.assertEquals(
+      typeof mask.fn.code,
+      'string',
+      'code params hold { code }',
+    );
+    asserts.assertEquals(typeof mask.source, 'string');
+    asserts.assertStrictEquals(
+      m.setColumnType(SHOP, 'Users', 'email', 'nope', CATALOGUE),
+      SHOP,
+    );
+  });
+});
+
+describe('model: keys, groups, layout, paths', () => {
+  it('adds a foreign key on the target primary key, with a fresh alias', () => {
+    let d = m.addForeignKey(SHOP, 'Orders', 'Users');
+    asserts.assertEquals(entity(d, 'Orders').fk[1], {
+      alias: 'Users',
+      model: 'Users',
+      on: { id: 'id' },
+    });
+    d = m.addForeignKey(d, 'Orders', 'Users');
+    asserts.assertEquals(entity(d, 'Orders').fk[2].alias, 'Users1');
+  });
+
+  it('names a new index or unique constraint after the table', () => {
+    let d = m.addIndex(SHOP, 'Orders', 'index');
+    d = m.addIndex(d, 'Orders', 'unique');
+    asserts.assertEquals(entity(d, 'Orders').index, [{
+      name: 'orders_idx1',
+      columns: ['id'],
+    }]);
+    asserts.assertEquals(entity(d, 'Orders').unique, [{
+      name: 'orders_uq1',
+      columns: ['id'],
+    }]);
+  });
+
+  it('groups entities by database schema, named schemas first', () => {
+    const d = m.editEntity(
+      m.editEntity(SHOP, 'Orders', (e: Any) => (e.dbSchema = 'sales')),
+      'Users',
+      (e: Any) => (e.dbSchema = 'auth'),
+    );
+    const three = m.addEntity(d, 'TABLE', CATALOGUE).design;
+    asserts.assertEquals(m.schemasOf(three), ['auth', 'sales']);
+    asserts.assertEquals(
+      m.groupBySchema(three).map((
+        g: Any,
+      ) => [g.schema, g.entities.map((e: Any) => e.key)]),
+      [['auth', ['Users']], ['sales', ['Orders']], [m.DEFAULT_GROUP, [
+        'Table1',
+      ]]],
+    );
+  });
+
+  it('arranges only unplaced cards, or all with reset, and rounds stored positions', () => {
+    const added = m.addEntity(SHOP, 'TABLE', CATALOGUE).design;
+    const placed = m.autoArrange(added);
+    asserts.assertEquals(placed.layout.Users, { x: 10, y: 20 });
+    asserts.assert(placed.layout.Table1 !== undefined);
+    const reset = m.autoArrange(added, { reset: true });
+    asserts.assertEquals(reset.layout.Users, {
+      x: m.CARD.gapX,
+      y: m.CARD.gapY,
+    });
+    asserts.assertEquals(m.setLayout(SHOP, 'Users', 1.6, 2.4).layout.Users, {
+      x: 2,
+      y: 2,
+    });
+  });
+
+  it('splits an issue path into its entity and the rest', () => {
+    asserts.assertEquals(
+      m.parseIssuePath('entities.Users.columns.email.length'),
+      {
+        entity: 'Users',
+        rest: ['columns', 'email', 'length'],
+      },
+    );
+    asserts.assertEquals(m.parseIssuePath('name'), {
+      entity: undefined,
+      rest: ['name'],
+    });
+    asserts.assertEquals(m.parseIssuePath(''), { entity: undefined, rest: [] });
+  });
+
+  it('tells a design the page can draw from one it cannot', () => {
+    asserts.assert(m.isRenderable(SHOP));
+    asserts.assertEquals(
+      m.isRenderable({ name: 'x', entities: [{ key: 'A' }] }),
+      false,
+    );
+    asserts.assertEquals(m.isRenderable([]), false);
+    asserts.assertEquals(m.freshName('Table', ['table1', 'TABLE2']), 'Table3');
+  });
+});
+
+describe('model: an edit session', () => {
+  it('builds a design that parseDesign and checkDesign accept', () => {
+    let d: Any = m.emptyDesign();
+    let r = m.addEntity(d, 'TABLE', CATALOGUE);
+    d = m.renameEntity(r.design, r.key, 'Users');
+    d = m.editEntity(d, 'Users', (e: Any) => (e.name = 'users'));
+    const col = m.addColumn(d, 'Users', CATALOGUE);
+    d = m.renameColumn(col.design, 'Users', col.name, 'email');
+    d = m.editColumn(d, 'Users', 'email', (c: Any) => {
+      c.length = 120;
+      c.encrypt = true;
+      c.hash = true;
+    });
+    d = m.addIndex(d, 'Users', 'unique');
+    d = m.editEntity(
+      d,
+      'Users',
+      (e: Any) => (e.unique[0].columns = ['email_hash']),
+    );
+
+    r = m.addEntity(d, 'TABLE', CATALOGUE);
+    d = m.renameEntity(r.design, r.key, 'Posts');
+    d = m.editEntity(d, 'Posts', (e: Any) => (e.name = 'posts'));
+    const owner = m.addColumn(d, 'Posts', CATALOGUE);
+    d = m.renameColumn(owner.design, 'Posts', owner.name, 'userId');
+    d = m.setColumnType(d, 'Posts', 'userId', 'integer', CATALOGUE);
+    d = m.addForeignKey(d, 'Posts', 'Users');
+    d = m.editEntity(d, 'Posts', (e: Any) => {
+      e.fk[0].on = { userId: 'id' };
+      e.fk[0].onDelete = 'CASCADE';
+    });
+    d = m.setLayout(m.autoArrange(d), 'Posts', 300, 40);
+
+    const parsed = parseDesign(JSON.parse(JSON.stringify(d)));
+    asserts.assertEquals(parsed.issues, []);
+    asserts.assertEquals(checkDesign(parsed.design!), []);
+  });
+});

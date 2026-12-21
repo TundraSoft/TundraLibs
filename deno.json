@@ -31,7 +31,8 @@
     "check:error-names": "deno run --allow-read --allow-write --allow-run --allow-env --allow-sys .github/scripts/check-error-names.ts",
     "docs:links": "deno run --allow-read --allow-env .github/scripts/doc-links.ts",
     "docs:links:fix": "deno run --allow-read --allow-env --allow-write .github/scripts/doc-links.ts --fix",
-    "docs:wiki:check": "deno run --allow-read --allow-write --allow-env .github/scripts/wiki-sync.ts --out=/tmp/wiki-check"
+    "docs:wiki:check": "deno run --allow-read --allow-write --allow-env .github/scripts/wiki-sync.ts --out=/tmp/wiki-check",
+    "norm:designer:embed": "deno run --allow-read --allow-write --allow-run .github/scripts/embed-norm-designer.ts"
   },
   "unstable": [
     "net"

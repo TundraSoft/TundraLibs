@@ -20,5 +20,8 @@
     "./engines/turso": "./engines/turso.ts",
     "./engines/d1": "./engines/d1.ts"
   },
-  "imports": {}
+  "imports": {},
+  "publish": {
+    "exclude": ["cli/designer/client/"]
+  }
 }
