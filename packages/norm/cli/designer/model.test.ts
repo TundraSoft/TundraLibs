@@ -143,6 +143,21 @@ describe('model: entities', () => {
       projection: {},
     });
 
+    asserts.assertEquals(
+      m.droppedKeys(
+        entity(SHOP, 'Orders'),
+        entity(m.setEntityType(SHOP, 'Orders', 'VIEW'), 'Orders'),
+      ),
+      ['pk', 'temporal', 'foreign-key actions'],
+    );
+    const asView = m.setEntityType(SHOP, 'Orders', 'VIEW');
+    asserts.assertEquals(
+      m.droppedKeys(
+        entity(asView, 'Orders'),
+        entity(m.setEntityType(asView, 'Orders', 'TABLE'), 'Orders'),
+      ),
+      ['query'],
+    );
     const query = entity(m.setEntityType(SHOP, 'Orders', 'QUERY'), 'Orders');
     asserts.assertEquals(query.fk, undefined);
     const table = entity(
@@ -234,6 +249,43 @@ describe('model: columns', () => {
       'email_hash',
       'last4',
     ]);
+  });
+
+  it('leaves a real column named <col>_hash alone on rename and remove', () => {
+    const plain = {
+      format: 1,
+      name: 'App',
+      entities: [{
+        key: 'T',
+        name: 't',
+        columns: [
+          { name: 'x', use: 'varchar', length: 9 },
+          { name: 'x_hash', use: 'varchar', length: 9 },
+        ],
+        pk: ['x_hash'],
+        unique: [{ name: 't_x', columns: ['x_hash'] }],
+      }],
+    };
+    asserts.assertEquals(m.keyColumnChoices(plain.entities[0]), [
+      'x',
+      'x_hash',
+    ]);
+    const renamed = entity(m.renameColumn(plain, 'T', 'x', 'y'), 'T');
+    asserts.assertEquals(renamed.unique[0].columns, ['x_hash']);
+    const removed = entity(m.removeColumn(plain, 'T', 'x'), 'T');
+    asserts.assertEquals(removed.pk, ['x_hash']);
+    asserts.assertEquals(removed.unique, [{
+      name: 't_x',
+      columns: ['x_hash'],
+    }]);
+    // An encrypted, hashed `x` still has no sibling while `x_hash` is real.
+    const hashed = m.editColumn(
+      plain,
+      'T',
+      'x',
+      (c: Any) => Object.assign(c, { encrypt: true, hash: true }),
+    );
+    asserts.assertEquals(m.hashSiblingOf(entity(hashed, 'T'), 'x'), undefined);
   });
 
   it('says which flags a column may set, and why not', () => {
@@ -359,6 +411,24 @@ describe('model: defaults', () => {
   });
 });
 
+describe('model: pick to add', () => {
+  it('appends a picked name once, and ignores the empty placeholder value', () => {
+    asserts.assertEquals(m.appendName(['id'], 'email'), ['id', 'email']);
+    const list = ['id'];
+    asserts.assertStrictEquals(m.appendName(list, 'id'), list);
+    asserts.assertStrictEquals(m.appendName(list, ''), list);
+  });
+
+  it('offers only the names not listed yet, and moves a listed one', () => {
+    asserts.assertEquals(
+      m.remainingChoices(['id', 'email', 'email_hash'], ['email']),
+      ['id', 'email_hash'],
+    );
+    asserts.assertEquals(m.moveName(['a', 'b', 'c'], 2, -1), ['a', 'c', 'b']);
+    asserts.assertEquals(m.moveName(['a', 'b'], 0, -1), ['a', 'b']);
+  });
+});
+
 describe('model: keys, groups, layout, paths', () => {
   it('adds a foreign key on the target primary key, with a fresh alias', () => {
     let d = m.addForeignKey(SHOP, 'Orders', 'Users');
@@ -480,5 +550,81 @@ describe('model: an edit session', () => {
     const parsed = parseDesign(JSON.parse(JSON.stringify(d)));
     asserts.assertEquals(parsed.issues, []);
     asserts.assertEquals(checkDesign(parsed.design!), []);
+  });
+});
+
+describe('model: oneAtATime', () => {
+  it('never overlaps runs, passes the previous result, and joins waiters', async () => {
+    const started: unknown[] = [];
+    const finish: ((v: unknown) => void)[] = [];
+    let active = 0;
+    let most = 0;
+    const run = m.oneAtATime((previous: unknown) => {
+      started.push(previous);
+      active++;
+      most = Math.max(most, active);
+      return new Promise((resolve) =>
+        finish.push((v) => {
+          active--;
+          resolve(v);
+        })
+      );
+    });
+    const first = run();
+    const second = run();
+    const third = run();
+    asserts.assertStrictEquals(
+      second,
+      third,
+      'a second waiter joins the first',
+    );
+    await Promise.resolve();
+    asserts.assertEquals(started, [undefined]);
+    finish[0]('etag-1');
+    asserts.assertEquals(await first, 'etag-1');
+    await new Promise((r) => setTimeout(r, 0));
+    asserts.assertEquals(started, [undefined, 'etag-1']);
+    finish[1](false);
+    asserts.assertEquals(await second, false);
+    asserts.assertEquals(most, 1);
+    // Nothing running: the next call is not a waiter.
+    const later = run();
+    await Promise.resolve();
+    asserts.assertEquals(started.at(-1), undefined);
+    finish[2](true);
+    await later;
+  });
+
+  it('passes false to a waiter when the run before it threw', async () => {
+    const seen: unknown[] = [];
+    let fail = true;
+    const run = m.oneAtATime((previous: unknown) => {
+      seen.push(previous);
+      if (fail) {
+        fail = false;
+        return Promise.reject(new Error('boom'));
+      }
+      return Promise.resolve('ok');
+    });
+    const a = run();
+    const b = run();
+    await asserts.assertRejects(() => a);
+    asserts.assertEquals(await b, 'ok');
+    asserts.assertEquals(seen, [undefined, false]);
+  });
+});
+
+describe('model: enum values text', () => {
+  it('reads strings, numbers and bigints, and shows them back', () => {
+    asserts.assertEquals(m.parseValues(' admin, member ,'), [
+      'admin',
+      'member',
+    ]);
+    asserts.assertEquals(m.parseValues('1, 2.5, -3'), [1, 2.5, -3]);
+    asserts.assertEquals(m.parseValues('1n, -2n'), { bigint: ['1', '-2'] });
+    asserts.assertEquals(m.parseValues('1n, 2'), ['1n', '2']);
+    asserts.assertEquals(m.valuesText({ bigint: ['1', '2'] }), '1n, 2n');
+    asserts.assertEquals(m.valuesText([1, 2]), '1, 2');
+    asserts.assertEquals(m.valuesText(undefined), '');
   });
 });

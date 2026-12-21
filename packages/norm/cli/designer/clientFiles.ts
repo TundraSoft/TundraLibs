@@ -23,15 +23,30 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   padding: var(--space-2) var(--space-4);
   border-bottom: var(--border-width) solid var(--color-border);
   background: var(--color-surface);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+.nd-toolbar > *,
+.nd-toolbar .toolbar__end > * {
+  flex-shrink: 0;
+}
+
+.nd-toolbar > .nd-brand {
+  flex-shrink: 1;
 }
 
 .nd-brand {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
   font-weight: var(--font-weight-semibold);
   margin-inline-end: var(--space-2);
+}
+
+/* Always laid out, so the toolbar does not move when it shows. */
+.nd-unsaved:not(.is-dirty) {
+  visibility: hidden;
 }
 
 .nd-body {
@@ -308,6 +323,16 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   width: auto;
 }
 
+/* An inline Select's panel fits its options, not its trigger. */
+.nd-main .select--fit .combobox__list {
+  inset-inline-end: auto;
+  min-width: max(100%, 12rem);
+  width: max-content;
+  max-width: min(24rem, calc(100vw - 2 * var(--space-4)));
+  border-top: var(--border-width) solid var(--color-primary);
+  border-radius: var(--radius-md);
+}
+
 .nd-row__name {
   width: 11rem;
 }
@@ -419,6 +444,7 @@ import {
   codeBlock,
   el,
   empty,
+  hasUncommitted,
   openDialog,
   toast,
 } from './kit.js';
@@ -430,6 +456,7 @@ import {
   groupBySchema,
   isRenderable,
   kindOf,
+  oneAtATime,
   parseIssuePath,
   schemasOf,
   setLayout,
@@ -445,6 +472,7 @@ const state = {
   design: emptyDesign(),
   etag: '',
   dirty: false,
+  saved: undefined,
   raw: undefined,
   issues: [],
   selected: undefined,
@@ -483,8 +511,10 @@ let pointerDown = false;
 let renderQueued = false;
 let focusAfter;
 
-function scheduleRender(focusId) {
-  if (focusId !== undefined) focusAfter = focusId;
+/** \`focus\`: \`{ id, select }\`, the control to focus after (its text
+ * selected with \`select\`). */
+function scheduleRender(focus) {
+  if (focus !== undefined) focusAfter = focus;
   if (renderQueued) return;
   renderQueued = true;
   if (!pointerDown) setTimeout(flushRender, 0);
@@ -612,6 +642,7 @@ const editorContext = () => ({
   entityKey: state.selected,
   commit,
   rerender: () => scheduleRender(),
+  note: (message) => toast(message, 'info'),
   fail: (message) => {
     toast(message, 'danger');
     scheduleRender();
@@ -635,61 +666,114 @@ function renderProblems() {
     );
     return;
   }
-  list.replaceChildren(
-    el(
-      'ul',
-      { class: 'list-group', attrs: { role: 'list' } },
-      state.issues.map((issue) =>
+  list.replaceChildren(issueList(state.issues));
+}
+
+/** Issues as a list; choosing one goes to its entity and field. */
+const issueList = (issues) =>
+  el(
+    'ul',
+    { class: 'list-group', attrs: { role: 'list' } },
+    issues.map((issue) =>
+      el(
+        'li',
+        {},
         el(
-          'li',
-          {},
+          'button',
+          {
+            type: 'button',
+            class: 'list-group__item nd-problem',
+            on: { click: () => goToIssue(issue.path) },
+          },
           el(
-            'button',
-            {
-              type: 'button',
-              class: 'list-group__item nd-problem',
-              on: { click: () => goToIssue(issue.path) },
-            },
+            'span',
+            { class: 'list-group__body' },
             el(
               'span',
-              { class: 'list-group__body' },
-              el(
-                'span',
-                { class: 'list-group__label' },
-                badge(
-                  issue.severity,
-                  issue.severity === 'error' ? 'danger' : 'warning',
-                ),
-                ' ',
-                issue.message,
+              { class: 'list-group__label' },
+              badge(
+                issue.severity,
+                issue.severity === 'error' ? 'danger' : 'warning',
               ),
-              el('span', {
-                class: 'nd-problem__path',
-                text: \`\${issue.path || '(design)'}\${
-                  issue.code ? \` · \${issue.code}\` : ''
-                }\`,
-              }),
+              ' ',
+              issue.message,
             ),
+            el('span', {
+              class: 'nd-problem__path',
+              text: \`\${issue.path || '(design)'}\${
+                issue.code ? \` · \${issue.code}\` : ''
+              }\`,
+            }),
           ),
-        )
-      ),
+        ),
+      )
     ),
   );
+
+/** Error paths: the controls showing one are marked invalid. */
+const errorPaths = () =>
+  new Set(
+    state.issues.filter((i) => i.severity === 'error').map((i) => i.path),
+  );
+
+/**
+ * Show the current issues where they appear (the problem list, sidebar
+ * counts, diagram cards, invalid controls) without rebuilding any control,
+ * so a check result never disturbs what is being typed.
+ */
+function renderMarkers() {
+  renderProblems();
+  const errors = errorsByEntity();
+  for (const e of state.design.entities) {
+    const slot = document.getElementById(\`nd-entity-\${e.key}\`)
+      ?.querySelector('.list-group__badge');
+    slot?.replaceChildren(
+      errors.has(e.key)
+        ? badge(String(errors.get(e.key)), 'danger')
+        : badge(kindOf(e).toLowerCase(), 'neutral'),
+    );
+  }
+  for (const card of document.querySelectorAll('#nd-diagram .dg-card')) {
+    card.classList.toggle(
+      'has-error',
+      errors.has(card.getAttribute('data-key')),
+    );
+  }
+  const paths = errorPaths();
+  for (
+    const node of document.querySelectorAll(
+      '.nd-main [data-path], .sheet [data-path]',
+    )
+  ) {
+    if (paths.has(node.getAttribute('data-path'))) {
+      node.setAttribute('aria-invalid', 'true');
+    } else node.removeAttribute('aria-invalid');
+  }
 }
 
 function render() {
-  const active = document.activeElement?.id;
+  // The control being edited survives the rebuild: its replacement (the
+  // control with the same id) gets focus, any typing not yet reported,
+  // and the caret or selection.
+  const active = document.activeElement;
+  const typed = active?.id && hasUncommitted(active) ? active.value : undefined;
+  let caret;
+  try {
+    caret = [active.selectionStart, active.selectionEnd];
+  } catch {
+    caret = undefined;
+  }
   const scrolls = [
     ...document.querySelectorAll('.nd-panel, .nd-sidebar, .sheet__body'),
   ]
     .map((n) => [n, n.scrollTop]);
   $('nd-raw').hidden = state.raw === undefined;
-  $('nd-unsaved').hidden = !state.dirty;
+  $('nd-unsaved').classList.toggle('is-dirty', state.dirty);
   $('nd-title').textContent = \`\${state.design.name} · norm design\`;
   document.title = \`\${
     state.dirty ? '• ' : ''
   }\${state.design.name} · norm design\`;
-  if ($('nd-design-name') !== document.activeElement) {
+  if ($('nd-design-name') !== active) {
     $('nd-design-name').value = state.design.name;
   }
   renderSidebar();
@@ -698,13 +782,23 @@ function render() {
   if (state.column !== undefined && $('nd-column-sheet').open) {
     renderColumnDetail($('nd-column-detail'), editorContext(), state.column);
   }
-  renderProblems();
+  renderMarkers();
   for (const [n, top] of scrolls) n.scrollTop = top;
-  const target = focusAfter ?? active;
+  const wanted = focusAfter;
   focusAfter = undefined;
-  const node = target ? document.getElementById(target) : null;
-  if (node && node !== document.activeElement) {
-    node.focus({ preventScroll: true });
+  const node = document.getElementById(wanted?.id ?? active?.id ?? '');
+  if (node === null) return;
+  if (wanted === undefined && typed !== undefined && node.value !== typed) {
+    node.value = typed;
+  }
+  if (node !== document.activeElement) node.focus({ preventScroll: true });
+  if (wanted?.select) node.select?.();
+  else if (wanted === undefined && caret?.[0] != null) {
+    try {
+      node.setSelectionRange(caret[0], caret[1]);
+    } catch {
+      // Not a text control.
+    }
   }
 }
 
@@ -713,12 +807,13 @@ function render() {
 let checkTimer;
 
 /** Make \`design\` the current one; \`select\` (a key, or null for none)
- * changes the selection, \`focusId\` names the control to focus after. */
-function commit(design, select, focusId) {
+ * changes the selection; \`focus\` (\`{ id, select }\`) names the control to
+ * focus after. */
+function commit(design, select, focus) {
   state.design = design;
   state.dirty = true;
   if (select !== undefined) state.selected = select ?? undefined;
-  scheduleRender(focusId);
+  scheduleRender(focus);
   clearTimeout(checkTimer);
   checkTimer = setTimeout(check, CHECK_DELAY_MS);
 }
@@ -729,7 +824,7 @@ async function check() {
   });
   if (status !== 200) return;
   state.issues = data.issues;
-  scheduleRender();
+  renderMarkers();
 }
 
 function selectEntity(key, openEditor) {
@@ -741,7 +836,7 @@ function selectEntity(key, openEditor) {
 function add(type) {
   const { design, key } = addEntity(state.design, type, state.catalogue);
   $('tab-editor').click();
-  commit(design, key, 'ed-key');
+  commit(design, key, { id: 'ed-key', select: true });
 }
 
 /** Select what an issue path names: the entity, and the field if shown. */
@@ -789,6 +884,7 @@ function showIssue(path) {
 
 function loaded(data) {
   state.etag = data.etag;
+  state.saved = data.design;
   state.issues = data.issues ?? [];
   state.dirty = false;
   state.jsonEdited = false;
@@ -800,6 +896,13 @@ function loaded(data) {
     state.design = emptyDesign();
     $('nd-json').value = data.text;
     $('tab-json').click();
+    // The banner above the tabs appears after this click: re-measure the
+    // tab indicator once it has.
+    requestAnimationFrame(() =>
+      $('tab-json').dispatchEvent(
+        new CustomEvent('tabs:refresh', { bubbles: true }),
+      )
+    );
   }
   if (findEntity(state.design, state.selected) === undefined) {
     state.selected = state.design.entities[0]?.key;
@@ -813,29 +916,41 @@ async function loadDesign() {
   loaded(data);
 }
 
-async function save() {
+// One save at a time: a Save pressed during another waits for it, then
+// sends with the etag it returned, or does nothing when that save failed
+// or nothing changed since.
+const save = oneAtATime(saveNow);
+
+async function saveNow(previous) {
+  if (previous !== undefined && (!previous || state.design === state.saved)) {
+    return false;
+  }
   if (state.raw !== undefined) {
     toast(
       'Fix the file in the JSON tab and apply it before saving.',
       'warning',
     );
-    return;
+    return false;
   }
+  const sent = state.design;
   const { status, data } = await api('PUT', '/api/design', {
-    design: state.design,
+    design: sent,
   }, {
     'if-match': state.etag,
   });
   if (status === 200) {
     state.etag = data.etag;
-    state.issues = data.issues;
-    state.dirty = false;
+    state.saved = sent;
+    state.dirty = state.design !== sent;
+    if (!state.dirty) state.issues = data.issues;
     toast(
       data.issues.some((i) => i.severity === 'error')
         ? 'Saved. The design still has problems norm generate will refuse.'
         : 'Saved.',
       'success',
     );
+    scheduleRender();
+    return true;
   } else if (status === 409) {
     openDialog($('nd-conflict'));
   } else if (status === 422) {
@@ -848,6 +963,7 @@ async function save() {
     toast(\`Not saved: \${data.error ?? \`HTTP \${status}\`}\`, 'danger');
   }
   scheduleRender();
+  return false;
 }
 
 function replaceDesign(design) {
@@ -901,12 +1017,19 @@ async function refreshPreview() {
   const { status, data } = await api('POST', '/api/preview', {
     design: state.design,
   });
+  if (status === 422) {
+    box.replaceChildren(
+      alertBox(
+        'The design breaks the file format, so nothing can be generated:',
+      ),
+      issueList(data.issues),
+    );
+    return;
+  }
   if (status !== 200) {
-    box.replaceChildren(alertBox(
-      status === 422
-        ? 'The design breaks the file format, so nothing can be generated. See Problems.'
-        : \`Preview failed: \${data.error ?? \`HTTP \${status}\`}\`,
-    ));
+    box.replaceChildren(
+      alertBox(\`Preview failed: \${data.error ?? \`HTTP \${status}\`}\`),
+    );
     return;
   }
   box.replaceChildren(
@@ -962,6 +1085,18 @@ function wire() {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
+  // A file is checked as soon as it is chosen, so a bad one is reported
+  // before the replace question is asked.
+  $('nd-import-file').addEventListener('change', async () => {
+    const file = $('nd-import-file').files?.[0];
+    const error = file === undefined
+      ? undefined
+      : readDesignText(await file.text()).error;
+    $('nd-import-error').replaceChildren(
+      ...(error === undefined ? [] : [alertBox(error)]),
+    );
+    $('nd-import-go').disabled = error !== undefined;
+  });
   $('nd-import-go').addEventListener('click', async () => {
     const file = $('nd-import-file').files?.[0];
     const out = $('nd-import-error');
@@ -1012,10 +1147,15 @@ function wire() {
     if (id === 'tab-json') fillJson();
     if (id === 'tab-diagram') renderDiagramTab();
   });
-  $('nd-column-sheet').addEventListener(
-    'close',
-    () => (state.column = undefined),
-  );
+  // An edit committed as the sheet closes rebuilds the row, so focus goes
+  // back to the row's Details button by id, not to the old opener.
+  $('nd-column-sheet').addEventListener('close', () => {
+    const name = state.column;
+    state.column = undefined;
+    const columns = findEntity(state.design, state.selected)?.columns ?? [];
+    const i = columns.findIndex((c) => c.name === name);
+    if (i >= 0) scheduleRender({ id: \`ed-col-\${i}-details\` });
+  });
   $('nd-conflict-cancel').addEventListener(
     'click',
     () => closeDialog($('nd-conflict')),
@@ -1035,7 +1175,9 @@ function wire() {
     await save();
   });
   globalThis.addEventListener('beforeunload', (e) => {
-    if (state.dirty) e.preventDefault();
+    if (!state.dirty) return;
+    e.preventDefault();
+    e.returnValue = '';
   });
 }
 
@@ -1351,9 +1493,11 @@ import {
   addColumn,
   addForeignKey,
   addIndex,
+  appendName,
   assign,
   blankDefault,
   defaultFormsFor,
+  droppedKeys,
   editColumn,
   editEntity,
   exampleOf,
@@ -1363,6 +1507,9 @@ import {
   kindOf,
   literalFromText,
   moveColumn,
+  moveName,
+  parseValues,
+  remainingChoices,
   removeColumn,
   removeEntity,
   renameColumn,
@@ -1370,6 +1517,7 @@ import {
   schemasOf,
   setColumnType,
   setEntityType,
+  valuesText,
 } from './model.js';
 
 /** Flags edited in the column details instead of the row. */
@@ -1396,26 +1544,6 @@ const intOrUndefined = (text) => {
   return t === '' || !Number.isFinite(Number(t)) ? undefined : Number(t);
 };
 
-/** Enum values as the row shows them, and back. */
-function valuesText(values) {
-  if (Array.isArray(values)) return values.join(', ');
-  if (values && Array.isArray(values.bigint)) {
-    return values.bigint.map((v) => \`\${v}n\`).join(', ');
-  }
-  return '';
-}
-
-function parseValues(text) {
-  const items = text.split(',').map((s) => s.trim()).filter((s) => s !== '');
-  if (items.length > 0 && items.every((s) => /^-?\\d+n$/.test(s))) {
-    return { bigint: items.map((s) => s.slice(0, -1)) };
-  }
-  if (items.length > 0 && items.every((s) => /^-?\\d+(\\.\\d+)?$/.test(s))) {
-    return items.map(Number);
-  }
-  return items;
-}
-
 /** A code snippet field: \`{ code }\`, removed when emptied. */
 function codeField(id, label, value, path, onValue) {
   return field(
@@ -1439,23 +1567,29 @@ function codeField(id, label, value, path, onValue) {
  */
 function orderedColumns(opts) {
   const { id, list, choices, onChange } = opts;
+  const rest = remainingChoices(choices, list);
+  // Where focus goes after each change: the moved chip, the chip that
+  // took the removed one's place, or the add control.
+  const after = (next, i) =>
+    next.length === 0
+      ? \`\${id}-add\`
+      : \`\${id}-\${Math.min(i, next.length - 1)}-remove\`;
   const chips = list.map((name, i) =>
     el(
       'span',
       { class: 'nd-chip' },
       el('span', { text: name }),
-      button(\`Move \${name} earlier\`, {
+      button(\`Move \${name} earlier in \${opts.label}\`, {
         variant: 'ghost',
         size: 'sm',
         iconOnly: true,
         icon: 'chevronLeft',
         id: \`\${id}-\${i}-left\`,
         disabled: i === 0,
-        onClick: () => {
-          const next = [...list];
-          next.splice(i - 1, 0, next.splice(i, 1)[0]);
-          onChange(next);
-        },
+        onClick: () =>
+          onChange(moveName(list, i, -1), {
+            id: i - 1 === 0 ? \`\${id}-0-remove\` : \`\${id}-\${i - 1}-left\`,
+          }),
       }),
       button(\`Remove \${name} from \${opts.label}\`, {
         variant: 'ghost',
@@ -1463,11 +1597,13 @@ function orderedColumns(opts) {
         iconOnly: true,
         icon: 'x',
         id: \`\${id}-\${i}-remove\`,
-        onClick: () => onChange(list.filter((_, j) => j !== i)),
+        onClick: () => {
+          const next = list.filter((_, j) => j !== i);
+          onChange(next, { id: after(next, i) });
+        },
       }),
     )
   );
-  const rest = choices.filter((c) => !list.includes(c));
   return el(
     'div',
     { class: 'nd-chips' },
@@ -1483,7 +1619,14 @@ function orderedColumns(opts) {
         ariaLabel: \`Add a column to \${opts.label}\`,
         path: opts.path,
         options: rest.map((c) => ({ value: c, label: c })),
-        onChange: (v) => v !== '' && onChange([...list, v]),
+        onChange: (v) => {
+          const next = appendName(list, v);
+          onChange(next, {
+            id: rest.length > 1
+              ? \`\${id}-add\`
+              : \`\${id}-\${next.length - 1}-remove\`,
+          });
+        },
       })
       : null,
   );
@@ -1660,7 +1803,11 @@ function columnRow(ctx, entity, col, i) {
         id: \`ed-col-\${i}-up\`,
         disabled: i === 0,
         onClick: () =>
-          ctx.commit(moveColumn(ctx.design, entity.key, col.name, -1)),
+          ctx.commit(
+            moveColumn(ctx.design, entity.key, col.name, -1),
+            undefined,
+            { id: \`ed-col-\${i - 1}-\${i - 1 === 0 ? 'down' : 'up'}\` },
+          ),
       }),
       button(\`Move \${col.name} down\`, {
         variant: 'ghost',
@@ -1670,7 +1817,15 @@ function columnRow(ctx, entity, col, i) {
         id: \`ed-col-\${i}-down\`,
         disabled: i === entity.columns.length - 1,
         onClick: () =>
-          ctx.commit(moveColumn(ctx.design, entity.key, col.name, 1)),
+          ctx.commit(
+            moveColumn(ctx.design, entity.key, col.name, 1),
+            undefined,
+            {
+              id: \`ed-col-\${i + 1}-\${
+                i + 1 === entity.columns.length - 1 ? 'up' : 'down'
+              }\`,
+            },
+          ),
       }),
       button(\`Remove \${col.name}\`, {
         variant: 'ghost',
@@ -1685,7 +1840,15 @@ function columnRow(ctx, entity, col, i) {
           'data-confirm-tone': 'danger',
         },
         onClick: () =>
-          ctx.commit(removeColumn(ctx.design, entity.key, col.name)),
+          ctx.commit(
+            removeColumn(ctx.design, entity.key, col.name),
+            undefined,
+            {
+              id: entity.columns.length > 1
+                ? \`ed-col-\${Math.min(i, entity.columns.length - 2)}-remove\`
+                : 'ed-add-column',
+            },
+          ),
       }),
     ),
   );
@@ -1736,7 +1899,16 @@ function generalCard(ctx, entity) {
         value: kind,
         path: \`\${base}.type\`,
         options: ctx.catalogue.entityTypes.map((t) => ({ value: t, label: t })),
-        onChange: (v) => ctx.commit(setEntityType(ctx.design, entity.key, v)),
+        onChange: (v) => {
+          const next = setEntityType(ctx.design, entity.key, v);
+          const gone = droppedKeys(entity, findEntity(next, entity.key));
+          ctx.commit(next);
+          if (gone.length > 0) {
+            ctx.note(
+              \`\${entity.key} is a \${v} now; removed: \${gone.join(', ')}\`,
+            );
+          }
+        },
       }),
     ),
   ];
@@ -1807,7 +1979,10 @@ function columnsCard(ctx, entity) {
       id: 'ed-add-column',
       onClick: () => {
         const { design } = addColumn(ctx.design, entity.key, ctx.catalogue);
-        ctx.commit(design, undefined, \`ed-col-\${entity.columns.length}-name\`);
+        ctx.commit(design, undefined, {
+          id: \`ed-col-\${entity.columns.length}-name\`,
+          select: true,
+        });
       },
     }),
   );
@@ -1818,10 +1993,15 @@ function foreignKeyBlock(ctx, entity, fk, i) {
   const base = \`entities.\${entity.key}.fk.\${fk.alias}\`;
   const id = \`ed-fk-\${i}\`;
   const target = findEntity(ctx.design, fk.model);
-  const edit = (fn) =>
-    ctx.commit(editEntity(ctx.design, entity.key, (e) => fn(e.fk[i], e)));
+  const edit = (fn, focus) =>
+    ctx.commit(
+      editEntity(ctx.design, entity.key, (e) => fn(e.fk[i], e)),
+      undefined,
+      focus,
+    );
   const pairs = Object.entries(fk.on ?? {});
-  const setPairs = (next) => edit((f) => (f.on = Object.fromEntries(next)));
+  const setPairs = (next, focus) =>
+    edit((f) => (f.on = Object.fromEntries(next)), focus);
   const columnOptions = (list) => list.map((n) => ({ value: n, label: n }));
   const actionSelect = (k) =>
     field(
@@ -1951,7 +2131,12 @@ function foreignKeyBlock(ctx, entity, fk, i) {
             iconOnly: true,
             icon: 'x',
             id: \`\${id}-pair-\${p}-remove\`,
-            onClick: () => setPairs(pairs.filter((_, q) => q !== p)),
+            onClick: () =>
+              setPairs(pairs.filter((_, q) => q !== p), {
+                id: pairs.length > 1
+                  ? \`\${id}-pair-\${Math.min(p, pairs.length - 2)}-remove\`
+                  : \`\${id}-pair-add\`,
+              }),
           }),
         )
       ),
@@ -1973,7 +2158,7 @@ function foreignKeyBlock(ctx, entity, fk, i) {
           setPairs([...pairs, [
             local,
             target?.pk?.[0] ?? target?.columns[0]?.name ?? '',
-          ]]);
+          ]], { id: \`\${id}-pair-\${pairs.length}-local\` });
         },
       }),
       ...['project', 'reverseProject', 'nullSafe'].map((k) =>
@@ -1994,10 +2179,14 @@ function foreignKeyBlock(ctx, entity, fk, i) {
           icon: 'trash',
           id: \`\${id}-remove\`,
           onClick: () =>
-            ctx.commit(editEntity(ctx.design, entity.key, (e) => {
-              e.fk.splice(i, 1);
-              if (e.fk.length === 0) delete e.fk;
-            })),
+            ctx.commit(
+              editEntity(ctx.design, entity.key, (e) => {
+                e.fk.splice(i, 1);
+                if (e.fk.length === 0) delete e.fk;
+              }),
+              undefined,
+              { id: 'ed-fk-add' },
+            ),
         }),
       ),
     ),
@@ -2006,7 +2195,8 @@ function foreignKeyBlock(ctx, entity, fk, i) {
 
 function indexBlocks(ctx, entity, list) {
   const label = list === 'index' ? 'Indexes' : 'Unique constraints';
-  const edit = (fn) => ctx.commit(editEntity(ctx.design, entity.key, fn));
+  const edit = (fn, focus) =>
+    ctx.commit(editEntity(ctx.design, entity.key, fn), undefined, focus);
   const choices = keyColumnChoices(entity);
   return [
     el('div', { class: 'nd-subhead', text: label }),
@@ -2034,7 +2224,8 @@ function indexBlocks(ctx, entity, list) {
           list: idx.columns,
           choices,
           path: \`\${base}.columns\`,
-          onChange: (next) => edit((e) => (e[list][i].columns = next)),
+          onChange: (next, focus) =>
+            edit((e) => (e[list][i].columns = next), focus),
         }),
         el(
           'span',
@@ -2049,6 +2240,10 @@ function indexBlocks(ctx, entity, list) {
               edit((e) => {
                 e[list].splice(i, 1);
                 if (e[list].length === 0) delete e[list];
+              }, {
+                id: (entity[list]?.length ?? 0) > 1
+                  ? \`ed-\${list}-\${Math.min(i, entity[list].length - 2)}-remove\`
+                  : \`ed-\${list}-add\`,
               }),
           }),
         ),
@@ -2059,7 +2254,11 @@ function indexBlocks(ctx, entity, list) {
       variant: 'outline',
       icon: 'plus',
       id: \`ed-\${list}-add\`,
-      onClick: () => ctx.commit(addIndex(ctx.design, entity.key, list)),
+      onClick: () =>
+        ctx.commit(addIndex(ctx.design, entity.key, list), undefined, {
+          id: \`ed-\${list}-\${entity[list]?.length ?? 0}-name\`,
+          select: true,
+        }),
     }),
   ];
 }
@@ -2079,8 +2278,12 @@ function keysCard(ctx, entity) {
         list: Array.isArray(entity.pk) ? entity.pk : [],
         choices: entity.columns.map((c) => c.name),
         path: \`\${base}.pk\`,
-        onChange: (next) =>
-          ctx.commit(editEntity(ctx.design, entity.key, (e) => (e.pk = next))),
+        onChange: (next, focus) =>
+          ctx.commit(
+            editEntity(ctx.design, entity.key, (e) => (e.pk = next)),
+            undefined,
+            focus,
+          ),
       }),
     );
   }
@@ -2096,7 +2299,11 @@ function keysCard(ctx, entity) {
       path: \`\${base}.fk\`,
       options: others.map((e) => ({ value: e.key, label: e.key })),
       onChange: (v) =>
-        v !== '' && ctx.commit(addForeignKey(ctx.design, entity.key, v)),
+        v !== '' &&
+        ctx.commit(addForeignKey(ctx.design, entity.key, v), undefined, {
+          id: \`ed-fk-\${(entity.fk ?? []).length}-alias\`,
+          select: true,
+        }),
     }),
   );
   if (kind === 'TABLE') {
@@ -2236,7 +2443,8 @@ function auditPkFields(ctx, entity) {
 function optionsCard(ctx, entity) {
   const kind = kindOf(entity);
   const base = \`entities.\${entity.key}\`;
-  const edit = (fn) => ctx.commit(editEntity(ctx.design, entity.key, fn));
+  const edit = (fn, focus) =>
+    ctx.commit(editEntity(ctx.design, entity.key, fn), undefined, focus);
   const names = entity.columns.map((c) => c.name);
   const parts = [];
 
@@ -2370,7 +2578,7 @@ function optionsCard(ctx, entity) {
               list: entity[k],
               choices: names,
               path: \`\${base}.\${k}\`,
-              onChange: (next) => edit((e) => (e[k] = next)),
+              onChange: (next, focus) => edit((e) => (e[k] = next), focus),
             }),
         ),
       );
@@ -2393,7 +2601,8 @@ function optionsCard(ctx, entity) {
               list: entity.temporal.key ?? [],
               choices: names,
               path: \`\${base}.temporal.key\`,
-              onChange: (next) => edit((e) => (e.temporal.key = next)),
+              onChange: (next, focus) =>
+                edit((e) => (e.temporal.key = next), focus),
             }),
             timeColumnFields(ctx, entity, 'temporal'),
             switchControl({
@@ -2597,7 +2806,10 @@ export function renderEditor(container, ctx) {
             'data-confirm-label': 'Delete',
             'data-confirm-tone': 'danger',
           },
-          onClick: () => ctx.commit(removeEntity(ctx.design, entity.key), null),
+          onClick: () =>
+            ctx.commit(removeEntity(ctx.design, entity.key), null, {
+              id: 'nd-add-table',
+            }),
         }),
       ),
     ),
@@ -2834,7 +3046,7 @@ export function renderColumnDetail(container, ctx, name) {
           <svg width="18" height="18" aria-hidden="true">
             <use href="/ui/icons.svg#icon-table"></use>
           </svg>
-          <span id="nd-title">norm design</span>
+          <span class="text-truncate" id="nd-title">norm design</span>
         </span>
         <button type="button" class="btn btn--sm" id="nd-add-table">
           <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-plus"></use></svg>
@@ -2879,8 +3091,8 @@ export function renderColumnDetail(container, ctx, name) {
             </svg>
             <span class="sr-only">Dark mode</span>
           </button>
-          <span class="badge badge--warning" id="nd-unsaved"
-            hidden>Unsaved</span>
+          <span class="badge badge--warning nd-unsaved" id="nd-unsaved"
+            role="status">Unsaved</span>
           <button type="button" class="btn btn--sm" id="nd-save">
             <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-check"></use></svg>
             Save
@@ -3260,6 +3472,16 @@ export function select(opts) {
         ? { change: (e) => opts.onChange(e.target.value) }
         : undefined,
     },
+    // Like the kit's own Select: a placeholder is a disabled empty first
+    // option, so the native value starts empty and every pick changes it.
+    opts.placeholder !== undefined && picked === undefined
+      ? el('option', {
+        value: '',
+        disabled: true,
+        selected: true,
+        text: opts.placeholder,
+      })
+      : null,
     options.map((o) =>
       el('option', {
         value: o.value,
@@ -3548,6 +3770,29 @@ export function switchControl(opts) {
   );
 }
 
+/** The value each text control last reported, so a re-render can tell
+ * typing not yet reported from text the design already holds. */
+const COMMITTED = new WeakMap();
+
+/** Whether \`node\` holds typing it has not reported yet. */
+export const hasUncommitted = (node) =>
+  COMMITTED.has(node) && COMMITTED.get(node) !== node.value;
+
+/** Report \`node\`'s value through \`onCommit\` on \`change\` (Enter or leaving
+ * it) and on leaving it with text not yet reported: a re-render can set
+ * typed text into a fresh control, and that fires no \`change\`. */
+function reportOnCommit(node, onCommit) {
+  COMMITTED.set(node, node.value);
+  const report = () => {
+    if (COMMITTED.get(node) === node.value) return;
+    COMMITTED.set(node, node.value);
+    onCommit(node.value);
+  };
+  node.addEventListener('change', report);
+  node.addEventListener('blur', report);
+  return node;
+}
+
 /** A kit Input that reports its value on \`change\` (Enter or leaving it). */
 export function input(opts) {
   const node = el('input', {
@@ -3562,8 +3807,8 @@ export function input(opts) {
       'data-path': opts.path,
       min: opts.min,
     },
-    on: { change: (e) => opts.onCommit(e.target.value) },
   });
+  reportOnCommit(node, opts.onCommit);
   if (opts.invalid) {
     node.classList.add('input--invalid');
     node.setAttribute('aria-invalid', 'true');
@@ -3573,7 +3818,7 @@ export function input(opts) {
 
 /** A kit Textarea reporting on \`change\`. */
 export function textarea(opts) {
-  return el('textarea', {
+  const node = el('textarea', {
     class: opts.code ? 'input textarea nd-code' : 'input textarea',
     id: opts.id,
     value: opts.value ?? '',
@@ -3581,16 +3826,26 @@ export function textarea(opts) {
     placeholder: opts.placeholder,
     spellcheck: false,
     attrs: { 'aria-label': opts.ariaLabel, 'data-path': opts.path },
-    on: { change: (e) => opts.onCommit(e.target.value) },
   });
+  return reportOnCommit(node, opts.onCommit);
 }
 
 /** A kit FormField around \`control\`, labelled for \`id\`. */
 export function field(label, id, control, help) {
+  // The label names the control (aria-labelledby; aria-label for tools
+  // that read only that), never a placeholder or the current value.
+  const named = control.id === id ? control : control.querySelector(\`#\${id}\`);
+  named?.setAttribute('aria-labelledby', \`\${id}-label\`);
+  named?.setAttribute('aria-label', label);
   return el(
     'div',
     { class: 'form-field' },
-    el('label', { class: 'form-field__label', htmlFor: id, text: label }),
+    el('label', {
+      class: 'form-field__label',
+      htmlFor: id,
+      id: \`\${id}-label\`,
+      text: label,
+    }),
     control,
     help ? el('p', { class: 'form-field__help', text: help }) : null,
   );
@@ -3965,6 +4220,18 @@ export function setEntityType(design, key, type) {
   });
 }
 
+/** The keys of \`before\` that \`after\` no longer holds (\`type\` aside: a
+ * table drops it), and the foreign-key actions it dropped. */
+export function droppedKeys(before, after) {
+  const gone = Object.keys(before).filter((k) => k !== 'type' && !(k in after));
+  const actions = (before.fk ?? []).some((fk, i) =>
+    (fk.onDelete !== undefined || fk.onUpdate !== undefined) &&
+    after.fk?.[i] !== undefined && after.fk[i].onDelete === undefined &&
+    after.fk[i].onUpdate === undefined
+  );
+  return actions ? [...gone, 'foreign-key actions'] : gone;
+}
+
 /** Add a column to \`key\`, named \`column<n>\`. */
 export function addColumn(design, key, catalogue) {
   let name = '';
@@ -3983,13 +4250,92 @@ export function moveColumn(design, key, name, delta) {
   });
 }
 
-/** Names a key or index may list: every column, plus \`<col>_hash\` for an
- * encrypted and hashed column. */
+/**
+ * Wrap \`task\` so its runs never overlap. A call while a run is going waits
+ * for it and is passed that run's result (\`false\` when it threw); a call
+ * while another call is already waiting joins that one. A call with
+ * nothing running is passed \`undefined\`.
+ */
+export function oneAtATime(task) {
+  let tail = Promise.resolve(undefined);
+  let pending = 0;
+  let waiting;
+  return () => {
+    if (waiting !== undefined) return waiting;
+    const waited = pending > 0;
+    pending++;
+    const run = tail.then((previous) => {
+      if (waiting === run) waiting = undefined;
+      return task(waited ? previous : undefined);
+    });
+    if (waited) waiting = run;
+    const settle = (result) => {
+      pending--;
+      return result;
+    };
+    tail = run.then(settle, () => settle(false));
+    return run;
+  };
+}
+
+/** Enum values as a row shows them: \`a, b\`, \`1, 2\` or \`1n, 2n\`. */
+export function valuesText(values) {
+  if (Array.isArray(values)) return values.join(', ');
+  if (values && Array.isArray(values.bigint)) {
+    return values.bigint.map((v) => \`\${v}n\`).join(', ');
+  }
+  return '';
+}
+
+/** Enum values from the row's text: all \`<int>n\` → bigint, all numbers →
+ * numbers, else strings. */
+export function parseValues(text) {
+  const items = text.split(',').map((s) => s.trim()).filter((s) => s !== '');
+  if (items.length > 0 && items.every((s) => /^-?\\d+n$/.test(s))) {
+    return { bigint: items.map((s) => s.slice(0, -1)) };
+  }
+  if (items.length > 0 && items.every((s) => /^-?\\d+(\\.\\d+)?$/.test(s))) {
+    return items.map(Number);
+  }
+  return items;
+}
+
+/** \`list\` with \`name\` added at the end; unchanged when empty or listed. */
+export const appendName = (list, name) =>
+  name === '' || list.includes(name) ? list : [...list, name];
+
+/** \`list\` with entry \`i\` moved \`delta\` places; unchanged past either end. */
+export function moveName(list, i, delta) {
+  const next = [...list];
+  move(next, i, delta);
+  return next;
+}
+
+/** The \`choices\` not in \`list\` yet, in order. */
+export const remainingChoices = (choices, list) =>
+  choices.filter((c) => !list.includes(c));
+
+/**
+ * The \`<col>_hash\` digest column an index may list for column \`name\`:
+ * only when that column is both encrypted and hashed and no real column
+ * already carries the name.
+ */
+export function hashSiblingOf(entity, name) {
+  const sibling = \`\${name}_hash\`;
+  const column = entity.columns.find((c) => c.name === name);
+  return column?.encrypt === true && column.hash === true &&
+      !entity.columns.some((c) => c.name === sibling)
+    ? sibling
+    : undefined;
+}
+
+/** Names an index may list: every column, plus each digest sibling. */
 export function keyColumnChoices(entity) {
   const out = [];
   for (const c of entity.columns) {
     out.push(c.name);
-    if (c.encrypt === true && c.hash === true) out.push(\`\${c.name}_hash\`);
+    const sibling = hashSiblingOf(entity, c.name);
+    if (sibling !== undefined) out.push(sibling);
   }
   return out;
 }
@@ -4005,8 +4351,8 @@ const renameLocal = (on, from, to) =>
 
 /**
  * Rename column \`from\` of entity \`key\` to \`to\`, and every reference to it:
- * the primary key, indexes and unique constraints (with the \`<col>_hash\`
- * sibling), the insert and update lists, the temporal key, mask sources,
+ * the primary key, indexes and unique constraints (with its digest
+ * sibling, see {@link hashSiblingOf}), the insert and update lists, the temporal key, mask sources,
  * this entity's foreign-key pairs, and the pairs of every foreign key
  * (in any entity) that targets it.
  */
@@ -4015,6 +4361,7 @@ export function renameColumn(design, key, from, to) {
   const next = copy(design);
   const entity = findEntity(next, key);
   if (entity === undefined) return design;
+  const sibling = hashSiblingOf(entity, from);
   for (const c of entity.columns) {
     if (c.name === from) c.name = to;
     if (c.source === from) c.source = to;
@@ -4027,11 +4374,10 @@ export function renameColumn(design, key, from, to) {
   }
   for (const list of [entity.index, entity.unique]) {
     for (const idx of list ?? []) {
-      idx.columns = replaceIn(
-        replaceIn(idx.columns, from, to),
-        \`\${from}_hash\`,
-        \`\${to}_hash\`,
-      );
+      idx.columns = replaceIn(idx.columns, from, to);
+      if (sibling !== undefined) {
+        idx.columns = replaceIn(idx.columns, sibling, \`\${to}_hash\`);
+      }
     }
   }
   for (const fk of entity.fk ?? []) fk.on = renameLocal(fk.on, from, to);
@@ -4048,8 +4394,8 @@ export function renameColumn(design, key, from, to) {
 
 /**
  * Remove column \`name\` of entity \`key\` and the references a removal can
- * drop: key and index entries (with \`<col>_hash\`; an index left empty
- * goes), insert and update entries, the temporal key entry, and the
+ * drop: key and index entries (an index also loses the column's digest
+ * sibling; one left empty goes), insert and update entries, the temporal key entry, and the
  * foreign-key pairs on either side (a foreign key left without pairs
  * goes). A mask whose source it was is left for the check to flag.
  */
@@ -4057,7 +4403,9 @@ export function removeColumn(design, key, name) {
   const next = copy(design);
   const entity = findEntity(next, key);
   if (entity === undefined) return design;
-  const gone = (n) => n !== name && n !== \`\${name}_hash\`;
+  const sibling = hashSiblingOf(entity, name);
+  const gone = (n) => n !== name;
+  const goneFromIndex = (n) => n !== name && n !== sibling;
   entity.columns = entity.columns.filter((c) => c.name !== name);
   for (const k of ['pk', 'insert', 'update']) {
     if (Array.isArray(entity[k])) entity[k] = entity[k].filter(gone);
@@ -4067,7 +4415,9 @@ export function removeColumn(design, key, name) {
   }
   for (const k of ['index', 'unique']) {
     if (!Array.isArray(entity[k])) continue;
-    for (const idx of entity[k]) idx.columns = idx.columns.filter(gone);
+    for (const idx of entity[k]) {
+      idx.columns = idx.columns.filter(goneFromIndex);
+    }
     entity[k] = entity[k].filter((idx) => idx.columns.length > 0);
     if (entity[k].length === 0) delete entity[k];
   }
@@ -4234,7 +4584,7 @@ export function schemasOf(design) {
         typeof s === 'string' && s !== ''
       ),
     ),
-  ].sort();
+  ].sort((a, b) => a.localeCompare(b));
 }
 
 /** Entities grouped by database schema: named schemas sorted, then the

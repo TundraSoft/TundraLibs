@@ -198,6 +198,18 @@ export function setEntityType(design, key, type) {
   });
 }
 
+/** The keys of `before` that `after` no longer holds (`type` aside: a
+ * table drops it), and the foreign-key actions it dropped. */
+export function droppedKeys(before, after) {
+  const gone = Object.keys(before).filter((k) => k !== 'type' && !(k in after));
+  const actions = (before.fk ?? []).some((fk, i) =>
+    (fk.onDelete !== undefined || fk.onUpdate !== undefined) &&
+    after.fk?.[i] !== undefined && after.fk[i].onDelete === undefined &&
+    after.fk[i].onUpdate === undefined
+  );
+  return actions ? [...gone, 'foreign-key actions'] : gone;
+}
+
 /** Add a column to `key`, named `column<n>`. */
 export function addColumn(design, key, catalogue) {
   let name = '';
@@ -216,13 +228,92 @@ export function moveColumn(design, key, name, delta) {
   });
 }
 
-/** Names a key or index may list: every column, plus `<col>_hash` for an
- * encrypted and hashed column. */
+/**
+ * Wrap `task` so its runs never overlap. A call while a run is going waits
+ * for it and is passed that run's result (`false` when it threw); a call
+ * while another call is already waiting joins that one. A call with
+ * nothing running is passed `undefined`.
+ */
+export function oneAtATime(task) {
+  let tail = Promise.resolve(undefined);
+  let pending = 0;
+  let waiting;
+  return () => {
+    if (waiting !== undefined) return waiting;
+    const waited = pending > 0;
+    pending++;
+    const run = tail.then((previous) => {
+      if (waiting === run) waiting = undefined;
+      return task(waited ? previous : undefined);
+    });
+    if (waited) waiting = run;
+    const settle = (result) => {
+      pending--;
+      return result;
+    };
+    tail = run.then(settle, () => settle(false));
+    return run;
+  };
+}
+
+/** Enum values as a row shows them: `a, b`, `1, 2` or `1n, 2n`. */
+export function valuesText(values) {
+  if (Array.isArray(values)) return values.join(', ');
+  if (values && Array.isArray(values.bigint)) {
+    return values.bigint.map((v) => `${v}n`).join(', ');
+  }
+  return '';
+}
+
+/** Enum values from the row's text: all `<int>n` → bigint, all numbers →
+ * numbers, else strings. */
+export function parseValues(text) {
+  const items = text.split(',').map((s) => s.trim()).filter((s) => s !== '');
+  if (items.length > 0 && items.every((s) => /^-?\d+n$/.test(s))) {
+    return { bigint: items.map((s) => s.slice(0, -1)) };
+  }
+  if (items.length > 0 && items.every((s) => /^-?\d+(\.\d+)?$/.test(s))) {
+    return items.map(Number);
+  }
+  return items;
+}
+
+/** `list` with `name` added at the end; unchanged when empty or listed. */
+export const appendName = (list, name) =>
+  name === '' || list.includes(name) ? list : [...list, name];
+
+/** `list` with entry `i` moved `delta` places; unchanged past either end. */
+export function moveName(list, i, delta) {
+  const next = [...list];
+  move(next, i, delta);
+  return next;
+}
+
+/** The `choices` not in `list` yet, in order. */
+export const remainingChoices = (choices, list) =>
+  choices.filter((c) => !list.includes(c));
+
+/**
+ * The `<col>_hash` digest column an index may list for column `name`:
+ * only when that column is both encrypted and hashed and no real column
+ * already carries the name.
+ */
+export function hashSiblingOf(entity, name) {
+  const sibling = `${name}_hash`;
+  const column = entity.columns.find((c) => c.name === name);
+  return column?.encrypt === true && column.hash === true &&
+      !entity.columns.some((c) => c.name === sibling)
+    ? sibling
+    : undefined;
+}
+
+/** Names an index may list: every column, plus each digest sibling. */
 export function keyColumnChoices(entity) {
   const out = [];
   for (const c of entity.columns) {
     out.push(c.name);
-    if (c.encrypt === true && c.hash === true) out.push(`${c.name}_hash`);
+    const sibling = hashSiblingOf(entity, c.name);
+    if (sibling !== undefined) out.push(sibling);
   }
   return out;
 }
@@ -238,8 +329,8 @@ const renameLocal = (on, from, to) =>
 
 /**
  * Rename column `from` of entity `key` to `to`, and every reference to it:
- * the primary key, indexes and unique constraints (with the `<col>_hash`
- * sibling), the insert and update lists, the temporal key, mask sources,
+ * the primary key, indexes and unique constraints (with its digest
+ * sibling, see {@link hashSiblingOf}), the insert and update lists, the temporal key, mask sources,
  * this entity's foreign-key pairs, and the pairs of every foreign key
  * (in any entity) that targets it.
  */
@@ -248,6 +339,7 @@ export function renameColumn(design, key, from, to) {
   const next = copy(design);
   const entity = findEntity(next, key);
   if (entity === undefined) return design;
+  const sibling = hashSiblingOf(entity, from);
   for (const c of entity.columns) {
     if (c.name === from) c.name = to;
     if (c.source === from) c.source = to;
@@ -260,11 +352,10 @@ export function renameColumn(design, key, from, to) {
   }
   for (const list of [entity.index, entity.unique]) {
     for (const idx of list ?? []) {
-      idx.columns = replaceIn(
-        replaceIn(idx.columns, from, to),
-        `${from}_hash`,
-        `${to}_hash`,
-      );
+      idx.columns = replaceIn(idx.columns, from, to);
+      if (sibling !== undefined) {
+        idx.columns = replaceIn(idx.columns, sibling, `${to}_hash`);
+      }
     }
   }
   for (const fk of entity.fk ?? []) fk.on = renameLocal(fk.on, from, to);
@@ -281,8 +372,8 @@ export function renameColumn(design, key, from, to) {
 
 /**
  * Remove column `name` of entity `key` and the references a removal can
- * drop: key and index entries (with `<col>_hash`; an index left empty
- * goes), insert and update entries, the temporal key entry, and the
+ * drop: key and index entries (an index also loses the column's digest
+ * sibling; one left empty goes), insert and update entries, the temporal key entry, and the
  * foreign-key pairs on either side (a foreign key left without pairs
  * goes). A mask whose source it was is left for the check to flag.
  */
@@ -290,7 +381,9 @@ export function removeColumn(design, key, name) {
   const next = copy(design);
   const entity = findEntity(next, key);
   if (entity === undefined) return design;
-  const gone = (n) => n !== name && n !== `${name}_hash`;
+  const sibling = hashSiblingOf(entity, name);
+  const gone = (n) => n !== name;
+  const goneFromIndex = (n) => n !== name && n !== sibling;
   entity.columns = entity.columns.filter((c) => c.name !== name);
   for (const k of ['pk', 'insert', 'update']) {
     if (Array.isArray(entity[k])) entity[k] = entity[k].filter(gone);
@@ -300,7 +393,9 @@ export function removeColumn(design, key, name) {
   }
   for (const k of ['index', 'unique']) {
     if (!Array.isArray(entity[k])) continue;
-    for (const idx of entity[k]) idx.columns = idx.columns.filter(gone);
+    for (const idx of entity[k]) {
+      idx.columns = idx.columns.filter(goneFromIndex);
+    }
     entity[k] = entity[k].filter((idx) => idx.columns.length > 0);
     if (entity[k].length === 0) delete entity[k];
   }
@@ -467,7 +562,7 @@ export function schemasOf(design) {
         typeof s === 'string' && s !== ''
       ),
     ),
-  ].sort();
+  ].sort((a, b) => a.localeCompare(b));
 }
 
 /** Entities grouped by database schema: named schemas sorted, then the

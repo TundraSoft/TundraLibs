@@ -15,7 +15,10 @@ describe('CLIENT_FILES', () => {
   it('matches the files under client/ (run deno task norm:designer:embed when not)', async () => {
     const names: string[] = [];
     for await (const e of readDir(CLIENT)) if (e.isFile) names.push(e.name);
-    asserts.assertEquals(Object.keys(CLIENT_FILES).sort(), names.sort());
+    asserts.assertEquals(
+      Object.keys(CLIENT_FILES).sort((a, b) => a.localeCompare(b)),
+      names.sort((a, b) => a.localeCompare(b)),
+    );
     for (const name of names) {
       asserts.assertEquals(
         CLIENT_FILES[name],

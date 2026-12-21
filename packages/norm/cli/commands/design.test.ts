@@ -1,13 +1,14 @@
 /**
  * @fileoverview Tests for {@link designCommand}: it serves until stopped
- * and exits 0, and exits 1 with a clear message on a bad port, a runtime
- * that cannot host a server, and a UI kit that cannot be loaded.
+ * and exits 0, and exits 1 with a clear message on a bad port, a missing
+ * folder, a runtime that cannot host a server, and a UI kit that cannot be
+ * loaded.
  * @module
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { UnsupportedRuntimeError } from '@tundralibs/compat';
-import { makeTempDir, removeDir } from '@tundralibs/compat/file';
+import { makeTempDir, pathExists, removeDir } from '@tundralibs/compat/file';
 import { designCommand } from './design.ts';
 import { fakeFetch, fakePins } from '../designer/test-fixtures/fakeKit.ts';
 
@@ -71,6 +72,28 @@ describe('designCommand', () => {
       const r = await run({ port }, {});
       asserts.assertEquals(r.code, 1);
       asserts.assertStringIncludes(r.err[0], 'usage: norm design');
+    }
+  });
+
+  it('exits 1 naming the folder when the folder of the file does not exist', async () => {
+    const dir = await makeTempDir({ prefix: 'norm-cli-design-' });
+    try {
+      let listened = false;
+      const r = await run({ _: [`${dir}/some/missing/n.json`] }, {
+        listen: () => {
+          listened = true;
+          return Promise.reject(new Error('unreachable'));
+        },
+      });
+      asserts.assertEquals(r.code, 1);
+      asserts.assertEquals(
+        r.err[0],
+        `✗ the folder ${dir}/some/missing does not exist`,
+      );
+      asserts.assert(!listened);
+      asserts.assertEquals(await pathExists(`${dir}/some`), false);
+    } finally {
+      await removeDir(dir, { recursive: true });
     }
   });
 

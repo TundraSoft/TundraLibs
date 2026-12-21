@@ -288,10 +288,12 @@ the files it would write.
 deno run -A jsr:@tundralibs/norm/cli design design.json
 ```
 
-The file defaults to `./norm.design.json`. A missing file opens as an
-empty design and is created on the first save. A file that is not valid
-JSON, or not a design, still opens: the page shows its text and the
-problems so you can fix it. Saves write that one file, atomically, and
+The file defaults to `./norm.design.json`. A missing or empty file opens
+as an empty design; a missing one is created on the first save, and its
+folder must exist, or the command exits 1 naming it. A path that is a
+symlink is followed, and saves write the file it points to. A file that
+is not valid JSON, not valid UTF-8, or not a design, still opens: the
+page shows its text and the problems so you can fix it. Saves write that one file, atomically, and
 refuse to overwrite it when it changed on disk since it was loaded. The
 designer writes no model files; run `norm generate` for those.
 

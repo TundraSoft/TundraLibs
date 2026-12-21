@@ -99,6 +99,16 @@ export function select(opts) {
         ? { change: (e) => opts.onChange(e.target.value) }
         : undefined,
     },
+    // Like the kit's own Select: a placeholder is a disabled empty first
+    // option, so the native value starts empty and every pick changes it.
+    opts.placeholder !== undefined && picked === undefined
+      ? el('option', {
+        value: '',
+        disabled: true,
+        selected: true,
+        text: opts.placeholder,
+      })
+      : null,
     options.map((o) =>
       el('option', {
         value: o.value,
@@ -387,6 +397,29 @@ export function switchControl(opts) {
   );
 }
 
+/** The value each text control last reported, so a re-render can tell
+ * typing not yet reported from text the design already holds. */
+const COMMITTED = new WeakMap();
+
+/** Whether `node` holds typing it has not reported yet. */
+export const hasUncommitted = (node) =>
+  COMMITTED.has(node) && COMMITTED.get(node) !== node.value;
+
+/** Report `node`'s value through `onCommit` on `change` (Enter or leaving
+ * it) and on leaving it with text not yet reported: a re-render can set
+ * typed text into a fresh control, and that fires no `change`. */
+function reportOnCommit(node, onCommit) {
+  COMMITTED.set(node, node.value);
+  const report = () => {
+    if (COMMITTED.get(node) === node.value) return;
+    COMMITTED.set(node, node.value);
+    onCommit(node.value);
+  };
+  node.addEventListener('change', report);
+  node.addEventListener('blur', report);
+  return node;
+}
+
 /** A kit Input that reports its value on `change` (Enter or leaving it). */
 export function input(opts) {
   const node = el('input', {
@@ -401,8 +434,8 @@ export function input(opts) {
       'data-path': opts.path,
       min: opts.min,
     },
-    on: { change: (e) => opts.onCommit(e.target.value) },
   });
+  reportOnCommit(node, opts.onCommit);
   if (opts.invalid) {
     node.classList.add('input--invalid');
     node.setAttribute('aria-invalid', 'true');
@@ -412,7 +445,7 @@ export function input(opts) {
 
 /** A kit Textarea reporting on `change`. */
 export function textarea(opts) {
-  return el('textarea', {
+  const node = el('textarea', {
     class: opts.code ? 'input textarea nd-code' : 'input textarea',
     id: opts.id,
     value: opts.value ?? '',
@@ -420,16 +453,26 @@ export function textarea(opts) {
     placeholder: opts.placeholder,
     spellcheck: false,
     attrs: { 'aria-label': opts.ariaLabel, 'data-path': opts.path },
-    on: { change: (e) => opts.onCommit(e.target.value) },
   });
+  return reportOnCommit(node, opts.onCommit);
 }
 
 /** A kit FormField around `control`, labelled for `id`. */
 export function field(label, id, control, help) {
+  // The label names the control (aria-labelledby; aria-label for tools
+  // that read only that), never a placeholder or the current value.
+  const named = control.id === id ? control : control.querySelector(`#${id}`);
+  named?.setAttribute('aria-labelledby', `${id}-label`);
+  named?.setAttribute('aria-label', label);
   return el(
     'div',
     { class: 'form-field' },
-    el('label', { class: 'form-field__label', htmlFor: id, text: label }),
+    el('label', {
+      class: 'form-field__label',
+      htmlFor: id,
+      id: `${id}-label`,
+      text: label,
+    }),
     control,
     help ? el('p', { class: 'form-field__help', text: help }) : null,
   );

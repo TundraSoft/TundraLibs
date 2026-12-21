@@ -8,6 +8,7 @@ import {
   codeBlock,
   el,
   empty,
+  hasUncommitted,
   openDialog,
   toast,
 } from './kit.js';
@@ -19,6 +20,7 @@ import {
   groupBySchema,
   isRenderable,
   kindOf,
+  oneAtATime,
   parseIssuePath,
   schemasOf,
   setLayout,
@@ -34,6 +36,7 @@ const state = {
   design: emptyDesign(),
   etag: '',
   dirty: false,
+  saved: undefined,
   raw: undefined,
   issues: [],
   selected: undefined,
@@ -72,8 +75,10 @@ let pointerDown = false;
 let renderQueued = false;
 let focusAfter;
 
-function scheduleRender(focusId) {
-  if (focusId !== undefined) focusAfter = focusId;
+/** `focus`: `{ id, select }`, the control to focus after (its text
+ * selected with `select`). */
+function scheduleRender(focus) {
+  if (focus !== undefined) focusAfter = focus;
   if (renderQueued) return;
   renderQueued = true;
   if (!pointerDown) setTimeout(flushRender, 0);
@@ -201,6 +206,7 @@ const editorContext = () => ({
   entityKey: state.selected,
   commit,
   rerender: () => scheduleRender(),
+  note: (message) => toast(message, 'info'),
   fail: (message) => {
     toast(message, 'danger');
     scheduleRender();
@@ -224,61 +230,114 @@ function renderProblems() {
     );
     return;
   }
-  list.replaceChildren(
-    el(
-      'ul',
-      { class: 'list-group', attrs: { role: 'list' } },
-      state.issues.map((issue) =>
+  list.replaceChildren(issueList(state.issues));
+}
+
+/** Issues as a list; choosing one goes to its entity and field. */
+const issueList = (issues) =>
+  el(
+    'ul',
+    { class: 'list-group', attrs: { role: 'list' } },
+    issues.map((issue) =>
+      el(
+        'li',
+        {},
         el(
-          'li',
-          {},
+          'button',
+          {
+            type: 'button',
+            class: 'list-group__item nd-problem',
+            on: { click: () => goToIssue(issue.path) },
+          },
           el(
-            'button',
-            {
-              type: 'button',
-              class: 'list-group__item nd-problem',
-              on: { click: () => goToIssue(issue.path) },
-            },
+            'span',
+            { class: 'list-group__body' },
             el(
               'span',
-              { class: 'list-group__body' },
-              el(
-                'span',
-                { class: 'list-group__label' },
-                badge(
-                  issue.severity,
-                  issue.severity === 'error' ? 'danger' : 'warning',
-                ),
-                ' ',
-                issue.message,
+              { class: 'list-group__label' },
+              badge(
+                issue.severity,
+                issue.severity === 'error' ? 'danger' : 'warning',
               ),
-              el('span', {
-                class: 'nd-problem__path',
-                text: `${issue.path || '(design)'}${
-                  issue.code ? ` · ${issue.code}` : ''
-                }`,
-              }),
+              ' ',
+              issue.message,
             ),
+            el('span', {
+              class: 'nd-problem__path',
+              text: `${issue.path || '(design)'}${
+                issue.code ? ` · ${issue.code}` : ''
+              }`,
+            }),
           ),
-        )
-      ),
+        ),
+      )
     ),
   );
+
+/** Error paths: the controls showing one are marked invalid. */
+const errorPaths = () =>
+  new Set(
+    state.issues.filter((i) => i.severity === 'error').map((i) => i.path),
+  );
+
+/**
+ * Show the current issues where they appear (the problem list, sidebar
+ * counts, diagram cards, invalid controls) without rebuilding any control,
+ * so a check result never disturbs what is being typed.
+ */
+function renderMarkers() {
+  renderProblems();
+  const errors = errorsByEntity();
+  for (const e of state.design.entities) {
+    const slot = document.getElementById(`nd-entity-${e.key}`)
+      ?.querySelector('.list-group__badge');
+    slot?.replaceChildren(
+      errors.has(e.key)
+        ? badge(String(errors.get(e.key)), 'danger')
+        : badge(kindOf(e).toLowerCase(), 'neutral'),
+    );
+  }
+  for (const card of document.querySelectorAll('#nd-diagram .dg-card')) {
+    card.classList.toggle(
+      'has-error',
+      errors.has(card.getAttribute('data-key')),
+    );
+  }
+  const paths = errorPaths();
+  for (
+    const node of document.querySelectorAll(
+      '.nd-main [data-path], .sheet [data-path]',
+    )
+  ) {
+    if (paths.has(node.getAttribute('data-path'))) {
+      node.setAttribute('aria-invalid', 'true');
+    } else node.removeAttribute('aria-invalid');
+  }
 }
 
 function render() {
-  const active = document.activeElement?.id;
+  // The control being edited survives the rebuild: its replacement (the
+  // control with the same id) gets focus, any typing not yet reported,
+  // and the caret or selection.
+  const active = document.activeElement;
+  const typed = active?.id && hasUncommitted(active) ? active.value : undefined;
+  let caret;
+  try {
+    caret = [active.selectionStart, active.selectionEnd];
+  } catch {
+    caret = undefined;
+  }
   const scrolls = [
     ...document.querySelectorAll('.nd-panel, .nd-sidebar, .sheet__body'),
   ]
     .map((n) => [n, n.scrollTop]);
   $('nd-raw').hidden = state.raw === undefined;
-  $('nd-unsaved').hidden = !state.dirty;
+  $('nd-unsaved').classList.toggle('is-dirty', state.dirty);
   $('nd-title').textContent = `${state.design.name} · norm design`;
   document.title = `${
     state.dirty ? '• ' : ''
   }${state.design.name} · norm design`;
-  if ($('nd-design-name') !== document.activeElement) {
+  if ($('nd-design-name') !== active) {
     $('nd-design-name').value = state.design.name;
   }
   renderSidebar();
@@ -287,13 +346,23 @@ function render() {
   if (state.column !== undefined && $('nd-column-sheet').open) {
     renderColumnDetail($('nd-column-detail'), editorContext(), state.column);
   }
-  renderProblems();
+  renderMarkers();
   for (const [n, top] of scrolls) n.scrollTop = top;
-  const target = focusAfter ?? active;
+  const wanted = focusAfter;
   focusAfter = undefined;
-  const node = target ? document.getElementById(target) : null;
-  if (node && node !== document.activeElement) {
-    node.focus({ preventScroll: true });
+  const node = document.getElementById(wanted?.id ?? active?.id ?? '');
+  if (node === null) return;
+  if (wanted === undefined && typed !== undefined && node.value !== typed) {
+    node.value = typed;
+  }
+  if (node !== document.activeElement) node.focus({ preventScroll: true });
+  if (wanted?.select) node.select?.();
+  else if (wanted === undefined && caret?.[0] != null) {
+    try {
+      node.setSelectionRange(caret[0], caret[1]);
+    } catch {
+      // Not a text control.
+    }
   }
 }
 
@@ -302,12 +371,13 @@ function render() {
 let checkTimer;
 
 /** Make `design` the current one; `select` (a key, or null for none)
- * changes the selection, `focusId` names the control to focus after. */
-function commit(design, select, focusId) {
+ * changes the selection; `focus` (`{ id, select }`) names the control to
+ * focus after. */
+function commit(design, select, focus) {
   state.design = design;
   state.dirty = true;
   if (select !== undefined) state.selected = select ?? undefined;
-  scheduleRender(focusId);
+  scheduleRender(focus);
   clearTimeout(checkTimer);
   checkTimer = setTimeout(check, CHECK_DELAY_MS);
 }
@@ -318,7 +388,7 @@ async function check() {
   });
   if (status !== 200) return;
   state.issues = data.issues;
-  scheduleRender();
+  renderMarkers();
 }
 
 function selectEntity(key, openEditor) {
@@ -330,7 +400,7 @@ function selectEntity(key, openEditor) {
 function add(type) {
   const { design, key } = addEntity(state.design, type, state.catalogue);
   $('tab-editor').click();
-  commit(design, key, 'ed-key');
+  commit(design, key, { id: 'ed-key', select: true });
 }
 
 /** Select what an issue path names: the entity, and the field if shown. */
@@ -378,6 +448,7 @@ function showIssue(path) {
 
 function loaded(data) {
   state.etag = data.etag;
+  state.saved = data.design;
   state.issues = data.issues ?? [];
   state.dirty = false;
   state.jsonEdited = false;
@@ -389,6 +460,13 @@ function loaded(data) {
     state.design = emptyDesign();
     $('nd-json').value = data.text;
     $('tab-json').click();
+    // The banner above the tabs appears after this click: re-measure the
+    // tab indicator once it has.
+    requestAnimationFrame(() =>
+      $('tab-json').dispatchEvent(
+        new CustomEvent('tabs:refresh', { bubbles: true }),
+      )
+    );
   }
   if (findEntity(state.design, state.selected) === undefined) {
     state.selected = state.design.entities[0]?.key;
@@ -402,29 +480,41 @@ async function loadDesign() {
   loaded(data);
 }
 
-async function save() {
+// One save at a time: a Save pressed during another waits for it, then
+// sends with the etag it returned, or does nothing when that save failed
+// or nothing changed since.
+const save = oneAtATime(saveNow);
+
+async function saveNow(previous) {
+  if (previous !== undefined && (!previous || state.design === state.saved)) {
+    return false;
+  }
   if (state.raw !== undefined) {
     toast(
       'Fix the file in the JSON tab and apply it before saving.',
       'warning',
     );
-    return;
+    return false;
   }
+  const sent = state.design;
   const { status, data } = await api('PUT', '/api/design', {
-    design: state.design,
+    design: sent,
   }, {
     'if-match': state.etag,
   });
   if (status === 200) {
     state.etag = data.etag;
-    state.issues = data.issues;
-    state.dirty = false;
+    state.saved = sent;
+    state.dirty = state.design !== sent;
+    if (!state.dirty) state.issues = data.issues;
     toast(
       data.issues.some((i) => i.severity === 'error')
         ? 'Saved. The design still has problems norm generate will refuse.'
         : 'Saved.',
       'success',
     );
+    scheduleRender();
+    return true;
   } else if (status === 409) {
     openDialog($('nd-conflict'));
   } else if (status === 422) {
@@ -437,6 +527,7 @@ async function save() {
     toast(`Not saved: ${data.error ?? `HTTP ${status}`}`, 'danger');
   }
   scheduleRender();
+  return false;
 }
 
 function replaceDesign(design) {
@@ -490,12 +581,19 @@ async function refreshPreview() {
   const { status, data } = await api('POST', '/api/preview', {
     design: state.design,
   });
+  if (status === 422) {
+    box.replaceChildren(
+      alertBox(
+        'The design breaks the file format, so nothing can be generated:',
+      ),
+      issueList(data.issues),
+    );
+    return;
+  }
   if (status !== 200) {
-    box.replaceChildren(alertBox(
-      status === 422
-        ? 'The design breaks the file format, so nothing can be generated. See Problems.'
-        : `Preview failed: ${data.error ?? `HTTP ${status}`}`,
-    ));
+    box.replaceChildren(
+      alertBox(`Preview failed: ${data.error ?? `HTTP ${status}`}`),
+    );
     return;
   }
   box.replaceChildren(
@@ -551,6 +649,18 @@ function wire() {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
+  // A file is checked as soon as it is chosen, so a bad one is reported
+  // before the replace question is asked.
+  $('nd-import-file').addEventListener('change', async () => {
+    const file = $('nd-import-file').files?.[0];
+    const error = file === undefined
+      ? undefined
+      : readDesignText(await file.text()).error;
+    $('nd-import-error').replaceChildren(
+      ...(error === undefined ? [] : [alertBox(error)]),
+    );
+    $('nd-import-go').disabled = error !== undefined;
+  });
   $('nd-import-go').addEventListener('click', async () => {
     const file = $('nd-import-file').files?.[0];
     const out = $('nd-import-error');
@@ -601,10 +711,15 @@ function wire() {
     if (id === 'tab-json') fillJson();
     if (id === 'tab-diagram') renderDiagramTab();
   });
-  $('nd-column-sheet').addEventListener(
-    'close',
-    () => (state.column = undefined),
-  );
+  // An edit committed as the sheet closes rebuilds the row, so focus goes
+  // back to the row's Details button by id, not to the old opener.
+  $('nd-column-sheet').addEventListener('close', () => {
+    const name = state.column;
+    state.column = undefined;
+    const columns = findEntity(state.design, state.selected)?.columns ?? [];
+    const i = columns.findIndex((c) => c.name === name);
+    if (i >= 0) scheduleRender({ id: `ed-col-${i}-details` });
+  });
   $('nd-conflict-cancel').addEventListener(
     'click',
     () => closeDialog($('nd-conflict')),
@@ -624,7 +739,9 @@ function wire() {
     await save();
   });
   globalThis.addEventListener('beforeunload', (e) => {
-    if (state.dirty) e.preventDefault();
+    if (!state.dirty) return;
+    e.preventDefault();
+    e.returnValue = '';
   });
 }
 

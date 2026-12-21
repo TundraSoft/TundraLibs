@@ -18,9 +18,11 @@ import {
   addColumn,
   addForeignKey,
   addIndex,
+  appendName,
   assign,
   blankDefault,
   defaultFormsFor,
+  droppedKeys,
   editColumn,
   editEntity,
   exampleOf,
@@ -30,6 +32,9 @@ import {
   kindOf,
   literalFromText,
   moveColumn,
+  moveName,
+  parseValues,
+  remainingChoices,
   removeColumn,
   removeEntity,
   renameColumn,
@@ -37,6 +42,7 @@ import {
   schemasOf,
   setColumnType,
   setEntityType,
+  valuesText,
 } from './model.js';
 
 /** Flags edited in the column details instead of the row. */
@@ -63,26 +69,6 @@ const intOrUndefined = (text) => {
   return t === '' || !Number.isFinite(Number(t)) ? undefined : Number(t);
 };
 
-/** Enum values as the row shows them, and back. */
-function valuesText(values) {
-  if (Array.isArray(values)) return values.join(', ');
-  if (values && Array.isArray(values.bigint)) {
-    return values.bigint.map((v) => `${v}n`).join(', ');
-  }
-  return '';
-}
-
-function parseValues(text) {
-  const items = text.split(',').map((s) => s.trim()).filter((s) => s !== '');
-  if (items.length > 0 && items.every((s) => /^-?\d+n$/.test(s))) {
-    return { bigint: items.map((s) => s.slice(0, -1)) };
-  }
-  if (items.length > 0 && items.every((s) => /^-?\d+(\.\d+)?$/.test(s))) {
-    return items.map(Number);
-  }
-  return items;
-}
-
 /** A code snippet field: `{ code }`, removed when emptied. */
 function codeField(id, label, value, path, onValue) {
   return field(
@@ -106,23 +92,29 @@ function codeField(id, label, value, path, onValue) {
  */
 function orderedColumns(opts) {
   const { id, list, choices, onChange } = opts;
+  const rest = remainingChoices(choices, list);
+  // Where focus goes after each change: the moved chip, the chip that
+  // took the removed one's place, or the add control.
+  const after = (next, i) =>
+    next.length === 0
+      ? `${id}-add`
+      : `${id}-${Math.min(i, next.length - 1)}-remove`;
   const chips = list.map((name, i) =>
     el(
       'span',
       { class: 'nd-chip' },
       el('span', { text: name }),
-      button(`Move ${name} earlier`, {
+      button(`Move ${name} earlier in ${opts.label}`, {
         variant: 'ghost',
         size: 'sm',
         iconOnly: true,
         icon: 'chevronLeft',
         id: `${id}-${i}-left`,
         disabled: i === 0,
-        onClick: () => {
-          const next = [...list];
-          next.splice(i - 1, 0, next.splice(i, 1)[0]);
-          onChange(next);
-        },
+        onClick: () =>
+          onChange(moveName(list, i, -1), {
+            id: i - 1 === 0 ? `${id}-0-remove` : `${id}-${i - 1}-left`,
+          }),
       }),
       button(`Remove ${name} from ${opts.label}`, {
         variant: 'ghost',
@@ -130,11 +122,13 @@ function orderedColumns(opts) {
         iconOnly: true,
         icon: 'x',
         id: `${id}-${i}-remove`,
-        onClick: () => onChange(list.filter((_, j) => j !== i)),
+        onClick: () => {
+          const next = list.filter((_, j) => j !== i);
+          onChange(next, { id: after(next, i) });
+        },
       }),
     )
   );
-  const rest = choices.filter((c) => !list.includes(c));
   return el(
     'div',
     { class: 'nd-chips' },
@@ -150,7 +144,14 @@ function orderedColumns(opts) {
         ariaLabel: `Add a column to ${opts.label}`,
         path: opts.path,
         options: rest.map((c) => ({ value: c, label: c })),
-        onChange: (v) => v !== '' && onChange([...list, v]),
+        onChange: (v) => {
+          const next = appendName(list, v);
+          onChange(next, {
+            id: rest.length > 1
+              ? `${id}-add`
+              : `${id}-${next.length - 1}-remove`,
+          });
+        },
       })
       : null,
   );
@@ -327,7 +328,11 @@ function columnRow(ctx, entity, col, i) {
         id: `ed-col-${i}-up`,
         disabled: i === 0,
         onClick: () =>
-          ctx.commit(moveColumn(ctx.design, entity.key, col.name, -1)),
+          ctx.commit(
+            moveColumn(ctx.design, entity.key, col.name, -1),
+            undefined,
+            { id: `ed-col-${i - 1}-${i - 1 === 0 ? 'down' : 'up'}` },
+          ),
       }),
       button(`Move ${col.name} down`, {
         variant: 'ghost',
@@ -337,7 +342,15 @@ function columnRow(ctx, entity, col, i) {
         id: `ed-col-${i}-down`,
         disabled: i === entity.columns.length - 1,
         onClick: () =>
-          ctx.commit(moveColumn(ctx.design, entity.key, col.name, 1)),
+          ctx.commit(
+            moveColumn(ctx.design, entity.key, col.name, 1),
+            undefined,
+            {
+              id: `ed-col-${i + 1}-${
+                i + 1 === entity.columns.length - 1 ? 'up' : 'down'
+              }`,
+            },
+          ),
       }),
       button(`Remove ${col.name}`, {
         variant: 'ghost',
@@ -352,7 +365,15 @@ function columnRow(ctx, entity, col, i) {
           'data-confirm-tone': 'danger',
         },
         onClick: () =>
-          ctx.commit(removeColumn(ctx.design, entity.key, col.name)),
+          ctx.commit(
+            removeColumn(ctx.design, entity.key, col.name),
+            undefined,
+            {
+              id: entity.columns.length > 1
+                ? `ed-col-${Math.min(i, entity.columns.length - 2)}-remove`
+                : 'ed-add-column',
+            },
+          ),
       }),
     ),
   );
@@ -403,7 +424,16 @@ function generalCard(ctx, entity) {
         value: kind,
         path: `${base}.type`,
         options: ctx.catalogue.entityTypes.map((t) => ({ value: t, label: t })),
-        onChange: (v) => ctx.commit(setEntityType(ctx.design, entity.key, v)),
+        onChange: (v) => {
+          const next = setEntityType(ctx.design, entity.key, v);
+          const gone = droppedKeys(entity, findEntity(next, entity.key));
+          ctx.commit(next);
+          if (gone.length > 0) {
+            ctx.note(
+              `${entity.key} is a ${v} now; removed: ${gone.join(', ')}`,
+            );
+          }
+        },
       }),
     ),
   ];
@@ -474,7 +504,10 @@ function columnsCard(ctx, entity) {
       id: 'ed-add-column',
       onClick: () => {
         const { design } = addColumn(ctx.design, entity.key, ctx.catalogue);
-        ctx.commit(design, undefined, `ed-col-${entity.columns.length}-name`);
+        ctx.commit(design, undefined, {
+          id: `ed-col-${entity.columns.length}-name`,
+          select: true,
+        });
       },
     }),
   );
@@ -485,10 +518,15 @@ function foreignKeyBlock(ctx, entity, fk, i) {
   const base = `entities.${entity.key}.fk.${fk.alias}`;
   const id = `ed-fk-${i}`;
   const target = findEntity(ctx.design, fk.model);
-  const edit = (fn) =>
-    ctx.commit(editEntity(ctx.design, entity.key, (e) => fn(e.fk[i], e)));
+  const edit = (fn, focus) =>
+    ctx.commit(
+      editEntity(ctx.design, entity.key, (e) => fn(e.fk[i], e)),
+      undefined,
+      focus,
+    );
   const pairs = Object.entries(fk.on ?? {});
-  const setPairs = (next) => edit((f) => (f.on = Object.fromEntries(next)));
+  const setPairs = (next, focus) =>
+    edit((f) => (f.on = Object.fromEntries(next)), focus);
   const columnOptions = (list) => list.map((n) => ({ value: n, label: n }));
   const actionSelect = (k) =>
     field(
@@ -618,7 +656,12 @@ function foreignKeyBlock(ctx, entity, fk, i) {
             iconOnly: true,
             icon: 'x',
             id: `${id}-pair-${p}-remove`,
-            onClick: () => setPairs(pairs.filter((_, q) => q !== p)),
+            onClick: () =>
+              setPairs(pairs.filter((_, q) => q !== p), {
+                id: pairs.length > 1
+                  ? `${id}-pair-${Math.min(p, pairs.length - 2)}-remove`
+                  : `${id}-pair-add`,
+              }),
           }),
         )
       ),
@@ -640,7 +683,7 @@ function foreignKeyBlock(ctx, entity, fk, i) {
           setPairs([...pairs, [
             local,
             target?.pk?.[0] ?? target?.columns[0]?.name ?? '',
-          ]]);
+          ]], { id: `${id}-pair-${pairs.length}-local` });
         },
       }),
       ...['project', 'reverseProject', 'nullSafe'].map((k) =>
@@ -661,10 +704,14 @@ function foreignKeyBlock(ctx, entity, fk, i) {
           icon: 'trash',
           id: `${id}-remove`,
           onClick: () =>
-            ctx.commit(editEntity(ctx.design, entity.key, (e) => {
-              e.fk.splice(i, 1);
-              if (e.fk.length === 0) delete e.fk;
-            })),
+            ctx.commit(
+              editEntity(ctx.design, entity.key, (e) => {
+                e.fk.splice(i, 1);
+                if (e.fk.length === 0) delete e.fk;
+              }),
+              undefined,
+              { id: 'ed-fk-add' },
+            ),
         }),
       ),
     ),
@@ -673,7 +720,8 @@ function foreignKeyBlock(ctx, entity, fk, i) {
 
 function indexBlocks(ctx, entity, list) {
   const label = list === 'index' ? 'Indexes' : 'Unique constraints';
-  const edit = (fn) => ctx.commit(editEntity(ctx.design, entity.key, fn));
+  const edit = (fn, focus) =>
+    ctx.commit(editEntity(ctx.design, entity.key, fn), undefined, focus);
   const choices = keyColumnChoices(entity);
   return [
     el('div', { class: 'nd-subhead', text: label }),
@@ -701,7 +749,8 @@ function indexBlocks(ctx, entity, list) {
           list: idx.columns,
           choices,
           path: `${base}.columns`,
-          onChange: (next) => edit((e) => (e[list][i].columns = next)),
+          onChange: (next, focus) =>
+            edit((e) => (e[list][i].columns = next), focus),
         }),
         el(
           'span',
@@ -716,6 +765,10 @@ function indexBlocks(ctx, entity, list) {
               edit((e) => {
                 e[list].splice(i, 1);
                 if (e[list].length === 0) delete e[list];
+              }, {
+                id: (entity[list]?.length ?? 0) > 1
+                  ? `ed-${list}-${Math.min(i, entity[list].length - 2)}-remove`
+                  : `ed-${list}-add`,
               }),
           }),
         ),
@@ -726,7 +779,11 @@ function indexBlocks(ctx, entity, list) {
       variant: 'outline',
       icon: 'plus',
       id: `ed-${list}-add`,
-      onClick: () => ctx.commit(addIndex(ctx.design, entity.key, list)),
+      onClick: () =>
+        ctx.commit(addIndex(ctx.design, entity.key, list), undefined, {
+          id: `ed-${list}-${entity[list]?.length ?? 0}-name`,
+          select: true,
+        }),
     }),
   ];
 }
@@ -746,8 +803,12 @@ function keysCard(ctx, entity) {
         list: Array.isArray(entity.pk) ? entity.pk : [],
         choices: entity.columns.map((c) => c.name),
         path: `${base}.pk`,
-        onChange: (next) =>
-          ctx.commit(editEntity(ctx.design, entity.key, (e) => (e.pk = next))),
+        onChange: (next, focus) =>
+          ctx.commit(
+            editEntity(ctx.design, entity.key, (e) => (e.pk = next)),
+            undefined,
+            focus,
+          ),
       }),
     );
   }
@@ -763,7 +824,11 @@ function keysCard(ctx, entity) {
       path: `${base}.fk`,
       options: others.map((e) => ({ value: e.key, label: e.key })),
       onChange: (v) =>
-        v !== '' && ctx.commit(addForeignKey(ctx.design, entity.key, v)),
+        v !== '' &&
+        ctx.commit(addForeignKey(ctx.design, entity.key, v), undefined, {
+          id: `ed-fk-${(entity.fk ?? []).length}-alias`,
+          select: true,
+        }),
     }),
   );
   if (kind === 'TABLE') {
@@ -903,7 +968,8 @@ function auditPkFields(ctx, entity) {
 function optionsCard(ctx, entity) {
   const kind = kindOf(entity);
   const base = `entities.${entity.key}`;
-  const edit = (fn) => ctx.commit(editEntity(ctx.design, entity.key, fn));
+  const edit = (fn, focus) =>
+    ctx.commit(editEntity(ctx.design, entity.key, fn), undefined, focus);
   const names = entity.columns.map((c) => c.name);
   const parts = [];
 
@@ -1037,7 +1103,7 @@ function optionsCard(ctx, entity) {
               list: entity[k],
               choices: names,
               path: `${base}.${k}`,
-              onChange: (next) => edit((e) => (e[k] = next)),
+              onChange: (next, focus) => edit((e) => (e[k] = next), focus),
             }),
         ),
       );
@@ -1060,7 +1126,8 @@ function optionsCard(ctx, entity) {
               list: entity.temporal.key ?? [],
               choices: names,
               path: `${base}.temporal.key`,
-              onChange: (next) => edit((e) => (e.temporal.key = next)),
+              onChange: (next, focus) =>
+                edit((e) => (e.temporal.key = next), focus),
             }),
             timeColumnFields(ctx, entity, 'temporal'),
             switchControl({
@@ -1264,7 +1331,10 @@ export function renderEditor(container, ctx) {
             'data-confirm-label': 'Delete',
             'data-confirm-tone': 'danger',
           },
-          onClick: () => ctx.commit(removeEntity(ctx.design, entity.key), null),
+          onClick: () =>
+            ctx.commit(removeEntity(ctx.design, entity.key), null, {
+              id: 'nd-add-table',
+            }),
         }),
       ),
     ),

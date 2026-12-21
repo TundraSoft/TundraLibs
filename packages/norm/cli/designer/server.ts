@@ -6,6 +6,7 @@
  */
 import { WebServer } from '@tundralibs/compat/webserver';
 import { secretGenerator } from '@tundralibs/crypt/generators';
+import { resolveDesignPath } from './designFile.ts';
 import { createDesignerHandler } from './handler.ts';
 import {
   type FetchLike,
@@ -60,10 +61,12 @@ const listenWithWebServer: Listen = async (handler, port) => {
 };
 
 /**
- * Start the designer for the design file at `options.path`. The server
- * listens before the kit is fetched, so a runtime that cannot host one
- * fails before any network request.
+ * Start the designer for the design file at `options.path`, resolved
+ * once to its real path (a symlink is followed, so saves write its
+ * target). The server listens before the kit is fetched, so a runtime
+ * that cannot host one fails before any network request.
  *
+ * @throws {Error} When the folder the file would live in does not exist.
  * @throws `UnsupportedRuntimeError` (from `@tundralibs/compat`) on a
  *   runtime that cannot host a web server.
  * @throws {Error} When the UI kit cannot be fetched or fails its hash
@@ -72,12 +75,13 @@ const listenWithWebServer: Listen = async (handler, port) => {
 export async function startDesigner(
   options: DesignerOptions,
 ): Promise<RunningDesigner> {
+  const path = await resolveDesignPath(options.path);
   const token = secretGenerator(32);
   const uiKit = new Map<string, LoadedUiKitFile>();
   let port = 0;
   const server = await (options.listen ?? listenWithWebServer)(
     createDesignerHandler({
-      path: options.path,
+      path,
       token,
       port: () => port,
       uiKit,

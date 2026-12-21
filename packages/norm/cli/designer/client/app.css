@@ -12,15 +12,30 @@
   padding: var(--space-2) var(--space-4);
   border-bottom: var(--border-width) solid var(--color-border);
   background: var(--color-surface);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+.nd-toolbar > *,
+.nd-toolbar .toolbar__end > * {
+  flex-shrink: 0;
+}
+
+.nd-toolbar > .nd-brand {
+  flex-shrink: 1;
 }
 
 .nd-brand {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
   font-weight: var(--font-weight-semibold);
   margin-inline-end: var(--space-2);
+}
+
+/* Always laid out, so the toolbar does not move when it shows. */
+.nd-unsaved:not(.is-dirty) {
+  visibility: hidden;
 }
 
 .nd-body {
@@ -295,6 +310,16 @@
 .nd-chips .select--fit,
 .cluster .select--fit {
   width: auto;
+}
+
+/* An inline Select's panel fits its options, not its trigger. */
+.nd-main .select--fit .combobox__list {
+  inset-inline-end: auto;
+  min-width: max(100%, 12rem);
+  width: max-content;
+  max-width: min(24rem, calc(100vw - 2 * var(--space-4)));
+  border-top: var(--border-width) solid var(--color-primary);
+  border-radius: var(--radius-md);
 }
 
 .nd-row__name {

@@ -19,7 +19,7 @@ import type { LoadedUiKitFile } from './uiKit.ts';
 /** The largest request body the API reads. */
 export const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
-/** The design a missing file opens as. */
+/** The design a missing or empty file opens as. */
 export const EMPTY_DESIGN: Design = { format: 1, name: 'App', entities: [] };
 
 /** The header the page sends its token in. */
@@ -83,12 +83,25 @@ function sameToken(a: string, b: string): boolean {
 }
 
 /**
+ * Read the rest of a body that was not read, and drop it. A refused body
+ * is drained, never cancelled: compat's Node server keeps pushing request
+ * data into the body stream without backpressure, so an unread body is
+ * held in memory, and a push into a cancelled one throws an uncaught
+ * error that ends the process. The response does not wait for this.
+ */
+export function discardBody(request: Request): void {
+  const body = request.body;
+  if (body === null || body.locked) return;
+  const reader = body.getReader();
+  (async () => {
+    while (!(await reader.read()).done) { /* dropped */ }
+  })().catch(() => {});
+}
+
+/**
  * The body as JSON, read up to {@link MAX_BODY_BYTES}. A refusal is
- * thrown as the response that answers it.
- *
- * A refused body is left unread, never cancelled: compat's Node server
- * keeps pushing request data into the body stream, and a push into a
- * cancelled one throws an uncaught error that ends the process.
+ * thrown as the response that answers it; the reader is released so
+ * {@link discardBody} can drain the rest.
  */
 async function readJson(request: Request): Promise<unknown> {
   const declared = Number(request.headers.get('content-length') ?? '0');
@@ -156,8 +169,19 @@ export function createDesignerHandler(
 
   const getDesign = async (): Promise<Response> => {
     const file = await readDesignFile(options.path);
-    if (file.text === undefined) {
+    if (file.text === undefined || file.text.trim() === '') {
       return json(200, { design: EMPTY_DESIGN, issues: [], etag: file.etag });
+    }
+    if (file.utf8 === false) {
+      return json(200, {
+        text: file.text,
+        issues: [{
+          path: '',
+          message: 'the file is not valid UTF-8',
+          severity: 'error',
+        }],
+        etag: file.etag,
+      });
     }
     let input: unknown;
     try {
@@ -226,6 +250,12 @@ export function createDesignerHandler(
   };
 
   return async (request: Request): Promise<Response> => {
+    const response = await answer(request);
+    discardBody(request);
+    return response;
+  };
+
+  async function answer(request: Request): Promise<Response> {
     try {
       const port = options.port();
       const host = request.headers.get('host');
@@ -287,5 +317,5 @@ export function createDesignerHandler(
         `the designer failed: ${e instanceof Error ? e.message : String(e)}`,
       );
     }
-  };
+  }
 }
