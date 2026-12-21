@@ -437,14 +437,19 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
     `// The designer page: state, the API calls, and the wiring of the shell
 // (toolbar, sidebar, tabs, problems) around the editor and the diagram.
 import { renderDiagram, resetView } from './diagram.js';
-import { renderColumnDetail, renderEditor } from './editor.js';
+import {
+  rebuildRow,
+  rebuildSection,
+  renderColumnDetail,
+  renderEditor,
+} from './editor.js';
 import {
   badge,
   closeDialog,
   codeBlock,
   el,
   empty,
-  hasUncommitted,
+  keepFocus,
   openDialog,
   toast,
 } from './kit.js';
@@ -456,9 +461,14 @@ import {
   groupBySchema,
   isRenderable,
   kindOf,
+  mergeRegions,
+  noRegions,
   oneAtATime,
   parseIssuePath,
+  regionsFor,
+  renamePath,
   schemasOf,
+  SECTIONS,
   setLayout,
 } from './model.js';
 
@@ -503,27 +513,93 @@ async function api(method, path, body, headers = {}) {
 }
 
 // ---------------------------------------------------------------- rendering
+//
+// A change commits to \`state.design\` at once and names what it changed
+// (\`regionsFor\` in model.js). A change of value leaves the control being
+// edited and its section standing; the regions that show it elsewhere
+// (sidebar, diagram, other sections) are rebuilt a moment later, after
+// focus has settled (and after the click, when a pointer is down, so a
+// press is never swallowed). A structural change, always an explicit
+// action, rebuilds what it reshaped at once and focuses a named control.
+// Any rebuild hands the focused control's place, text, caret and open
+// list to its replacement (keepFocus); a check result only patches marks.
 
-// A re-render replaces the controls. One that lands between a pointer
-// press and its release would swallow the click, so it waits for the
-// release when a pointer is down.
 let pointerDown = false;
-let renderQueued = false;
+let pending = noRegions();
+let flushQueued = false;
 let focusAfter;
 
-/** \`focus\`: \`{ id, select }\`, the control to focus after (its text
- * selected with \`select\`). */
-function scheduleRender(focus) {
+/** Show \`regions\` (from \`regionsFor\`); \`focus\`: \`{ id, select }\`. */
+function show(regions, focus) {
+  pending = mergeRegions(pending, regions);
   if (focus !== undefined) focusAfter = focus;
-  if (renderQueued) return;
-  renderQueued = true;
-  if (!pointerDown) setTimeout(flushRender, 0);
+  if (regions.structural && !pointerDown) return flush();
+  if (flushQueued) return;
+  flushQueued = true;
+  if (!pointerDown) setTimeout(flush, 0);
 }
 
-function flushRender() {
-  if (!renderQueued) return;
-  renderQueued = false;
-  render();
+function flush() {
+  if (pointerDown) return;
+  flushQueued = false;
+  const r = pending;
+  pending = noRegions();
+  const focus = focusAfter;
+  focusAfter = undefined;
+  const scrolls = [
+    ...document.querySelectorAll('.nd-panel, .nd-sidebar, .sheet__body'),
+  ].map((n) => [n, n.scrollTop]);
+  if (r.sidebar) renderSidebar();
+  if (r.diagram) renderDiagramTab();
+  const editor = $('nd-editor');
+  if (r.sections.length === SECTIONS.length) {
+    keepFocus(editor, () => renderEditor(editor, editorContext));
+  } else {
+    for (const s of r.sections) rebuildSection(editor, editorContext, s);
+    if (!r.sections.includes('columns')) {
+      for (const i of r.rows) rebuildRow(editorContext, i);
+    }
+  }
+  if (r.sheet && state.column !== undefined && $('nd-column-sheet').open) {
+    const detail = $('nd-column-detail');
+    keepFocus(
+      detail,
+      () => renderColumnDetail(detail, editorContext, state.column),
+    );
+  }
+  renderMarkers();
+  for (const [n, top] of scrolls) n.scrollTop = top;
+  if (focus === undefined) return;
+  const node = document.getElementById(focus.id);
+  node?.focus({ preventScroll: true });
+  if (focus.select) node?.select?.();
+}
+
+/** The parts that follow every change: the Unsaved badge and the titles. */
+function showStatus() {
+  $('nd-raw').hidden = state.raw === undefined;
+  $('nd-unsaved').classList.toggle('is-dirty', state.dirty);
+  $('nd-title').textContent = \`\${state.design.name} · norm design\`;
+  document.title = \`\${
+    state.dirty ? '• ' : ''
+  }\${state.design.name} · norm design\`;
+  if ($('nd-design-name') !== document.activeElement) {
+    $('nd-design-name').value = state.design.name;
+  }
+}
+
+/** Issue paths of the controls in the editor and the sheet follow a
+ * rename (\`from\` and \`to\` are path prefixes). */
+function renamePaths(from, to) {
+  for (
+    const node of document.querySelectorAll(
+      '#nd-editor [data-path], #nd-column-detail [data-path]',
+    )
+  ) {
+    const path = node.getAttribute('data-path');
+    const next = renamePath(path, from, to);
+    if (next !== path) node.setAttribute('data-path', next);
+  }
 }
 
 function tintOf(schema) {
@@ -544,6 +620,10 @@ const errorsByEntity = () => {
 
 function renderSidebar() {
   const list = $('nd-entity-list');
+  keepFocus(list, () => fillSidebar(list));
+}
+
+function fillSidebar(list) {
   if (state.design.entities.length === 0) {
     list.replaceChildren(
       el('p', { class: 'nd-muted', text: 'No entities yet.' }),
@@ -630,84 +710,117 @@ function renderDiagramTab() {
     tint: (e) => tintOf(e.dbSchema),
     onSelect: (key) => selectEntity(key, false),
     onOpen: (key) => selectEntity(key, true),
-    onMove: (key, x, y) => commit(setLayout(state.design, key, x, y)),
+    onMove: (key, x, y) =>
+      commit(setLayout(state.design, key, x, y), { what: 'layout' }),
   });
 }
 
-const editorContext = () => ({
+const editorContext = {
   get design() {
     return state.design;
   },
-  catalogue: state.catalogue,
-  entityKey: state.selected,
-  commit,
-  rerender: () => scheduleRender(),
-  note: (message) => toast(message, 'info'),
-  fail: (message) => {
-    toast(message, 'danger');
-    scheduleRender();
+  get catalogue() {
+    return state.catalogue;
   },
+  get entityKey() {
+    return state.selected;
+  },
+  commit,
+  note: (message) => toast(message, 'info'),
+  fail: (message) => toast(message, 'danger'),
   openColumn: (name) => {
     state.column = name;
-    renderColumnDetail($('nd-column-detail'), editorContext(), name);
+    renderColumnDetail($('nd-column-detail'), editorContext, name);
     $('nd-column-sheet-title').textContent = \`Column \${name}\`;
   },
-});
+};
+
+// The problem list keeps the item of an issue still there, focus and all:
+// a check result reorders or drops items, never rebuilds the rest.
+let problemKeys;
+const problemItems = new Map();
+let problemSeq = 0;
+
+const issueKey = (i) =>
+  [i.severity, i.path, i.code ?? '', i.message].join('\\u0000');
 
 function renderProblems() {
   const errors = state.issues.filter((i) => i.severity === 'error').length;
   const count = $('nd-problem-count');
   count.textContent = String(state.issues.length);
   count.className = errors > 0 ? 'count count--danger' : 'count';
+  const keys = state.issues.map(issueKey);
+  if (problemKeys !== undefined && keys.join('\\u0001') === problemKeys) return;
+  problemKeys = keys.join('\\u0001');
   const list = $('nd-problem-list');
-  if (state.issues.length === 0) {
+  if (keys.length === 0) {
+    problemItems.clear();
     list.replaceChildren(
       el('p', { class: 'nd-muted', text: 'No problems found.' }),
     );
     return;
   }
-  list.replaceChildren(issueList(state.issues));
+  const items = new Map();
+  const nodes = state.issues.map((issue, n) => {
+    const key = keys[n];
+    const node = items.has(key)
+      ? issueItem(issue)
+      : problemItems.get(key) ?? issueItem(issue);
+    if (!items.has(key)) items.set(key, node);
+    return node;
+  });
+  problemItems.clear();
+  for (const [k, v] of items) problemItems.set(k, v);
+  let ul = list.querySelector('ul');
+  if (ul === null) {
+    ul = el('ul', { class: 'list-group', attrs: { role: 'list' } });
+    list.replaceChildren(ul);
+  }
+  keepFocus(ul, () => ul.replaceChildren(...nodes));
 }
 
-/** Issues as a list; choosing one goes to its entity and field. */
+/** One issue; choosing it goes to its entity and field. */
+const issueItem = (issue) =>
+  el(
+    'li',
+    {},
+    el(
+      'button',
+      {
+        type: 'button',
+        class: 'list-group__item nd-problem',
+        id: \`nd-problem-\${++problemSeq}\`,
+        on: { click: () => goToIssue(issue.path) },
+      },
+      el(
+        'span',
+        { class: 'list-group__body' },
+        el(
+          'span',
+          { class: 'list-group__label' },
+          badge(
+            issue.severity,
+            issue.severity === 'error' ? 'danger' : 'warning',
+          ),
+          ' ',
+          issue.message,
+        ),
+        el('span', {
+          class: 'nd-problem__path',
+          text: \`\${issue.path || '(design)'}\${
+            issue.code ? \` · \${issue.code}\` : ''
+          }\`,
+        }),
+      ),
+    ),
+  );
+
+/** Issues as a list, for the preview's refusal. */
 const issueList = (issues) =>
   el(
     'ul',
     { class: 'list-group', attrs: { role: 'list' } },
-    issues.map((issue) =>
-      el(
-        'li',
-        {},
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'list-group__item nd-problem',
-            on: { click: () => goToIssue(issue.path) },
-          },
-          el(
-            'span',
-            { class: 'list-group__body' },
-            el(
-              'span',
-              { class: 'list-group__label' },
-              badge(
-                issue.severity,
-                issue.severity === 'error' ? 'danger' : 'warning',
-              ),
-              ' ',
-              issue.message,
-            ),
-            el('span', {
-              class: 'nd-problem__path',
-              text: \`\${issue.path || '(design)'}\${
-                issue.code ? \` · \${issue.code}\` : ''
-              }\`,
-            }),
-          ),
-        ),
-      )
-    ),
+    issues.map(issueItem),
   );
 
 /** Error paths: the controls showing one are marked invalid. */
@@ -745,60 +858,11 @@ function renderMarkers() {
       '.nd-main [data-path], .sheet [data-path]',
     )
   ) {
+    // A refused text keeps its own mark until it is fixed (kit.js).
+    if (node.hasAttribute('data-refused')) continue;
     if (paths.has(node.getAttribute('data-path'))) {
       node.setAttribute('aria-invalid', 'true');
     } else node.removeAttribute('aria-invalid');
-  }
-}
-
-function render() {
-  // The control being edited survives the rebuild: its replacement (the
-  // control with the same id) gets focus, any typing not yet reported,
-  // and the caret or selection.
-  const active = document.activeElement;
-  const typed = active?.id && hasUncommitted(active) ? active.value : undefined;
-  let caret;
-  try {
-    caret = [active.selectionStart, active.selectionEnd];
-  } catch {
-    caret = undefined;
-  }
-  const scrolls = [
-    ...document.querySelectorAll('.nd-panel, .nd-sidebar, .sheet__body'),
-  ]
-    .map((n) => [n, n.scrollTop]);
-  $('nd-raw').hidden = state.raw === undefined;
-  $('nd-unsaved').classList.toggle('is-dirty', state.dirty);
-  $('nd-title').textContent = \`\${state.design.name} · norm design\`;
-  document.title = \`\${
-    state.dirty ? '• ' : ''
-  }\${state.design.name} · norm design\`;
-  if ($('nd-design-name') !== active) {
-    $('nd-design-name').value = state.design.name;
-  }
-  renderSidebar();
-  renderDiagramTab();
-  renderEditor($('nd-editor'), editorContext());
-  if (state.column !== undefined && $('nd-column-sheet').open) {
-    renderColumnDetail($('nd-column-detail'), editorContext(), state.column);
-  }
-  renderMarkers();
-  for (const [n, top] of scrolls) n.scrollTop = top;
-  const wanted = focusAfter;
-  focusAfter = undefined;
-  const node = document.getElementById(wanted?.id ?? active?.id ?? '');
-  if (node === null) return;
-  if (wanted === undefined && typed !== undefined && node.value !== typed) {
-    node.value = typed;
-  }
-  if (node !== document.activeElement) node.focus({ preventScroll: true });
-  if (wanted?.select) node.select?.();
-  else if (wanted === undefined && caret?.[0] != null) {
-    try {
-      node.setSelectionRange(caret[0], caret[1]);
-    } catch {
-      // Not a text control.
-    }
   }
 }
 
@@ -806,14 +870,19 @@ function render() {
 
 let checkTimer;
 
-/** Make \`design\` the current one; \`select\` (a key, or null for none)
- * changes the selection; \`focus\` (\`{ id, select }\`) names the control to
- * focus after. */
-function commit(design, select, focus) {
+/**
+ * Make \`design\` the current one. \`change.what\` names the change (see
+ * \`regionsFor\`); \`change.select\` (a key, or null for none) changes the
+ * selection; \`change.rename\` (\`[from, to]\` path prefixes) moves issue
+ * paths; \`change.focus\` (\`{ id, select }\`) names the control to focus.
+ */
+function commit(design, change) {
   state.design = design;
   state.dirty = true;
-  if (select !== undefined) state.selected = select ?? undefined;
-  scheduleRender(focus);
+  if (change.select !== undefined) state.selected = change.select ?? undefined;
+  if (change.rename !== undefined) renamePaths(...change.rename);
+  showStatus();
+  show(regionsFor(change), change.focus);
   clearTimeout(checkTimer);
   checkTimer = setTimeout(check, CHECK_DELAY_MS);
 }
@@ -830,13 +899,17 @@ async function check() {
 function selectEntity(key, openEditor) {
   state.selected = key;
   if (openEditor) $('tab-editor').click();
-  scheduleRender();
+  show(regionsFor({ what: 'entity' }));
 }
 
 function add(type) {
   const { design, key } = addEntity(state.design, type, state.catalogue);
   $('tab-editor').click();
-  commit(design, key, { id: 'ed-key', select: true });
+  commit(design, {
+    what: 'entity',
+    select: key,
+    focus: { id: 'ed-key', select: true },
+  });
 }
 
 /** Select what an issue path names: the entity, and the field if shown. */
@@ -859,14 +932,16 @@ function showIssue(path) {
     } else $('tab-json').click();
     return;
   }
-  state.selected = entity;
   $('tab-editor').click();
-  render();
+  if (entity !== state.selected) {
+    state.selected = entity;
+    show(regionsFor({ what: 'entity' }));
+  }
   const find = (root, p) =>
     root.querySelector(\`[data-path="\${CSS.escape(p)}"]\`);
   let node = find($('nd-editor'), path);
   if (node === null && rest[0] === 'columns' && rest.length > 2) {
-    editorContext().openColumn(rest[1]);
+    editorContext.openColumn(rest[1]);
     openDialog($('nd-column-sheet'));
     node = find($('nd-column-detail'), path);
   }
@@ -907,7 +982,8 @@ function loaded(data) {
   if (findEntity(state.design, state.selected) === undefined) {
     state.selected = state.design.entities[0]?.key;
   }
-  render();
+  showStatus();
+  show(regionsFor({ what: 'entity' }));
 }
 
 async function loadDesign() {
@@ -949,7 +1025,8 @@ async function saveNow(previous) {
         : 'Saved.',
       'success',
     );
-    scheduleRender();
+    showStatus();
+    renderMarkers();
     return true;
   } else if (status === 409) {
     openDialog($('nd-conflict'));
@@ -962,14 +1039,15 @@ async function saveNow(previous) {
   } else {
     toast(\`Not saved: \${data.error ?? \`HTTP \${status}\`}\`, 'danger');
   }
-  scheduleRender();
+  showStatus();
+  renderMarkers();
   return false;
 }
 
 function replaceDesign(design) {
   state.raw = undefined;
   state.jsonEdited = false;
-  commit(design, design.entities[0]?.key ?? null);
+  commit(design, { what: 'entity', select: design.entities[0]?.key ?? null });
 }
 
 /** Parse \`text\` as a design the editor can show; a message when not. */
@@ -1058,11 +1136,13 @@ function fillJson() {
 
 function wire() {
   document.addEventListener('pointerdown', () => (pointerDown = true), true);
-  document.addEventListener('pointerup', () => {
+  // Rebuilds wait for the release and its click (see \`show\`).
+  const release = () => {
     pointerDown = false;
-    if (renderQueued) setTimeout(flushRender, 0);
-  }, true);
-  document.addEventListener('pointercancel', () => (pointerDown = false), true);
+    if (flushQueued) setTimeout(flush, 0);
+  };
+  document.addEventListener('pointerup', release, true);
+  document.addEventListener('pointercancel', release, true);
 
   $('nd-add-table').addEventListener('click', () => add('TABLE'));
   $('nd-add-view').addEventListener('click', () => add('VIEW'));
@@ -1114,12 +1194,24 @@ function wire() {
     replaceDesign(design);
     toast(\`Imported \${file.name}. Save to write it.\`, 'success');
   });
-  $('nd-design-name').addEventListener('change', (e) => {
-    commit({ ...state.design, name: e.target.value.trim() });
+  // The design's name commits like the editor's fields (kit.js): when
+  // focus leaves it or Enter is pressed, if it differs from the design.
+  const designName = $('nd-design-name');
+  const commitName = () => {
+    const to = designName.value.trim();
+    if (to !== '' && to !== state.design.name) {
+      commit({ ...state.design, name: to }, { what: 'design-name' });
+    }
+    designName.value = state.design.name;
+  };
+  designName.addEventListener('blur', commitName);
+  designName.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) commitName();
   });
   $('nd-arrange').addEventListener(
     'click',
-    () => commit(autoArrange(state.design, { reset: true })),
+    () =>
+      commit(autoArrange(state.design, { reset: true }), { what: 'layout' }),
   );
   $('nd-recenter').addEventListener('click', () => {
     resetView();
@@ -1147,14 +1239,10 @@ function wire() {
     if (id === 'tab-json') fillJson();
     if (id === 'tab-diagram') renderDiagramTab();
   });
-  // An edit committed as the sheet closes rebuilds the row, so focus goes
-  // back to the row's Details button by id, not to the old opener.
+  // The row stays while its sheet is open (details only patch it), so the
+  // kit hands focus back to the row's Details button as the sheet closes.
   $('nd-column-sheet').addEventListener('close', () => {
-    const name = state.column;
     state.column = undefined;
-    const columns = findEntity(state.design, state.selected)?.columns ?? [];
-    const i = columns.findIndex((c) => c.name === name);
-    if (i >= 0) scheduleRender({ id: \`ed-col-\${i}-details\` });
   });
   $('nd-conflict-cancel').addEventListener(
     'click',
@@ -1474,8 +1562,12 @@ export function renderDiagram(container, design, opts) {
 `,
   'editor.js':
     `// The entity editor: every field of the design format for one entity,
-// built from the catalogue. Each control reports through \`ctx.commit\`
-// with a new design from model.js; the app re-renders afterwards.
+// built from the catalogue, in sections (see SECTIONS in model.js). Each
+// control reports through \`ctx.commit(design, change)\`; \`change.what\`
+// says which regions show it (regionsFor in model.js). A change of value
+// leaves its section standing: the editor patches what that section shows
+// (labels, flags, choices) here, and the app rebuilds only other regions.
+// Controls read the design when they act, never what it was when built.
 import {
   badge,
   button,
@@ -1483,8 +1575,11 @@ import {
   el,
   field,
   input,
+  keepFocus,
+  relabel,
   segmented,
   select,
+  setOptions,
   suggestInput,
   switchControl,
   textarea,
@@ -1515,6 +1610,7 @@ import {
   renameColumn,
   renameEntity,
   schemasOf,
+  SECTIONS,
   setColumnType,
   setEntityType,
   valuesText,
@@ -1544,8 +1640,18 @@ const intOrUndefined = (text) => {
   return t === '' || !Number.isFinite(Number(t)) ? undefined : Number(t);
 };
 
+/** A value as a field shows it. */
+const shown = (v) => (v === undefined || v === null ? '' : String(v));
+
+/** The entity being edited, as the design holds it now. */
+const live = (ctx) => findEntity(ctx.design, ctx.entityKey);
+const liveColumn = (ctx, i) => live(ctx)?.columns[i];
+
+/** Edit the entity being edited. */
+const editLive = (ctx, fn) => editEntity(ctx.design, ctx.entityKey, fn);
+
 /** A code snippet field: \`{ code }\`, removed when emptied. */
-function codeField(id, label, value, path, onValue) {
+function codeField(id, label, read, path, onValue) {
   return field(
     label,
     id,
@@ -1553,7 +1659,8 @@ function codeField(id, label, value, path, onValue) {
       id,
       code: true,
       rows: 3,
-      value: value?.code ?? '',
+      value: read()?.code ?? '',
+      read: () => read()?.code ?? '',
       path,
       placeholder: 'A TypeScript expression',
       onCommit: (v) => onValue(v.trim() === '' ? undefined : { code: v }),
@@ -1563,7 +1670,8 @@ function codeField(id, label, value, path, onValue) {
 
 /**
  * An ordered list of column names: chips that move and go, and a Select
- * that adds one of the remaining \`choices\`.
+ * that adds one of the remaining \`choices\`. Every change is structural:
+ * \`onChange(next, focus)\` names the control to focus after.
  */
 function orderedColumns(opts) {
   const { id, list, choices, onChange } = opts;
@@ -1632,38 +1740,70 @@ function orderedColumns(opts) {
   );
 }
 
+// ------------------------------------------------------------- column rows
+
+/** Per row: the labels that carry the column's name, to follow a rename. */
+const ROW_NAMES = new WeakMap();
+
+/** The options of a column-valued parameter: the row's sibling columns. */
+const siblingOptions = (entity, name) =>
+  entity.columns.filter((c) => c.name !== name).map((c) => ({
+    value: c.name,
+    label: c.name,
+  }));
+
+/** The boolean flags a row shows for \`col\`, with their states. */
+function rowFlags(ctx, col) {
+  return flagStates(ctx.catalogue, col, kindOf(live(ctx)))
+    .filter((f) => f.kind === 'boolean')
+    .filter((f) =>
+      f.allowed || f.requires !== undefined || col[f.name] !== undefined
+    );
+}
+
+const countBadge = (ctx, col) => {
+  const n =
+    ctx.catalogue.flags.filter((f) =>
+      DETAIL_KINDS.has(f.kind) && col[f.name] !== undefined
+    ).length;
+  return n > 0 ? [badge(\`\${n} set\`, 'accent')] : [];
+};
+
+/** A column value changed: commit it and patch row \`i\` to show it. */
+function commitColumn(ctx, i, fn) {
+  ctx.commit(
+    editColumn(ctx.design, ctx.entityKey, liveColumn(ctx, i).name, fn),
+    { what: 'column-value', i },
+  );
+  patchRow(ctx, i);
+}
+
 /** The parameters a row edits inline: everything but code and type text. */
-function paramControls(ctx, entity, col, i, base) {
+function paramControls(ctx, entity, col, i, base, named) {
   const factory = factoryOf(ctx, col.use);
   const out = [];
   for (const p of factory?.params ?? []) {
     const id = \`ed-col-\${i}-p-\${p.name}\`;
     const path = \`\${base}.\${p.name}\`;
-    const set = (v) =>
-      ctx.commit(
-        editColumn(
-          ctx.design,
-          entity.key,
-          col.name,
-          (c) => assign(c, p.name, v),
-        ),
-      );
+    const set = (v) => commitColumn(ctx, i, (c) => assign(c, p.name, v));
+    const read = () => liveColumn(ctx, i)?.[p.name];
     if (p.kind === 'integer') {
-      out.push(
-        input({
-          id,
-          type: 'number',
-          size: 'sm',
-          value: col[p.name] ?? '',
-          placeholder: p.default !== undefined ? String(p.default) : p.name,
-          ariaLabel: \`\${col.name} \${p.name}\`,
-          path,
-          onCommit: (v) => set(intOrUndefined(v)),
-        }),
-      );
-      out[out.length - 1].classList.add('nd-row__param');
+      const node = input({
+        id,
+        type: 'number',
+        size: 'sm',
+        value: shown(col[p.name]),
+        read: () => shown(read()),
+        placeholder: p.default !== undefined ? String(p.default) : p.name,
+        ariaLabel: \`\${col.name} \${p.name}\`,
+        path,
+        onCommit: (v) => set(intOrUndefined(v)),
+      });
+      node.classList.add('nd-row__param');
+      named(node, 'aria-label', (n) => \`\${n} \${p.name}\`);
+      out.push(node);
     } else if (p.kind === 'choice') {
-      out.push(select({
+      const node = select({
         id,
         size: 'sm',
         fit: true,
@@ -1675,7 +1815,9 @@ function paramControls(ctx, entity, col, i, base) {
           ...(p.choices ?? []).map((c) => ({ value: c, label: c })),
         ],
         onChange: (v) => set(v === '' ? undefined : v),
-      }));
+      });
+      named(node, 'select', (n) => \`\${n} \${p.name}\`);
+      out.push(node);
     } else if (p.kind === 'boolean') {
       out.push(switchControl({
         id,
@@ -1689,15 +1831,17 @@ function paramControls(ctx, entity, col, i, base) {
         id,
         size: 'sm',
         value: valuesText(col[p.name]),
+        read: () => valuesText(read()),
         placeholder: 'a, b, c',
         ariaLabel: \`\${col.name} values, separated by commas\`,
         path,
         onCommit: (v) => set(parseValues(v)),
       });
       node.classList.add('nd-row__wide');
+      named(node, 'aria-label', (n) => \`\${n} values, separated by commas\`);
       out.push(node);
     } else if (p.kind === 'column') {
-      out.push(select({
+      const node = select({
         id,
         size: 'sm',
         fit: true,
@@ -1705,150 +1849,281 @@ function paramControls(ctx, entity, col, i, base) {
         placeholder: \`\${p.name}…\`,
         ariaLabel: \`\${col.name} \${p.name} column\`,
         path,
-        options: entity.columns.filter((c) => c.name !== col.name).map((c) => ({
-          value: c.name,
-          label: c.name,
-        })),
+        options: siblingOptions(entity, col.name),
         onChange: (v) => set(v),
-      }));
+      });
+      node.setAttribute('data-column-param', p.name);
+      named(node, 'select', (n) => \`\${n} \${p.name} column\`);
+      out.push(node);
     }
   }
   return out;
 }
 
-function columnRow(ctx, entity, col, i) {
-  const kind = kindOf(entity);
+function flagSwitch(ctx, i, base, col, f) {
+  return switchControl({
+    id: \`ed-col-\${i}-f-\${f.name}\`,
+    label: f.name,
+    checked: col[f.name] === true,
+    disabled: !f.allowed && col[f.name] === undefined,
+    reason: f.reason,
+    path: \`\${base}.\${f.name}\`,
+    onChange: (on) =>
+      commitColumn(ctx, i, (c) => {
+        assign(c, f.name, on ? true : undefined);
+        if (f.name === 'encrypt' && !on) delete c.hash;
+      }),
+  });
+}
+
+const flagsBox = (ctx, i, base, col) =>
+  el(
+    'div',
+    { class: 'nd-row__flags' },
+    rowFlags(ctx, col).map((f) => flagSwitch(ctx, i, base, col, f)),
+  );
+
+/**
+ * Show row \`i\`'s column as the design holds it now, in place: the flags'
+ * states, and the details count. Only when the set of flags shown changes
+ * (a parameter that refuses some) are the flags rebuilt, focus kept.
+ */
+function patchRow(ctx, i) {
+  const row = document.getElementById(\`ed-col-\${i}\`);
+  const col = liveColumn(ctx, i);
+  if (row === null || col === undefined) return;
+  const box = row.querySelector('.nd-row__flags');
+  const flags = rowFlags(ctx, col);
+  const want = flags.map((f) => \`ed-col-\${i}-f-\${f.name}\`);
+  const have = [...box.querySelectorAll('.switch__input')].map((n) => n.id);
+  if (want.join() === have.join()) {
+    for (const f of flags) {
+      const node = document.getElementById(\`ed-col-\${i}-f-\${f.name}\`);
+      node.checked = col[f.name] === true;
+      node.disabled = !f.allowed && col[f.name] === undefined;
+      const label = node.closest('.switch');
+      if (f.reason === undefined) label.removeAttribute('title');
+      else label.title = f.reason;
+    }
+  } else {
+    const base = row.querySelector(\`#ed-col-\${i}-name\`).getAttribute(
+      'data-path',
+    );
+    keepFocus(box, () => box.replaceWith(flagsBox(ctx, i, base, col)));
+  }
+  row.querySelector(\`#ed-col-\${i}-count\`)?.replaceChildren(
+    ...countBadge(ctx, col),
+  );
+}
+
+/** Row \`i\`'s column was renamed: its labels follow, and so do the
+ * choices of the other rows' column-valued parameters. */
+function renameRow(ctx, i, name) {
+  const row = document.getElementById(\`ed-col-\${i}\`);
+  for (const [node, attr, fmt] of ROW_NAMES.get(row) ?? []) {
+    if (attr === 'label') relabel(node, fmt(name));
+    else node.setAttribute(attr, fmt(name));
+  }
+  const entity = live(ctx);
+  for (const sel of document.querySelectorAll('[data-column-param]')) {
+    const j = Number(sel.closest('.nd-row').id.slice('ed-col-'.length));
+    const col = entity.columns[j];
+    const p = sel.getAttribute('data-column-param');
+    if (col !== undefined) {
+      setOptions(sel, siblingOptions(entity, col.name), col[p] ?? '');
+    }
+  }
+}
+
+const removeQuestion = (name) =>
+  \`Remove column \${name} and the keys, indexes and foreign-key pairs that use it?\`;
+
+function columnRow(ctx, entity, i) {
+  const col = entity.columns[i];
+  const count = entity.columns.length;
   const base = \`entities.\${entity.key}.columns.\${col.name}\`;
+  const names = [];
+  const named = (node, attr, fmt) => {
+    if (attr === 'select') {
+      for (
+        const n of node.querySelectorAll('.select__native, [role="combobox"]')
+      ) {
+        names.push([n, 'aria-label', fmt]);
+      }
+    } else names.push([node, attr, fmt]);
+    return node;
+  };
   const nameInput = input({
     id: \`ed-col-\${i}-name\`,
     size: 'sm',
     value: col.name,
+    read: () => liveColumn(ctx, i)?.name ?? '',
     ariaLabel: \`Column \${i + 1} name\`,
     path: base,
     onCommit: (v) => {
       const to = v.trim();
-      if (to === '' || to === col.name) return ctx.rerender();
-      if (entity.columns.some((c) => c.name === to)) {
-        return ctx.fail(\`\${entity.key} already has a column named \${to}\`);
+      const from = liveColumn(ctx, i).name;
+      if (to === '' || to === from) return;
+      if (live(ctx).columns.some((c) => c.name === to)) {
+        ctx.fail(\`\${ctx.entityKey} already has a column named \${to}\`);
+        return false;
       }
-      ctx.commit(renameColumn(ctx.design, entity.key, col.name, to));
+      const at = \`entities.\${ctx.entityKey}.columns.\`;
+      ctx.commit(renameColumn(ctx.design, ctx.entityKey, from, to), {
+        what: 'column-name',
+        i,
+        rename: [at + from, at + to],
+      });
+      renameRow(ctx, i, to);
     },
   });
   nameInput.classList.add('nd-row__name');
-  const type = select({
-    id: \`ed-col-\${i}-use\`,
+  const type = named(
+    select({
+      id: \`ed-col-\${i}-use\`,
+      size: 'sm',
+      fit: true,
+      value: col.use,
+      ariaLabel: \`\${col.name} type\`,
+      path: \`\${base}.use\`,
+      options: ctx.catalogue.factories.map((f) => ({
+        value: f.name,
+        label: f.name,
+      })),
+      onChange: (v) =>
+        ctx.commit(
+          setColumnType(
+            ctx.design,
+            ctx.entityKey,
+            liveColumn(ctx, i).name,
+            v,
+            ctx.catalogue,
+          ),
+          { what: 'column-type', i, focus: { id: \`ed-col-\${i}-use\` } },
+        ),
+    }),
+    'select',
+    (n) => \`\${n} type\`,
+  );
+  const move = (delta, focus) => () =>
+    ctx.commit(
+      moveColumn(ctx.design, ctx.entityKey, liveColumn(ctx, i).name, delta),
+      { what: 'columns', focus: { id: focus } },
+    );
+  const remove = button(\`Remove \${col.name}\`, {
+    variant: 'ghost',
     size: 'sm',
-    fit: true,
-    value: col.use,
-    ariaLabel: \`\${col.name} type\`,
-    path: \`\${base}.use\`,
-    options: ctx.catalogue.factories.map((f) => ({
-      value: f.name,
-      label: f.name,
-    })),
-    onChange: (v) =>
+    iconOnly: true,
+    icon: 'trash',
+    id: \`ed-col-\${i}-remove\`,
+    attrs: {
+      'data-confirm': removeQuestion(col.name),
+      'data-confirm-label': 'Remove',
+      'data-confirm-tone': 'danger',
+    },
+    onClick: () =>
       ctx.commit(
-        setColumnType(ctx.design, entity.key, col.name, v, ctx.catalogue),
+        removeColumn(ctx.design, ctx.entityKey, liveColumn(ctx, i).name),
+        {
+          what: 'columns',
+          focus: {
+            id: count > 1
+              ? \`ed-col-\${Math.min(i, count - 2)}-remove\`
+              : 'ed-add-column',
+          },
+        },
       ),
   });
-  const flags = flagStates(ctx.catalogue, col, kind)
-    .filter((f) => f.kind === 'boolean')
-    .filter((f) =>
-      f.allowed || f.requires !== undefined || col[f.name] !== undefined
-    )
-    .map((f) =>
-      switchControl({
-        id: \`ed-col-\${i}-f-\${f.name}\`,
-        label: f.name,
-        checked: col[f.name] === true,
-        disabled: !f.allowed && col[f.name] === undefined,
-        reason: f.reason,
-        path: \`\${base}.\${f.name}\`,
-        onChange: (on) =>
-          ctx.commit(editColumn(ctx.design, entity.key, col.name, (c) => {
-            assign(c, f.name, on ? true : undefined);
-            if (f.name === 'encrypt' && !on) delete c.hash;
-          })),
-      })
-    );
-  const detailCount =
-    ctx.catalogue.flags.filter((f) =>
-      DETAIL_KINDS.has(f.kind) && col[f.name] !== undefined
-    ).length;
-  return el(
+  named(remove, 'label', (n) => \`Remove \${n}\`);
+  named(remove, 'data-confirm', removeQuestion);
+  const row = el(
     'div',
-    { class: 'nd-row' },
+    { class: 'nd-row', id: \`ed-col-\${i}\` },
     nameInput,
     type,
-    ...paramControls(ctx, entity, col, i, base),
-    el('div', { class: 'nd-row__flags' }, flags),
+    ...paramControls(ctx, entity, col, i, base, named),
+    flagsBox(ctx, i, base, col),
     el(
       'div',
       { class: 'nd-row__end' },
-      detailCount > 0 ? badge(\`\${detailCount} set\`, 'accent') : null,
-      button(\`Details of \${col.name}\`, {
-        variant: 'ghost',
-        size: 'sm',
-        iconOnly: true,
-        icon: 'edit',
-        id: \`ed-col-\${i}-details\`,
-        attrs: { 'data-sheet-open': '#nd-column-sheet' },
-        onClick: () => ctx.openColumn(col.name),
-      }),
-      button(\`Move \${col.name} up\`, {
-        variant: 'ghost',
-        size: 'sm',
-        iconOnly: true,
-        icon: 'arrowUp',
-        id: \`ed-col-\${i}-up\`,
-        disabled: i === 0,
-        onClick: () =>
-          ctx.commit(
-            moveColumn(ctx.design, entity.key, col.name, -1),
-            undefined,
-            { id: \`ed-col-\${i - 1}-\${i - 1 === 0 ? 'down' : 'up'}\` },
+      el('span', { id: \`ed-col-\${i}-count\` }, countBadge(ctx, col)),
+      named(
+        button(\`Details of \${col.name}\`, {
+          variant: 'ghost',
+          size: 'sm',
+          iconOnly: true,
+          icon: 'edit',
+          id: \`ed-col-\${i}-details\`,
+          attrs: { 'data-sheet-open': '#nd-column-sheet' },
+          onClick: () => ctx.openColumn(liveColumn(ctx, i).name),
+        }),
+        'label',
+        (n) => \`Details of \${n}\`,
+      ),
+      named(
+        button(\`Move \${col.name} up\`, {
+          variant: 'ghost',
+          size: 'sm',
+          iconOnly: true,
+          icon: 'arrowUp',
+          id: \`ed-col-\${i}-up\`,
+          disabled: i === 0,
+          onClick: move(-1, \`ed-col-\${i - 1}-\${i - 1 === 0 ? 'down' : 'up'}\`),
+        }),
+        'label',
+        (n) => \`Move \${n} up\`,
+      ),
+      named(
+        button(\`Move \${col.name} down\`, {
+          variant: 'ghost',
+          size: 'sm',
+          iconOnly: true,
+          icon: 'arrowDown',
+          id: \`ed-col-\${i}-down\`,
+          disabled: i === count - 1,
+          onClick: move(
+            1,
+            \`ed-col-\${i + 1}-\${i + 1 === count - 1 ? 'up' : 'down'}\`,
           ),
-      }),
-      button(\`Move \${col.name} down\`, {
-        variant: 'ghost',
+        }),
+        'label',
+        (n) => \`Move \${n} down\`,
+      ),
+      remove,
+    ),
+  );
+  ROW_NAMES.set(row, names);
+  return row;
+}
+
+// ---------------------------------------------------------------- sections
+
+function headSection(ctx, entity) {
+  return el(
+    'div',
+    { class: 'nd-editor-head' },
+    el('h2', { text: entity.key }),
+    badge(kindOf(entity), 'accent'),
+    el(
+      'span',
+      { class: 'nd-row__end' },
+      button(\`Delete \${entity.key}\`, {
+        variant: 'danger',
         size: 'sm',
-        iconOnly: true,
-        icon: 'arrowDown',
-        id: \`ed-col-\${i}-down\`,
-        disabled: i === entity.columns.length - 1,
-        onClick: () =>
-          ctx.commit(
-            moveColumn(ctx.design, entity.key, col.name, 1),
-            undefined,
-            {
-              id: \`ed-col-\${i + 1}-\${
-                i + 1 === entity.columns.length - 1 ? 'up' : 'down'
-              }\`,
-            },
-          ),
-      }),
-      button(\`Remove \${col.name}\`, {
-        variant: 'ghost',
-        size: 'sm',
-        iconOnly: true,
         icon: 'trash',
-        id: \`ed-col-\${i}-remove\`,
+        id: 'ed-delete',
         attrs: {
           'data-confirm':
-            \`Remove column \${col.name} and the keys, indexes and foreign-key pairs that use it?\`,
-          'data-confirm-label': 'Remove',
+            \`Delete \${entity.key}, the foreign keys that target it and its diagram position?\`,
+          'data-confirm-label': 'Delete',
           'data-confirm-tone': 'danger',
         },
         onClick: () =>
-          ctx.commit(
-            removeColumn(ctx.design, entity.key, col.name),
-            undefined,
-            {
-              id: entity.columns.length > 1
-                ? \`ed-col-\${Math.min(i, entity.columns.length - 2)}-remove\`
-                : 'ed-add-column',
-            },
-          ),
+          ctx.commit(removeEntity(ctx.design, ctx.entityKey), {
+            what: 'entity',
+            select: null,
+            focus: { id: 'nd-add-table' },
+          }),
       }),
     ),
   );
@@ -1857,25 +2132,31 @@ function columnRow(ctx, entity, col, i) {
 function generalCard(ctx, entity) {
   const kind = kindOf(entity);
   const base = \`entities.\${entity.key}\`;
-  const set = (k) => (v) =>
-    ctx.commit(
-      editEntity(ctx.design, entity.key, (e) => assign(e, k, v.trim())),
-    );
+  const read = (k) => () => shown(live(ctx)?.[k]);
+  const set = (k, what) => (v) =>
+    ctx.commit(editLive(ctx, (e) => assign(e, k, v.trim())), { what });
   const keyInput = input({
     id: 'ed-key',
     value: entity.key,
+    read: () => ctx.entityKey ?? '',
     path: \`\${base}.key\`,
     onCommit: (v) => {
       const to = v.trim();
-      if (to === '' || to === entity.key) return ctx.rerender();
+      const from = ctx.entityKey;
+      if (to === '' || to === from) return;
       if (
         ctx.design.entities.some((e) =>
-          e.key.toLowerCase() === to.toLowerCase() && e !== entity
+          e.key !== from && e.key.toLowerCase() === to.toLowerCase()
         )
       ) {
-        return ctx.fail(\`an entity with the key \${to} already exists\`);
+        ctx.fail(\`an entity with the key \${to} already exists\`);
+        return false;
       }
-      ctx.commit(renameEntity(ctx.design, entity.key, to), to);
+      ctx.commit(renameEntity(ctx.design, from, to), {
+        what: 'entity-key',
+        select: to,
+        rename: [\`entities.\${from}\`, \`entities.\${to}\`],
+      });
     },
   });
   keyInput.maxLength = ctx.catalogue.maxKeyLength;
@@ -1887,8 +2168,9 @@ function generalCard(ctx, entity) {
       input({
         id: 'ed-name',
         value: entity.name,
+        read: read('name'),
         path: \`\${base}.name\`,
-        onCommit: set('name'),
+        onCommit: set('name', 'entity-name'),
       }),
     ),
     field(
@@ -1900,12 +2182,13 @@ function generalCard(ctx, entity) {
         path: \`\${base}.type\`,
         options: ctx.catalogue.entityTypes.map((t) => ({ value: t, label: t })),
         onChange: (v) => {
-          const next = setEntityType(ctx.design, entity.key, v);
-          const gone = droppedKeys(entity, findEntity(next, entity.key));
-          ctx.commit(next);
+          const before = live(ctx);
+          const next = setEntityType(ctx.design, ctx.entityKey, v);
+          const gone = droppedKeys(before, findEntity(next, ctx.entityKey));
+          ctx.commit(next, { what: 'entity-type', focus: { id: 'ed-type' } });
           if (gone.length > 0) {
             ctx.note(
-              \`\${entity.key} is a \${v} now; removed: \${gone.join(', ')}\`,
+              \`\${ctx.entityKey} is a \${v} now; removed: \${gone.join(', ')}\`,
             );
           }
         },
@@ -1919,14 +2202,15 @@ function generalCard(ctx, entity) {
       suggestInput({
         id: 'ed-dbschema',
         value: entity.dbSchema ?? '',
+        read: read('dbSchema'),
         placeholder: 'default',
         ariaLabel: 'Schemas in use',
         path: \`\${base}.dbSchema\`,
         suggestions: schemasOf(ctx.design),
         onCommit: (v) =>
-          ctx.commit(
-            editEntity(ctx.design, entity.key, (e) => assign(e, 'dbSchema', v)),
-          ),
+          ctx.commit(editLive(ctx, (e) => assign(e, 'dbSchema', v)), {
+            what: 'entity-schema',
+          }),
       }),
     ));
   }
@@ -1937,9 +2221,10 @@ function generalCard(ctx, entity) {
       input({
         id: 'ed-renamed',
         value: entity.renamedFrom ?? '',
+        read: read('renamedFrom'),
         placeholder: 'the previous table name',
         path: \`\${base}.renamedFrom\`,
-        onCommit: set('renamedFrom'),
+        onCommit: set('renamedFrom', 'entity-field'),
       }),
     ));
   }
@@ -1956,8 +2241,9 @@ function generalCard(ctx, entity) {
           id: 'ed-comment',
           rows: 2,
           value: entity.comment ?? '',
+          read: read('comment'),
           path: \`\${base}.comment\`,
-          onCommit: set('comment'),
+          onCommit: set('comment', 'entity-field'),
         }),
       ),
     ),
@@ -1970,7 +2256,7 @@ function columnsCard(ctx, entity) {
     el(
       'div',
       { class: 'nd-rows' },
-      entity.columns.map((c, i) => columnRow(ctx, entity, c, i)),
+      entity.columns.map((_, i) => columnRow(ctx, entity, i)),
     ),
     button('Add column', {
       size: 'sm',
@@ -1978,10 +2264,11 @@ function columnsCard(ctx, entity) {
       icon: 'plus',
       id: 'ed-add-column',
       onClick: () => {
-        const { design } = addColumn(ctx.design, entity.key, ctx.catalogue);
-        ctx.commit(design, undefined, {
-          id: \`ed-col-\${entity.columns.length}-name\`,
-          select: true,
+        const n = live(ctx).columns.length;
+        const { design } = addColumn(ctx.design, ctx.entityKey, ctx.catalogue);
+        ctx.commit(design, {
+          what: 'columns',
+          focus: { id: \`ed-col-\${n}-name\`, select: true },
         });
       },
     }),
@@ -1993,15 +2280,13 @@ function foreignKeyBlock(ctx, entity, fk, i) {
   const base = \`entities.\${entity.key}.fk.\${fk.alias}\`;
   const id = \`ed-fk-\${i}\`;
   const target = findEntity(ctx.design, fk.model);
-  const edit = (fn, focus) =>
-    ctx.commit(
-      editEntity(ctx.design, entity.key, (e) => fn(e.fk[i], e)),
-      undefined,
-      focus,
-    );
-  const pairs = Object.entries(fk.on ?? {});
-  const setPairs = (next, focus) =>
-    edit((f) => (f.on = Object.fromEntries(next)), focus);
+  const liveFk = () => live(ctx)?.fk?.[i];
+  const edit = (fn, change) =>
+    ctx.commit(editLive(ctx, (e) => fn(e.fk[i], e)), change);
+  const VALUE = { what: 'key-value' };
+  const pairs = () => Object.entries(liveFk()?.on ?? {});
+  const setPairs = (next, change) =>
+    edit((f) => (f.on = Object.fromEntries(next)), change);
   const columnOptions = (list) => list.map((n) => ({ value: n, label: n }));
   const actionSelect = (k) =>
     field(
@@ -2016,9 +2301,10 @@ function foreignKeyBlock(ctx, entity, fk, i) {
           NONE,
           ...ctx.catalogue.fkActions.map((a) => ({ value: a, label: a })),
         ],
-        onChange: (v) => edit((f) => assign(f, k, v)),
+        onChange: (v) => edit((f) => assign(f, k, v), VALUE),
       }),
     );
+  const pairCount = Object.keys(fk.on ?? {}).length;
   return el(
     'div',
     { class: 'nd-block stack stack--sm' },
@@ -2032,16 +2318,27 @@ function foreignKeyBlock(ctx, entity, fk, i) {
           id: \`\${id}-alias\`,
           size: 'sm',
           value: fk.alias,
+          read: () => liveFk()?.alias ?? '',
           path: base,
           onCommit: (v) => {
             const to = v.trim();
-            if (to === '' || to === fk.alias) return ctx.rerender();
-            if ((entity.fk ?? []).some((f) => f.alias === to)) {
-              return ctx.fail(
-                \`\${entity.key} already has a foreign key named \${to}\`,
+            const from = liveFk().alias;
+            if (to === '' || to === from) return;
+            if ((live(ctx).fk ?? []).some((f) => f.alias === to)) {
+              ctx.fail(
+                \`\${ctx.entityKey} already has a foreign key named \${to}\`,
               );
+              return false;
             }
-            edit((f) => (f.alias = to));
+            const at = \`entities.\${ctx.entityKey}.fk.\`;
+            edit((f) => (f.alias = to), {
+              what: 'key-name',
+              rename: [at + from, at + to],
+            });
+            relabel(
+              document.getElementById(\`\${id}-remove\`),
+              \`Remove foreign key \${to}\`,
+            );
           },
         }),
       ),
@@ -2057,7 +2354,11 @@ function foreignKeyBlock(ctx, entity, fk, i) {
             value: e.key,
             label: e.key,
           })),
-          onChange: (v) => edit((f) => (f.model = v)),
+          onChange: (v) =>
+            edit((f) => (f.model = v), {
+              what: 'keys',
+              focus: { id: \`\${id}-model\` },
+            }),
         }),
       ),
       ...(kind === 'TABLE'
@@ -2070,8 +2371,9 @@ function foreignKeyBlock(ctx, entity, fk, i) {
           id: \`\${id}-reverseAs\`,
           size: 'sm',
           value: fk.reverseAs ?? '',
+          read: () => shown(liveFk()?.reverseAs),
           path: \`\${base}.reverseAs\`,
-          onCommit: (v) => edit((f) => assign(f, 'reverseAs', v.trim())),
+          onCommit: (v) => edit((f) => assign(f, 'reverseAs', v.trim()), VALUE),
         }),
       ),
       field(
@@ -2089,7 +2391,8 @@ function foreignKeyBlock(ctx, entity, fk, i) {
               label: c,
             })),
           ],
-          onChange: (v) => edit((f) => assign(f, 'reverseCardinality', v)),
+          onChange: (v) =>
+            edit((f) => assign(f, 'reverseCardinality', v), VALUE),
         }),
       ),
     ),
@@ -2097,7 +2400,7 @@ function foreignKeyBlock(ctx, entity, fk, i) {
     el(
       'div',
       { class: 'nd-rows' },
-      pairs.map(([local, remote], p) =>
+      Object.entries(fk.on ?? {}).map(([local, remote], p) =>
         el(
           'div',
           { class: 'cluster' },
@@ -2110,7 +2413,10 @@ function foreignKeyBlock(ctx, entity, fk, i) {
             path: \`\${base}.on\`,
             options: columnOptions(entity.columns.map((c) => c.name)),
             onChange: (v) =>
-              setPairs(pairs.map((pair, q) => (q === p ? [v, pair[1]] : pair))),
+              setPairs(
+                pairs().map((pair, q) => (q === p ? [v, pair[1]] : pair)),
+                VALUE,
+              ),
           }),
           el('span', { text: '→', attrs: { 'aria-hidden': 'true' } }),
           select({
@@ -2123,7 +2429,10 @@ function foreignKeyBlock(ctx, entity, fk, i) {
               target ? target.columns.map((c) => c.name) : [remote],
             ),
             onChange: (v) =>
-              setPairs(pairs.map((pair, q) => (q === p ? [pair[0], v] : pair))),
+              setPairs(
+                pairs().map((pair, q) => (q === p ? [pair[0], v] : pair)),
+                VALUE,
+              ),
           }),
           button(\`Remove pair \${p + 1}\`, {
             variant: 'ghost',
@@ -2132,10 +2441,13 @@ function foreignKeyBlock(ctx, entity, fk, i) {
             icon: 'x',
             id: \`\${id}-pair-\${p}-remove\`,
             onClick: () =>
-              setPairs(pairs.filter((_, q) => q !== p), {
-                id: pairs.length > 1
-                  ? \`\${id}-pair-\${Math.min(p, pairs.length - 2)}-remove\`
-                  : \`\${id}-pair-add\`,
+              setPairs(pairs().filter((_, q) => q !== p), {
+                what: 'keys',
+                focus: {
+                  id: pairCount > 1
+                    ? \`\${id}-pair-\${Math.min(p, pairCount - 2)}-remove\`
+                    : \`\${id}-pair-add\`,
+                },
               }),
           }),
         )
@@ -2150,15 +2462,20 @@ function foreignKeyBlock(ctx, entity, fk, i) {
         icon: 'plus',
         id: \`\${id}-pair-add\`,
         onClick: () => {
-          const local = entity.columns.find((c) => !(c.name in (fk.on ?? {})))
+          const now = pairs();
+          const taken = new Set(now.map(([l]) => l));
+          const local = live(ctx).columns.find((c) => !taken.has(c.name))
             ?.name;
           if (local === undefined) {
             return ctx.fail('every column is already paired');
           }
-          setPairs([...pairs, [
+          setPairs([...now, [
             local,
             target?.pk?.[0] ?? target?.columns[0]?.name ?? '',
-          ]], { id: \`\${id}-pair-\${pairs.length}-local\` });
+          ]], {
+            what: 'keys',
+            focus: { id: \`\${id}-pair-\${now.length}-local\` },
+          });
         },
       }),
       ...['project', 'reverseProject', 'nullSafe'].map((k) =>
@@ -2167,7 +2484,8 @@ function foreignKeyBlock(ctx, entity, fk, i) {
           label: k,
           checked: fk[k] === true,
           path: \`\${base}.\${k}\`,
-          onChange: (on) => edit((f) => assign(f, k, on ? true : undefined)),
+          onChange: (on) =>
+            edit((f) => assign(f, k, on ? true : undefined), VALUE),
         })
       ),
       el(
@@ -2180,12 +2498,11 @@ function foreignKeyBlock(ctx, entity, fk, i) {
           id: \`\${id}-remove\`,
           onClick: () =>
             ctx.commit(
-              editEntity(ctx.design, entity.key, (e) => {
+              editLive(ctx, (e) => {
                 e.fk.splice(i, 1);
                 if (e.fk.length === 0) delete e.fk;
               }),
-              undefined,
-              { id: 'ed-fk-add' },
+              { what: 'keys', focus: { id: 'ed-fk-add' } },
             ),
         }),
       ),
@@ -2194,14 +2511,18 @@ function foreignKeyBlock(ctx, entity, fk, i) {
 }
 
 function indexBlocks(ctx, entity, list) {
-  const label = list === 'index' ? 'Indexes' : 'Unique constraints';
-  const edit = (fn, focus) =>
-    ctx.commit(editEntity(ctx.design, entity.key, fn), undefined, focus);
+  const noun = list === 'index' ? 'index' : 'unique constraint';
+  const edit = (fn, change) => ctx.commit(editLive(ctx, fn), change);
   const choices = keyColumnChoices(entity);
+  const count = entity[list]?.length ?? 0;
   return [
-    el('div', { class: 'nd-subhead', text: label }),
+    el('div', {
+      class: 'nd-subhead',
+      text: list === 'index' ? 'Indexes' : 'Unique constraints',
+    }),
     ...(entity[list] ?? []).map((idx, i) => {
       const id = \`ed-\${list}-\${i}\`;
+      const label = \`\${noun} \${i + 1}\`;
       const base = \`entities.\${entity.key}.\${list}.\${idx.name}\`;
       return el(
         'div',
@@ -2210,27 +2531,33 @@ function indexBlocks(ctx, entity, list) {
           id: \`\${id}-name\`,
           size: 'sm',
           value: idx.name,
-          ariaLabel: \`\${label} \${i + 1} name\`,
+          read: () => live(ctx)?.[list]?.[i]?.name ?? '',
+          ariaLabel: \`\${label} name\`,
           path: base,
           onCommit: (v) => {
             const to = v.trim();
-            if (to === '' || to === idx.name) return ctx.rerender();
-            edit((e) => (e[list][i].name = to));
+            const from = live(ctx)[list][i].name;
+            if (to === '' || to === from) return;
+            const at = \`entities.\${ctx.entityKey}.\${list}.\`;
+            edit((e) => (e[list][i].name = to), {
+              what: 'key-name',
+              rename: [at + from, at + to],
+            });
           },
         }),
         orderedColumns({
           id: \`\${id}-cols\`,
-          label: idx.name,
+          label,
           list: idx.columns,
           choices,
           path: \`\${base}.columns\`,
           onChange: (next, focus) =>
-            edit((e) => (e[list][i].columns = next), focus),
+            edit((e) => (e[list][i].columns = next), { what: 'keys', focus }),
         }),
         el(
           'span',
           { class: 'nd-row__end' },
-          button(\`Remove \${idx.name}\`, {
+          button(\`Remove \${label}\`, {
             variant: 'ghost',
             size: 'sm',
             iconOnly: true,
@@ -2241,9 +2568,12 @@ function indexBlocks(ctx, entity, list) {
                 e[list].splice(i, 1);
                 if (e[list].length === 0) delete e[list];
               }, {
-                id: (entity[list]?.length ?? 0) > 1
-                  ? \`ed-\${list}-\${Math.min(i, entity[list].length - 2)}-remove\`
-                  : \`ed-\${list}-add\`,
+                what: 'keys',
+                focus: {
+                  id: count > 1
+                    ? \`ed-\${list}-\${Math.min(i, count - 2)}-remove\`
+                    : \`ed-\${list}-add\`,
+                },
               }),
           }),
         ),
@@ -2255,9 +2585,9 @@ function indexBlocks(ctx, entity, list) {
       icon: 'plus',
       id: \`ed-\${list}-add\`,
       onClick: () =>
-        ctx.commit(addIndex(ctx.design, entity.key, list), undefined, {
-          id: \`ed-\${list}-\${entity[list]?.length ?? 0}-name\`,
-          select: true,
+        ctx.commit(addIndex(ctx.design, ctx.entityKey, list), {
+          what: 'keys',
+          focus: { id: \`ed-\${list}-\${count}-name\`, select: true },
         }),
     }),
   ];
@@ -2267,7 +2597,6 @@ function keysCard(ctx, entity) {
   const kind = kindOf(entity);
   if (kind === 'QUERY') return null;
   const base = \`entities.\${entity.key}\`;
-  const others = ctx.design.entities;
   const parts = [];
   if (kind === 'TABLE') {
     parts.push(
@@ -2279,17 +2608,17 @@ function keysCard(ctx, entity) {
         choices: entity.columns.map((c) => c.name),
         path: \`\${base}.pk\`,
         onChange: (next, focus) =>
-          ctx.commit(
-            editEntity(ctx.design, entity.key, (e) => (e.pk = next)),
-            undefined,
+          ctx.commit(editLive(ctx, (e) => (e.pk = next)), {
+            what: 'keys',
             focus,
-          ),
+          }),
       }),
     );
   }
+  const fks = entity.fk ?? [];
   parts.push(
     el('div', { class: 'nd-subhead', text: 'Foreign keys' }),
-    ...(entity.fk ?? []).map((fk, i) => foreignKeyBlock(ctx, entity, fk, i)),
+    ...fks.map((fk, i) => foreignKeyBlock(ctx, entity, fk, i)),
     select({
       id: 'ed-fk-add',
       size: 'sm',
@@ -2297,12 +2626,12 @@ function keysCard(ctx, entity) {
       placeholder: 'Add a foreign key to…',
       ariaLabel: 'Add a foreign key to an entity',
       path: \`\${base}.fk\`,
-      options: others.map((e) => ({ value: e.key, label: e.key })),
+      options: ctx.design.entities.map((e) => ({ value: e.key, label: e.key })),
       onChange: (v) =>
         v !== '' &&
-        ctx.commit(addForeignKey(ctx.design, entity.key, v), undefined, {
-          id: \`ed-fk-\${(entity.fk ?? []).length}-alias\`,
-          select: true,
+        ctx.commit(addForeignKey(ctx.design, ctx.entityKey, v), {
+          what: 'keys',
+          focus: { id: \`ed-fk-\${fks.length}-alias\`, select: true },
         }),
     }),
   );
@@ -2331,13 +2660,15 @@ function optionalBlock(ctx, entity, k, label, initial, body) {
       path: \`entities.\${entity.key}.\${k}\`,
       onChange: (v) =>
         ctx.commit(
-          editEntity(ctx.design, entity.key, (e) =>
-            assign(e, k, v ? initial() : undefined)),
+          editLive(ctx, (e) => assign(e, k, v ? initial() : undefined)),
+          { what: 'options', focus: { id: \`ed-opt-\${k}\` } },
         ),
     }),
     on ? body() : null,
   );
 }
+
+const FIELD = { what: 'entity-field' };
 
 function timeColumnFields(ctx, entity, k) {
   return el(
@@ -2351,15 +2682,10 @@ function timeColumnFields(ctx, entity, k) {
           id: \`ed-\${k}-\${t}\`,
           size: 'sm',
           value: entity[k][t] ?? '',
+          read: () => shown(live(ctx)?.[k]?.[t]),
           path: \`entities.\${entity.key}.\${k}.\${t}\`,
           onCommit: (v) =>
-            ctx.commit(
-              editEntity(
-                ctx.design,
-                entity.key,
-                (e) => assign(e[k], t, v.trim()),
-              ),
-            ),
+            ctx.commit(editLive(ctx, (e) => assign(e[k], t, v.trim())), FIELD),
         }),
       )
     ),
@@ -2370,10 +2696,8 @@ function timeColumnFields(ctx, entity, k) {
 function auditPkFields(ctx, entity) {
   const pk = entity.audit.AuditPK;
   const base = \`entities.\${entity.key}.audit.AuditPK\`;
-  const edit = (fn) =>
-    ctx.commit(
-      editEntity(ctx.design, entity.key, (e) => fn(e.audit.AuditPK, e)),
-    );
+  const edit = (fn, change = FIELD) =>
+    ctx.commit(editLive(ctx, (e) => fn(e.audit.AuditPK, e)), change);
   const factory = factoryOf(ctx, pk.use);
   const params = (factory?.params ?? []).filter((p) =>
     ['integer', 'choice', 'boolean'].includes(p.kind)
@@ -2400,7 +2724,7 @@ function auditPkFields(ctx, entity) {
           for (const p of f.params) {
             if (p.required) c[p.name] = exampleOf(p);
           }
-        }),
+        }, { what: 'options', focus: { id: 'ed-auditpk-use' } }),
     }),
     params.map((p) =>
       p.kind === 'boolean'
@@ -2430,7 +2754,8 @@ function auditPkFields(ctx, entity) {
           id: \`ed-auditpk-\${p.name}\`,
           type: 'number',
           size: 'sm',
-          value: pk[p.name] ?? '',
+          value: shown(pk[p.name]),
+          read: () => shown(live(ctx)?.audit?.AuditPK?.[p.name]),
           placeholder: p.name,
           ariaLabel: \`AuditPK \${p.name}\`,
           path: \`\${base}.\${p.name}\`,
@@ -2440,26 +2765,29 @@ function auditPkFields(ctx, entity) {
   );
 }
 
+const isCodeQuery = (query) =>
+  typeof query === 'object' && query !== null &&
+  Object.keys(query).length === 1 && 'code' in query;
+
+const queryText = (query) =>
+  isCodeQuery(query) ? query.code : JSON.stringify(query ?? {}, null, 2);
+
+const minutesOf = (cache) => typeof cache === 'number' ? cache : cache?.minutes;
+
 function optionsCard(ctx, entity) {
   const kind = kindOf(entity);
   const base = \`entities.\${entity.key}\`;
-  const edit = (fn, focus) =>
-    ctx.commit(editEntity(ctx.design, entity.key, fn), undefined, focus);
+  const edit = (fn, change = FIELD) => ctx.commit(editLive(ctx, fn), change);
   const names = entity.columns.map((c) => c.name);
   const parts = [];
 
   if (kind !== 'TABLE') {
-    const isCode = typeof entity.query === 'object' && entity.query !== null &&
-      Object.keys(entity.query).length === 1 && 'code' in entity.query;
-    const queryText = isCode
-      ? entity.query.code
-      : JSON.stringify(entity.query ?? {}, null, 2);
     parts.push(
       el('div', { class: 'nd-subhead', text: 'Query' }),
       segmented({
         id: 'ed-query-form',
         ariaLabel: 'Query form',
-        value: isCode ? 'code' : 'json',
+        value: isCodeQuery(entity.query) ? 'code' : 'json',
         options: [{ value: 'json', label: 'OQL as JSON' }, {
           value: 'code',
           label: 'Code',
@@ -2469,22 +2797,29 @@ function optionsCard(ctx, entity) {
             e.query = v === 'code'
               ? { code: JSON.stringify(e.query ?? {}, null, 2) }
               : { type: 'SELECT', table: '', projection: {} };
+          }, {
+            what: 'options',
+            focus: { id: \`ed-query-form-\${v === 'code' ? 1 : 0}\` },
           }),
       }),
       textarea({
         id: 'ed-query',
         code: true,
         rows: 8,
-        value: queryText,
+        value: queryText(entity.query),
+        read: () => queryText(live(ctx)?.query),
         path: \`\${base}.query\`,
         ariaLabel: 'Query',
         onCommit: (v) => {
-          if (isCode) return edit((e) => (e.query = { code: v }));
+          if (isCodeQuery(live(ctx).query)) {
+            return edit((e) => (e.query = { code: v }));
+          }
           try {
             const parsed = JSON.parse(v);
             edit((e) => (e.query = parsed));
           } catch (err) {
             ctx.fail(\`the query is not valid JSON: \${err.message}\`);
+            return false;
           }
         },
       }),
@@ -2502,7 +2837,6 @@ function optionsCard(ctx, entity) {
   }
 
   const cache = entity.cache;
-  const minutes = typeof cache === 'number' ? cache : cache?.minutes;
   parts.push(
     el('div', { class: 'nd-subhead', text: 'Reading' }),
     el(
@@ -2515,7 +2849,8 @@ function optionsCard(ctx, entity) {
           id: 'ed-pagesize',
           type: 'number',
           size: 'sm',
-          value: entity.defaultPageSize ?? '',
+          value: shown(entity.defaultPageSize),
+          read: () => shown(live(ctx)?.defaultPageSize),
           path: \`\${base}.defaultPageSize\`,
           onCommit: (v) =>
             edit((e) => assign(e, 'defaultPageSize', intOrUndefined(v))),
@@ -2528,10 +2863,11 @@ function optionsCard(ctx, entity) {
           id: 'ed-cache',
           type: 'number',
           size: 'sm',
-          value: minutes ?? '',
+          value: shown(minutesOf(cache)),
+          read: () => shown(minutesOf(live(ctx)?.cache)),
           placeholder: 'no cache',
           path: \`\${base}.cache\`,
-          onCommit: (v) =>
+          onCommit: (v) => {
             edit((e) => {
               const m = intOrUndefined(v);
               const sliding = typeof e.cache === 'object' &&
@@ -2545,20 +2881,28 @@ function optionsCard(ctx, entity) {
                   ? { minutes: m, sliding }
                   : m,
               );
-            }),
+            });
+            // The sliding switch beside it follows, in place.
+            const now = live(ctx).cache;
+            const sliding = document.getElementById('ed-cache-sliding');
+            sliding.disabled = minutesOf(now) === undefined;
+            sliding.checked = typeof now === 'object' && now.sliding === true;
+          },
         }),
       ),
     ),
-    minutes !== undefined
-      ? switchControl({
-        id: 'ed-cache-sliding',
-        label: 'sliding cache',
-        checked: typeof cache === 'object' && cache.sliding === true,
-        path: \`\${base}.cache.sliding\`,
-        onChange: (on) =>
-          edit((e) => (e.cache = on ? { minutes, sliding: true } : minutes)),
-      })
-      : null,
+    switchControl({
+      id: 'ed-cache-sliding',
+      label: 'sliding cache',
+      checked: typeof cache === 'object' && cache.sliding === true,
+      disabled: minutesOf(cache) === undefined,
+      path: \`\${base}.cache.sliding\`,
+      onChange: (on) => {
+        const minutes = minutesOf(live(ctx).cache);
+        if (minutes === undefined) return;
+        edit((e) => (e.cache = on ? { minutes, sliding: true } : minutes));
+      },
+    }),
   );
 
   if (kind === 'TABLE') {
@@ -2578,7 +2922,8 @@ function optionsCard(ctx, entity) {
               list: entity[k],
               choices: names,
               path: \`\${base}.\${k}\`,
-              onChange: (next, focus) => edit((e) => (e[k] = next), focus),
+              onChange: (next, focus) =>
+                edit((e) => (e[k] = next), { what: 'options', focus }),
             }),
         ),
       );
@@ -2602,7 +2947,10 @@ function optionsCard(ctx, entity) {
               choices: names,
               path: \`\${base}.temporal.key\`,
               onChange: (next, focus) =>
-                edit((e) => (e.temporal.key = next), focus),
+                edit((e) => (e.temporal.key = next), {
+                  what: 'options',
+                  focus,
+                }),
             }),
             timeColumnFields(ctx, entity, 'temporal'),
             switchControl({
@@ -2622,7 +2970,7 @@ function optionsCard(ctx, entity) {
         entity,
         'audit',
         'Audit (read-only replica)',
-        () => ({ name: \`\${entity.key}Audit\` }),
+        () => ({ name: \`\${ctx.entityKey}Audit\` }),
         () =>
           el(
             'div',
@@ -2634,6 +2982,7 @@ function optionsCard(ctx, entity) {
                 id: 'ed-audit-name',
                 size: 'sm',
                 value: entity.audit.name ?? '',
+                read: () => shown(live(ctx)?.audit?.name),
                 path: \`\${base}.audit.name\`,
                 onCommit: (v) => edit((e) => (e.audit.name = v.trim())),
               }),
@@ -2645,12 +2994,14 @@ function optionsCard(ctx, entity) {
               checked: entity.audit.AuditPK !== undefined,
               path: \`\${base}.audit.AuditPK\`,
               onChange: (on) =>
-                edit((e) =>
-                  assign(
-                    e.audit,
-                    'AuditPK',
-                    on ? { use: ctx.catalogue.factories[0].name } : undefined,
-                  )
+                edit(
+                  (e) =>
+                    assign(
+                      e.audit,
+                      'AuditPK',
+                      on ? { use: ctx.catalogue.factories[0].name } : undefined,
+                    ),
+                  { what: 'options', focus: { id: 'ed-audit-pk' } },
                 ),
             }),
             entity.audit.AuditPK !== undefined
@@ -2661,6 +3012,7 @@ function optionsCard(ctx, entity) {
     );
   }
 
+  const imports = entity.imports ?? [];
   parts.push(
     el('div', { class: 'nd-subhead', text: 'Hooks' }),
     el(
@@ -2670,7 +3022,7 @@ function optionsCard(ctx, entity) {
         codeField(
           \`ed-hook-\${h}\`,
           h,
-          entity.hooks?.[h],
+          () => live(ctx)?.hooks?.[h],
           \`\${base}.hooks.\${h}\`,
           (v) =>
             edit((e) => {
@@ -2682,32 +3034,36 @@ function optionsCard(ctx, entity) {
       ),
     ),
     el('div', { class: 'nd-subhead', text: 'Imports for code snippets' }),
-    ...(entity.imports ?? []).map((imp, i) => importRow(ctx, entity, imp, i)),
+    ...imports.map((imp, i) => importRow(ctx, entity, imp, i, imports.length)),
     button('Add import', {
       size: 'sm',
       variant: 'outline',
       icon: 'plus',
       id: 'ed-import-add',
       onClick: () =>
-        edit((e) => (e.imports ??= []).push({ from: '', names: [] })),
+        edit((e) => (e.imports ??= []).push({ from: '', names: [] }), {
+          what: 'options',
+          focus: { id: \`ed-import-\${imports.length}-from\` },
+        }),
     }),
   );
   return card('Options', el('div', { class: 'stack stack--sm' }, parts));
 }
 
-function importRow(ctx, entity, imp, i) {
+function importRow(ctx, entity, imp, i, count) {
   const id = \`ed-import-\${i}\`;
   const base = \`entities.\${entity.key}.imports\`;
   const edit = (fn) =>
-    ctx.commit(editEntity(ctx.design, entity.key, (e) => fn(e.imports[i], e)));
-  const text = (k, label, value, onValue) =>
+    ctx.commit(editLive(ctx, (e) => fn(e.imports[i], e)), FIELD);
+  const text = (k, label, show, onValue) =>
     field(
       label,
       \`\${id}-\${k}\`,
       input({
         id: \`\${id}-\${k}\`,
         size: 'sm',
-        value,
+        value: show(imp),
+        read: () => show(live(ctx)?.imports?.[i] ?? {}),
         path: base,
         onCommit: (v) => edit((m) => onValue(m, v.trim())),
       }),
@@ -2718,11 +3074,11 @@ function importRow(ctx, entity, imp, i) {
     el(
       'div',
       { class: 'nd-grid' },
-      text('from', 'From', imp.from ?? '', (m, v) => (m.from = v)),
+      text('from', 'From', (m) => shown(m.from), (m, v) => (m.from = v)),
       text(
         'names',
         'Names (comma-separated)',
-        (imp.names ?? []).join(', '),
+        (m) => (m.names ?? []).join(', '),
         (m, v) =>
           assign(
             m,
@@ -2735,13 +3091,13 @@ function importRow(ctx, entity, imp, i) {
       text(
         'default',
         'Default',
-        imp.default ?? '',
+        (m) => shown(m.default),
         (m, v) => assign(m, 'default', v),
       ),
       text(
         'namespace',
         'Namespace',
-        imp.namespace ?? '',
+        (m) => shown(m.namespace),
         (m, v) => assign(m, 'namespace', v),
       ),
     ),
@@ -2761,22 +3117,47 @@ function importRow(ctx, entity, imp, i) {
         icon: 'trash',
         id: \`\${id}-remove\`,
         onClick: () =>
-          ctx.commit(editEntity(ctx.design, entity.key, (e) => {
-            e.imports.splice(i, 1);
-            if (e.imports.length === 0) delete e.imports;
-          })),
+          ctx.commit(
+            editLive(ctx, (e) => {
+              e.imports.splice(i, 1);
+              if (e.imports.length === 0) delete e.imports;
+            }),
+            {
+              what: 'options',
+              focus: {
+                id: count > 1
+                  ? \`ed-import-\${Math.min(i, count - 2)}-remove\`
+                  : 'ed-import-add',
+              },
+            },
+          ),
       }),
     ),
   );
 }
 
+const BUILDERS = {
+  head: headSection,
+  general: generalCard,
+  columns: columnsCard,
+  keys: keysCard,
+  options: optionsCard,
+};
+
+/** Section \`name\` of the editor for \`entity\`, or null when it has none. */
+function buildSection(ctx, entity, name) {
+  const node = BUILDERS[name](ctx, entity);
+  node?.setAttribute('data-section', name);
+  return node;
+}
+
 /**
  * Render the editor for \`ctx.entityKey\`. \`ctx\`: \`design\`, \`catalogue\`,
- * \`commit(design, selectKey?, focusId?)\`, \`rerender()\`, \`fail(message)\`,
- * \`openColumn(name)\`.
+ * \`entityKey\` (read when a control acts), \`commit(design, change)\`,
+ * \`fail(message)\`, \`note(message)\`, \`openColumn(name)\`.
  */
 export function renderEditor(container, ctx) {
-  const entity = findEntity(ctx.design, ctx.entityKey);
+  const entity = live(ctx);
   if (entity === undefined) {
     container.replaceChildren(
       el('p', {
@@ -2787,53 +3168,45 @@ export function renderEditor(container, ctx) {
     return;
   }
   container.replaceChildren(
-    el(
-      'div',
-      { class: 'nd-editor-head' },
-      el('h2', { text: entity.key }),
-      badge(kindOf(entity), 'accent'),
-      el(
-        'span',
-        { class: 'nd-row__end' },
-        button(\`Delete \${entity.key}\`, {
-          variant: 'danger',
-          size: 'sm',
-          icon: 'trash',
-          id: 'ed-delete',
-          attrs: {
-            'data-confirm':
-              \`Delete \${entity.key}, the foreign keys that target it and its diagram position?\`,
-            'data-confirm-label': 'Delete',
-            'data-confirm-tone': 'danger',
-          },
-          onClick: () =>
-            ctx.commit(removeEntity(ctx.design, entity.key), null, {
-              id: 'nd-add-table',
-            }),
-        }),
-      ),
-    ),
-    generalCard(ctx, entity),
-    columnsCard(ctx, entity),
-    keysCard(ctx, entity),
-    optionsCard(ctx, entity),
+    ...SECTIONS.map((s) => buildSection(ctx, entity, s)).filter(Boolean),
   );
 }
 
+/** Rebuild section \`name\` in place; the control with focus in it keeps it. */
+export function rebuildSection(container, ctx, name) {
+  const entity = live(ctx);
+  const old = container.querySelector(\`[data-section="\${name}"]\`);
+  if (entity === undefined || old === null) return;
+  const fresh = buildSection(ctx, entity, name);
+  keepFocus(
+    old,
+    () => (fresh === null ? old.remove() : old.replaceWith(fresh)),
+  );
+}
+
+/** Rebuild column row \`i\` in place (its new type reshaped it). */
+export function rebuildRow(ctx, i) {
+  const old = document.getElementById(\`ed-col-\${i}\`);
+  const entity = live(ctx);
+  if (old === null || entity?.columns[i] === undefined) return;
+  keepFocus(old, () => old.replaceWith(columnRow(ctx, entity, i)));
+}
+
+// ---------------------------------------------------------- column details
+
 /** A column default: a form picker and the field for that form. */
-function defaultEditor(ctx, entity, col, slot) {
-  const base = \`entities.\${entity.key}.columns.\${col.name}.\${slot}\`;
+function defaultEditor(ctx, col, slot, edit, liveCol) {
+  const base = \`entities.\${ctx.entityKey}.columns.\${col.name}.\${slot}\`;
   const d = col[slot];
   const form = d === undefined
     ? ''
     : ctx.catalogue.defaultForms.find((f) => f in d) ?? '';
   const forms = defaultFormsFor(ctx.catalogue, col);
   if (form !== '' && !forms.includes(form)) forms.unshift(form);
-  const edit = (fn) =>
-    ctx.commit(editColumn(ctx.design, entity.key, col.name, fn));
   const id = \`cd-\${slot}\`;
   const kind = factoryOf(ctx, col.use)?.valueKind;
   const values = Array.isArray(col.values) ? col.values : col.values?.bigint;
+  const now = () => liveCol()?.[slot] ?? {};
   let control = null;
   if ((form === 'value' || form === 'bigint') && Array.isArray(values)) {
     control = select({
@@ -2860,9 +3233,12 @@ function defaultEditor(ctx, entity, col, slot) {
     });
   } else if (form === 'value') {
     const label = ctx.catalogue.literalDefaults[kind]?.label;
+    const valueText = (x) =>
+      x === undefined ? '' : typeof x === 'string' ? x : JSON.stringify(x);
     control = input({
       id: \`\${id}-value\`,
-      value: typeof d.value === 'string' ? d.value : JSON.stringify(d.value),
+      value: valueText(d.value),
+      read: () => valueText(now().value),
       ariaLabel: \`\${slot} value\${label ? \`, \${label}\` : ''}\`,
       placeholder: label,
       path: \`\${base}.value\`,
@@ -2872,19 +3248,22 @@ function defaultEditor(ctx, entity, col, slot) {
         })),
     });
   } else if (form === 'expression') {
+    const argsText = (a) => (a === undefined ? '' : JSON.stringify(a));
     control = el(
       'div',
       { class: 'stack stack--sm' },
       input({
         id: \`\${id}-expression\`,
         value: d.expression,
+        read: () => shown(now().expression),
         ariaLabel: \`\${slot} expression\`,
         path: \`\${base}.expression\`,
         onCommit: (v) => edit((c) => (c[slot].expression = v.trim())),
       }),
       input({
         id: \`\${id}-args\`,
-        value: d.args === undefined ? '' : JSON.stringify(d.args),
+        value: argsText(d.args),
+        read: () => argsText(now().args),
         placeholder: 'args as JSON (optional)',
         ariaLabel: \`\${slot} expression args as JSON\`,
         path: \`\${base}.args\`,
@@ -2895,6 +3274,7 @@ function defaultEditor(ctx, entity, col, slot) {
             edit((c) => (c[slot].args = args));
           } catch (err) {
             ctx.fail(\`args are not valid JSON: \${err.message}\`);
+            return false;
           }
         },
       }),
@@ -2904,6 +3284,7 @@ function defaultEditor(ctx, entity, col, slot) {
       id: \`\${id}-code\`,
       code: true,
       value: d.code,
+      read: () => shown(now().code),
       ariaLabel: \`\${slot} generator code\`,
       path: \`\${base}.code\`,
       onCommit: (v) => edit((c) => (c[slot] = { code: v })),
@@ -2912,11 +3293,13 @@ function defaultEditor(ctx, entity, col, slot) {
     control = input({
       id: \`\${id}-\${form}\`,
       value: d[form],
+      read: () => shown(now()[form]),
       ariaLabel: \`\${slot} \${form}\`,
       path: \`\${base}.\${form}\`,
       onCommit: (v) => edit((c) => (c[slot] = { [form]: v.trim() })),
     });
   }
+  const choices = ['', ...forms];
   return el(
     'div',
     { class: 'stack stack--sm' },
@@ -2928,17 +3311,19 @@ function defaultEditor(ctx, entity, col, slot) {
       id: \`\${id}-form\`,
       ariaLabel: \`\${slot} form\`,
       value: form,
-      options: [
-        { value: '', label: 'none' },
-        ...forms.map((f) => ({ value: f, label: f })),
-      ],
+      options: choices.map((f) => ({ value: f, label: f || 'none' })),
       onChange: (v) =>
-        edit((c) =>
-          assign(
-            c,
-            slot,
-            v === '' ? undefined : blankDefault(ctx.catalogue, col, v),
-          )
+        edit(
+          (c) =>
+            assign(
+              c,
+              slot,
+              v === '' ? undefined : blankDefault(ctx.catalogue, col, v),
+            ),
+          {
+            what: 'column-detail-form',
+            focus: { id: \`\${id}-form-\${choices.indexOf(v)}\` },
+          },
         ),
     }),
     control,
@@ -2947,17 +3332,23 @@ function defaultEditor(ctx, entity, col, slot) {
 
 /** Render the details of column \`name\` of \`ctx.entityKey\` into the sheet. */
 export function renderColumnDetail(container, ctx, name) {
-  const entity = findEntity(ctx.design, ctx.entityKey);
-  const col = entity?.columns.find((c) => c.name === name);
-  if (col === undefined) {
+  const entity = live(ctx);
+  const i = entity?.columns.findIndex((c) => c.name === name) ?? -1;
+  if (i < 0) {
     container.replaceChildren(
       el('p', { class: 'nd-muted', text: 'This column no longer exists.' }),
     );
     return;
   }
+  const col = entity.columns[i];
+  const liveCol = () => liveColumn(ctx, i);
   const base = \`entities.\${entity.key}.columns.\${col.name}\`;
-  const edit = (fn) =>
-    ctx.commit(editColumn(ctx.design, entity.key, col.name, fn));
+  // A change of value patches the row's details count; a new default
+  // form reshapes the sheet.
+  const edit = (fn, change = { what: 'column-detail' }) => {
+    ctx.commit(editColumn(ctx.design, ctx.entityKey, name, fn), change);
+    patchRow(ctx, i);
+  };
   const states = Object.fromEntries(
     flagStates(ctx.catalogue, col, kindOf(entity)).map((f) => [f.name, f]),
   );
@@ -2974,7 +3365,7 @@ export function renderColumnDetail(container, ctx, name) {
         codeField(
           \`cd-p-\${p.name}\`,
           \`\${p.name} (code)\`,
-          col[p.name],
+          () => liveCol()?.[p.name],
           \`\${base}.\${p.name}\`,
           (v) => edit((c) => assign(c, p.name, v)),
         ),
@@ -2987,6 +3378,7 @@ export function renderColumnDetail(container, ctx, name) {
           input({
             id: \`cd-p-\${p.name}\`,
             value: col[p.name] ?? '',
+            read: () => shown(liveCol()?.[p.name]),
             placeholder: String(p.example),
             path: \`\${base}.\${p.name}\`,
             onCommit: (v) => edit((c) => assign(c, p.name, v.trim())),
@@ -2997,7 +3389,7 @@ export function renderColumnDetail(container, ctx, name) {
   }
   for (const slot of ['default', 'defaultOnUpdate']) {
     if (states[slot]?.allowed || col[slot] !== undefined) {
-      parts.push(defaultEditor(ctx, entity, col, slot));
+      parts.push(defaultEditor(ctx, col, slot, edit, liveCol));
     }
   }
   for (const flag of ['guard', 'beforeWrite', 'afterRead']) {
@@ -3006,7 +3398,7 @@ export function renderColumnDetail(container, ctx, name) {
         codeField(
           \`cd-\${flag}\`,
           flag,
-          col[flag],
+          () => liveCol()?.[flag],
           \`\${base}.\${flag}\`,
           (v) => edit((c) => assign(c, flag, v)),
         ),
@@ -3020,6 +3412,7 @@ export function renderColumnDetail(container, ctx, name) {
       input({
         id: \`cd-\${flag}\`,
         value: col[flag] ?? '',
+        read: () => shown(liveCol()?.[flag]),
         path: \`\${base}.\${flag}\`,
         onCommit: (v) => edit((c) => assign(c, flag, v.trim())),
       }),
@@ -3627,7 +4020,7 @@ export function select(opts) {
 /**
  * A kit Combobox that takes free text with suggestions
  * (\`components/combobox\`, creatable). \`onCommit(text)\` runs when the
- * text is picked, created, or left.
+ * text is picked, created, or left and differs from \`read()\`.
  */
 export function suggestInput(opts) {
   const { id, suggestions } = opts;
@@ -3646,11 +4039,9 @@ export function suggestInput(opts) {
       'data-path': opts.path,
     },
   });
-  let last = input.value;
   const commit = () => {
-    if (input.value.trim() === last) return;
-    last = input.value.trim();
-    opts.onCommit(last);
+    if (!input.isConnected || input.value.trim() === opts.read()) return;
+    opts.onCommit(input.value.trim());
   };
   const root = el(
     'div',
@@ -3770,30 +4161,44 @@ export function switchControl(opts) {
   );
 }
 
-/** The value each text control last reported, so a re-render can tell
- * typing not yet reported from text the design already holds. */
-const COMMITTED = new WeakMap();
-
-/** Whether \`node\` holds typing it has not reported yet. */
-export const hasUncommitted = (node) =>
-  COMMITTED.has(node) && COMMITTED.get(node) !== node.value;
-
-/** Report \`node\`'s value through \`onCommit\` on \`change\` (Enter or leaving
- * it) and on leaving it with text not yet reported: a re-render can set
- * typed text into a fresh control, and that fires no \`change\`. */
-function reportOnCommit(node, onCommit) {
-  COMMITTED.set(node, node.value);
-  const report = () => {
-    if (COMMITTED.get(node) === node.value) return;
-    COMMITTED.set(node, node.value);
-    onCommit(node.value);
+/**
+ * Report \`node\`'s text through \`onCommit\` when focus leaves it or Enter
+ * is pressed (Cmd or Ctrl+Enter in a textarea) and the text differs from
+ * \`read()\`, the design's value as text. It compares with the design, not
+ * waiting for a \`change\` event, so text a rebuild carried into a fresh
+ * control commits as surely as typed text. \`onCommit\` returning \`false\`
+ * refuses the text: it stays, marked invalid. Otherwise the field shows
+ * the design's value again (trimmed, or put back when it was ignored).
+ */
+function commitOnLeave(node, read, onCommit) {
+  const refused = (on) => {
+    node.toggleAttribute('data-refused', on);
+    if (on) node.setAttribute('aria-invalid', 'true');
+    else node.removeAttribute('aria-invalid');
   };
-  node.addEventListener('change', report);
+  const report = () => {
+    // A control a rebuild took away hands its text to its replacement.
+    if (!node.isConnected) return;
+    if (node.value === read()) {
+      if (node.hasAttribute('data-refused')) refused(false);
+      return;
+    }
+    if (onCommit(node.value) === false) return refused(true);
+    refused(false);
+    const now = read();
+    if (node.value !== now) node.value = now;
+  };
   node.addEventListener('blur', report);
+  node.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    if (node.tagName === 'TEXTAREA' && !e.metaKey && !e.ctrlKey) return;
+    report();
+  });
   return node;
 }
 
-/** A kit Input that reports its value on \`change\` (Enter or leaving it). */
+/** A kit Input; \`read()\` gives the design's value as text, \`onCommit(text)\`
+ * takes a change (see \`commitOnLeave\`). */
 export function input(opts) {
   const node = el('input', {
     type: opts.type ?? 'text',
@@ -3808,15 +4213,10 @@ export function input(opts) {
       min: opts.min,
     },
   });
-  reportOnCommit(node, opts.onCommit);
-  if (opts.invalid) {
-    node.classList.add('input--invalid');
-    node.setAttribute('aria-invalid', 'true');
-  }
-  return node;
+  return commitOnLeave(node, opts.read, opts.onCommit);
 }
 
-/** A kit Textarea reporting on \`change\`. */
+/** A kit Textarea, committing like \`input\`. */
 export function textarea(opts) {
   const node = el('textarea', {
     class: opts.code ? 'input textarea nd-code' : 'input textarea',
@@ -3827,7 +4227,7 @@ export function textarea(opts) {
     spellcheck: false,
     attrs: { 'aria-label': opts.ariaLabel, 'data-path': opts.path },
   });
-  return reportOnCommit(node, opts.onCommit);
+  return commitOnLeave(node, opts.read, opts.onCommit);
 }
 
 /** A kit FormField around \`control\`, labelled for \`id\`. */
@@ -4017,6 +4417,83 @@ export function openDialog(dialog, opener) {
 export function closeDialog(dialog) {
   if (globalThis.uiDialog) globalThis.uiDialog.close(dialog, { force: true });
   else dialog.close();
+}
+
+/**
+ * Refill a \`select()\`'s options in place (the kit rebuilds its list from
+ * the native control on \`select:refresh\`), keeping the control, its focus
+ * and its open state.
+ */
+export function setOptions(root, options, value) {
+  const native = root.querySelector('.select__native');
+  const placeholder = native.querySelector('option[value=""][disabled]');
+  native.replaceChildren(
+    ...(placeholder && !options.some((o) => o.value === value)
+      ? [placeholder]
+      : []),
+    ...options.map((o) =>
+      el('option', {
+        value: o.value,
+        selected: o.value === value,
+        text: o.label,
+      })
+    ),
+  );
+  native.value = value;
+  native.dispatchEvent(new Event('select:refresh', { bubbles: true }));
+}
+
+/** Rename a \`button()\`: its tip, its screen-reader text or its text. */
+export function relabel(node, label) {
+  if (node === null) return;
+  const sr = node.querySelector('.sr-only');
+  if (sr !== null) {
+    sr.textContent = label;
+    node.setAttribute('data-tip', label);
+  } else node.lastChild.textContent = label;
+}
+
+const TEXTUAL =
+  'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea';
+
+/**
+ * Run \`change\`, which replaces \`scope\` or what is inside it, and hand the
+ * control that had focus in \`scope\` to its replacement (the control with
+ * the same id): with the text typed into it, the caret, and its list open
+ * again if it was open. Every control has an id from its place in the
+ * design (entity, section, item, field), so a replacement is always found.
+ */
+export function keepFocus(scope, change) {
+  const active = document.activeElement;
+  if (
+    active === null || active === document.body || !scope.contains(active)
+  ) {
+    change();
+    return;
+  }
+  const open = active.closest('[data-combobox].combobox--open')
+    ?.querySelector('[role="combobox"]')?.id;
+  const id = open || active.id;
+  const text = active.matches(TEXTUAL) ? active.value : undefined;
+  let caret;
+  try {
+    caret = [active.selectionStart, active.selectionEnd];
+  } catch {
+    caret = undefined;
+  }
+  change();
+  const node = id ? document.getElementById(id) : null;
+  if (node === null) return;
+  if (!open && text !== undefined && node.value !== text) node.value = text;
+  node.focus({ preventScroll: true });
+  if (open) node.click();
+  else if (caret?.[0] != null) {
+    try {
+      node.setSelectionRange(caret[0], caret[1]);
+    } catch {
+      // Not a text control.
+    }
+  }
 }
 `,
   'model.js':
@@ -4683,6 +5160,108 @@ export function parseIssuePath(path) {
   return parts[0] === 'entities' && parts.length > 1
     ? { entity: parts[1], rest: parts.slice(2) }
     : { entity: undefined, rest: parts };
+}
+
+/** The editor's sections, in page order. */
+export const SECTIONS = ['head', 'general', 'columns', 'keys', 'options'];
+
+const NOTHING = Object.freeze({
+  sidebar: false,
+  diagram: false,
+  sections: Object.freeze([]),
+  row: undefined,
+  sheet: false,
+  structural: false,
+});
+
+const VALUE_CHANGES = {
+  // The diagram's position, or the arrangement.
+  layout: { diagram: true },
+  'design-name': {},
+  // The sidebar lists keys and names by schema; the head shows the key and
+  // foreign keys choose among keys.
+  'entity-key': { sidebar: true, diagram: true, sections: ['head', 'keys'] },
+  'entity-name': { sidebar: true, diagram: true },
+  'entity-schema': { sidebar: true, diagram: true },
+  'entity-field': {},
+  // Keys and options choose among column names; the diagram prints
+  // names, types and their sizes.
+  'column-name': { diagram: true, sections: ['keys', 'options'] },
+  'column-value': { diagram: true, sections: ['keys', 'options'] },
+  'column-detail': {},
+  'key-name': { diagram: true },
+  'key-value': { diagram: true },
+};
+
+const STRUCTURAL_CHANGES = {
+  'column-type': { diagram: true, sections: ['keys', 'options'] },
+  'column-detail-form': { sheet: true },
+  columns: { diagram: true, sections: ['columns', 'keys', 'options'] },
+  keys: { diagram: true, sections: ['keys'] },
+  options: { sections: ['options'] },
+  'entity-type': { sidebar: true, diagram: true, sections: SECTIONS },
+  entity: { sidebar: true, diagram: true, sections: SECTIONS },
+};
+
+/**
+ * The parts of the page that show what \`change\` changed. A change of
+ * value (\`structural: false\`) never rebuilds the section it was made in,
+ * so the control being edited and its neighbours stay; the editor patches
+ * what that section shows itself. A structural change (an explicit add,
+ * remove, move, a type that reshapes a row, another entity) rebuilds the
+ * sections listed, \`row\` (a column row by index) or the column \`sheet\`.
+ * \`change.what\` names the change; \`change.i\` the column row.
+ */
+export function regionsFor(change) {
+  const value = VALUE_CHANGES[change.what];
+  const shape = value ?? STRUCTURAL_CHANGES[change.what];
+  if (shape === undefined) throw new Error(\`unknown change: \${change.what}\`);
+  return {
+    ...NOTHING,
+    ...shape,
+    sections: [...(shape.sections ?? [])],
+    row: change.what === 'column-type' ? change.i : undefined,
+    structural: value === undefined,
+  };
+}
+
+/** Both sets of regions: what is waiting to be shown, and a new change. */
+export function mergeRegions(a, b) {
+  return {
+    sidebar: a.sidebar || b.sidebar,
+    diagram: a.diagram || b.diagram,
+    sections: SECTIONS.filter((s) =>
+      a.sections.includes(s) || b.sections.includes(s)
+    ),
+    rows: [
+      ...new Set([
+        ...a.rows,
+        ...(b.rows ?? []),
+        ...(b.row === undefined ? [] : [b.row]),
+      ]),
+    ],
+    sheet: a.sheet || b.sheet,
+    structural: a.structural || b.structural,
+  };
+}
+
+/** Nothing waiting to be shown. */
+export const noRegions = () => ({
+  sidebar: false,
+  diagram: false,
+  sections: [],
+  rows: [],
+  sheet: false,
+  structural: false,
+});
+
+/**
+ * \`path\` with the prefix \`from\` (a whole path step) swapped for \`to\`:
+ * how a control's issue path follows a rename.
+ */
+export function renamePath(path, from, to) {
+  if (path === from) return to;
+  return path.startsWith(\`\${from}.\`) ? to + path.slice(from.length) : path;
 }
 `,
 };

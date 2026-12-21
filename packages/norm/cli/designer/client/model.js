@@ -662,3 +662,105 @@ export function parseIssuePath(path) {
     ? { entity: parts[1], rest: parts.slice(2) }
     : { entity: undefined, rest: parts };
 }
+
+/** The editor's sections, in page order. */
+export const SECTIONS = ['head', 'general', 'columns', 'keys', 'options'];
+
+const NOTHING = Object.freeze({
+  sidebar: false,
+  diagram: false,
+  sections: Object.freeze([]),
+  row: undefined,
+  sheet: false,
+  structural: false,
+});
+
+const VALUE_CHANGES = {
+  // The diagram's position, or the arrangement.
+  layout: { diagram: true },
+  'design-name': {},
+  // The sidebar lists keys and names by schema; the head shows the key and
+  // foreign keys choose among keys.
+  'entity-key': { sidebar: true, diagram: true, sections: ['head', 'keys'] },
+  'entity-name': { sidebar: true, diagram: true },
+  'entity-schema': { sidebar: true, diagram: true },
+  'entity-field': {},
+  // Keys and options choose among column names; the diagram prints
+  // names, types and their sizes.
+  'column-name': { diagram: true, sections: ['keys', 'options'] },
+  'column-value': { diagram: true, sections: ['keys', 'options'] },
+  'column-detail': {},
+  'key-name': { diagram: true },
+  'key-value': { diagram: true },
+};
+
+const STRUCTURAL_CHANGES = {
+  'column-type': { diagram: true, sections: ['keys', 'options'] },
+  'column-detail-form': { sheet: true },
+  columns: { diagram: true, sections: ['columns', 'keys', 'options'] },
+  keys: { diagram: true, sections: ['keys'] },
+  options: { sections: ['options'] },
+  'entity-type': { sidebar: true, diagram: true, sections: SECTIONS },
+  entity: { sidebar: true, diagram: true, sections: SECTIONS },
+};
+
+/**
+ * The parts of the page that show what `change` changed. A change of
+ * value (`structural: false`) never rebuilds the section it was made in,
+ * so the control being edited and its neighbours stay; the editor patches
+ * what that section shows itself. A structural change (an explicit add,
+ * remove, move, a type that reshapes a row, another entity) rebuilds the
+ * sections listed, `row` (a column row by index) or the column `sheet`.
+ * `change.what` names the change; `change.i` the column row.
+ */
+export function regionsFor(change) {
+  const value = VALUE_CHANGES[change.what];
+  const shape = value ?? STRUCTURAL_CHANGES[change.what];
+  if (shape === undefined) throw new Error(`unknown change: ${change.what}`);
+  return {
+    ...NOTHING,
+    ...shape,
+    sections: [...(shape.sections ?? [])],
+    row: change.what === 'column-type' ? change.i : undefined,
+    structural: value === undefined,
+  };
+}
+
+/** Both sets of regions: what is waiting to be shown, and a new change. */
+export function mergeRegions(a, b) {
+  return {
+    sidebar: a.sidebar || b.sidebar,
+    diagram: a.diagram || b.diagram,
+    sections: SECTIONS.filter((s) =>
+      a.sections.includes(s) || b.sections.includes(s)
+    ),
+    rows: [
+      ...new Set([
+        ...a.rows,
+        ...(b.rows ?? []),
+        ...(b.row === undefined ? [] : [b.row]),
+      ]),
+    ],
+    sheet: a.sheet || b.sheet,
+    structural: a.structural || b.structural,
+  };
+}
+
+/** Nothing waiting to be shown. */
+export const noRegions = () => ({
+  sidebar: false,
+  diagram: false,
+  sections: [],
+  rows: [],
+  sheet: false,
+  structural: false,
+});
+
+/**
+ * `path` with the prefix `from` (a whole path step) swapped for `to`:
+ * how a control's issue path follows a rename.
+ */
+export function renamePath(path, from, to) {
+  if (path === from) return to;
+  return path.startsWith(`${from}.`) ? to + path.slice(from.length) : path;
+}

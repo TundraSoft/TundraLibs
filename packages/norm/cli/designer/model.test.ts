@@ -628,3 +628,84 @@ describe('model: enum values text', () => {
     asserts.assertEquals(m.valuesText(undefined), '');
   });
 });
+
+describe('model: regions a change touches', () => {
+  it('a change of value never rebuilds the section it was made in', () => {
+    const home: Record<string, string> = {
+      'entity-key': 'general',
+      'entity-name': 'general',
+      'entity-schema': 'general',
+      'entity-field': 'general',
+      'column-name': 'columns',
+      'column-value': 'columns',
+      'key-name': 'keys',
+      'key-value': 'keys',
+    };
+    for (const [what, section] of Object.entries(home)) {
+      const r = m.regionsFor({ what, i: 0 });
+      asserts.assertEquals(r.structural, false, what);
+      asserts.assert(!r.sections.includes(section), what);
+      asserts.assertEquals(r.row, undefined, what);
+    }
+    // Options and details hold only fields whose changes show nowhere else.
+    asserts.assertEquals(m.regionsFor({ what: 'entity-field' }).sections, []);
+    asserts.assertEquals(m.regionsFor({ what: 'column-detail' }).sections, []);
+  });
+
+  it('a rename reaches the regions that show the name', () => {
+    const key = m.regionsFor({ what: 'entity-key' });
+    asserts.assertEquals([key.sidebar, key.diagram], [true, true]);
+    asserts.assertEquals(key.sections, ['head', 'keys']);
+    const col = m.regionsFor({ what: 'column-name', i: 2 });
+    asserts.assertEquals(col.sections, ['keys', 'options']);
+    asserts.assertEquals([col.sidebar, col.diagram], [false, true]);
+  });
+
+  it('a structural change rebuilds what it reshaped, at once', () => {
+    const type = m.regionsFor({ what: 'column-type', i: 3 });
+    asserts.assertEquals([type.structural, type.row], [true, 3]);
+    asserts.assertEquals(m.regionsFor({ what: 'columns' }).sections, [
+      'columns',
+      'keys',
+      'options',
+    ]);
+    asserts.assertEquals(m.regionsFor({ what: 'entity' }).sections, m.SECTIONS);
+    asserts.assertEquals(
+      m.regionsFor({ what: 'column-detail-form' }).sheet,
+      true,
+    );
+    asserts.assertThrows(() => m.regionsFor({ what: 'nope' }));
+  });
+
+  it('merges what waits with a new change, in page order', () => {
+    let r: Any = m.noRegions();
+    r = m.mergeRegions(r, m.regionsFor({ what: 'column-type', i: 1 }));
+    r = m.mergeRegions(r, m.regionsFor({ what: 'entity-key' }));
+    r = m.mergeRegions(r, m.regionsFor({ what: 'column-type', i: 1 }));
+    asserts.assertEquals(r.sections, ['head', 'keys', 'options']);
+    asserts.assertEquals(r.rows, [1]);
+    asserts.assertEquals([r.sidebar, r.diagram, r.structural], [
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it('moves an issue path with a rename of a whole step', () => {
+    const from = 'entities.Users.columns.email';
+    const to = 'entities.Users.columns.mail';
+    asserts.assertEquals(m.renamePath(from, from, to), to);
+    asserts.assertEquals(
+      m.renamePath(`${from}.length`, from, to),
+      `${to}.length`,
+    );
+    asserts.assertEquals(
+      m.renamePath(`${from}2.length`, from, to),
+      `${from}2.length`,
+    );
+    asserts.assertEquals(
+      m.renamePath('entities.UsersAudit', 'entities.Users', 'entities.People'),
+      'entities.UsersAudit',
+    );
+  });
+});

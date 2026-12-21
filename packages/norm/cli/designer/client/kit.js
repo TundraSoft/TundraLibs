@@ -254,7 +254,7 @@ export function select(opts) {
 /**
  * A kit Combobox that takes free text with suggestions
  * (`components/combobox`, creatable). `onCommit(text)` runs when the
- * text is picked, created, or left.
+ * text is picked, created, or left and differs from `read()`.
  */
 export function suggestInput(opts) {
   const { id, suggestions } = opts;
@@ -273,11 +273,9 @@ export function suggestInput(opts) {
       'data-path': opts.path,
     },
   });
-  let last = input.value;
   const commit = () => {
-    if (input.value.trim() === last) return;
-    last = input.value.trim();
-    opts.onCommit(last);
+    if (!input.isConnected || input.value.trim() === opts.read()) return;
+    opts.onCommit(input.value.trim());
   };
   const root = el(
     'div',
@@ -397,30 +395,44 @@ export function switchControl(opts) {
   );
 }
 
-/** The value each text control last reported, so a re-render can tell
- * typing not yet reported from text the design already holds. */
-const COMMITTED = new WeakMap();
-
-/** Whether `node` holds typing it has not reported yet. */
-export const hasUncommitted = (node) =>
-  COMMITTED.has(node) && COMMITTED.get(node) !== node.value;
-
-/** Report `node`'s value through `onCommit` on `change` (Enter or leaving
- * it) and on leaving it with text not yet reported: a re-render can set
- * typed text into a fresh control, and that fires no `change`. */
-function reportOnCommit(node, onCommit) {
-  COMMITTED.set(node, node.value);
-  const report = () => {
-    if (COMMITTED.get(node) === node.value) return;
-    COMMITTED.set(node, node.value);
-    onCommit(node.value);
+/**
+ * Report `node`'s text through `onCommit` when focus leaves it or Enter
+ * is pressed (Cmd or Ctrl+Enter in a textarea) and the text differs from
+ * `read()`, the design's value as text. It compares with the design, not
+ * waiting for a `change` event, so text a rebuild carried into a fresh
+ * control commits as surely as typed text. `onCommit` returning `false`
+ * refuses the text: it stays, marked invalid. Otherwise the field shows
+ * the design's value again (trimmed, or put back when it was ignored).
+ */
+function commitOnLeave(node, read, onCommit) {
+  const refused = (on) => {
+    node.toggleAttribute('data-refused', on);
+    if (on) node.setAttribute('aria-invalid', 'true');
+    else node.removeAttribute('aria-invalid');
   };
-  node.addEventListener('change', report);
+  const report = () => {
+    // A control a rebuild took away hands its text to its replacement.
+    if (!node.isConnected) return;
+    if (node.value === read()) {
+      if (node.hasAttribute('data-refused')) refused(false);
+      return;
+    }
+    if (onCommit(node.value) === false) return refused(true);
+    refused(false);
+    const now = read();
+    if (node.value !== now) node.value = now;
+  };
   node.addEventListener('blur', report);
+  node.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    if (node.tagName === 'TEXTAREA' && !e.metaKey && !e.ctrlKey) return;
+    report();
+  });
   return node;
 }
 
-/** A kit Input that reports its value on `change` (Enter or leaving it). */
+/** A kit Input; `read()` gives the design's value as text, `onCommit(text)`
+ * takes a change (see `commitOnLeave`). */
 export function input(opts) {
   const node = el('input', {
     type: opts.type ?? 'text',
@@ -435,15 +447,10 @@ export function input(opts) {
       min: opts.min,
     },
   });
-  reportOnCommit(node, opts.onCommit);
-  if (opts.invalid) {
-    node.classList.add('input--invalid');
-    node.setAttribute('aria-invalid', 'true');
-  }
-  return node;
+  return commitOnLeave(node, opts.read, opts.onCommit);
 }
 
-/** A kit Textarea reporting on `change`. */
+/** A kit Textarea, committing like `input`. */
 export function textarea(opts) {
   const node = el('textarea', {
     class: opts.code ? 'input textarea nd-code' : 'input textarea',
@@ -454,7 +461,7 @@ export function textarea(opts) {
     spellcheck: false,
     attrs: { 'aria-label': opts.ariaLabel, 'data-path': opts.path },
   });
-  return reportOnCommit(node, opts.onCommit);
+  return commitOnLeave(node, opts.read, opts.onCommit);
 }
 
 /** A kit FormField around `control`, labelled for `id`. */
@@ -644,4 +651,81 @@ export function openDialog(dialog, opener) {
 export function closeDialog(dialog) {
   if (globalThis.uiDialog) globalThis.uiDialog.close(dialog, { force: true });
   else dialog.close();
+}
+
+/**
+ * Refill a `select()`'s options in place (the kit rebuilds its list from
+ * the native control on `select:refresh`), keeping the control, its focus
+ * and its open state.
+ */
+export function setOptions(root, options, value) {
+  const native = root.querySelector('.select__native');
+  const placeholder = native.querySelector('option[value=""][disabled]');
+  native.replaceChildren(
+    ...(placeholder && !options.some((o) => o.value === value)
+      ? [placeholder]
+      : []),
+    ...options.map((o) =>
+      el('option', {
+        value: o.value,
+        selected: o.value === value,
+        text: o.label,
+      })
+    ),
+  );
+  native.value = value;
+  native.dispatchEvent(new Event('select:refresh', { bubbles: true }));
+}
+
+/** Rename a `button()`: its tip, its screen-reader text or its text. */
+export function relabel(node, label) {
+  if (node === null) return;
+  const sr = node.querySelector('.sr-only');
+  if (sr !== null) {
+    sr.textContent = label;
+    node.setAttribute('data-tip', label);
+  } else node.lastChild.textContent = label;
+}
+
+const TEXTUAL =
+  'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea';
+
+/**
+ * Run `change`, which replaces `scope` or what is inside it, and hand the
+ * control that had focus in `scope` to its replacement (the control with
+ * the same id): with the text typed into it, the caret, and its list open
+ * again if it was open. Every control has an id from its place in the
+ * design (entity, section, item, field), so a replacement is always found.
+ */
+export function keepFocus(scope, change) {
+  const active = document.activeElement;
+  if (
+    active === null || active === document.body || !scope.contains(active)
+  ) {
+    change();
+    return;
+  }
+  const open = active.closest('[data-combobox].combobox--open')
+    ?.querySelector('[role="combobox"]')?.id;
+  const id = open || active.id;
+  const text = active.matches(TEXTUAL) ? active.value : undefined;
+  let caret;
+  try {
+    caret = [active.selectionStart, active.selectionEnd];
+  } catch {
+    caret = undefined;
+  }
+  change();
+  const node = id ? document.getElementById(id) : null;
+  if (node === null) return;
+  if (!open && text !== undefined && node.value !== text) node.value = text;
+  node.focus({ preventScroll: true });
+  if (open) node.click();
+  else if (caret?.[0] != null) {
+    try {
+      node.setSelectionRange(caret[0], caret[1]);
+    } catch {
+      // Not a text control.
+    }
+  }
 }

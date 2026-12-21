@@ -1,14 +1,19 @@
 // The designer page: state, the API calls, and the wiring of the shell
 // (toolbar, sidebar, tabs, problems) around the editor and the diagram.
 import { renderDiagram, resetView } from './diagram.js';
-import { renderColumnDetail, renderEditor } from './editor.js';
+import {
+  rebuildRow,
+  rebuildSection,
+  renderColumnDetail,
+  renderEditor,
+} from './editor.js';
 import {
   badge,
   closeDialog,
   codeBlock,
   el,
   empty,
-  hasUncommitted,
+  keepFocus,
   openDialog,
   toast,
 } from './kit.js';
@@ -20,9 +25,14 @@ import {
   groupBySchema,
   isRenderable,
   kindOf,
+  mergeRegions,
+  noRegions,
   oneAtATime,
   parseIssuePath,
+  regionsFor,
+  renamePath,
   schemasOf,
+  SECTIONS,
   setLayout,
 } from './model.js';
 
@@ -67,27 +77,93 @@ async function api(method, path, body, headers = {}) {
 }
 
 // ---------------------------------------------------------------- rendering
+//
+// A change commits to `state.design` at once and names what it changed
+// (`regionsFor` in model.js). A change of value leaves the control being
+// edited and its section standing; the regions that show it elsewhere
+// (sidebar, diagram, other sections) are rebuilt a moment later, after
+// focus has settled (and after the click, when a pointer is down, so a
+// press is never swallowed). A structural change, always an explicit
+// action, rebuilds what it reshaped at once and focuses a named control.
+// Any rebuild hands the focused control's place, text, caret and open
+// list to its replacement (keepFocus); a check result only patches marks.
 
-// A re-render replaces the controls. One that lands between a pointer
-// press and its release would swallow the click, so it waits for the
-// release when a pointer is down.
 let pointerDown = false;
-let renderQueued = false;
+let pending = noRegions();
+let flushQueued = false;
 let focusAfter;
 
-/** `focus`: `{ id, select }`, the control to focus after (its text
- * selected with `select`). */
-function scheduleRender(focus) {
+/** Show `regions` (from `regionsFor`); `focus`: `{ id, select }`. */
+function show(regions, focus) {
+  pending = mergeRegions(pending, regions);
   if (focus !== undefined) focusAfter = focus;
-  if (renderQueued) return;
-  renderQueued = true;
-  if (!pointerDown) setTimeout(flushRender, 0);
+  if (regions.structural && !pointerDown) return flush();
+  if (flushQueued) return;
+  flushQueued = true;
+  if (!pointerDown) setTimeout(flush, 0);
 }
 
-function flushRender() {
-  if (!renderQueued) return;
-  renderQueued = false;
-  render();
+function flush() {
+  if (pointerDown) return;
+  flushQueued = false;
+  const r = pending;
+  pending = noRegions();
+  const focus = focusAfter;
+  focusAfter = undefined;
+  const scrolls = [
+    ...document.querySelectorAll('.nd-panel, .nd-sidebar, .sheet__body'),
+  ].map((n) => [n, n.scrollTop]);
+  if (r.sidebar) renderSidebar();
+  if (r.diagram) renderDiagramTab();
+  const editor = $('nd-editor');
+  if (r.sections.length === SECTIONS.length) {
+    keepFocus(editor, () => renderEditor(editor, editorContext));
+  } else {
+    for (const s of r.sections) rebuildSection(editor, editorContext, s);
+    if (!r.sections.includes('columns')) {
+      for (const i of r.rows) rebuildRow(editorContext, i);
+    }
+  }
+  if (r.sheet && state.column !== undefined && $('nd-column-sheet').open) {
+    const detail = $('nd-column-detail');
+    keepFocus(
+      detail,
+      () => renderColumnDetail(detail, editorContext, state.column),
+    );
+  }
+  renderMarkers();
+  for (const [n, top] of scrolls) n.scrollTop = top;
+  if (focus === undefined) return;
+  const node = document.getElementById(focus.id);
+  node?.focus({ preventScroll: true });
+  if (focus.select) node?.select?.();
+}
+
+/** The parts that follow every change: the Unsaved badge and the titles. */
+function showStatus() {
+  $('nd-raw').hidden = state.raw === undefined;
+  $('nd-unsaved').classList.toggle('is-dirty', state.dirty);
+  $('nd-title').textContent = `${state.design.name} · norm design`;
+  document.title = `${
+    state.dirty ? '• ' : ''
+  }${state.design.name} · norm design`;
+  if ($('nd-design-name') !== document.activeElement) {
+    $('nd-design-name').value = state.design.name;
+  }
+}
+
+/** Issue paths of the controls in the editor and the sheet follow a
+ * rename (`from` and `to` are path prefixes). */
+function renamePaths(from, to) {
+  for (
+    const node of document.querySelectorAll(
+      '#nd-editor [data-path], #nd-column-detail [data-path]',
+    )
+  ) {
+    const path = node.getAttribute('data-path');
+    const next = renamePath(path, from, to);
+    if (next !== path) node.setAttribute('data-path', next);
+  }
 }
 
 function tintOf(schema) {
@@ -108,6 +184,10 @@ const errorsByEntity = () => {
 
 function renderSidebar() {
   const list = $('nd-entity-list');
+  keepFocus(list, () => fillSidebar(list));
+}
+
+function fillSidebar(list) {
   if (state.design.entities.length === 0) {
     list.replaceChildren(
       el('p', { class: 'nd-muted', text: 'No entities yet.' }),
@@ -194,84 +274,117 @@ function renderDiagramTab() {
     tint: (e) => tintOf(e.dbSchema),
     onSelect: (key) => selectEntity(key, false),
     onOpen: (key) => selectEntity(key, true),
-    onMove: (key, x, y) => commit(setLayout(state.design, key, x, y)),
+    onMove: (key, x, y) =>
+      commit(setLayout(state.design, key, x, y), { what: 'layout' }),
   });
 }
 
-const editorContext = () => ({
+const editorContext = {
   get design() {
     return state.design;
   },
-  catalogue: state.catalogue,
-  entityKey: state.selected,
-  commit,
-  rerender: () => scheduleRender(),
-  note: (message) => toast(message, 'info'),
-  fail: (message) => {
-    toast(message, 'danger');
-    scheduleRender();
+  get catalogue() {
+    return state.catalogue;
   },
+  get entityKey() {
+    return state.selected;
+  },
+  commit,
+  note: (message) => toast(message, 'info'),
+  fail: (message) => toast(message, 'danger'),
   openColumn: (name) => {
     state.column = name;
-    renderColumnDetail($('nd-column-detail'), editorContext(), name);
+    renderColumnDetail($('nd-column-detail'), editorContext, name);
     $('nd-column-sheet-title').textContent = `Column ${name}`;
   },
-});
+};
+
+// The problem list keeps the item of an issue still there, focus and all:
+// a check result reorders or drops items, never rebuilds the rest.
+let problemKeys;
+const problemItems = new Map();
+let problemSeq = 0;
+
+const issueKey = (i) =>
+  [i.severity, i.path, i.code ?? '', i.message].join('\u0000');
 
 function renderProblems() {
   const errors = state.issues.filter((i) => i.severity === 'error').length;
   const count = $('nd-problem-count');
   count.textContent = String(state.issues.length);
   count.className = errors > 0 ? 'count count--danger' : 'count';
+  const keys = state.issues.map(issueKey);
+  if (problemKeys !== undefined && keys.join('\u0001') === problemKeys) return;
+  problemKeys = keys.join('\u0001');
   const list = $('nd-problem-list');
-  if (state.issues.length === 0) {
+  if (keys.length === 0) {
+    problemItems.clear();
     list.replaceChildren(
       el('p', { class: 'nd-muted', text: 'No problems found.' }),
     );
     return;
   }
-  list.replaceChildren(issueList(state.issues));
+  const items = new Map();
+  const nodes = state.issues.map((issue, n) => {
+    const key = keys[n];
+    const node = items.has(key)
+      ? issueItem(issue)
+      : problemItems.get(key) ?? issueItem(issue);
+    if (!items.has(key)) items.set(key, node);
+    return node;
+  });
+  problemItems.clear();
+  for (const [k, v] of items) problemItems.set(k, v);
+  let ul = list.querySelector('ul');
+  if (ul === null) {
+    ul = el('ul', { class: 'list-group', attrs: { role: 'list' } });
+    list.replaceChildren(ul);
+  }
+  keepFocus(ul, () => ul.replaceChildren(...nodes));
 }
 
-/** Issues as a list; choosing one goes to its entity and field. */
+/** One issue; choosing it goes to its entity and field. */
+const issueItem = (issue) =>
+  el(
+    'li',
+    {},
+    el(
+      'button',
+      {
+        type: 'button',
+        class: 'list-group__item nd-problem',
+        id: `nd-problem-${++problemSeq}`,
+        on: { click: () => goToIssue(issue.path) },
+      },
+      el(
+        'span',
+        { class: 'list-group__body' },
+        el(
+          'span',
+          { class: 'list-group__label' },
+          badge(
+            issue.severity,
+            issue.severity === 'error' ? 'danger' : 'warning',
+          ),
+          ' ',
+          issue.message,
+        ),
+        el('span', {
+          class: 'nd-problem__path',
+          text: `${issue.path || '(design)'}${
+            issue.code ? ` · ${issue.code}` : ''
+          }`,
+        }),
+      ),
+    ),
+  );
+
+/** Issues as a list, for the preview's refusal. */
 const issueList = (issues) =>
   el(
     'ul',
     { class: 'list-group', attrs: { role: 'list' } },
-    issues.map((issue) =>
-      el(
-        'li',
-        {},
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'list-group__item nd-problem',
-            on: { click: () => goToIssue(issue.path) },
-          },
-          el(
-            'span',
-            { class: 'list-group__body' },
-            el(
-              'span',
-              { class: 'list-group__label' },
-              badge(
-                issue.severity,
-                issue.severity === 'error' ? 'danger' : 'warning',
-              ),
-              ' ',
-              issue.message,
-            ),
-            el('span', {
-              class: 'nd-problem__path',
-              text: `${issue.path || '(design)'}${
-                issue.code ? ` · ${issue.code}` : ''
-              }`,
-            }),
-          ),
-        ),
-      )
-    ),
+    issues.map(issueItem),
   );
 
 /** Error paths: the controls showing one are marked invalid. */
@@ -309,60 +422,11 @@ function renderMarkers() {
       '.nd-main [data-path], .sheet [data-path]',
     )
   ) {
+    // A refused text keeps its own mark until it is fixed (kit.js).
+    if (node.hasAttribute('data-refused')) continue;
     if (paths.has(node.getAttribute('data-path'))) {
       node.setAttribute('aria-invalid', 'true');
     } else node.removeAttribute('aria-invalid');
-  }
-}
-
-function render() {
-  // The control being edited survives the rebuild: its replacement (the
-  // control with the same id) gets focus, any typing not yet reported,
-  // and the caret or selection.
-  const active = document.activeElement;
-  const typed = active?.id && hasUncommitted(active) ? active.value : undefined;
-  let caret;
-  try {
-    caret = [active.selectionStart, active.selectionEnd];
-  } catch {
-    caret = undefined;
-  }
-  const scrolls = [
-    ...document.querySelectorAll('.nd-panel, .nd-sidebar, .sheet__body'),
-  ]
-    .map((n) => [n, n.scrollTop]);
-  $('nd-raw').hidden = state.raw === undefined;
-  $('nd-unsaved').classList.toggle('is-dirty', state.dirty);
-  $('nd-title').textContent = `${state.design.name} · norm design`;
-  document.title = `${
-    state.dirty ? '• ' : ''
-  }${state.design.name} · norm design`;
-  if ($('nd-design-name') !== active) {
-    $('nd-design-name').value = state.design.name;
-  }
-  renderSidebar();
-  renderDiagramTab();
-  renderEditor($('nd-editor'), editorContext());
-  if (state.column !== undefined && $('nd-column-sheet').open) {
-    renderColumnDetail($('nd-column-detail'), editorContext(), state.column);
-  }
-  renderMarkers();
-  for (const [n, top] of scrolls) n.scrollTop = top;
-  const wanted = focusAfter;
-  focusAfter = undefined;
-  const node = document.getElementById(wanted?.id ?? active?.id ?? '');
-  if (node === null) return;
-  if (wanted === undefined && typed !== undefined && node.value !== typed) {
-    node.value = typed;
-  }
-  if (node !== document.activeElement) node.focus({ preventScroll: true });
-  if (wanted?.select) node.select?.();
-  else if (wanted === undefined && caret?.[0] != null) {
-    try {
-      node.setSelectionRange(caret[0], caret[1]);
-    } catch {
-      // Not a text control.
-    }
   }
 }
 
@@ -370,14 +434,19 @@ function render() {
 
 let checkTimer;
 
-/** Make `design` the current one; `select` (a key, or null for none)
- * changes the selection; `focus` (`{ id, select }`) names the control to
- * focus after. */
-function commit(design, select, focus) {
+/**
+ * Make `design` the current one. `change.what` names the change (see
+ * `regionsFor`); `change.select` (a key, or null for none) changes the
+ * selection; `change.rename` (`[from, to]` path prefixes) moves issue
+ * paths; `change.focus` (`{ id, select }`) names the control to focus.
+ */
+function commit(design, change) {
   state.design = design;
   state.dirty = true;
-  if (select !== undefined) state.selected = select ?? undefined;
-  scheduleRender(focus);
+  if (change.select !== undefined) state.selected = change.select ?? undefined;
+  if (change.rename !== undefined) renamePaths(...change.rename);
+  showStatus();
+  show(regionsFor(change), change.focus);
   clearTimeout(checkTimer);
   checkTimer = setTimeout(check, CHECK_DELAY_MS);
 }
@@ -394,13 +463,17 @@ async function check() {
 function selectEntity(key, openEditor) {
   state.selected = key;
   if (openEditor) $('tab-editor').click();
-  scheduleRender();
+  show(regionsFor({ what: 'entity' }));
 }
 
 function add(type) {
   const { design, key } = addEntity(state.design, type, state.catalogue);
   $('tab-editor').click();
-  commit(design, key, { id: 'ed-key', select: true });
+  commit(design, {
+    what: 'entity',
+    select: key,
+    focus: { id: 'ed-key', select: true },
+  });
 }
 
 /** Select what an issue path names: the entity, and the field if shown. */
@@ -423,14 +496,16 @@ function showIssue(path) {
     } else $('tab-json').click();
     return;
   }
-  state.selected = entity;
   $('tab-editor').click();
-  render();
+  if (entity !== state.selected) {
+    state.selected = entity;
+    show(regionsFor({ what: 'entity' }));
+  }
   const find = (root, p) =>
     root.querySelector(`[data-path="${CSS.escape(p)}"]`);
   let node = find($('nd-editor'), path);
   if (node === null && rest[0] === 'columns' && rest.length > 2) {
-    editorContext().openColumn(rest[1]);
+    editorContext.openColumn(rest[1]);
     openDialog($('nd-column-sheet'));
     node = find($('nd-column-detail'), path);
   }
@@ -471,7 +546,8 @@ function loaded(data) {
   if (findEntity(state.design, state.selected) === undefined) {
     state.selected = state.design.entities[0]?.key;
   }
-  render();
+  showStatus();
+  show(regionsFor({ what: 'entity' }));
 }
 
 async function loadDesign() {
@@ -513,7 +589,8 @@ async function saveNow(previous) {
         : 'Saved.',
       'success',
     );
-    scheduleRender();
+    showStatus();
+    renderMarkers();
     return true;
   } else if (status === 409) {
     openDialog($('nd-conflict'));
@@ -526,14 +603,15 @@ async function saveNow(previous) {
   } else {
     toast(`Not saved: ${data.error ?? `HTTP ${status}`}`, 'danger');
   }
-  scheduleRender();
+  showStatus();
+  renderMarkers();
   return false;
 }
 
 function replaceDesign(design) {
   state.raw = undefined;
   state.jsonEdited = false;
-  commit(design, design.entities[0]?.key ?? null);
+  commit(design, { what: 'entity', select: design.entities[0]?.key ?? null });
 }
 
 /** Parse `text` as a design the editor can show; a message when not. */
@@ -622,11 +700,13 @@ function fillJson() {
 
 function wire() {
   document.addEventListener('pointerdown', () => (pointerDown = true), true);
-  document.addEventListener('pointerup', () => {
+  // Rebuilds wait for the release and its click (see `show`).
+  const release = () => {
     pointerDown = false;
-    if (renderQueued) setTimeout(flushRender, 0);
-  }, true);
-  document.addEventListener('pointercancel', () => (pointerDown = false), true);
+    if (flushQueued) setTimeout(flush, 0);
+  };
+  document.addEventListener('pointerup', release, true);
+  document.addEventListener('pointercancel', release, true);
 
   $('nd-add-table').addEventListener('click', () => add('TABLE'));
   $('nd-add-view').addEventListener('click', () => add('VIEW'));
@@ -678,12 +758,24 @@ function wire() {
     replaceDesign(design);
     toast(`Imported ${file.name}. Save to write it.`, 'success');
   });
-  $('nd-design-name').addEventListener('change', (e) => {
-    commit({ ...state.design, name: e.target.value.trim() });
+  // The design's name commits like the editor's fields (kit.js): when
+  // focus leaves it or Enter is pressed, if it differs from the design.
+  const designName = $('nd-design-name');
+  const commitName = () => {
+    const to = designName.value.trim();
+    if (to !== '' && to !== state.design.name) {
+      commit({ ...state.design, name: to }, { what: 'design-name' });
+    }
+    designName.value = state.design.name;
+  };
+  designName.addEventListener('blur', commitName);
+  designName.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) commitName();
   });
   $('nd-arrange').addEventListener(
     'click',
-    () => commit(autoArrange(state.design, { reset: true })),
+    () =>
+      commit(autoArrange(state.design, { reset: true }), { what: 'layout' }),
   );
   $('nd-recenter').addEventListener('click', () => {
     resetView();
@@ -711,14 +803,10 @@ function wire() {
     if (id === 'tab-json') fillJson();
     if (id === 'tab-diagram') renderDiagramTab();
   });
-  // An edit committed as the sheet closes rebuilds the row, so focus goes
-  // back to the row's Details button by id, not to the old opener.
+  // The row stays while its sheet is open (details only patch it), so the
+  // kit hands focus back to the row's Details button as the sheet closes.
   $('nd-column-sheet').addEventListener('close', () => {
-    const name = state.column;
     state.column = undefined;
-    const columns = findEntity(state.design, state.selected)?.columns ?? [];
-    const i = columns.findIndex((c) => c.name === name);
-    if (i >= 0) scheduleRender({ id: `ed-col-${i}-details` });
   });
   $('nd-conflict-cancel').addEventListener(
     'click',
