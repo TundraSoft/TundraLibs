@@ -203,8 +203,13 @@ export function rebuildDdlPlan(
 
   let structuralCopy: Query<'INSERT_FROM_QUERY'> | null = null;
   if (!r.transform) {
-    const projection: Record<`@${string}`, true> = {};
-    for (const [, prev] of r.pairs) projection[`@${prev}`] = true;
+    // A renamed column is selected under its new name. The SQL engines
+    // insert by position and ignore the alias; MongoDB's `$merge` writes
+    // each field under the name the projection gives it.
+    const projection: Record<`@${string}`, true | string> = {};
+    for (const [cur, prev] of r.pairs) {
+      projection[`@${prev}`] = cur === prev ? true : cur;
+    }
     structuralCopy = {
       type: 'INSERT_FROM_QUERY',
       table: r.to.name,
