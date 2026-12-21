@@ -116,7 +116,7 @@ barrel forces no unbundlable dependency on you other than `sqlite`.
 | [Asserts](https://github.com/TundraSoft/TundraLibs/blob/main/packages/norm/asserts/mod.ts)       | `@tundralibs/norm/asserts`           | Validate hand-built definitions with the same rules `Entity()` uses.                                             |
 | [Engines](https://github.com/TundraSoft/TundraLibs/blob/main/packages/norm/engines/mod.ts)       | `@tundralibs/norm/engines`           | `registerEngine` / `resolveEngineFactory`, the dialect registry.                                                 |
 | Engine (one per dialect)                                                                         | `@tundralibs/norm/engines/<dialect>` | Side-effect module registering one dialect: `postgres`, `maria`, `sqlite`, `mongo`, `neon`, `turso`, `d1`.       |
-| [CLI](https://github.com/TundraSoft/TundraLibs/blob/main/packages/norm/cli/mod.ts)               | `@tundralibs/norm/cli`               | `norm init`/`upgrade`/`ping` — see [CLI](#cli) below.                                                            |
+| [CLI](https://github.com/TundraSoft/TundraLibs/blob/main/packages/norm/cli/mod.ts)               | `@tundralibs/norm/cli`               | `norm init`/`upgrade`/`ping`/`generate` — see [CLI](#cli) below.                                                 |
 
 ## Installation
 
@@ -147,11 +147,12 @@ deno run -A jsr:@tundralibs/norm/cli init
 
 ## CLI
 
-| Command             | Does                                                                                                                                                                      |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init [--yes]`      | Scaffold a schema project in the current directory, or add norm to one that already exists.                                                                               |
-| `upgrade [--dir .]` | Bump `@tundralibs/norm`/`@tundralibs/utils` (and any other `@tundralibs/*` dep) to the latest release, and refresh `norm.agent.md` + its `AGENTS.md`/`CLAUDE.md` pointer. |
-| `ping [dir]`        | Open the connection described by `configs/Norm.yaml` and report success/failure (exit 0/1) — a connectivity smoke test, not a query.                                      |
+| Command                                             | Does                                                                                                                                                                      |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init [--yes]`                                      | Scaffold a schema project in the current directory, or add norm to one that already exists.                                                                               |
+| `upgrade [--dir .]`                                 | Bump `@tundralibs/norm`/`@tundralibs/utils` (and any other `@tundralibs/*` dep) to the latest release, and refresh `norm.agent.md` + its `AGENTS.md`/`CLAUDE.md` pointer. |
+| `ping [dir]`                                        | Open the connection described by `configs/Norm.yaml` and report success/failure (exit 0/1) — a connectivity smoke test, not a query.                                      |
+| `generate <design.json> [--out ./models] [--force]` | Check a [design file](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Design) against norm and write its model files; any error writes nothing.                        |
 
 `init` has no dialect or runtime prompt: `Entity`/`Schema` never touch a
 dialect, so it lives as DATA in `configs/Norm.yaml` instead: a `NORM_DB`
@@ -822,6 +823,8 @@ where each dialect runs.
 ## Guides
 
 - [How-To Guide](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Guide): build a real app end to end.
+- [Design files](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Design): a schema as JSON, and
+  `norm generate`.
 - [Schema definition](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Schema): columns, entities,
   relations, hooks, validators.
 - [Querying](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Querying): filters, projections, relations,

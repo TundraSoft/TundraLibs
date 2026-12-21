@@ -4,12 +4,14 @@
  *
  * Commands: `init` (scaffold a norm project in the current directory, or
  * add norm to one that already exists), `upgrade` (bump `@tundralibs/*`
- * dependencies), `ping` (connectivity smoke test against Norm.yaml).
+ * dependencies), `ping` (connectivity smoke test against Norm.yaml),
+ * `generate` (model files from a design file).
  * @module
  */
 import { argv } from '@tundralibs/compat/cli';
 import type { ParsedArgs } from '@tundralibs/compat/cli';
 import { exit } from '@tundralibs/compat/runtime';
+import { generateCommand } from './commands/generate.ts';
 import { initCommand } from './commands/init.ts';
 import { pingCommand } from './commands/ping.ts';
 import { upgradeCommand } from './commands/upgrade.ts';
@@ -22,6 +24,7 @@ export {
   AI_GUIDE_LINK,
   AI_GUIDE_SECTION,
 } from './templates.ts';
+export { generateCommand };
 
 const HELP = `norm <command>
 
@@ -37,6 +40,11 @@ const HELP = `norm <command>
   ping [dir]
         open the connection described by configs/Norm.yaml and report
         success/failure; exit 0/1 — a connectivity smoke test, not a query
+  generate <design.json> [--out ./models] [--force]
+        write norm model files (one per entity, plus mod.ts) from a design
+        file; an invalid design prints its problems, exits 1 and writes
+        nothing. A file changed by hand or not written by norm generate is
+        kept unless --force, and the run exits 1; nothing is ever deleted
 `;
 
 /** Parse args and dispatch. Returns the exit code. */
@@ -50,6 +58,8 @@ export function run(args: ParsedArgs = argv()): Promise<number> {
       return upgradeCommand((rest.dir as string | undefined) ?? '.');
     case 'ping':
       return pingCommand((rest._[0] as string | undefined) ?? '.');
+    case 'generate':
+      return generateCommand(rest);
     case undefined:
     case 'help':
     case '--help':

@@ -37,8 +37,9 @@ before adopting is tooling rather than new query power.
   live database, no baselining. The Migrator is snapshot-vs-hash only
   and never reads the live schema, so it is greenfield-only, and most
   adoption is brownfield.
-- **CLI.** No `migrate` / `generate` / `push` / `pull` / `studio`.
-  Deferred sequencing, not a principled decline.
+- **CLI.** No `migrate` / `push` / `pull` / `studio`. `generate` writes
+  model files from a design file, not migrations. Deferred sequencing,
+  not a principled decline.
 
 ### Capability
 
