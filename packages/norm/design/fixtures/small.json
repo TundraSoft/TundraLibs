@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "name": "Shop",
+  "entities": [
+    {
+      "key": "Customers",
+      "name": "customers",
+      "columns": [
+        { "name": "id", "use": "ulid" },
+        { "name": "email", "use": "varchar", "length": 255, "encrypt": true, "hash": true },
+        { "name": "name", "use": "varchar", "length": 120, "comment": "Display name" },
+        { "name": "createdAt", "use": "timestamp", "default": { "expression": "NOW" }, "insertOnly": true }
+      ],
+      "pk": ["id"],
+      "unique": [{ "name": "customers_email", "columns": ["email_hash"] }]
+    },
+    {
+      "key": "Orders",
+      "name": "orders",
+      "columns": [
+        { "name": "id", "use": "ulid" },
+        { "name": "customerId", "use": "varchar", "length": 26 },
+        { "name": "total", "use": "decimal", "precision": 12, "scale": 2, "default": { "value": 0 } },
+        { "name": "status", "use": "enum", "values": ["open", "paid"], "default": { "value": "open" } }
+      ],
+      "pk": ["id"],
+      "fk": [{ "alias": "Customer", "model": "Customers", "on": { "customerId": "id" }, "onDelete": "CASCADE" }]
+    }
+  ]
+}

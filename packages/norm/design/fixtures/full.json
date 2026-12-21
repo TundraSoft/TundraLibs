@@ -1,0 +1,225 @@
+{
+  "format": 1,
+  "name": "Billing",
+  "layout": { "Accounts": { "x": 40, "y": 60 } },
+  "entities": [
+    {
+      "key": "Accounts",
+      "name": "accounts",
+      "dbSchema": "app",
+      "comment": "People who sign in",
+      "renamedFrom": "account",
+      "imports": [{ "from": "@tundralibs/guardian", "names": ["Guardian"] }],
+      "columns": [
+        { "name": "id", "use": "ulid" },
+        {
+          "name": "email",
+          "use": "varchar",
+          "length": 255,
+          "guard": { "code": "Guardian.string().trim().toLowerCase().email()" },
+          "encrypt": true,
+          "hash": true
+        },
+        {
+          "name": "name",
+          "use": "varchar",
+          "length": 120,
+          "beforeWrite": { "code": "(v) => v.trim()" },
+          "afterRead": { "code": "(v) => v.trim()" },
+          "comment": "The account's display name"
+        },
+        { "name": "role", "use": "enum", "values": ["admin", "member"], "default": { "value": "member" } },
+        { "name": "tier", "use": "enum", "values": [1, 2, 3], "default": { "value": 1 } },
+        { "name": "flags", "use": "enum", "values": { "bigint": ["1", "2"] }, "default": { "bigint": "1" } },
+        { "name": "balance", "use": "bigint", "default": { "bigint": "9007199254740993" } },
+        {
+          "name": "credit",
+          "use": "decimal",
+          "precision": 12,
+          "scale": 2,
+          "guard": { "code": "Guardian.number().min(0)" },
+          "default": { "value": 0 }
+        },
+        { "name": "ratio", "use": "numeric", "precision": 8, "scale": 3, "nullable": true },
+        { "name": "score", "use": "float", "nullable": true },
+        { "name": "weight", "use": "double", "nullable": true },
+        { "name": "level", "use": "real", "nullable": true },
+        { "name": "age", "use": "integer", "nullable": true },
+        { "name": "rank", "use": "int", "nullable": true },
+        { "name": "small", "use": "tinyint", "nullable": true },
+        { "name": "mid", "use": "smallint", "nullable": true },
+        { "name": "active", "use": "boolean", "default": { "value": true } },
+        { "name": "bitField", "use": "bit", "nullable": true },
+        { "name": "birthday", "use": "date", "encrypt": true, "nullable": true },
+        { "name": "joinedOn", "use": "date", "default": { "date": "2024-01-01T00:00:00.000Z" } },
+        { "name": "opensAt", "use": "time", "default": { "value": "09:00" } },
+        { "name": "lastSeen", "use": "datetime", "nullable": true, "default": { "code": "() => new Date()" } },
+        { "name": "createdAt", "use": "timestamp", "default": { "expression": "NOW" }, "insertOnly": true },
+        {
+          "name": "updatedAt",
+          "use": "timestamptz",
+          "default": { "expression": "NOW" },
+          "defaultOnUpdate": { "expression": "NOW" }
+        },
+        { "name": "externalId", "use": "uuid", "default": { "expression": "UUID" }, "unfilterable": true },
+        { "name": "ref", "use": "cuid" },
+        { "name": "slug", "use": "cuid2", "length": 28 },
+        { "name": "token", "use": "nanoId", "size": 12 },
+        { "name": "mongoId", "use": "objectId" },
+        { "name": "seq", "use": "simpleId" },
+        { "name": "bio", "use": "text", "nullable": true, "unfilterable": true },
+        { "name": "notes", "use": "clob", "nullable": true, "renamedFrom": "remarks" },
+        { "name": "profile", "use": "xml", "nullable": true },
+        { "name": "country", "use": "char", "length": 2, "default": { "value": "IN" } },
+        {
+          "name": "prefs",
+          "use": "json",
+          "schema": { "code": "Guardian.object({ theme: Guardian.string() })" },
+          "nullable": true
+        },
+        { "name": "tags", "use": "json", "shape": "{ tags: string[] }", "default": { "value": { "tags": [] } } },
+        {
+          "name": "meta",
+          "use": "json",
+          "guard": { "code": "Guardian.unknown<Record<string, unknown>>()" },
+          "nullable": true
+        },
+        { "name": "avatar", "use": "blob", "nullable": true },
+        { "name": "fingerprint", "use": "binary", "length": 32, "nullable": true },
+        { "name": "thumb", "use": "varbinary", "length": 1024, "nullable": true },
+        {
+          "name": "nameInitial",
+          "use": "mask",
+          "source": "name",
+          "fn": { "code": "(v: string) => v.slice(0, 1) + '***'" },
+          "comment": "First letter only"
+        },
+        { "name": "apiKey", "use": "hash", "algorithm": "SHA-512", "keyed": true, "hidden": true },
+        {
+          "name": "password",
+          "use": "password",
+          "algorithm": "PBKDF2",
+          "guard": { "code": "Guardian.string().minLength(12)" },
+          "hidden": true
+        },
+        { "name": "createdBy", "use": "varchar", "length": 64, "nullable": true, "insertOnly": true }
+      ],
+      "pk": ["id"],
+      "index": [{ "name": "accounts_country", "columns": ["country"] }],
+      "unique": [{ "name": "accounts_email", "columns": ["email_hash"] }],
+      "insert": ["email", "name", "role", "password", "createdBy"],
+      "update": ["name", "role", "tier"],
+      "audit": {
+        "name": "AccountAudit",
+        "AuditPK": { "use": "bigint", "default": { "code": "() => BigInt(Date.now())" }, "comment": "Version id" },
+        "EffectiveFromColumn": "AuditFrom",
+        "EffectiveToColumn": "AuditTo",
+        "asOfColumn": "AuditAt",
+        "sentinel": "2199-12-31T23:59:59.999Z"
+      },
+      "hooks": {
+        "beforeInsert": { "code": "(row) => row" },
+        "beforeUpdate": { "code": "(row) => row" },
+        "afterRead": { "code": "(row) => row" },
+        "beforeDelete": {
+          "code": "(filter) => {\n      if (filter === undefined) throw new Error('refusing an unfiltered delete');\n    }"
+        }
+      },
+      "defaultPageSize": 25,
+      "cache": { "minutes": 5, "sliding": false }
+    },
+    {
+      "key": "Orders",
+      "name": "orders",
+      "type": "TABLE",
+      "columns": [
+        { "name": "id", "use": "ulid" },
+        { "name": "accountId", "use": "varchar", "length": 26, "nullable": true },
+        { "name": "total", "use": "decimal", "precision": 12, "scale": 2, "default": { "value": 0 } },
+        { "name": "placedAt", "use": "timestamptz", "default": { "expression": "NOW" } }
+      ],
+      "pk": ["id"],
+      "fk": [
+        {
+          "alias": "Account",
+          "model": "Accounts",
+          "on": { "accountId": "id" },
+          "onDelete": "SET_NULL",
+          "onUpdate": "CASCADE",
+          "reverseAs": "Orders",
+          "reverseCardinality": "hasMany",
+          "project": true,
+          "reverseProject": false,
+          "nullSafe": true
+        }
+      ]
+    },
+    {
+      "key": "Prices",
+      "name": "prices",
+      "columns": [
+        { "name": "id", "use": "cuid2" },
+        { "name": "sku", "use": "varchar", "length": 32 },
+        { "name": "amount", "use": "numeric", "precision": 10, "scale": 2 }
+      ],
+      "pk": ["id"],
+      "index": [{ "name": "prices_sku_from", "columns": ["sku", "ValidFrom"] }],
+      "temporal": {
+        "key": ["sku"],
+        "EffectiveFromColumn": "ValidFrom",
+        "EffectiveToColumn": "ValidTo",
+        "asOfColumn": "At",
+        "sentinel": "9999-12-31T23:59:59.999Z",
+        "replaceScheduled": true
+      },
+      "cache": 15
+    },
+    {
+      "key": "AccountSummary",
+      "name": "account_summary",
+      "type": "VIEW",
+      "dbSchema": "app",
+      "comment": "One row per account",
+      "columns": [
+        { "name": "accountId", "use": "varchar", "length": 26 },
+        { "name": "lastOrderAt", "use": "timestamptz", "nullable": true }
+      ],
+      "query": {
+        "type": "SELECT",
+        "table": "orders",
+        "columns": ["accountId", "placedAt"],
+        "projection": { "@accountId": true, "@placedAt": "lastOrderAt" }
+      },
+      "materialized": true,
+      "fk": [
+        {
+          "alias": "Account",
+          "model": "Accounts",
+          "on": { "accountId": "id" },
+          "reverseAs": "Summary",
+          "reverseCardinality": "hasOne",
+          "project": true,
+          "reverseProject": true
+        }
+      ],
+      "hooks": { "afterRead": { "code": "(row) => row" } },
+      "defaultPageSize": 50,
+      "cache": 10
+    },
+    {
+      "key": "RecentOrders",
+      "name": "recent_orders",
+      "type": "QUERY",
+      "comment": "The fifty latest orders",
+      "columns": [
+        { "name": "id", "use": "varchar", "length": 26 },
+        { "name": "total", "use": "decimal", "precision": 12, "scale": 2 }
+      ],
+      "query": {
+        "code": "{\n    type: 'SELECT',\n    table: 'orders',\n    columns: ['id', 'total'],\n    projection: { '@id': true, '@total': true },\n    limit: 50,\n  }"
+      },
+      "hooks": { "afterRead": { "code": "(row) => row" } },
+      "defaultPageSize": 50
+    }
+  ]
+}

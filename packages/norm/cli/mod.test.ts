@@ -28,10 +28,14 @@ describe('norm.cli dispatcher', () => {
     asserts.assertEquals(await run({ _: ['nope'] }), 1);
   });
 
-  it('dispatches upgrade and ping to their commands', async () => {
+  it('dispatches upgrade, ping and generate to their commands', async () => {
     await withTempDir(async (dir) => {
       asserts.assertEquals(await run({ _: ['upgrade'], dir }), 0);
       asserts.assertEquals(await run({ _: ['ping', dir] }), 1);
+      asserts.assertEquals(
+        await run({ _: ['generate', `${dir}/missing.json`] }),
+        1,
+      );
     });
   });
 });
