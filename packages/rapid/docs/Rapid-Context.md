@@ -9,12 +9,13 @@ the [configuration reference](./Rapid-Configuration.md) covers the options.
 
 ## TL;DR
 
-- Every handler and middleware receives one context: `HTTPContext`,
-  `SOCKETContext` or `JOBContext`. `ctx.type` tells them apart; the shared
-  members behave identically on all three.
+- Every handler and middleware receives one context: `HTTPContext` or
+  `SOCKETContext`. `ctx.type` tells them apart; the shared members behave
+  identically on both. A handler with `bind` gets its arguments instead; see
+  [Routes](./Rapid-Routes.md#binders).
 - **Input**: `ctx.args` (`params`, `query`, `paging`), `await ctx.payload`
   (the body), `ctx.headers` / `ctx.cookies` (HTTP), `ctx.connection`
-  (sockets), `ctx.tick` (jobs).
+  (sockets).
 - **Output**: return `{ content, status?, headers?, cookies?, redirect? }`
   or set `ctx.response`. `ctx.setHeader()`, `ctx.setCookie()`,
   `ctx.redirect()`, `ctx.serve()`, `ctx.sse()`, `ctx.html()` build the
@@ -29,22 +30,21 @@ the [configuration reference](./Rapid-Configuration.md) covers the options.
 
 ## Shared members (every transport)
 
-| Member                       | What it is                                                                                                                                                                                                                            |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ctx.type`                   | `'HTTP' \| 'SOCKET' \| 'JOB'` — the discriminant for a `switch` or an `if`.                                                                                                                                                           |
-| `ctx.requestId`              | The correlation id. Adopted from `headers.requestId` when safe, else minted. On every log line and every error body.                                                                                                                  |
-| `ctx.action`                 | The invocation identity: the method + route pattern (`GET /users/:id:`), the command name or the job name. On an unmatched HTTP request it is the raw pathname — attacker-controlled; check `ctx.matched` before using it as a label. |
-| `ctx.args`                   | `{ params, query, paging }` — see [Reading input](#reading-input).                                                                                                                                                                    |
-| `ctx.state`                  | The per-invocation state bag built from `app.state` per `stateMode`.                                                                                                                                                                  |
-| `ctx.auth`                   | The authenticated identity — the `app.auth()` binding's `authenticate` answer — `undefined` when anonymous. Read-only: there is no public setter.                                                                                     |
-| `ctx.status`                 | The interpreted outcome status (200 until set). Read this in observability code, not `response.status`.                                                                                                                               |
-| `ctx.response`               | The reply slot: set, override or clear (`null`) until `respond()`.                                                                                                                                                                    |
-| `ctx.responded`              | Whether `respond()` has run. After it every mutation throws `RAPID_RESPONSE_INVALID`.                                                                                                                                                 |
-| `ctx.config`                 | `app.config` — every loaded config set keyed by lowercased file name, the `Application` set included (read framework options through `app.option()`).                                                                                 |
-| `ctx.publish(channel, data)` | Push to the channel's socket subscribers. Fire-and-forget; a no-op with no subscribers. Works from HTTP and jobs.                                                                                                                     |
-| `ctx.detach(work)`           | Register abandoned-but-running work. The job transport waits for it so cronus's overlap guard stays held; the rejection is absorbed.                                                                                                  |
-| `ctx.meter`                  | `app.meter` when `server.metrics` is on, else `undefined` — record your own on `meter.registry`; the families are in the [configuration reference](./Rapid-Configuration.md#servermetrics--metric-families).                          |
-| `ctx.app`                    | The owning `Application`.                                                                                                                                                                                                             |
+| Member                       | What it is                                                                                                                                                                                                              |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.type`                   | `'HTTP' \| 'SOCKET'` — the discriminant for a `switch` or an `if`.                                                                                                                                                      |
+| `ctx.requestId`              | The correlation id. Adopted from `headers.requestId` when safe, else minted. On every log line and every error body.                                                                                                    |
+| `ctx.action`                 | The invocation identity: the method + route pattern (`GET /users/:id:`) or the command name. On an unmatched HTTP request it is the raw pathname — attacker-controlled; check `ctx.matched` before using it as a label. |
+| `ctx.args`                   | `{ params, query, paging }` — see [Reading input](#reading-input).                                                                                                                                                      |
+| `ctx.state`                  | The per-invocation state bag built from `app.state` per `stateMode`.                                                                                                                                                    |
+| `ctx.auth`                   | The authenticated identity — the `app.auth()` binding's `authenticate` answer — `undefined` when anonymous. Read-only: there is no public setter.                                                                       |
+| `ctx.status`                 | The interpreted outcome status (200 until set). Read this in observability code, not `response.status`.                                                                                                                 |
+| `ctx.response`               | The reply slot: set, override or clear (`null`) until `respond()`.                                                                                                                                                      |
+| `ctx.responded`              | Whether `respond()` has run. After it every mutation throws `RAPID_RESPONSE_INVALID`.                                                                                                                                   |
+| `ctx.config`                 | `app.config` — every loaded config set keyed by lowercased file name, the `Application` set included (read framework options through `app.option()`).                                                                   |
+| `ctx.publish(channel, data)` | Push to the channel's socket subscribers. Fire-and-forget; a no-op with no subscribers. Works from HTTP too.                                                                                                            |
+| `ctx.meter`                  | `app.meter` when `server.metrics` is on, else `undefined` — record your own on `meter.registry`; the families are in the [configuration reference](./Rapid-Configuration.md#servermetrics--metric-families).            |
+| `ctx.app`                    | The owning `Application`.                                                                                                                                                                                               |
 
 ## Reading input
 
@@ -74,8 +74,6 @@ app.get('/users/:id:', (ctx) => ({
 - **SOCKET**: `params` **is** the frame payload, which must be a plain
   object (anything else is a 400); `query` is empty; `paging` honours
   `page`/`limit` keys in the payload.
-- **JOB**: `params` = the job's registration `args` merged under
-  `triggerJob(name, args)` overrides; `query` empty; `paging` defaults.
 
 The query grammar: `field=value`, `field=op:value` for `eq ne gt gte lt lte
 like ilike null in nin`, `field=[a,b]` for lists, `sort=field:desc` (and
@@ -109,8 +107,7 @@ app.post('/echo', async (ctx) => {
   gated by `uploads.allowedExtensions` (empty by default — nothing accepted),
   `uploads.maxSize`, `uploads.maxFiles` and a magic-byte check.
 - On **SOCKET**, `ctx.payload` is the frame's value, synchronous; awaiting
-  it is a no-op, which is what keeps `await ctx.payload` uniform. **JOB** has
-  no body (`undefined`).
+  it is a no-op, which is what keeps `await ctx.payload` uniform.
 
 ### Headers, cookies, negotiation (HTTP)
 
@@ -147,12 +144,6 @@ app.post('/echo', async (ctx) => {
 upgrade `query` and the upgrade `headers` (where a token or cookie lives).
 `ctx.connectionId`, `ctx.command` and `ctx.frameId` identify the frame.
 
-### Jobs — `ctx.tick`
-
-`ctx.job` is the name; `ctx.tick` is `{ scheduledAt, firedAt, count }`
-(`count` is `-1` for a manual trigger); `ctx.drift` is the milliseconds
-between the two dates.
-
 ## Shaping output
 
 ### The reply envelope
@@ -174,8 +165,7 @@ app.get('/created', () => ({
 // headers, a template reads `view.paging`, and a SOCKET reply puts it on
 // the result frame's `meta` (a frame has no headers). Supply only
 // `total` — page and size default to the resolved request window, and an
-// explicit value wins. On JOB the key is ignored, like `cookies` and
-// `redirect`, so a multi-transport method needs no branching.
+// explicit value wins.
 app.get('/items', () => ({ content: [{ id: 1 }], paging: { total: 137 } }));
 app.get('/none', () => ({ status: 204, content: '' }));
 app.get('/go', () => ({ content: '', redirect: '/items' })); // 302
@@ -186,8 +176,8 @@ app.get('/moved', () => ({
 ```
 
 - `status` defaults to 200 (204 for `null` content). `cookies` and
-  `redirect` are HTTP-only and silently ignored by jobs and sockets, so a
-  multi-transport method never branches.
+  `redirect` are HTTP-only and silently ignored by sockets, so a
+  function shared by both never branches.
 - A redirect written as a path may not resolve to another origin (`//host`
   forms are refused with `RAPID_RESPONSE_INVALID`); write the full URL to
   leave the site on purpose.
@@ -213,7 +203,7 @@ app.get('/moved', () => ({
 
 `content` may be a `ReadableStream<Uint8Array>` or any async iterable of
 strings or bytes; it is streamed, never buffered. Streams are HTTP-only
-(a job or socket reply rejects one at set time) and opaque to
+(a socket reply rejects one at set time) and opaque to
 body-inspecting middleware: `etag` skips them, `compress` pipes them.
 
 ## Identity and state
@@ -236,10 +226,10 @@ body-inspecting middleware: `etag` skips them, `compress` pipes them.
 ## Reaching services
 
 - **`inject()`** from `@tundralibs/doctor` resolves against **this** app's
-  container inside any handler, middleware or module method — even after an
+  container inside any handler or middleware — even after an
   `await`, because the container rides the request's ambient scope.
   `app.container.stock(Label, value)` scopes a value to one app.
-- **`app.log`** (and a module's `this.log`) is the slogger instance; every
+- **`app.log`** is the slogger instance; every
   line written inside an invocation carries its `requestId` automatically.
 - **`app.tracer`** is the tracer when configured; spans opened inside a
   handler nest under the invocation's span.
@@ -249,36 +239,37 @@ body-inspecting middleware: `etag` skips them, `compress` pipes them.
 | Member                                                                                                                | Purpose                                                                                                                                                                     |
 | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Application.initialize(source)`                                                                                      | The only constructor. Plain options, a directory path, or `{ path, env?, applicationSet?, ui? }`.                                                                           |
-| `app.get/post/put/patch/delete(path, [options], ...mw, handler)` · `app.route(method, …)`                             | Register HTTP routes; `options` is `{ version?, template?, layout?, openapi? }`.                                                                                            |
-| `app.socket(command, ...mw, handler)`                                                                                 | Register a websocket command on `server.socketPath`.                                                                                                                        |
+| `app.get/post/put/patch/delete(path, [options], ...mw, handler)` · `app.route(method, …)`                             | Register HTTP routes; the options are in [Routes](./Rapid-Routes.md#registering).                                                                                           |
+| `app.group(prefix, [options], ...mw)`                                                                                 | The verb helpers with a shared prefix, options and middleware.                                                                                                              |
+| `app.socket(command, [options], ...mw, handler)`                                                                      | Register a websocket command on `server.socketPath`.                                                                                                                        |
 | `app.channel(name, { authorize?, onSubscribe?, onUnsubscribe? })`                                                     | Declare a pub/sub channel; `authorize` runs on every subscribe.                                                                                                             |
 | `app.publish(channel, data)`                                                                                          | Push to subscribers from outside a request; with an adapter bound, works on a replica with no socket.                                                                       |
 | `app.pubsub(adapter)`                                                                                                 | Bind rpc's `PubSubAdapter` so broadcasts cross replicas; once, before start. You close it.                                                                                  |
-| `app.job(name, schedule, handler, { args?, access?, timezone? })`                                                     | Register a cron job (5-field schedule, validated now).                                                                                                                      |
-| `app.triggerJob(name, args?)`                                                                                         | Run a job now and return its outcome; bypasses the overlap guard and `jobs.enabled`.                                                                                        |
 | `app.use(...middleware)`                                                                                              | Universal middleware, in order.                                                                                                                                             |
-| `app.module(...instances)` · `app.modules({ modules, instances? })`                                                   | Mount decorated instances; boot the module system once (before start). `app.moduleRuntime` exposes it.                                                                      |
 | `app.onError(handler)`                                                                                                | One synchronous hook that may replace an error envelope.                                                                                                                    |
+| `app.adaptReply(adapter)`                                                                                             | Turn a handler's `{ kind, … }` return value into a reply; one per app.                                                                                                      |
+| `app.adaptError(adapter)`                                                                                             | Turn your own error class into a `RapidError`, for a request and a composed part; one per app.                                                                              |
+| `app.onStop(hook)`                                                                                                    | Awaited by `app.stop()` after the transports drain, last registered first; `{ first: true }` runs one before the rest.                                                      |
 | `app.start()` · `app.stop()` · `app.fetch(request, info?)`                                                            | Listen; drain and stop (`shutdownTimeout` seconds); serve one request with no listener.                                                                                     |
 | `await app.websocket()`                                                                                               | The socket handler for your own compat `WebServer`, beside `app.fetch()`; call it after registering.                                                                        |
 | `app.address` · `app.port` · `app.running`                                                                            | Listener facts after `start()`.                                                                                                                                             |
 | `app.option('server')` · `app.mode` · `app.state` · `app.config` · `app.secret`                                       | The resolved options, a FRESH per-invocation state (what each `ctx.state` starts from — mutating it changes nothing), the config sets, the signing key (throws when unset). |
-| `app.log` · `app.tracer` · `app.meter` · `app.metrics` · `app.socketMetrics` · `app.jobMetrics`                       | Observability handles.                                                                                                                                                      |
+| `app.log` · `app.tracer` · `app.meter` · `app.metrics` · `app.socketMetrics`                                          | Observability handles.                                                                                                                                                      |
 | `app.container` · `app.instanceId` · `app.cluster`                                                                    | The DI child container; the boot ULID; an optional cluster snapshot set by a control plane.                                                                                 |
-| `app.routes` · `app.socketCommands` · `app.jobs` · `app.channels` · `app.middlewares`                                 | Read-only registries (what OpenAPI and tooling read).                                                                                                                       |
+| `app.routes` · `app.socketCommands` · `app.channels` · `app.middlewares`                                              | Read-only registries (what OpenAPI and tooling read).                                                                                                                       |
 | `app.uiEnabled` · `app.uiPrefer` · `app.uiOptions` · `app.apiSurface` · `app.staticMounts` · `app.assetVersion(path)` | The resolved UI and surface configuration.                                                                                                                                  |
 | `Application.requestIdGenerator`                                                                                      | Process-wide id factory; set once at startup.                                                                                                                               |
 
 Registration closes at `start()` or the first `fetch()` for routes,
-`app.use()` and `app.pubsub()`; `socket()` and `job()` close at `start()`,
-and `socket()` also at `app.websocket()`. Registering after that throws
+`app.use()` and `app.pubsub()`; `socket()` closes at `start()`
+and at `app.websocket()`. Registering after that throws
 `RAPID_CONFIG` naming the call.
 
 ### Channels across replicas, and your own server
 
 Without an adapter, `app.publish()` reaches only this process's
 subscribers. Bind one over a shared broker and every replica's subscribers
-get it, including a broadcast from a jobs replica that mounts no socket.
+get it, including a broadcast from a process that mounts no socket.
 rpc ships the in-process adapter and the contract; a Redis or Valkey
 adapter is yours to write
 ([rpc's sketch](../../rpc/README.md#custom-pubsub-adapter-redis-sketch)).

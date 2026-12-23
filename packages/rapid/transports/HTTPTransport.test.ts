@@ -12,6 +12,8 @@ import { makeTempDir, removeDir, writeFile } from '@tundralibs/compat/file';
 import { buildOpenApi } from '../utils/buildOpenApi.ts';
 import { fastPathname } from './HTTPTransport.ts';
 import { HTTPContext } from '../context/mod.ts';
+import { RapidError } from '../errors/mod.ts';
+import type { RapidContextResponse } from '../types/mod.ts';
 
 const make = (mode: 'DEVELOPMENT' | 'PRODUCTION') =>
   Application.initialize({
@@ -228,7 +230,6 @@ import {
 } from '@tundralibs/compat/file';
 import { join } from '@tundralibs/compat/path';
 import { openapi } from '../endpoints/mod.ts';
-import { RapidError } from '../errors/mod.ts';
 import { idempotency } from '../middlewares/mod.ts';
 import { client } from '../testing/mod.ts';
 import type {
@@ -1018,5 +1019,70 @@ describe('rapid.HTTPContext lazy outbound headers', () => {
     asserts.assertEquals(res.headers.get('content-type'), 'application/json');
     asserts.assertEquals(res.headers.getSetCookie(), ['a=1', 'b=2']);
     await app.stop();
+  });
+});
+
+describe('the `paging` reply key', () => {
+  const ask = async (
+    path: string,
+    reply: RapidContextResponse,
+    paging = {},
+  ) => {
+    const app = await Application.initialize({
+      name: 'x-paging',
+      server: { port: 0, paging },
+      logger: { handlers: [] },
+    });
+    app.get('/posts', () => reply);
+    const res = await app.fetch(new Request(`http://x${path}`));
+    return {
+      body: await res.json(),
+      window: ['x-page-number', 'x-page-size', 'x-total-rows'].map((name) =>
+        res.headers.get(name)
+      ),
+      headers: res.headers,
+    };
+  };
+
+  it('becomes headers beside a bare array: the resolved window, and the total only when counted', async () => {
+    const content = [{ id: 'a' }, { id: 'b' }];
+    const counted = await ask('/posts?page=2&limit=25', {
+      content,
+      paging: { total: 137 },
+    });
+    asserts.assertEquals(counted.body, content); // no envelope around it
+    asserts.assertEquals(counted.window, ['2', '25', '137']);
+    // Absent is a different fact from zero, so it is not reported as 0.
+    const uncounted = await ask('/posts', { content, paging: {} });
+    asserts.assertEquals(uncounted.window, ['1', '10', null]);
+    const plain = await ask('/posts', { content });
+    asserts.assertEquals(plain.window, [null, null, null]);
+  });
+
+  it('an explicit page or size wins over the request window', async () => {
+    const { window } = await ask('/posts?page=99', {
+      content: [],
+      paging: { page: 3, size: 5, total: 11 },
+    });
+    asserts.assertEquals(window, ['3', '5', '11']);
+  });
+
+  it('writes the configured header names, and an illegal name fails at boot', async () => {
+    const reply = { content: [], paging: { total: 4 } };
+    const { headers, window } = await ask('/posts', reply, {
+      pageHeader: 'x-pg',
+      sizeHeader: 'x-sz',
+      totalHeader: 'x-tot',
+    });
+    asserts.assertEquals(
+      ['x-pg', 'x-sz', 'x-tot'].map((name) => headers.get(name)),
+      ['1', '10', '4'],
+    );
+    asserts.assertEquals(window, [null, null, null]);
+    await asserts.assertRejects(
+      () => ask('/posts', reply, { totalHeader: 'not a header' }),
+      RapidError,
+      'must be a valid HTTP header name',
+    );
   });
 });

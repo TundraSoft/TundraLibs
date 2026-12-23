@@ -30,27 +30,26 @@ import type {
 } from '@tundralibs/compat/webserver';
 import type { PubSubAdapter } from '@tundralibs/rpc';
 import { sequenceID, ulid } from '@tundralibs/id';
-import { parseSchedule } from '@tundralibs/cronus';
 import {
   Doctor,
   type DoctorContainer,
   setContainerProvider,
 } from '@tundralibs/doctor';
 import { RapidError } from './errors/mod.ts';
-import { assertAccess } from './decorators/registry.ts';
-import { assertTimezone } from './decorators/job.ts';
 import { middlewareUsesStateKey } from './middlewares/stateKeyGuard.ts';
 import { HTTPTransport } from './transports/HTTPTransport.ts';
-// TYPE-ONLY: the cron scheduler is loaded when jobs actually start — a
-// fetch()-only deployment (Workers, where jobs never schedule) must not
-// bundle it.
-import type { JOBTransport } from './transports/JOBTransport.ts';
 import {
   accessGuard,
   type ApiSurface,
+  assertAccess,
+  assertBindable,
+  assertBoundParams,
+  assertMiddlewareList,
   assertRouteCache,
+  assertUploads,
   authPrelude,
   buildExporter,
+  buildInvoker,
   buildState,
   cachePrefix,
   COMPOSE_DEFAULTS,
@@ -59,15 +58,17 @@ import {
   currentContainer,
   describeCache,
   djb2,
-  hasDecorations,
   ifNoneMatch,
   isTemplate,
+  joinPaths,
+  mergeOptions,
   Meter,
-  mountModule,
   normalizeApiSurface,
   normalizeRouteTemplate,
   normalizeStaticConfig,
+  pathSlug,
   planCompose,
+  splitChain,
   type StaticMount,
 } from './utils/mod.ts';
 import { unknownConfigKeys } from './utils/configKeys.ts';
@@ -80,38 +81,37 @@ import {
   join as joinPath,
   SEPARATOR as PATH_SEPARATOR,
 } from '@tundralibs/compat/path';
-import {
-  initModules,
-  type ModuleRuntime,
-  type RapidModule,
-} from './modules/mod.ts';
 import type {
   RapidAccessLogOptions,
   RapidAccessReportRow,
   RapidApplicationEvents,
   RapidApplicationFactoryOptions,
   RapidApplicationFetchInfo,
-  RapidApplicationJobMetrics,
   RapidApplicationOptions,
   RapidApplicationSocketData,
   RapidAuthBinding,
+  RapidBinder,
+  RapidBoundHandler,
+  RapidBoundRouteOptions,
+  RapidBoundSocketOptions,
   RapidCacheStore,
   RapidChannelOptions,
   RapidClusterSnapshot,
   RapidContextState,
+  RapidErrorAdapter,
   RapidErrorHandler,
   RapidHTTPHandler,
   RapidHTTPMiddleware,
-  RapidJobEntry,
   RapidMiddleware,
-  RapidModuleEventMap,
-  RapidModuleInitResult,
-  RapidModuleSources,
+  RapidReplyAdapter,
   RapidRouteEntry,
+  RapidRouteGroup,
+  RapidRouteGroupOptions,
   RapidRouteOptions,
   RapidSocketEntry,
   RapidSOCKETHandler,
   RapidSOCKETMiddleware,
+  RapidSocketOptions,
   RapidUiConfigOptions,
   RapidUiOptions,
   RapidUiTemplateOptions,
@@ -191,7 +191,6 @@ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const METRIC_FAMILIES = new Set([
   'requests',
   'errors',
-  'jobs',
   'sockets',
   'middleware',
   'bodies',
@@ -250,6 +249,9 @@ const UI_CODE_KEYS = new Set([
   'errorTemplates',
   'assets',
 ]);
+
+/** What {@link Application.onStop} takes. */
+type StopHook = () => void | Promise<void>;
 
 /**
  * The rAPId application class. The constructor is PRIVATE — build every app
@@ -317,25 +319,26 @@ export class Application<S extends RapidContextState = RapidContextState>
   private readonly __routes: RapidRouteEntry<S>[] = [];
   private readonly __socketCommands: Map<string, RapidSocketEntry<S>> =
     new Map();
-  /** Registered jobs, keyed by name. */
-  private readonly __jobs = new Map<string, RapidJobEntry<S>>();
 
   private readonly __instanceId: string = ulid();
   private __cluster?: RapidClusterSnapshot;
   private readonly __channels = new Map<string, RapidChannelOptions>();
   private __http?: HTTPTransport<S>;
-  private __jobTransport?: JOBTransport<S>;
-  private __moduleRuntime?: ModuleRuntime;
   /**
    * This app's DI container — a child of the global `Doctor` that reads
    * its registrations but holds its own instances, so two apps in one
-   * process never share module instances. Pinned on each request's
+   * process never share an instance. Pinned on each request's
    * ambient bag (see {@link Application.container}) so a handler's
    * `inject()` resolves here.
    */
   private readonly __container: DoctorContainer = Doctor.createContainer();
   /** The optional per-request error hook (see {@link onError}). */
   private __onError?: RapidErrorHandler<S>;
+  private __replyAdapter?: RapidReplyAdapter;
+  private __errorAdapter?: RapidErrorAdapter;
+  private readonly __stopHooks: StopHook[] = [];
+  /** Those of {@link __stopHooks} that go before the rest. */
+  private readonly __firstStopHooks: StopHook[] = [];
   /** `server.static` normalized to ordered mounts (empty = none). */
   private __staticMounts: readonly StaticMount[] = [];
   /** `server.api`, normalised at construction; `undefined` = no api surface. */
@@ -370,16 +373,16 @@ export class Application<S extends RapidContextState = RapidContextState>
    */
   private readonly __ownedUploadPath?: string;
   /**
-   * Lifecycle truth — never inferred from transport presence (a
-   * one-shot triggerJob must not make the app look started).
+   * Lifecycle truth — never inferred from transport presence (the first
+   * `fetch()` builds one without starting the app).
    */
   private __started = false;
   /** Set by `stop()`; `fetch()` refuses to rebuild a transport on a torn-down app. */
   private __stopped = false;
   /** Detaches for the bound `shutdownSignals`. */
   private readonly __signalDetach: (() => void)[] = [];
-  /** Whether a module runtime was booted and has been disposed: such an app cannot serve again. */
-  private __modulesDisposed = false;
+  /** Whether the {@link onStop} hooks have run: such an app cannot serve again. */
+  private __stopHooksRan = false;
 
   /** The resolved `mode` — steers error disclosure and log defaults. */
   get mode(): 'DEVELOPMENT' | 'PRODUCTION' {
@@ -402,8 +405,7 @@ export class Application<S extends RapidContextState = RapidContextState>
    * a misconfigured generator fails at assignment, not on the first
    * request: the output must be a string, non-empty, and pass the same
    * charset/length guard applied to inbound ids (the id is echoed as a
-   * header and logged). Read by {@link newRequestId} and by the module
-   * runtime's fallback mints.
+   * header and logged). Read by {@link newRequestId}.
    *
    * @throws {RapidError} RAPID_CONFIG when `fn` is not a function, throws
    *   when called, or returns something other than a safe non-empty string.
@@ -692,10 +694,6 @@ export class Application<S extends RapidContextState = RapidContextState>
             ...options.server?.versioning,
           },
         },
-        jobs: {
-          enabled: true,
-          ...options.jobs,
-        },
         uploads: {
           maxSize: 10_485_760, // 10 MB
           maxFiles: 20,
@@ -809,8 +807,8 @@ export class Application<S extends RapidContextState = RapidContextState>
 
   /**
    * Register app-level UNIVERSAL middleware — the outer onion, in
-   * order, on EVERY transport's invocation cycle (HTTP requests,
-   * socket frames, job firings alike). Narrow per-transport behaviour
+   * order, on EVERY transport's invocation cycle (HTTP requests and
+   * socket frames alike). Narrow per-transport behaviour
    * inside the middleware via `ctx.type` (see {@link RapidMiddleware}).
    */
   public use(...middleware: RapidMiddleware[]): this {
@@ -840,8 +838,8 @@ export class Application<S extends RapidContextState = RapidContextState>
    * functions over a JWT, a test stub). From then on every invocation
    * runs `authenticate` first (after {@link preAuth}) and its answer is
    * `ctx.auth`; every action that declares an `access` string is judged by
-   * `authorize` on every path to it — the transport request, a module
-   * `invoke()`, a composed part. rapid interprets neither the identity nor
+   * `authorize` on every path to it — a request, a socket frame, a
+   * composed part. rapid interprets neither the identity nor
    * the string. See {@link RapidAuthBinding}.
    *
    * Boot fails (`RAPID_AUTH_UNBOUND`) when any action declares `access`
@@ -920,8 +918,8 @@ export class Application<S extends RapidContextState = RapidContextState>
    * only this process's subscribers; an adapter over a shared broker
    * (Redis, Valkey, ...) reaches every replica's. With an adapter bound,
    * {@link publish} also works on a replica that mounts no socket, such
-   * as a jobs replica. rapid never closes it: close it after
-   * {@link stop}, as you created it.
+   * as one that only runs a module host's jobs. rapid never closes it: close
+   * it after {@link stop}, as you created it.
    *
    * @example
    * ```ts ignore
@@ -959,9 +957,8 @@ export class Application<S extends RapidContextState = RapidContextState>
   }
 
   /**
-   * Drop every cached reply of one action — a route (`'GET /orgs/:code:'`)
-   * or a module method (`'org:Organisations:stats'`), whatever params and
-   * key values it was stored under. What a write handler calls after it
+   * Drop every cached reply of one route (`'GET /orgs/:code:'`), whatever
+   * version, params and key values it was stored under. What a write handler calls after it
    * changed what a cached read answers.
    *
    * @throws {RapidError} RAPID_CACHE_UNBOUND when no store is bound.
@@ -1004,8 +1001,8 @@ export class Application<S extends RapidContextState = RapidContextState>
   }
 
   /**
-   * Every action the app serves and the `access` it declares — routes,
-   * socket commands, jobs and the module runtime's unrouted `@Action`s.
+   * Every action the app serves and the `access` it declares — routes
+   * and socket commands.
    * What the `rapid access` audit prints; an absent `access` is a public
    * action.
    */
@@ -1026,20 +1023,12 @@ export class Application<S extends RapidContextState = RapidContextState>
         ...(c.access !== undefined ? { access: c.access } : {}),
       });
     }
-    for (const j of this.__jobs.values()) {
-      rows.push({
-        kind: 'JOB',
-        action: j.name,
-        ...(j.access !== undefined ? { access: j.access } : {}),
-      });
-    }
-    rows.push(...(this.__moduleRuntime?.accessReport() ?? []));
     return rows;
   }
 
   /**
    * The one fail-closed rule: an `access` string with nobody bound to
-   * judge it. Checked at `start()`, the first `fetch()` and `triggerJob()`.
+   * judge it. Checked at `start()` and the first `fetch()`.
    *
    * @throws {RapidError} RAPID_AUTH_UNBOUND naming the first offender.
    */
@@ -1077,9 +1066,9 @@ export class Application<S extends RapidContextState = RapidContextState>
    * "succeed" yet never serve, the silent half-applied state
    * {@link __configureUi} already forbids. Two deadlines, per surface:
    * routes/middleware SNAPSHOT into the router at prepare (start() or
-   * the first fetch()), so `snapshotted` surfaces close then; job and
-   * socket registries are read LIVE at start() (fetch()-then-register-
-   * then-start() is legitimate and worked pre-guard), so those close
+   * the first fetch()), so `snapshotted` surfaces close then; the
+   * socket registry is read LIVE at start() (fetch()-then-register-
+   * then-start() is legitimate and worked pre-guard), so it closes
    * only at start().
    */
   private __assertRegistrable(what: string, snapshotted = true): void {
@@ -1133,8 +1122,7 @@ export class Application<S extends RapidContextState = RapidContextState>
 
   /**
    * This app's DI container — a child of the global `Doctor` that reads
-   * its registrations but keeps its own instances. Modules boot through
-   * it, and it is pinned on each request's ambient context, so a handler
+   * its registrations but keeps its own instances. It is pinned on each request's ambient context, so a handler
    * calling `inject()` — even after an `await` — resolves against THIS
    * app (not the process-wide `Doctor`). `stock()` an override here to
    * scope a fake or a per-app implementation to this app alone.
@@ -1240,7 +1228,7 @@ export class Application<S extends RapidContextState = RapidContextState>
    * `server.socketPath`, sharing the HTTP listener): optional
    * command-scoped middleware, handler LAST — same grammar as
    * {@link route}. One invocation per inbound frame, through the same
-   * cycle as HTTP and jobs (universal chain first, then this chain).
+   * cycle as HTTP (universal chain first, then this chain).
    *
    * @throws {RapidError} RAPID_CONFIG on a duplicate or empty command,
    *   or when no handler was given.
@@ -1252,8 +1240,14 @@ export class Application<S extends RapidContextState = RapidContextState>
   /** With a leading options object — `{ access }` — before the chain. */
   public socket(
     command: string,
-    options: { access?: string },
+    options: RapidSocketOptions,
     ...chain: [...RapidSOCKETMiddleware[], RapidSOCKETHandler<S>]
+  ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public socket<A extends readonly unknown[]>(
+    command: string,
+    options: RapidBoundSocketOptions<A>,
+    ...chain: [...RapidSOCKETMiddleware[], RapidBoundHandler<NoInfer<A>>]
   ): this;
   public socket(command: string, ...args: unknown[]): this {
     this.__assertRegistrable('socket()', false);
@@ -1268,42 +1262,35 @@ export class Application<S extends RapidContextState = RapidContextState>
         message: 'socket command must be a non-empty string',
       });
     }
+    const label = `socket '${command}'`;
     if (this.__socketCommands.has(command)) {
       throw new RapidError('RAPID_CONFIG', {
         message: `socket command '${command}' is already registered`,
         details: { command },
       });
     }
-    const hasOptions = args.length > 0 && typeof args[0] === 'object' &&
-      args[0] !== null;
-    const opts = hasOptions ? (args[0] as { access?: string }) : {};
-    if (opts.access !== undefined) {
-      assertAccess(`socket '${command}'`, opts.access);
-    }
-    const chain = (hasOptions ? args.slice(1) : args) as [
-      ...RapidSOCKETMiddleware[],
-      RapidSOCKETHandler<S>,
-    ];
-    if (
-      chain.length === 0 || typeof chain[chain.length - 1] !== 'function'
-    ) {
-      throw new RapidError('RAPID_CONFIG', {
-        message: 'socket command needs a handler',
-        details: { command },
-      });
-    }
+    const { options: { access, bind } = {}, middlewares, handler } = splitChain<
+      RapidSocketOptions & { bind?: readonly RapidBinder[] }
+    >(label, args);
+    if (access !== undefined) assertAccess(label, access);
+    if (bind !== undefined) this.__assertBindList(label, bind);
     this.__socketCommands.set(command, {
       command,
-      middlewares: chain.slice(0, -1) as RapidSOCKETMiddleware[],
-      handler: chain[chain.length - 1] as RapidSOCKETHandler<S>,
-      ...(opts.access !== undefined ? { access: opts.access } : {}),
+      middlewares: middlewares as RapidSOCKETMiddleware[],
+      handler: bind === undefined
+        ? handler as RapidSOCKETHandler<S>
+        : buildInvoker<S>(handler, bind, label),
+      ...(access !== undefined ? { access } : {}),
     });
     return this;
   }
 
-  /** The registered jobs (read-only view). */
-  public get jobs(): readonly RapidJobEntry<S>[] {
-    return [...this.__jobs.values()];
+  /** `bind` is a list, whatever an untyped caller passed. */
+  private __assertBindList(label: string, bind: unknown): void {
+    if (Array.isArray(bind)) return;
+    throw new RapidError('RAPID_CONFIG', {
+      message: `${label}: bind must be an array of binders`,
+    });
   }
 
   /**
@@ -1314,42 +1301,49 @@ export class Application<S extends RapidContextState = RapidContextState>
    * radrouter's own precise error, wrapped as RAPID_CONFIG; collisions
    * surface there too.
    *
-   * An optional leading `{version}` options object (distinguished from
-   * a middleware at the call site by shape — a middleware is always a
-   * function) sets the route's radrouter version slot, a dimension
-   * separate from `path` — mainly for the `@GET`/etc. decorators,
-   * which always call this form; the plain fluent API may use it too.
+   * A LIST of paths registers the same route at each; an
+   * `openapi.operationId` then gets the path as its suffix, since the
+   * document needs unique ids.
    *
-   * @throws {RapidError} RAPID_CONFIG when `path` does not start with
-   *   `/` or no handler was given.
+   * With `bind` in the options the handler receives the bound values as its
+   * arguments and must return its reply:
+   * `app.get('/x/:id:', { bind: [param('id')] }, (id) => ({ content: { id } }))`.
+   *
+   * @throws {RapidError} RAPID_CONFIG when a path does not start with
+   *   `/` or is listed twice, no handler was given, a middleware is not a
+   *   function, or a `param()` in `bind` names no parameter of any path.
    */
   public route(
     method: HTTPMethod,
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Implementation — see the overloads above. */
   public route(
     method: HTTPMethod,
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public route<A extends readonly unknown[]>(
+    method: HTTPMethod,
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   public route(
     method: HTTPMethod,
-    path: string,
+    path: string | readonly string[],
     ...args: unknown[]
   ): this {
     this.__assertRegistrable('route()');
-    if (typeof path !== 'string' || !path.startsWith('/')) {
-      throw new RapidError('RAPID_CONFIG', {
-        message: "route path must start with '/'",
-        details: { method, path },
-      });
-    }
-    const hasOptions = args.length > 0 && typeof args[0] === 'object' &&
-      args[0] !== null;
-    const opts = hasOptions ? (args[0] as RapidRouteOptions) : {};
+    const label = `${method} ${typeof path === 'string' ? path : path[0]}`;
+    const paths = joinPaths(label, '', path);
+    const { options, middlewares, handler } = splitChain<
+      RapidRouteOptions & { bind?: readonly RapidBinder[] }
+    >(label, args);
+    const opts = options ?? {};
     const version = opts.version;
     // Fail-fast: a wrong template import dies at registration, never at
     // first request.
@@ -1357,19 +1351,21 @@ export class Application<S extends RapidContextState = RapidContextState>
       ? normalizeRouteTemplate(
         opts.template,
         opts.layout,
-        `${method} ${path}`,
+        label,
       )
       : undefined;
     // A first-arg OBJECT that carries none of the option keys is a
     // mistake, not options — most likely a bare template where
     // `{ template }` was meant. Loud, not a silently untemplated route.
     if (
-      hasOptions && Object.keys(opts).length > 0 &&
+      Object.keys(opts).length > 0 &&
       opts.version === undefined && opts.openapi === undefined &&
       opts.template === undefined && opts.layout === undefined &&
       opts.apiOnly === undefined && opts.uiOnly === undefined &&
       opts.access === undefined && opts.compose === undefined &&
-      opts.cache === undefined && opts.response === undefined
+      opts.cache === undefined && opts.response === undefined &&
+      opts.partOnly === undefined && opts.uploads === undefined &&
+      opts.bind === undefined
     ) {
       throw new RapidError('RAPID_CONFIG', {
         message:
@@ -1396,6 +1392,25 @@ export class Application<S extends RapidContextState = RapidContextState>
         details: { method, path },
       });
     }
+    if (opts.partOnly === true) {
+      // Each of these says how the route is served, and it never is.
+      const idle = opts.apiOnly === true
+        ? 'apiOnly'
+        : opts.uiOnly === true
+        ? 'uiOnly'
+        : opts.compose !== undefined
+        ? 'compose'
+        : undefined;
+      if (method !== 'GET' || idle !== undefined) {
+        throw new RapidError('RAPID_CONFIG', {
+          message: idle === undefined
+            ? `${label}: partOnly is for GET routes — a part is a read`
+            : `${label}: route options 'partOnly' and '${idle}' exclude each other`,
+          details: { method, path },
+        });
+      }
+    }
+    if (opts.uploads !== undefined) assertUploads(opts.uploads, `${label}: `);
     if (opts.layout !== undefined && opts.template === undefined) {
       throw new RapidError('RAPID_CONFIG', {
         message: "route option 'layout' does nothing without 'template'",
@@ -1403,157 +1418,269 @@ export class Application<S extends RapidContextState = RapidContextState>
       });
     }
     if (opts.access !== undefined) {
-      assertAccess(`${method} ${path}`, opts.access);
+      assertAccess(label, opts.access);
     }
     // `response` beside the chain is the plain route's spelling of
     // `openapi.response`, and wins over it.
-    const openapi = opts.response !== undefined
-      ? { ...opts.openapi, response: opts.response }
+    const openapi = opts.response !== undefined || opts.bind !== undefined
+      ? {
+        ...opts.openapi,
+        ...(opts.response === undefined ? {} : { response: opts.response }),
+        ...(opts.bind === undefined ? {} : { binds: opts.bind }),
+      }
       : opts.openapi;
+    if (opts.bind !== undefined) {
+      this.__assertBindList(label, opts.bind);
+      assertBindable(opts.bind, label);
+      assertBoundParams(opts.bind, paths, label);
+    }
     if (openapi?.response !== undefined) {
-      assertRouteResponse(`${method} ${path}`, openapi.response);
+      assertRouteResponse(label, openapi.response);
     }
     if (opts.compose !== undefined) {
-      // Shape only, here — the actions resolve against the mounted modules
-      // at boot (`__planCompose`), after every module is in.
+      // Shape only, here — the parts are found at boot (`__planCompose`),
+      // when every route is in.
       const compose = opts.compose as unknown;
       const malformed = compose === null || typeof compose !== 'object' ||
         Array.isArray(compose) ||
         Object.values(compose as Record<string, unknown>).some((part) =>
           typeof part !== 'string' &&
           (part === null || typeof part !== 'object' ||
-            typeof (part as { action?: unknown }).action !== 'string')
+            typeof (part as { route?: unknown }).route !== 'string')
         );
       if (malformed || method !== 'GET') {
         throw new RapidError('RAPID_CONFIG', {
           message: method !== 'GET'
-            ? `${method} ${path}: compose is for GET routes — a page is a read`
-            : `${method} ${path}: compose maps slot names to 'namespace:Module:method' strings or { action } objects`,
+            ? `${label}: compose is for GET routes — a page is a read`
+            : `${label}: compose maps slot names to route paths or { route } objects`,
           details: { method, path },
         });
       }
     }
     if (opts.cache !== undefined) {
-      // A decorated route's own binders are known here (openapi.binds):
+      // The route's own binders are known here (openapi.binds):
       // the key must cover every channel they read, or the first cached
       // caller's query/paging/identity would answer everyone after.
       assertRouteCache(
-        `${method} ${path}`,
+        label,
         method,
         opts.cache,
-        opts.openapi?.binds ?? [],
+        openapi?.binds ?? [],
       );
     }
-    const chain = (hasOptions ? args.slice(1) : args) as [
-      ...RapidHTTPMiddleware[],
-      RapidHTTPHandler<S>,
-    ];
-    if (
-      chain.length === 0 ||
-      typeof chain[chain.length - 1] !== 'function'
-    ) {
-      throw new RapidError('RAPID_CONFIG', {
-        message: 'route needs a handler (the last argument must be a function)',
-        details: { method, path },
-      });
-    }
-    const middlewares = chain.slice(0, -1) as RapidHTTPMiddleware[];
-    this.__routes.push({
+    const entry = {
       method,
-      path,
-      middlewares,
-      handler: chain[chain.length - 1] as RapidHTTPHandler<S>,
+      middlewares: middlewares as RapidHTTPMiddleware[],
+      handler: opts.bind === undefined
+        ? handler as RapidHTTPHandler<S>
+        : buildInvoker<S>(handler, opts.bind, label),
       ...(version !== undefined ? { version } : {}),
-      ...(openapi !== undefined ? { openapi } : {}),
       ...(template !== undefined ? { template } : {}),
       ...(opts.apiOnly === true ? { apiOnly: true } : {}),
       ...(opts.uiOnly === true ? { uiOnly: true } : {}),
+      ...(opts.partOnly === true ? { partOnly: true } : {}),
+      // An unset limit is the app's, never no limit.
+      ...(opts.uploads !== undefined
+        ? {
+          uploads: Object.fromEntries(
+            Object.entries(opts.uploads).filter(([, v]) => v !== undefined),
+          ),
+        }
+        : {}),
       ...(opts.access !== undefined ? { access: opts.access } : {}),
       ...(opts.compose !== undefined ? { compose: opts.compose } : {}),
       ...(opts.cache !== undefined ? { cache: opts.cache } : {}),
-      ...(opts.source !== undefined ? { source: opts.source } : {}),
-    });
+    };
+    const operationId = paths.length > 1 ? openapi?.operationId : undefined;
+    for (const own of paths) {
+      this.__routes.push({
+        ...entry,
+        path: own,
+        ...(openapi === undefined ? {} : {
+          openapi: operationId === undefined ? openapi : {
+            ...openapi,
+            operationId: `${operationId}_${pathSlug(own)}`,
+          },
+        }),
+      });
+    }
     return this;
   }
 
   /** Register a `GET` route — `route('GET', path, ...chain)`. */
   public get(
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Register a `GET` route with {@link RapidRouteOptions} (version, template, OpenAPI). */
   public get(
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public get<A extends readonly unknown[]>(
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   /** Implementation — see the overloads above. */
-  public get(path: string, ...args: unknown[]): this {
+  public get(path: string | readonly string[], ...args: unknown[]): this {
     return this.__verb('GET', path, args);
   }
   /** Register a `POST` route — `route('POST', path, ...chain)`. */
   public post(
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Register a `POST` route with {@link RapidRouteOptions} (version, template, OpenAPI). */
   public post(
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public post<A extends readonly unknown[]>(
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   /** Implementation — see the overloads above. */
-  public post(path: string, ...args: unknown[]): this {
+  public post(path: string | readonly string[], ...args: unknown[]): this {
     return this.__verb('POST', path, args);
   }
   /** Register a `PUT` route — `route('PUT', path, ...chain)`. */
   public put(
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Register a `PUT` route with {@link RapidRouteOptions} (version, template, OpenAPI). */
   public put(
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public put<A extends readonly unknown[]>(
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   /** Implementation — see the overloads above. */
-  public put(path: string, ...args: unknown[]): this {
+  public put(path: string | readonly string[], ...args: unknown[]): this {
     return this.__verb('PUT', path, args);
   }
   /** Register a `PATCH` route — `route('PATCH', path, ...chain)`. */
   public patch(
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Register a `PATCH` route with {@link RapidRouteOptions} (version, template, OpenAPI). */
   public patch(
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public patch<A extends readonly unknown[]>(
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   /** Implementation — see the overloads above. */
-  public patch(path: string, ...args: unknown[]): this {
+  public patch(path: string | readonly string[], ...args: unknown[]): this {
     return this.__verb('PATCH', path, args);
   }
   /** Register a `DELETE` route — `route('DELETE', path, ...chain)`. */
   public delete(
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Register a `DELETE` route with {@link RapidRouteOptions} (version, template, OpenAPI). */
   public delete(
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public delete<A extends readonly unknown[]>(
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   /** Implementation — see the overloads above. */
-  public delete(path: string, ...args: unknown[]): this {
+  public delete(path: string | readonly string[], ...args: unknown[]): this {
     return this.__verb('DELETE', path, args);
   }
 
+  /**
+   * Routes that share a prefix, options and middleware:
+   *
+   * ```ts ignore
+   * const admin = app.group('/admin', { access: 'admin' }, audit());
+   * admin.get('/users', listUsers).post('/users', addUser);
+   * ```
+   *
+   * A route's own option wins over the group's; `openapi.tags` add up, and
+   * `layout` reaches only the routes with a template. A LIST of prefixes
+   * registers every route under each. The group's middleware runs before a
+   * route's own.
+   *
+   * @throws {RapidError} RAPID_CONFIG when a prefix is neither empty nor
+   *   starts with `/`, the list is empty, or a middleware is not a function.
+   */
+  public group(
+    prefix: string | readonly string[],
+    ...middleware: RapidHTTPMiddleware[]
+  ): RapidRouteGroup<S>;
+  /** With the options every route of the group takes. */
+  public group(
+    prefix: string | readonly string[],
+    options: RapidRouteGroupOptions,
+    ...middleware: RapidHTTPMiddleware[]
+  ): RapidRouteGroup<S>;
+  /** Implementation — see the overloads above. */
+  public group(
+    prefix: string | readonly string[],
+    ...args: unknown[]
+  ): RapidRouteGroup<S> {
+    const label = `group '${prefix}'`;
+    joinPaths(label, prefix, '/');
+    const shared = typeof args[0] === 'object' && args[0] !== null
+      ? args.shift() as RapidRouteGroupOptions
+      : {};
+    assertMiddlewareList(label, args);
+    const verb =
+      (method: HTTPMethod) =>
+      (path: string | readonly string[], ...own: unknown[]) => {
+        const where = `${method} ${path}`;
+        const { options, middlewares, handler } = splitChain<
+          RapidRouteOptions
+        >(where, own);
+        this.__verb(method, joinPaths(where, prefix, path), [
+          mergeOptions(shared, options),
+          ...args,
+          ...middlewares,
+          handler,
+        ]);
+        return group;
+      };
+    const group: RapidRouteGroup<S> = {
+      get: verb('GET'),
+      post: verb('POST'),
+      put: verb('PUT'),
+      patch: verb('PATCH'),
+      delete: verb('DELETE'),
+    };
+    return group;
+  }
+
   /** Shared verb-helper body — `route()` shape-detects the options object. */
-  private __verb(method: HTTPMethod, path: string, args: unknown[]): this {
+  private __verb(
+    method: HTTPMethod,
+    path: string | readonly string[],
+    args: unknown[],
+  ): this {
     return this.route(
       method,
       path,
@@ -1561,152 +1688,23 @@ export class Application<S extends RapidContextState = RapidContextState>
     );
   }
 
-  /**
-   * Register a scheduled job: 5-field cron expression, validated NOW
-   * (a bad schedule or duplicate name is a loud registration error,
-   * not a silent never-fires). Run-once and intervals come with the
-   * cadence layer on cronus later. Whether THIS replica runs it is
-   * config (`jobs.enabled`).
-   *
-   * @param options - `args`: default invocation params — every firing's
-   *   `ctx.args.params` starts from these; `triggerJob` overrides merge
-   *   on top per firing. `timezone`: the IANA zone the schedule is read
-   *   in, over `jobs.timezone`.
-   * @throws {RapidError} RAPID_CONFIG on a duplicate job name, an
-   *   invalid cron schedule or an unknown time zone.
-   */
-  public job(
-    name: string,
-    schedule: RapidJobEntry<S>['schedule'],
-    handler: RapidJobEntry<S>['handler'],
-    options: {
-      args?: Readonly<Record<string, unknown>>;
-      access?: string;
-      timezone?: string;
-    } = {},
-  ): this {
-    this.__assertRegistrable('job()', false);
-    if (this.__jobs.has(name)) {
-      throw new RapidError('RAPID_CONFIG', {
-        message: `job '${name}' is already registered`,
-        details: { name },
-      });
-    }
-    if (options.access !== undefined) {
-      assertAccess(`job '${name}'`, options.access);
-    }
-    try {
-      parseSchedule(schedule);
-    } catch (cause) {
-      const reason = cause instanceof Error ? cause.message : String(cause);
-      throw new RapidError('RAPID_CONFIG', {
-        message: `job '${name}' has an invalid schedule: ${reason}`,
-        details: { name, schedule, reason },
-      });
-    }
-    if (options.timezone !== undefined) {
-      assertTimezone(`job '${name}' timezone`, options.timezone);
-    }
-    this.__jobs.set(name, {
-      name,
-      schedule,
-      handler,
-      args: options.args,
-      ...(options.access !== undefined ? { access: options.access } : {}),
-      ...(options.timezone !== undefined ? { timezone: options.timezone } : {}),
-    });
-    return this;
-  }
-
-  /**
-   * Mount one or more decorated INSTANCES: `@GET`/`@POST`/`@PUT`/
-   * `@PATCH`/`@DELETE`/`@SOCKET`/`@JOB` methods anywhere on the
-   * instance's prototype chain register through this SAME `route()`/
-   * `socket()`/`job()` core — a `@Module(name, { prefix })` class gets
-   * its prefix joined onto HTTP paths only (`namespace` does the same
-   * job for SOCKET/JOB's flat namespaces).
-   *
-   * rAPId never constructs the instance — `new Users(db)`, a DI
-   * container, a factory, whatever your own module system does is
-   * invisible here; this only binds what you hand it. See
-   * `DESIGN.md` (Decorators, binders and modules) for the boundary and the subclass-
-   * override policy.
-   *
-   * @throws {RapidError} RAPID_CONFIG when an instance has no
-   *   decorated methods, when a decorated method is overridden without
-   *   re-decorating the override, or when a decoration binds
-   *   `connection()` off `@SOCKET`; and whatever `route()`/`socket()`/
-   *   `job()` themselves throw (duplicate command/job name, malformed
-   *   path grammar surfaces at `start()`).
-   */
-  public module(...instances: object[]): this {
-    for (const instance of instances) {
-      mountModule<S>(this, instance);
-    }
-    return this;
-  }
-
-  /**
-   * Boot the module system ON this app: `initModules` with the app's
-   * logger, config and mode, then every resulting instance that carries
-   * route/socket/job decorations is mounted exactly as {@link module}
-   * would. Modules get `this.log` (scoped `module: 'ns:Name'`),
-   * `this.config`, typed `emit`, guarded `invoke`; events published while
-   * a request is in flight inherit its requestId. Call ONCE, before
-   * `start()`/`fetch()`, with every namespace; `stop()` disposes the
-   * runtime (reverse init order).
-   *
-   * @throws {RapidError} RAPID_CONFIG on a second call, and whatever
-   *   `initModules`/`module()` throw (then the runtime is disposed).
-   */
-  public async modules<
-    const M extends readonly object[],
-    I extends Record<string, RapidModule<RapidModuleEventMap>> = Record<
-      never,
-      RapidModule<RapidModuleEventMap>
-    >,
-  >(sources: RapidModuleSources<M, I>): Promise<RapidModuleInitResult<M, I>> {
-    if (this.__moduleRuntime !== undefined) {
-      throw new RapidError('RAPID_CONFIG', {
-        message:
-          'app.modules() boots the module system once — pass every namespace in that one call',
-      });
-    }
-    const result = await initModules(
-      {
-        log: this.log,
-        config: this.config,
-        mode: this.mode,
-        // A resolver, not the binding: app.auth() may come before or after.
-        auth: () => this.__auth,
-      },
-      sources,
-      this.__container,
-    );
-    try {
-      for (const instance of result.runtime.modules) {
-        if (hasDecorations(instance)) mountModule<S>(this, instance);
+  /** Run the {@link onStop} hooks, the `first` ones and then the rest, last registered first; once. */
+  private async __runStopHooks(): Promise<void> {
+    const hooks = [
+      ...this.__firstStopHooks.splice(0).reverse(),
+      ...this.__stopHooks.splice(0).reverse(),
+    ];
+    if (hooks.length === 0) return;
+    this.__stopHooksRan = true;
+    const failures: unknown[] = [];
+    for (const hook of hooks) {
+      try {
+        await hook();
+      } catch (error) {
+        failures.push(error);
       }
-    } catch (error) {
-      await result.runtime.dispose();
-      throw error;
     }
-    this.__moduleRuntime = result.runtime;
-    return result;
-  }
-
-  /** The module runtime booted by {@link modules}; `undefined` before. */
-  public get moduleRuntime(): ModuleRuntime | undefined {
-    return this.__moduleRuntime;
-  }
-
-  /** Dispose the module runtime (reverse mount order), once. */
-  private async __disposeModules(): Promise<void> {
-    const runtime = this.__moduleRuntime;
-    if (runtime === undefined) return;
-    this.__moduleRuntime = undefined;
-    this.__modulesDisposed = true;
-    await runtime.dispose();
+    if (failures.length > 0) throw failures[0];
   }
 
   /** `true` between a successful start() and stop(). */
@@ -1760,25 +1758,6 @@ export class Application<S extends RapidContextState = RapidContextState>
   }
 
   /**
-   * The live cron transport (after `start()` with jobs registered), or
-   * `undefined`. Internal (the `_` prefix) — the test seam for the
-   * scheduled path.
-   */
-  public get _scheduler(): JOBTransport<S> | undefined {
-    return this.__jobTransport;
-  }
-
-  /**
-   * Live cron scheduler statistics (registered/running counts + per-job
-   * run count, last run, executing) — `undefined` when the job transport
-   * is not running. NOT gated on `server.metrics`; cronus always tracks
-   * these. A copy on every read, safe to serialize.
-   */
-  public get jobMetrics(): RapidApplicationJobMetrics | undefined {
-    return this.__jobTransport?.metrics;
-  }
-
-  /**
    * Register the per-request error hook: on any disclosed error (every
    * transport), it runs during disclosure and MAY return a
    * {@link RapidContextResponse} to override the default envelope — remap the
@@ -1789,6 +1768,58 @@ export class Application<S extends RapidContextState = RapidContextState>
    */
   public onError(handler: RapidErrorHandler<S>): this {
     this.__onError = handler;
+    return this;
+  }
+
+  /**
+   * Accept return values from handlers that name their own `kind`
+   * instead of carrying `content` (see {@link RapidTaggedReply}): `adapter`
+   * turns each into a reply before the reply contract is checked. One per
+   * application; the last call wins.
+   */
+  public adaptReply(adapter: RapidReplyAdapter): this {
+    this.__replyAdapter = adapter;
+    return this;
+  }
+
+  /** The {@link adaptReply} adapter, or `undefined`. */
+  public get replyAdapter(): RapidReplyAdapter | undefined {
+    return this.__replyAdapter;
+  }
+
+  /**
+   * Turn an error of your own into a {@link RapidError}, so what it says and
+   * its status reach the caller instead of an opaque 500: on a request, a
+   * socket frame and a part of a composed page. One per application; the
+   * last call wins.
+   */
+  public adaptError(adapter: RapidErrorAdapter): this {
+    this.__errorAdapter = adapter;
+    return this;
+  }
+
+  /** Any thrown value as a RapidError, {@link adaptError} asked first. @internal */
+  public _toRapidError(error: unknown): RapidError {
+    return error instanceof RapidError
+      ? error
+      : this.__errorAdapter?.(error) ?? RapidError.from(error);
+  }
+
+  /**
+   * Run `hook` when the app stops: after every transport has drained, last
+   * registered first, awaited by {@link stop}. A hook that throws does not
+   * stop the others; `stop()` rejects with the first error. An app
+   * that ran hooks cannot be started again.
+   *
+   * @param options.first - Run it before every hook without `first`,
+   *   whenever each was registered: for what still uses, while it stops,
+   *   the things the other hooks close.
+   */
+  public onStop(
+    hook: () => void | Promise<void>,
+    options: { first?: boolean } = {},
+  ): this {
+    (options.first ? this.__firstStopHooks : this.__stopHooks).push(hook);
     return this;
   }
 
@@ -1804,7 +1835,7 @@ export class Application<S extends RapidContextState = RapidContextState>
    * templates, `assets`) programmatically at
    * `Application.initialize({ path, ui })`. This one-bag form maps onto
    * the same machinery and keeps its exact old behavior (a legacy
-   * `layout` is the app-default module-tier layout; with no `core`, its
+   * `layout` is the app-default page layout; with no `core`, its
    * output serves as the page).
    *
    * @deprecated Configure the UI at `Application.initialize` instead.
@@ -2212,8 +2243,8 @@ export class Application<S extends RapidContextState = RapidContextState>
   }
 
   /**
-   * Resolve every composed route's parts against the mounted modules —
-   * once, at boot, so an unknown action, a mutating target or an
+   * Find every composed page's parts among the routes —
+   * once, at boot, so an unknown route, a mutating one or an
    * unsatisfiable param is a boot failure, never a request-time surprise.
    */
   private __planCompose(): void {
@@ -2224,8 +2255,26 @@ export class Application<S extends RapidContextState = RapidContextState>
       }
       this.__composePlans.set(
         route,
-        planCompose(route, this.__moduleRuntime, limits),
+        planCompose(
+          route,
+          this.__routes,
+          limits,
+          this.option('server')?.versioning?.default,
+        ),
       );
+    }
+    const used = new Set<unknown>(
+      this.__routes.flatMap((route) =>
+        this.__composePlans.get(route)?.parts.map((part) => part.route) ?? []
+      ),
+    );
+    const orphan = this.__routes.find((r) => r.partOnly && !used.has(r));
+    if (orphan !== undefined) {
+      throw new RapidError('RAPID_CONFIG', {
+        message:
+          `${orphan.method} ${orphan.path} is partOnly, and no page composes it, so nothing can reach it — name it in a page's compose, or drop partOnly`,
+        details: { method: orphan.method, path: orphan.path },
+      });
     }
   }
 
@@ -2310,22 +2359,21 @@ export class Application<S extends RapidContextState = RapidContextState>
 
   /**
    * Boot the ENABLED transports: HTTP unless `server.enabled` is
-   * false; jobs when any are registered and `jobs.enabled` is not
    * false. Emits `start`; a boot failure emits `error`, tears down,
-   * and rethrows. An app without modules can be started again after
-   * `stop()`.
+   * and rethrows. An app without {@link onStop} hooks can be started
+   * again after `stop()`.
    *
    * @throws {RapidError} RAPID_CONFIG when called after `stop()` on an app
-   *   that booted modules: they were disposed and cannot be revived.
+   *   whose `onStop` hooks ran: what they closed cannot be revived.
    */
   public async start(): Promise<this> {
     if (this.__started) return this;
-    // stop() disposed the modules, and their routes are still registered:
-    // serving again would answer each of them with a 500.
-    if (this.__modulesDisposed) {
+    // The hooks closed what the routes use, and the routes are still
+    // registered: serving again would answer each of them with a 500.
+    if (this.__stopHooksRan) {
       throw new RapidError('RAPID_CONFIG', {
         message:
-          'start() after stop(): the modules of this application were disposed — create a new Application to serve again',
+          'start() after stop(): the onStop hooks of this application have run — create a new Application to serve again',
       });
     }
     this.__started = true; // set FIRST so a boot failure can tear down
@@ -2363,17 +2411,9 @@ export class Application<S extends RapidContextState = RapidContextState>
         this.__http ??= new HTTPTransport(this);
         await this.__http.start();
       }
-      if (this.__jobs.size > 0 && this.option('jobs')!.enabled !== false) {
-        const { JOBTransport } = await import('./transports/JOBTransport.ts');
-        this.__jobTransport = new JOBTransport(this);
-        await this.__jobTransport.start();
-      }
       this.__bindShutdownSignals();
       this._emit('start');
-      this.log.info('started', {
-        address: this.address,
-        jobs: this.__jobTransport !== undefined ? this.__jobs.size : 0,
-      });
+      this.log.info('started', { address: this.address });
       return this;
     } catch (error) {
       const err = RapidError.from(error);
@@ -2389,8 +2429,7 @@ export class Application<S extends RapidContextState = RapidContextState>
    * Cloudflare Workers, `Deno.serve`, `Bun.serve` and in-process tests
    * speak. Same routes, middleware, context and disclosure as
    * {@link start}; only the socket's owner differs. HTTP only: socket
-   * commands need a listener (RAPID_CONFIG on the first call), jobs are
-   * not scheduled (use {@link triggerJob} from a cron trigger), and
+   * commands need a listener (RAPID_CONFIG on the first call), and
    * `address`/`port`/`metrics` stay `null`/`undefined`. Routes are read
    * on the first call — register them before, as with `start()`. A later
    * `start()` reuses the prepared routes.
@@ -2407,8 +2446,8 @@ export class Application<S extends RapidContextState = RapidContextState>
     info?: RapidApplicationFetchInfo,
   ): Response | Promise<Response> {
     // A request after stop() must not quietly build a NEW transport and
-    // serve from an app whose uploads dir is gone and whose module
-    // runtime is disposed. start() clears the flag, so a restart works.
+    // serve from an app whose uploads dir is gone and whose stop hooks
+    // have run. start() clears the flag, so a restart works.
     if (this.__stopped && !this.__started) {
       throw new RapidError('RAPID_CONFIG', {
         message:
@@ -2500,13 +2539,6 @@ export class Application<S extends RapidContextState = RapidContextState>
           'app.fetch() cannot serve in a browser: no AsyncLocalStorage for request correlation — run rapid on Deno, Bun, Node or Cloudflare Workers',
       });
     }
-    if (this.__socketCommands.size > 0 && !this.__externalSocket) {
-      throw new RapidError('RAPID_CONFIG', {
-        message:
-          'fetch() serves HTTP only — socket commands need a listening server; use start(), or mount app.websocket() in your own WebServer',
-        details: { socketCommands: [...this.__socketCommands.keys()] },
-      });
-    }
     this.__assertBootConfig();
     if (this.__ui?.live === true && !this.__externalSocket) {
       // The rpc socket mounts only in start()'s listening server — on a
@@ -2514,6 +2546,14 @@ export class Application<S extends RapidContextState = RapidContextState>
       // bridge has no server end and can never connect. Loud, once.
       this.log.warn(
         'ui.live: true on the fetch()-only path: /ws never mounts here, so the live bridge cannot connect',
+      );
+    }
+    if (this.__socketCommands.size > 0 && !this.__externalSocket) {
+      // The HTTP routes serve; a command waits for a listener. Warn, not
+      // throw: a test client and a fetch replica run the listening app's code.
+      this.log.warn(
+        'socket commands on the fetch()-only path: /ws never mounts here, so nothing can call them — use start(), or mount app.websocket() in your own WebServer',
+        { socketCommands: [...this.__socketCommands.keys()] },
       );
     }
     if (this.__channels.size > 0 && !this.__externalSocket) {
@@ -2535,16 +2575,16 @@ export class Application<S extends RapidContextState = RapidContextState>
   }
 
   /**
-   * Stop all transports. `shutdownTimeout` is the graceful-drain window:
+   * Stop the server. `shutdownTimeout` is the graceful-drain window:
    * the HTTP server drains in-flight requests for up to that long, then
    * force-closes the rest (see {@link HTTPTransport.stop}). A nuclear
    * process-exit backstop fires a little later — `shutdownTimeout` plus a
    * 10% grace, unref'd so it cannot hold the loop open — to guarantee exit
-   * if the drain's own force-close or a later teardown step (jobs, module
-   * dispose) itself wedges. Memoised: a second `stop()` arriving during the
+   * if the drain's own force-close or an {@link onStop} hook itself
+   * wedges. Memoised: a second `stop()` arriving during the
    * drain (SIGTERM and SIGINT both bound to it, a supervisor calling twice)
    * joins the in-progress teardown instead of removing the uploads dir and
-   * disposing modules under the requests still draining.
+   * running the hooks under the requests still draining.
    */
   public stop(): Promise<this> {
     return this.__stopping ??= this.__stop().finally(() => {
@@ -2588,13 +2628,13 @@ export class Application<S extends RapidContextState = RapidContextState>
       if (this.__ownedUploadPath !== undefined) {
         await remove(this.__ownedUploadPath).catch(() => {});
       }
-      await this.__disposeModules(); // booted via modules() + fetch(), never listened
+      await this.__runStopHooks(); // served through fetch(), never listened
       this.__stopped = true;
       return this;
     }
     // The graceful-drain window handed to the HTTP transport; the nuclear
     // exit is armed a 10% grace beyond it so the drain's force-close and the
-    // later teardown steps (jobs, module dispose) settle first in the normal
+    // stop hooks settle first in the normal
     // case, and the exit only fires when teardown is genuinely wedged.
     const drainMs = this.option('shutdownTimeout')! * 1000; // configured in seconds
     // Nuclear exit via compat (never a raw runtime global — golden rule);
@@ -2603,27 +2643,15 @@ export class Application<S extends RapidContextState = RapidContextState>
     unrefTimer(timer);
     try {
       const http = this.__http;
-      const jobs = this.__jobTransport;
       this.__http = undefined;
-      this.__jobTransport = undefined;
       this.__started = false;
-      // Isolated teardown: one transport's failure cannot orphan the
-      // other; the first failure resurfaces after BOTH have stopped.
-      // The two transports drain CONCURRENTLY — they are independent
-      // (jobs' cron timers clear synchronously at the head of its stop,
-      // so no new firing starts while HTTP drains), and SEQUENTIAL
-      // drains could take 2× the window, overrunning the nuclear
-      // backstop armed at 1.1× and killing the process mid-drain. Each
-      // gets the full window; a mid-run job still finishes before the
-      // module dispose below closes what it is using.
+      // A failed drain must not skip the hooks: the first failure
+      // resurfaces after everything below has run.
       const failures: unknown[] = [];
-      for (
-        const outcome of await Promise.allSettled([
-          jobs?.stop(drainMs),
-          http?.stop(drainMs),
-        ])
-      ) {
-        if (outcome.status === 'rejected') failures.push(outcome.reason);
+      try {
+        await http?.stop(drainMs);
+      } catch (error) {
+        failures.push(error);
       }
       // The owned upload dir goes only AFTER the drain — a request
       // mid-multipart-parse is still writing temp files into it, and
@@ -2632,9 +2660,9 @@ export class Application<S extends RapidContextState = RapidContextState>
       if (this.__ownedUploadPath !== undefined) {
         await remove(this.__ownedUploadPath).catch(() => {});
       }
-      // Modules go LAST: in-flight requests may still invoke them.
+      // The hooks go LAST: in-flight requests may still use what they close.
       try {
-        await this.__disposeModules();
+        await this.__runStopHooks();
       } catch (error) {
         failures.push(error);
       }
@@ -2645,31 +2673,6 @@ export class Application<S extends RapidContextState = RapidContextState>
       clearTimeout(timer);
       this.__stopped = true;
     }
-  }
-
-  /**
-   * Fire a registered job NOW (test/ops escape). Works before start()
-   * too — via a THROWAWAY transport that never touches lifecycle state.
-   * `args` merge OVER the job's registration defaults for this firing.
-   * `handlerRan` in the outcome is `false` when middleware
-   * short-circuited the run (the handler never executed). BYPASSES the
-   * scheduler's overlap guard: a manual firing can run concurrently with
-   * a scheduled one of the same job — make the job idempotent, or check
-   * {@link jobMetrics} before triggering.
-   *
-   * @throws {RapidError} RAPID_CONFIG when no job is registered under
-   *   `name` (as a rejection of the returned promise).
-   */
-  public async triggerJob(
-    name: string,
-    args?: Readonly<Record<string, unknown>>,
-  ): Promise<{ status: number; content: unknown; handlerRan: boolean }> {
-    // A one-shot trigger on a never-started app still answers to the one
-    // fail-closed rule: a guarded job with nobody bound to judge it.
-    this.__assertAuthBound();
-    const transport = this.__jobTransport ??
-      new (await import('./transports/JOBTransport.ts')).JOBTransport(this);
-    return await transport.triggerNow(name, args);
   }
 
   /**
@@ -2719,10 +2722,6 @@ export class Application<S extends RapidContextState = RapidContextState>
       });
     }
     if (mode !== upper) this._setOption('mode', upper);
-    // Read only when the scheduler starts — an unknown zone would
-    // otherwise fail at start(), or never on a jobs-disabled replica.
-    const timezone = this._getOption('jobs')?.timezone as unknown;
-    if (timezone !== undefined) assertTimezone('jobs.timezone', timezone);
     // `stateMode` steers how ctx.state is built; an unknown value would
     // silently fall through to CLONE ('share' from YAML meaning SHARE).
     const stateMode = this._getOption('stateMode') as unknown;
@@ -2926,52 +2925,7 @@ export class Application<S extends RapidContextState = RapidContextState>
         });
       }
     }
-    const uploads = this._getOption('uploads') ?? {};
-    if (
-      uploads.maxSize !== undefined &&
-      (!Number.isInteger(uploads.maxSize) || uploads.maxSize < 1)
-    ) {
-      throw new RapidError('RAPID_CONFIG', {
-        message: 'uploads.maxSize must be a positive integer number of bytes',
-        details: { key: 'uploads.maxSize', value: uploads.maxSize },
-      });
-    }
-    // `null` is YAML's `allowedExtensions:` with no value — the empty list
-    // (the parser treats nullish as deny); anything else non-array is a typo.
-    if (
-      uploads.allowedExtensions !== undefined &&
-      uploads.allowedExtensions !== null &&
-      !Array.isArray(uploads.allowedExtensions)
-    ) {
-      throw new RapidError('RAPID_CONFIG', {
-        message:
-          'uploads.allowedExtensions must be an array of dot-prefixed extensions (omit it, or [], to refuse every upload)',
-        details: {
-          key: 'uploads.allowedExtensions',
-          value: uploads.allowedExtensions,
-        },
-      });
-    }
-    for (const ext of uploads.allowedExtensions ?? []) {
-      // The parser compares `extname(name).toLowerCase()` — `png` or
-      // `.PNG` could never match, so every upload would 415 with no hint.
-      if (!/^\.[a-z0-9]+$/.test(ext)) {
-        throw new RapidError('RAPID_CONFIG', {
-          message:
-            `uploads.allowedExtensions entry '${ext}' must be lowercase and dot-prefixed (e.g. '.png')`,
-          details: { key: 'uploads.allowedExtensions', value: ext },
-        });
-      }
-    }
-    if (
-      uploads.maxFiles !== undefined &&
-      (!Number.isInteger(uploads.maxFiles) || uploads.maxFiles < 1)
-    ) {
-      throw new RapidError('RAPID_CONFIG', {
-        message: 'uploads.maxFiles must be a positive integer',
-        details: { key: 'uploads.maxFiles', value: uploads.maxFiles },
-      });
-    }
+    assertUploads(this._getOption('uploads') ?? {});
     const shutdownSignals = this._getOption('shutdownSignals')!;
     if (
       !Array.isArray(shutdownSignals) ||

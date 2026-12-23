@@ -20,7 +20,7 @@ when it is raised, and how to raise and read errors in your own code.
 - **Every 500 is opaque in PRODUCTION** — `Internal server error`, whatever
   its code; other 5xx keep their generic default (`Request timed out`).
 - The same envelope goes out on every transport: JSON on HTTP, an error frame
-  on sockets, a failed outcome on jobs; HTML when the UI layer resolves a
+  on sockets; HTML when the UI layer resolves a
   request to a page.
 
 ---
@@ -100,10 +100,10 @@ mismatch); they are only ever thrown by name.
 | Code                            | Status | PRODUCTION message                                       | Raised when                                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------------- | ------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `RAPID_UNHANDLED`               | 500    | Internal server error                                    | Anything thrown that is not a `RapidError` or a guardian failure. The real message/stack live in `debug`.                                                                                                                                                                                                                                                          |
-| `RAPID_CONFIG`                  | 500    | Internal server error                                    | A bad option at boot or at a factory (`cors({ maxAge: -1 })`, `timeout(0)`, an unknown `authorize()` module). Usually at `initialize()`/`start()` or when a factory is called; a few misuses surface per request instead: a signing feature (`session()`, `csrf()`, `{ signed: true }`) with no app `secret`, `fetch()` on an app with socket commands.            |
+| `RAPID_CONFIG`                  | 500    | Internal server error                                    | A bad option at boot or at a factory (`cors({ maxAge: -1 })`, `timeout(0)`, an unknown `authorize()` module). Usually at `initialize()`/`start()` or when a factory is called; a few misuses surface per request instead: a signing feature (`session()`, `csrf()`, `{ signed: true }`) with no app `secret`.                                                      |
 | `RAPID_VALIDATION_FAILED`       | 400    | Request validation failed                                | A guardian schema failed (`details.fields`), a malformed JSON/form body, a rejected encrypted payload (`details.reason`).                                                                                                                                                                                                                                          |
 | `RAPID_QUERY_INVALID`           | 400    | Invalid query                                            | The query string breached `server.query` caps (filters, sorts, value length, array items).                                                                                                                                                                                                                                                                         |
-| `RAPID_RESPONSE_INVALID`        | 500    | Internal server error                                    | A reply rapid cannot send: a redirect that would leave the origin, a 1xx status, a bad cookie name, a handler writing after `respond()`.                                                                                                                                                                                                                           |
+| `RAPID_RESPONSE_INVALID`        | 500    | Internal server error                                    | A reply rapid cannot send: a redirect that would leave the origin, a 1xx status, a bad cookie name, a handler returning something that is not a reply, a handler writing after `respond()`.                                                                                                                                                                        |
 | `RAPID_TEMPLATE_RENDER`         | 500    | Internal server error                                    | A UI template, layout, `title`/`meta` callback or view projection threw while rendering.                                                                                                                                                                                                                                                                           |
 | `RAPID_UNAUTHENTICATED`         | 401    | Authentication required                                  | No usable credential (`pactAuth` with `optional: false`, `authorize()` on an anonymous request, a login route rejecting a password), or a declared `access` refused for an anonymous caller (`details: { access }`, the route pattern only in `debug.action`).                                                                                                     |
 | `RAPID_ACCESS_DENIED`           | 403    | Access denied                                            | An identified caller is refused: a declared `access` the binding denies (`details: { access }`, the route pattern only in `debug.action`), `authorize(module, permission)` without the grant (`details: { module, permission }`, plus `tenant` when tenant-scoped), or a guarded middleware on a transport it does not support (`details: { transport, guards }`). |
@@ -161,12 +161,11 @@ dropped).
   `debug`; and the access line (`logger.access`) carries the `code` with the
   status and duration. Correlate on `requestId`.
 - **In tests.** `app.fetch(new Request(...))` returns the JSON envelope;
-  `app.triggerJob('name')` returns an outcome with `status`; a socket command
-  rejects with `{ code, message, data? }`.
+  a socket command rejects with `{ code, message, data? }`.
 - **`RapidError.from(x)`** is exported for app-level boundaries (a queue
   consumer, a CLI) that want the same normalisation.
 
-## Sockets and jobs
+## Sockets
 
 A socket command's failure rides rpc's error frame as `{ code, message,
 data? }`. A framework error keeps its code; a handler-authored error reply
@@ -175,9 +174,7 @@ registry code for that exact status (`409` → `RAPID_CONFLICT`, `404` →
 `RAPID_NOT_FOUND`); a status with no registry code falls back by class —
 `RAPID_VALIDATION_FAILED` for 4xx, `RAPID_UNHANDLED` for 5xx — and keeps its
 content as `data`, so a socket
-client learns the same thing an HTTP client would. A job's failure becomes
-its outcome's `status` and is logged the same way; `app.triggerJob()` returns
-it instead of throwing.
+client learns the same thing an HTTP client would.
 
 ---
 

@@ -1,9 +1,9 @@
 # rAPId — Design record
 
-**Status: as built, 2026-09-08.** This is the one design document for the
+**Status: as built, 2026-12-24.** This is the one design document for the
 package. It consolidates the earlier records (core design 2026-08-10, modules
 round 2026-08-14, UI rounds 2026-08-23 to 2026-09-06, auth design 2026-08-26
-to 2026-09-08) into a description of what rapid is, why each part is shaped
+to 2026-09-08, transport-only 2026-12-24) into a description of what rapid is, why each part is shaped
 the way it is, and which alternatives were considered and rejected so they
 are not re-proposed. It is publish-excluded: consumer-facing behaviour lives
 in [README.md](./README.md) and [docs/](./docs/); the backlog lives in
@@ -14,7 +14,7 @@ Contents: [Problem](#1-the-problem-and-the-stance) · [Placement](#2-placement)
 · [Ontology](#3-ontology) · [Invocation cycle](#4-the-invocation-cycle) ·
 [Routing, versioning, surfaces](#5-routing-versioning-and-surfaces) ·
 [Middleware](#6-middleware) · [Context and response](#7-context-and-response) ·
-[Errors](#8-errors-and-disclosure) · [Decorators and modules](#9-decorators-binders-and-modules)
+[Errors](#8-errors-and-disclosure) · [Routes, binders, the bridge](#9-routes-binders-and-the-bridge)
 · [Dependency injection](#10-dependency-injection) · [Auth](#11-authentication-and-authorization)
 · [UI layer](#12-the-ui-layer) · [Configuration](#13-configuration-doctrine) ·
 [Observability](#14-observability) · [Testing](#15-testing-doctrine) ·
@@ -36,16 +36,16 @@ ontology and a heavy abstraction tax.
 rapid's niche is **organisational opinions at scale without the metadata
 machinery**, built by composing the suite it lives in: radrouter (routing),
 guardian (validation), doctor (DI), slogger/tracer/ambient (observability),
-pact (auth), norm (data), rpc (websockets), cronus (jobs), compat (runtime
-portability).
+pact (auth), norm (data), rpc (websockets), modulator (business code, jobs,
+events), compat (runtime portability).
 
 The stance that follows from it, and that every later decision honours:
 
 - **rapid is a transport adapter, not an application framework.** It binds
-  handlers to HTTP requests, socket frames and job firings and runs them
-  through one cycle. How the app constructs its objects, talks between
-  modules or owns its database is the app's business (with a blessed module
-  tier and DI container available, never required).
+  handlers to HTTP requests and socket frames and runs them through one
+  cycle. How the app constructs its objects, talks between modules or owns
+  its database is the app's business; the bridge serves modulator classes
+  and rapid's core does not import it.
 - **Explicit composition, never discovery.** No filesystem scanning, no
   import-time registration. What you hand the app is what it serves; two
   apps in one process never see each other's routes.
@@ -65,9 +65,9 @@ rapid lives in the TundraLibs monorepo as the integrator keystone and is
 designed for extraction: nothing in the suite imports it (a leaf in the
 dependency graph), it reaches siblings only through their public seams, and
 its docs are self-contained under `packages/rapid/`. One package with
-subpaths (`./context`, `./decorators`, `./endpoints`, `./errors`,
-`./middlewares`, `./middlewares/pact`, `./modules`, `./testing`, `./types`,
-`./ui`, `./cli`). The name is rAPId (Rapid API Development); the package is
+subpaths (`./binders`, `./bridge`, `./context`, `./endpoints`, `./errors`,
+`./middlewares`, `./middlewares/pact`, `./testing`, `./types`, `./ui`,
+`./cli`). The name is rAPId (Rapid API Development); the package is
 lowercase `rapid`.
 
 ## 3. Ontology
@@ -77,28 +77,25 @@ lowercase `rapid`.
   brand-gated so an app can never skip validation.
 - A **transport** delivers invocations: HTTP (requests, plus static files
   and the UI runtime), SOCKET (websocket command frames over the same
-  listener, composed on `@tundralibs/rpc`), JOB (cron firings, composed on
-  `@tundralibs/cronus`). Transports are adapters: the same app serves from a
+  listener, composed on `@tundralibs/rpc`). Transports are adapters: the same app serves from a
   listener (`start()`) or a fetch handler (`fetch()`, Workers).
-- An **invocation** is one handler run: a request, a frame, a firing. Every
-  invocation gets a **context** (`HTTPContext`, `SOCKETContext`,
-  `JOBContext`) over one abstract `Context` with a uniform surface (`type`,
+- An **invocation** is one handler run: a request, a frame. Every
+  invocation gets a **context** (`HTTPContext`, `SOCKETContext`) over one abstract `Context` with a uniform surface (`type`,
   `requestId`, `action`, `args`, `state`, `auth`, `response`, `respond()`).
 - A **handler** is `(ctx) => reply | Promise<reply>` where the reply is the
   closed envelope `{ content, status?, headers?, cookies?, redirect? }`.
-  Registered Oak-style (`app.get()`, `app.socket()`, `app.job()`) or as a
-  decorated method on a class (`@GET`, `@SOCKET`, `@JOB`) — both funnel into
-  the same registration core.
+  With `bind` it is `(...args) => reply` instead. Registered with
+  `app.get()` / `app.socket()` or as a row of the bridge's route table; both
+  end in the same registration core.
 - **Middleware** is `(ctx, next)` and universal: one onion runs on every
   transport's invocation. Transport-specific behaviour is a scope helper or
   a `ctx.type` branch, never a second pipeline.
-- A **module** is a class whose decorated methods are handlers. The richer
-  `RapidModule` tier adds identity, declared events, a scoped logger,
-  `emit`/`invoke`, and a lifecycle, hosted by a `ModuleRuntime`.
+- A **module** is modulator's, not rapid's: a class whose published
+  operations carry their own permission, input schemas and documentation.
 
 ## 4. The invocation cycle
 
-One spine, `Transport._invoke`, shared by all three transports:
+One spine, `Transport._invoke`, shared by both transports:
 
 1. **Resolve** (HTTP only): trailing slash normalised → api prefix stripped
    and the surface decided → path-mode version stripped → route matched.
@@ -107,10 +104,9 @@ One spine, `Transport._invoke`, shared by all three transports:
 2. **Context** built with the correlation id: a safe inbound
    `headers.requestId` value is adopted, otherwise
    `Application.requestIdGenerator()` mints one.
-3. **Ambient scope** opened (`@tundralibs/ambient`) carrying `requestId`,
-   the app container and, for modules, the invoke frame — so `app.log`,
-   `inject()` and nested `invoke()` all see the right request without any
-   threading. **Tracer span** opened when a tracer is configured; nothing is
+3. **Ambient scope** opened (`@tundralibs/ambient`) carrying `requestId`
+   and the app container — so `app.log` and `inject()` see the right request
+   without any threading. **Tracer span** opened when a tracer is configured; nothing is
    paid when it is not.
 4. **The onion**: the universal chain (`app.use`) then the route/command
    chain, each composed once at registration, then the handler. A **sync
@@ -124,7 +120,7 @@ One spine, `Transport._invoke`, shared by all three transports:
    `app.onError` may override, `payload(mode)` shapes the body.
 7. **Finalize**: HTTP materialises the `Response` (`respond()` is the point
    of no return), stamps the request id, echo headers and `x-response-time`;
-   SOCKET returns the frame envelope; JOB returns the outcome.
+   SOCKET returns the frame envelope.
 8. **Access line** written after finalize (`logger.access`), so it reports
    the status actually sent.
 
@@ -145,8 +141,8 @@ optional layer). Middleware handles what core won't.
   per route; `server.versioning.mode` decides where a request declares its
   version (`header`, `accept` vendor tag, or a leading `path` segment that is
   stripped so the router, static files and OpenAPI all see the clean path).
-  `@Module({ version })` sets a default, `@GET(path, { version })` overrides,
-  neither set means the unversioned slot. Purely additive.
+  A group's `version` is a default, the route's own overrides, neither
+  means the unversioned slot. Purely additive.
 - **A request has a surface** (`ui` or `api`), decided once before routing
   from `server.api: { hosts?, prefix?, trustForwardedHost? }` and
   `ui.enabled`. The api surface is _a smaller route table with no
@@ -157,11 +153,11 @@ optional layer). Middleware handles what core won't.
   rewritten (`ctx.href()` is the explicit opt-in); a path-shaped redirect that
   would resolve to another origin is refused on both the navigation and the
   swap path.
-  _Rejected for the same need_: mount-time prefixes, mount groups,
+  _Rejected for the same need_: mount-time prefixes,
   per-replica module selection, a `host` constraint in radrouter (each splits
   the app by declaration against the one-route-two-faces thesis), a `strict`
   ui mode, `Vary: Host`, auto-generated OpenAPI `servers`, a ui-origin for
-  cross-surface redirects, module-level `prefer`.
+  cross-surface redirects, group-level `prefer`.
 
 ## 6. Middleware
 
@@ -176,23 +172,14 @@ because a handler rejection after the middleware returned would otherwise be
 an unhandled rejection.
 
 **Three registration points, no more.** `app.use()` (universal — every
-transport), route/command-scoped (inline before the handler on a plain
-route; the `middleware` option on `@GET`/`@SOCKET` and, for a whole class,
-on `@Module` — the decorator records the same chain the plain call takes,
-module entries first), and `@Use` on a `RapidModule` method, which guards
-module-to-module `invoke()` **only** — never a transport request. Within a
-level, order is registration order; there are no priority numbers (priority
-integers turn ordering into archaeology). Jobs have no per-registration
-chain by design — a scheduler firing has no caller to guard against;
-`onlyJOB` scopes the universal chain.
+transport), a group's chain, and a route's or command's own, inline before
+the handler. Within a level, order is registration order; there are no
+priority numbers (priority integers turn ordering into archaeology).
 
-**Universal by default, scoped by wrapper.** `onlyHTTP` / `onlySOCKET` /
-`onlyJOB` skip other transports; `guardHTTP` / `guardSOCKET` / `guardJOB`
-reject them with 403 (fail-closed, for auth-class middleware that must never
+**Universal by default, scoped by wrapper.** `onlyHTTP` / `onlySOCKET`
+skip the other transport; `guardHTTP` / `guardSOCKET` reject it with 403 (fail-closed, for auth-class middleware that must never
 be silently bypassed); `onlyApi` / `onlyUi` gate by HTTP surface and **run**
-off-HTTP (`onlyApi(authenticate)` must never unguard a socket frame). A job
-skipped by middleware is a distinct, logged outcome (`handlerRan: false`),
-not a silent success. Scope metadata (`MIDDLEWARE_SCOPE`) is informational;
+off-HTTP (`onlyApi(authenticate)` must never unguard a socket frame). Scope metadata (`MIDDLEWARE_SCOPE`) is informational;
 the framework attaches no behaviour to it — an earlier boot diagnostic built
 on it was removed as noise.
 
@@ -240,8 +227,7 @@ is an ordinary route and the one shape).
 - **One closed reply type** across transports: `{ content: string | object
   | Uint8Array | stream; status?; headers?; cookies?; redirect?; notice? }`
   with no index signature (a typo'd key is a compile error). Each context
-  _interprets_ it in its `response` setter: HTTP consumes everything; JOB
-  reads `status` as the outcome; SOCKET takes content and status and rejects
+  _interprets_ it in its `response` setter: HTTP consumes everything; SOCKET takes content and status and rejects
   a 3xx or a stream at set time (it would otherwise launder into an ok
   envelope). Generic middleware therefore writes one literal on any context.
 - **Setter semantics** are what make post-processing safe: `status` is
@@ -259,21 +245,19 @@ is an ordinary route and the one shape).
   response. Uploads are hardened in one place (size caps, extension
   allow-list that is empty by default, magic-byte check, ULID disk names,
   unconditional cleanup).
-- **`ctx.args` is uniform**: `params` (route params / frame payload / job
-  args), `query` (parsed `$op` filters and sorts under DoS caps, lazily, HTTP
+- **`ctx.args` is uniform**: `params` (route params / frame payload), `query` (parsed `$op` filters and sorts under DoS caps, lazily, HTTP
   only), `paging` (clamped, never throws). Headers are envelope, never args.
 - **State** is built per invocation from `app.state` by `stateMode`:
   `CLONE` (deep copy, unclonable values kept by reference rather than
   dropped), `PROTOTYPE` (writes shadow), `SHARE` (one object). Typed once by
   the app.
 - **`ctx.auth`** is a write-once bag set by whatever authenticates; it is
-  per-invocation, never shared through state, and it rides the module
-  `invoke()` seed so guards inside a module see the caller's identity.
+  per-invocation, never shared through state, and the bridge makes a
+  module's caller from it.
 - **No logger on the context.** slogger's context provider plus ambient
-  already correlate every line; `app.log` / a module's `this.log` are the
-  loggers. `ctx.publish()` lives on the base so an HTTP handler or a job can
-  push to socket subscribers. `ctx.detach()` registers abandoned work the job
-  transport must wait for (so cronus's overlap guard stays held).
+  already correlate every line; `app.log` is the logger.
+  `ctx.publish()` lives on the base so an HTTP handler can push to socket
+  subscribers.
 
 ## 8. Errors and disclosure
 
@@ -293,71 +277,44 @@ is an ordinary route and the one shape).
   asymmetry (guardian first-class, everything else explicit) is deliberate.
 - Realm-safe normalisation duck-types on `context.code`; `instanceof` proved
   unreliable across re-imports in both prior implementations.
-- The same envelope goes out on every transport (JSON, socket error frame,
-  job outcome) and, on the ui surface, as an HTML error page through a
+- The same envelope goes out on every transport (JSON, socket error frame) and, on the ui surface, as an HTML error page through a
   closed template registry. Codes flagged `specific` (the idempotency trio)
   are never derived from a bare status, so a handler's own 422 is not
   mislabelled.
 
-## 9. Decorators, binders and modules
+## 9. Routes, binders and the bridge
 
-- **TC39 standard decorators only.** No `experimentalDecorators`, no
-  `emitDecoratorMetadata`, no reflect-metadata, no parameter decorators
-  (they cannot see or constrain the parameter type, so schema and
-  annotation drift). Decorators are metadata-only: they never wrap the
-  method, so `new Users().find('7')` runs in a unit test with no app.
-- **Bindings live in the method decorator as a tuple** (`bind: [param('id'),
-  payload(Schema)]`); the tuple types the method signature. Without a
-  validator `param` is `string` and `payload` is `unknown` — a type is earned
-  through a validator, never asserted. A schema object bound with
-  `payload()` both validates and documents the body; only the body documents
-  (context-derived binders are not part of the request contract).
-- **The registry is per class, keyed by method name**, in the class's own
-  `Symbol.metadata` object (polyfilled idempotently at load). Name keying
-  removed the wrapping-decorator stacking footgun; per-class buckets keep a
-  subclass from mutating its parent's records; a subclass that overrides a
-  decorated method must re-decorate or mounting fails loudly (a route bound
-  to a method the instance no longer runs is the silent-loss family).
-- **Discovery is what the caller hands over.** `app.module(instance)` binds
-  instances you built; `app.modules({ modules: [namespace] })` enumerates the
-  exports of an `import()` namespace (a second `import()` is a cache hit, so
-  a second app can mount the same file — the property a side-effect registry
-  can never have). No global list, no retention, no leakage.
-- **The `RapidModule` tier** adds `name`/`namespace` identity, declared
-  `events` (validated at mount; a subscription to an undeclared event fails
-  `finalize()` before anything is wired), `emit` (subscriber isolation; a
-  throwing subscriber is logged with its own message and never touches the
-  emitter), `invoke` (module-to-module, through the cycle, with a copy of the
-  caller's state and its auth; the target's `@Use` guards run; a denial is a
-  403 envelope, not a throw), `init`/`dispose` hooks (mount order / reverse),
-  and `this.log`/`this.config`. `reply(status, content)` is the explicit
-  envelope; a domain object with a `content` key stays content — the runtime
-  never guesses.
-- **Prefix and namespace** are different joins on purpose: `prefix` joins
-  HTTP paths; `namespace` dots onto flat socket command and job names.
-- **Route middleware is a decorator option, not a decorator.** `@GET(path,
-  { middleware })` / `@SOCKET(command, { middleware })` / `@Module(name, {
-  middleware })` are recorded as data and handed to the same `route()` /
-  `socket()` call a plain registration makes, so the entries, the
-  SHARE-mode boot check and OpenAPI see one shape. Entries are validated at
-  decoration time (a factory not called fails at import). A `@Guard`-style
-  method decorator was rejected: it would look like `@Use`, which runs on
-  `invoke()` only, and stacking order would start to matter again.
-- **Delivery semantics** are in-process and at-most-once by design; the bus
-  is a seam for a durable sibling later. Synchronous cross-module reads are a
-  boundary smell first and `invoke()` second.
+- **rapid has no module system.** It had one, with decorators for routes,
+  sockets, jobs and events, and it was removed on 2026-12-24: business code
+  written against it could not be reused by a second app, a scheduler or a
+  command line without rapid, and a class mixed what an operation means with
+  how it is reached. Modulator holds the first; a route holds the second.
+- **Two ways to declare a route**: `app.get()` and its siblings, and the
+  bridge's route table, which maps a verb and a path to a module's operation
+  and ends in the same `route()` call. Both are read from one registry by
+  OpenAPI, the audits, the SDK generator and the composer.
+- **A tuple types the handler** (`bind: [param('id'), payload(Schema)]`).
+  Without a validator `param` is `string` and `payload` is `unknown` — a type
+  is earned through a validator, never asserted. A schema object bound with
+  `payload()` both validates and documents the body.
+- **`app.group()` is the only grouping**: a prefix or several, the options
+  that make sense for many routes, and middleware. It cannot nest and holds
+  no state. A route's `undefined` never unsets a group's option, so an unset
+  `access` cannot open a guarded group.
+- **A composed page's part is a route.** It runs in-process under the page's
+  request, behind its own `access` and its own middleware, through its own
+  cache entry. There is no other in-process call between routes: two routes
+  that share work share a function.
 
 ## 10. Dependency injection
 
 Each app owns `app.container`, a child of the global doctor: it reads global
-registrations but holds its own instances, so two apps never share module
-instances and a test can `stock()` a fake into one app. The container is
+registrations but holds its own instances, so two apps never share an
+instance and a test can `stock()` a fake into one app. The container is
 pinned on the ambient bag per invocation, so `inject()` resolves against the
-right app even after an `await`. `app.modules()` constructs zero-argument
-`RapidModule` classes (or dispenses ones doctor knows); anything with
-constructor arguments is handed over as an instance. Modules are singletons;
-per-request facts arrive on the context or as bound arguments, never as
-request-scoped providers.
+right app even after an `await`. A modulator host given `container: app.container` puts its
+modules there too. Per-request facts arrive on the context or as bound
+arguments, never as request-scoped providers.
 
 ## 11. Authentication and authorization
 
@@ -376,8 +333,7 @@ request-scoped providers.
    { binding, authorize, login, logout, refresh, me }`, glue over pact 0.8's neutral
    `createPactMiddleware` core exactly like pact's own express/hono/oak
    adapters. rapid keeps only what pact leaves to the framework: the bearer
-   cookie carrier, sockets authenticating from the upgrade request, jobs
-   passing through, rapid's error codes, `ctx.rawPayload` for the body
+   cookie carrier, sockets authenticating from the upgrade request, rapid's error codes, `ctx.rawPayload` for the body
    digest, `_replacePayload` for a decrypted body, sealing the response
    after `next()`. The wire contract (carriers, the RFC 9421 template with
    frozen keys, timestamp freshness, response signing, JWE payloads) is
@@ -388,8 +344,7 @@ present-but-invalid → 401, never anonymous; one `WWW-Authenticate` challenge
 listing what `authenticate` accepts; no pact reason code on the wire (an
 account oracle) — the reason is logged; `authorize(module, permission)` is
 typed by the instance's catalog and checked when called, so a typo fails at
-import, not on the first request; `authorize` fails closed on jobs (no
-identity there); a stale bearer COOKIE is cleared and treated as anonymous
+import, not on the first request; a stale bearer COOKIE is cleared and treated as anonymous
 (a browser keeps sending it, and a 401 would lock the user out of `/login`),
 while a failing header credential stays a 401. Storage is pact's hooks over
 the app's data layer (norm);
@@ -397,7 +352,7 @@ caching the principal belongs in the app's `getUser` hook, never in the
 middleware, because that would bypass pact's revocation checks.
 
 _Rejected_: registering pact on the app or via a doctor label resolved at
-factory time (a decorator-level `authorize` evaluates at import, before any
+factory time (a file-level `authorize` evaluates at import, before any
 `main.ts` could stock one); a `pact(options)` initialiser that owned the
 instance; per-scheme middlewares (`bearerAuth()`, `hmacAuth()`); a public
 `can()` helper; caching the principal in rapid; `app.provide/get` sugar.
@@ -419,7 +374,7 @@ Decisions that define it:
   trusted markup. Synchronous only; a template that needs to await is a
   handler that returned too little.
 - **Three layout tiers, fixed nesting**: an irreplaceable app `core` (the
-  document), a swappable module/route `layout` (route → `@Module` → app
+  document), a swappable group/route `layout` (route → group → app
   default; `false` opts out), and the content fragment composed from plain
   functions. `title` flows to both wrappers, `meta`, `head` and `bodyEnd`
   to the core. No deeper mechanism exists or will.
@@ -458,7 +413,7 @@ Decisions that define it:
   (JSON with every character from U+007F up `\uXXXX`-escaped, so the value
   is ASCII and never carries CR/LF) and the runtime fires `rapid:notice`
   after `rapid:swapped`; a page gets `view.notice` and becomes private. JSON
-  replies without a redirect, the api surface, JOB and SOCKET drop it
+  replies without a redirect, the api surface and SOCKET drop it
   unchecked. Beside a
   `redirect` on the ui surface, templated route or not, it rides a one-shot
   cookie (`ui.noticeCookie`, signed with the app `secret`, HttpOnly, Secure,
@@ -490,7 +445,7 @@ section-level error templates.
 
 - `initialize()` takes plain options or a directory; the `Application` set
   becomes the options, every other set stays readable as `app.config` /
-  `ctx.config` / a module's `this.config` / the `config()` binder. Set names
+  `ctx.config` / the `config()` binder. Set names
   are lowercased file basenames; keys are case-sensitive.
 - **Every value validated at boot**, with the offending key in the error.
   Durations in seconds, sizes in bytes, header names as RFC 9110 tokens,
@@ -511,8 +466,8 @@ composed through ambient's context provider; tracer is opt-in (a span per
 invocation around the onion, inbound `traceparent` honoured, trace ids on
 log lines); metrics are opt-in (`server.metrics` → `app.meter`, a metro-man
 registry served by the `metrics()` endpoint — metro-man ships no scrape
-endpoint by design, so that route is rapid's). The meter records seven
-switchable families (invocation cycle, error codes, jobs, sockets,
+endpoint by design, so that route is rapid's). The meter records six
+switchable families (invocation cycle, error codes, sockets,
 middleware decisions, bodies, ui); a family that is off declares no series
 and its recorder is one boolean check, and with metrics off no meter exists.
 The latency histogram shares the arrival clock with `x-response-time` and
@@ -523,8 +478,7 @@ never carries client identifiers unless opted in.
 
 ## 15. Testing doctrine
 
-`client(app)` drives routes through `app.fetch` with no port; `harness()`
-boots the module system with stubs stocked into a fresh child container;
+`client(app)` drives routes through `app.fetch` with no port;
 `view()` builds a frozen view bag for template tests. A test must be able to
 fail: no assertion of what the type checker already proves. Everything runs
 on Deno, Bun and Node in CI; runtime-divergent behaviour is pinned per lane.
@@ -536,19 +490,19 @@ the honest limit.
 
 Collected here so they are not re-proposed:
 
-- Filesystem or glob module discovery (permanently out); import-time
+- A module system of rapid's own; route decorators; filesystem or glob route
+  discovery (permanently out); import-time
   registration; a global route registry.
 - Parameter decorators; `emitDecoratorMetadata`; reflect-metadata.
 - Priority numbers for middleware ordering; a second pipeline per transport;
   request-scoped DI providers.
 - A generic `Store<V>` seam for stateful middleware (hooks instead).
-- `Accept`-driven representation for templated routes; module-level
-  `prefer`; a `strict` ui mode; mount-time prefixes and mount groups;
+- `Accept`-driven representation for templated routes; group-level
+  `prefer`; a `strict` ui mode; mount-time prefixes;
   per-replica module selection; `Vary: Host`.
-- Registering pact on the app; doctor-label resolution at decorator time;
+- Registering pact on the app; doctor-label resolution at import time;
   per-scheme auth middlewares; caching principals in rapid.
 - A template language; `.html` template files; curated CSS-framework API;
   SPA history with a DOM cache; async templates.
 - Auto-rewriting redirects onto the api prefix.
-- Durable or distributed events inside rapid (a sibling's job behind the
-  seam); cursor paging in v1; a "secure data" context bag.
+- Jobs and events inside rapid (modulator's); cursor paging in v1; a "secure data" context bag.

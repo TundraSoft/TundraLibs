@@ -6,10 +6,10 @@
  */
 
 /**
- * What `payload(Schema, { parse: { api, ui } })` gives the method: the body
+ * What `payload(Schema, { parse: { api, ui } })` gives the handler: the body
  * tagged with the surface it arrived on, so checking `surface` narrows
  * `body`. Each side is the schema's type where that surface parses and
- * `unknown` where it receives the raw body. A socket frame or a job counts
+ * `unknown` where it receives the raw body. A socket frame counts
  * as `'api'`.
  */
 export type RapidSurfacePayload<TApi, TUi> =

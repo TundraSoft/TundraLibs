@@ -5,7 +5,7 @@
  * `await getSession(ctx)`), and the save/rolling-refresh phase runs only
  * for touched sessions. A request that never reads the session — an
  * asset, `/healthz`, a session-free API route — costs ZERO store
- * round-trips and zero HMAC work. HTTP-only (a no-op on SOCKET/JOB).
+ * round-trips and zero HMAC work. HTTP-only (a no-op on SOCKET).
  * The id is signed with `@tundralibs/crypt` HMAC, so a tampered cookie
  * is rejected. Two expiries: a rolling idle TTL and a hard absolute cap
  * — the idle window slides on requests that ACCESS the session, so real
@@ -156,11 +156,13 @@ export function memorySessionHooks(
 
 /** Symbol under which the lazy session loader rides the (per-request) ctx. */
 const SESSION: unique symbol = Symbol('rapid.session');
-type WithSession = { [SESSION]?: () => Promise<RapidSession> };
+type WithSession = {
+  [SESSION]?: (reader: object) => Promise<RapidSession>;
+};
 
 /**
  * The session for the current request — `await` it — or `undefined` when
- * {@link session} is not installed (or the invoke is not HTTP). The first
+ * {@link session} is not installed (or the invocation is not HTTP). The first
  * call verifies the cookie and loads the record (memoized per request);
  * a request that never calls this never touches the hooks. Stored on the
  * per-request context instance — never `ctx.state` (which is shared
@@ -170,7 +172,7 @@ type WithSession = { [SESSION]?: () => Promise<RapidSession> };
 export function getSession<S extends RapidContextState = RapidContextState>(
   ctx: Context<S>,
 ): Promise<RapidSession> | undefined {
-  return (ctx as unknown as WithSession)[SESSION]?.();
+  return (ctx as unknown as WithSession)[SESSION]?.(ctx);
 }
 
 /**
@@ -327,9 +329,10 @@ export function session(options: SessionOptions = {}): RapidMiddleware {
     let loading: Promise<RapidSession> | undefined;
     // Every read of the session is a read of its cookie — the load is
     // memoised, so a cached route's handler would otherwise not be seen
-    // reading what an earlier middleware already loaded.
-    (ctx as unknown as WithSession)[SESSION] = () => {
-      (ctx as { _noteCookieRead?: (cookie: string) => void })
+    // reading what an earlier middleware already loaded. The reader is the
+    // context asking: a composed part's, not always this one.
+    (ctx as unknown as WithSession)[SESSION] = (reader) => {
+      (reader as { _noteCookieRead?: (cookie: string) => void })
         ._noteCookieRead?.(name);
       return loading ??= load();
     };

@@ -1,12 +1,12 @@
 # rAPId
 
 A cross-runtime API framework for Deno, Bun, Node.js and Cloudflare Workers.
-One application object registers HTTP routes, WebSocket (RPC)
-commands, and cron jobs, and runs them through a single universal
-middleware/context cycle — assembled either Oak-style from functions
-(`app.get(...)`, `app.use(...)`, `app.job(...)`) or from decorated classes
-(`@Module`/`@GET`/`@SOCKET`/`@JOB`). Observability is built in: structured
-logging (`@tundralibs/slogger`) is always on with per-request correlation,
+One application object registers HTTP routes and WebSocket (RPC) commands and
+runs them through a single middleware/context cycle. A route is a function
+(`app.get(...)`, `app.group(...)`) or a row of a route table over
+`@tundralibs/modulator` classes, where business code, scheduled jobs and
+events live. Observability is built in: structured logging
+(`@tundralibs/slogger`) is always on with per-request correlation,
 distributed tracing (`@tundralibs/tracer`) and metrics (`@tundralibs/metro-man`)
 are opt-in, and the transport layer is an adapter so the same app serves from a
 listening server (`app.start()`) or a fetch handler (`app.fetch(request)`).
@@ -17,7 +17,8 @@ listening server (`app.start()`) or a fetch handler (`app.fetch(request)`).
 ![Cloudflare Workers](https://img.shields.io/badge/Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white)
 
 > Pre-1.0. The API described here is real and verified against source; minor
-> releases may still move it.
+> releases may still move it. An app that used rapid's own modules, decorators
+> or jobs: see [the migration guide](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Migration).
 
 ## Installation
 
@@ -27,7 +28,7 @@ project's AI guide) in one step, adding `@tundralibs/rapid` itself as part of
 the scaffold:
 
 ```bash
-deno run -A jsr:@tundralibs/rapid/cli init my-api --module --norm --ui
+deno run -A jsr:@tundralibs/rapid/cli init my-api --norm --ui
 ```
 
 See [CLI](#cli) below for every command and flag. To add rapid to an
@@ -53,14 +54,14 @@ npx jsr add @tundralibs/rapid
 
 ## CLI
 
-| Command                                                                   | Does                                                                                                                                         |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init [name] [--module] [--norm] [--ui] [--with bootstrap\|pico] [--yes]` | Scaffold a project (interactive unless `--yes`).                                                                                             |
-| `upgrade [--dir .]`                                                       | Bump every `@tundralibs/*` dependency to its latest release.                                                                                 |
-| `modules [dir] [--check] [--force]`                                       | (Re)generate the barrel's `// rapid:start` to `// rapid:end` region (`--check`: fail when stale; no markers: `--force`).                     |
-| `health [url] [--path /healthz]`                                          | Hit a running app's health path; exit 0 on 2xx.                                                                                              |
-| `access <entry.ts> [--fail-on-undeclared] [--json]`                       | List every action with its `access` string; undeclared = public. `--fail-on-undeclared` exits 1 for CI.                                      |
-| `sdk <entry.ts> [--out ./sdk] [--name ClientName] [--strict-servers]`     | Write a typed client for the app's HTTP API ([guide](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-OpenAPI#a-typed-client-rapid-sdk)). |
+| Command                                                                      | Does                                                                                                                                         |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init [name] [--modulator] [--norm] [--ui] [--with bootstrap\|pico] [--yes]` | Scaffold a project (interactive unless `--yes`).                                                                                             |
+| `upgrade [--dir .]`                                                          | Bump every `@tundralibs/*` dependency to its latest release.                                                                                 |
+| `routes <entry.ts> [--json]`                                                 | List every route: verb, path, surface, access, and the module, command, permission and effect of a route-table row.                          |
+| `health [url] [--path /healthz]`                                             | Hit a running app's health path; exit 0 on 2xx.                                                                                              |
+| `access <entry.ts> [--fail-on-undeclared] [--json]`                          | List every route and socket command with its `access` string; undeclared = public. `--fail-on-undeclared` exits 1 for CI.                    |
+| `sdk <entry.ts> [--out ./sdk] [--name ClientName] [--strict-servers]`        | Write a typed client for the app's HTTP API ([guide](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-OpenAPI#a-typed-client-rapid-sdk)). |
 
 `init` has **no runtime prompt** — both `deno.json` and `package.json` are
 always written (every package in this monorepo ships both), so the scaffold
@@ -68,7 +69,8 @@ runs on Deno, Bun, or Node unmodified; there's no Docker or CI-workflow
 generation in this pass. The `deno.json` sets `"nodeModulesDir": "none"`:
 Deno resolves npm packages from its own cache and never writes
 `node_modules`, which stays with `npm install` or `bun install`.
-`--module` adds the module system (a sample `Greeter` module); `--ui`
+`--modulator` keeps the business code in `@tundralibs/modulator` classes (a
+sample `Greeter`) served through a route table; `--ui`
 scaffolds the three-tier UI starter (core + layout + a templated page on
 `server.static`), and `--with bootstrap|pico` adds a self-hosted CSS
 framework under `public/vendor/`; `--yes` accepts every default
@@ -83,16 +85,15 @@ never changes when you switch dialects.
 Every scaffold also writes the project's AI guide: one entry point,
 `AGENTS.md` (with a checklist of what rapid already provides, for agents
 that read only that file), `.github/copilot-instructions.md` pointing at
-it, and the generated reference files — `rapid.agent.md`,
-`rapid-pact.agent.md` and `rapid-modules.agent.md` always, plus
+it, and the generated reference files — `rapid.agent.md`
+and `rapid-pact.agent.md` always, plus
 `rapid-ui.agent.md` / `norm.agent.md` for the layers you chose.
 `CLAUDE.md` `@`-imports `AGENTS.md` and every one of those files, so
 Claude Code loads them all rather than a link it may not follow. The guide is rendered for _this_
-project and _this_ rapid version: its module layout if you chose `--module`,
-the context API, the middleware catalog and the error registry (generated
+project and _this_ rapid version: its layout, the context API, the middleware catalog and the error registry (generated
 from the code), doc links pinned to the installed version, rapid's actual API
 (the `:id:` route grammar, the `{ content }` reply, `validated()`,
-`harness()`/`client()`), the org coding conventions fitted to an app, and the
+`client()`), the org coding conventions fitted to an app, and the
 verified shape of each `@tundralibs/*` package an agent may reach for
 (guardian, norm, oql, pact, cacher, id, crypt, restler, utils, slogger, …). If
 you chose `--norm`, that guide also carries a **real merge** of norm's own AI
@@ -202,7 +203,7 @@ you passed options or loaded from config.
 
 `name` is required (it is also the logging `appName`, max 30 chars). Common
 options: `mode` (`'DEVELOPMENT'` | `'PRODUCTION'`, default `'PRODUCTION'` —
-controls error disclosure and log level), `server`, `jobs`, `uploads`, `logger`,
+controls error disclosure and log level), `server`, `uploads`, `logger`,
 `tracer`, `stateMode`, and `shutdownTimeout`.
 
 ## Routing
@@ -218,9 +219,8 @@ middleware followed by the handler last.
 **`response` is required on every route that answers data.** It is what
 the OpenAPI document shows, what a generated client (`rapid sdk`) types
 its methods from, and what DEVELOPMENT checks each success reply against
-(`RAPID_RESPONSE_INVALID`, a 500, when the reply does not match). A plain
-route takes it in the options object, a decorated route in the decorator:
-`@GET('/users', { response: Users })`.
+(`RAPID_RESPONSE_INVALID`, a 500, when the reply does not match). It
+goes in the route's options.
 
 A JSON reply declares a schema. A
 [`@tundralibs/guardian`](https://jsr.io/@tundralibs/guardian) schema works
@@ -236,8 +236,8 @@ JSON names its kind instead:
 | `'stream'`   | a stream body                        | the same, marked `x-stream`       |
 | `'redirect'` | the `redirect` reply key             | `3XX` with a `location` header    |
 
-`{ body, status?, type? }` names the success status and the media type as
-well. `body` is a schema, `'text'`, `'bytes'` or `'stream'`; `status` is a
+`{ body, status?, type?, item? }` names the success status and the media type
+as well, and `item` what one line of an `application/x-ndjson` stream is. `body` is a schema, `'text'`, `'bytes'` or `'stream'`; `status` is a
 2xx that carries a body (a 204 is `'none'`); `type` is a `type/subtype`
 that replaces the default media type. Both are documentation: the handler
 still sends the status and the `content-type`. A non-2xx status or a
@@ -308,8 +308,8 @@ app.route('GET', '/report', { version: 'v2' }, () => ({
 `mode: 'header'` reads the `identifier` header; `'accept'` matches an
 `application/vnd.<identifier>.<version>+…` media type; `'path'` treats
 `identifier` as a capture regex over a leading path segment (stripped before
-routing). On the decorator API the same slot is set with `@GET(path, { version })`
-(and a module-wide default via `@Module({ version })`).
+routing). `app.group(prefix, { version: 'v2' })` sets the
+slot for several routes.
 
 ### Route cache
 
@@ -318,7 +318,7 @@ binds the store once — rapid builds the keys, the store holds the values:
 
 ```ts
 import { Application, memoryStore } from '@tundralibs/rapid';
-import { query } from '@tundralibs/rapid/decorators';
+import { query } from '@tundralibs/rapid/binders';
 
 const app = await Application.initialize({ name: 'api' });
 app.cache(memoryStore()); // one process; bind @tundralibs/cacher for a shared one
@@ -340,7 +340,7 @@ replaced) by the `key` binders — `query()`, `paging()`, `header()`,
 denied caller never reaches the store and the policy's answer is not in the
 key; only a 2xx data reply without cookies is stored, with its headers; each
 request still renders its own representation. A route whose binders read a
-channel the key does not carry fails at mount, and a handler that does so at
+channel the key does not carry fails at registration, and a handler that does so at
 run time — through `ctx.url` and `ctx.request` too — is served uncached (a
 warning; a throw in DEVELOPMENT). A header or a cookie is covered by name:
 `header('accept-language')` in the key does not cover a read of
@@ -349,7 +349,7 @@ The same goes for a `ctx.state` key this
 request's middleware set, such as a tenant or the rows it loaded: put
 `state('key')` in the key. A value already in the app's default state is
 shared, not per request, and needs no key. A composed tile inherits its
-route's cache, keyed by the action, so the page and a direct visit share one
+route's cache, keyed by the route, so the page and a direct visit share one
 entry. Requests that miss the same key at the same moment, in one process,
 share one run of the handler; a reply that is not stored is shared with no
 one. `rapid access` lists every cached route's policy; OpenAPI carries
@@ -371,11 +371,11 @@ app.cache({
 ## Middleware
 
 `app.use(...)` registers **universal** middleware — the outer onion, in order,
-on every transport's invocation cycle (HTTP requests, socket frames, and job
-firings alike). Narrow to a transport inside the middleware via `ctx.type`, or
+on every transport's invocation cycle (HTTP requests and socket frames
+alike). Narrow to a transport inside the middleware via `ctx.type`, or
 use the scope helpers. Route- and command-scoped middleware are passed inline
-before the handler — on a decorated route, through the `middleware` option of
-`@GET`/`@SOCKET` (one route) or `@Module` (every route in the class).
+before the handler; `app.group(prefix, ...middleware)` puts them before every
+route of a group.
 
 ```ts
 import { Application } from '@tundralibs/rapid';
@@ -390,7 +390,7 @@ The correlation id, the response time and the access log are the core's,
 not middleware: every HTTP response carries `x-request-id` (a validated
 inbound value is adopted, else one is minted) and `x-response-time` —
 rename or extend them under the `headers` option — and every invocation
-(request, socket frame, job firing) writes one access line through the
+(request, socket frame) writes one access line through the
 app's slogger — `GET /users 200 12ms` on a console, with `status`, `ms`,
 `matched`, `surface` and the error `code` as structured fields for
 logfmt/JSON handlers — level by outcome. Tune or silence it under `logger.access`
@@ -431,9 +431,9 @@ How the onion runs — `next()`'s contract, short-circuiting, post-processing,
 which headers survive an error, and how to write your own factory — is the
 first section of the [middleware catalog](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Middleware).
 Scope helpers turn a transport-specific middleware into a universal one:
-`onlyHTTP` / `onlySOCKET` / `onlyJOB` run it only on that transport (a no-op
-elsewhere), while `guardHTTP` / `guardSOCKET` / `guardJOB` run it there and
-**block** other transports (fail-closed — the right choice for auth):
+`onlyHTTP` / `onlySOCKET` run it only on that transport (a no-op
+elsewhere), while `guardHTTP` / `guardSOCKET` run it there and
+**block** the other transport (fail-closed — the right choice for auth):
 
 ```ts
 import { Application } from '@tundralibs/rapid';
@@ -443,80 +443,59 @@ const app = await Application.initialize({ name: 'api' });
 app.use(guardHTTP(timeout(5))); // seconds
 ```
 
-## Modules
+## Organising routes
 
-For larger apps, group routes/commands/jobs on decorated classes. Decorators are
-metadata-only (TC39 standard) — they never wrap the method. Mount a decorated
-instance with `app.module(instance)`:
+A file of routes is a function that takes the app and what the routes need.
+`app.group()` shares a prefix, options and middleware; `bind` hands the
+handler its arguments, read and validated, in place of the context:
 
 ```ts
 import { Application } from '@tundralibs/rapid';
-import { GET, Module, param } from '@tundralibs/rapid/decorators';
-import type { RapidContextResponse } from '@tundralibs/rapid';
+import { param } from '@tundralibs/rapid/binders';
 
-@Module('Users', { prefix: '/users' })
-class Users {
-  @GET('/:id:', { bind: [param('id')] })
-  find(id: string): RapidContextResponse {
-    return { content: { id } };
-  }
+type Store = { find(id: string): { id: string } };
+
+function users(app: Application, store: Store): void {
+  app.group('/users', { openapi: { tags: ['Users'] } }).get(
+    '/:id:',
+    { bind: [param('id')], openapi: { operationId: 'findUser' } },
+    (id) => ({ content: store.find(id) }),
+  );
 }
 
 const app = await Application.initialize({ name: 'demo' });
-app.module(new Users());
+users(app, { find: (id) => ({ id }) });
 ```
 
-`@Module` adds an HTTP `prefix` (paths only), a `namespace` (joined onto the flat
-`@SOCKET`/`@JOB` names), and a default route `version`. `prefix` and a route's
-path both accept a LIST, and the two multiply — `@Module('Users', { prefix: ['',
-'/:orgCode:'] })` serves every route in the class both tenant-scoped and
-unscoped from one declaration. Argument binders
-(`param`, `query`, `payload`, `paging`, `header`, `cookie`, `auth`, `session`,
-`connection`, `config`, `state`, `surface`, `clientAddress`) type the method signature via the decorator's `bind`
-tuple (all from `@tundralibs/rapid/decorators`; the root re-exports them too,
-except the `session` binder — the root's `session` is the middleware). `config('auth.hmac.maxSkew')` binds a value from the loaded config sets
-on any transport (the set is the file basename lowercased — `Auth.yaml` →
-`auth.…` — and the keys after it are case-sensitive; a missing path binds
-`undefined`); middleware reads the same sets via `ctx.config`.
+The binders are `param`, `query`, `payload`, `paging`, `header`, `cookie`,
+`auth`, `session`, `connection`, `config`, `state`, `surface` and
+`clientAddress`, from `@tundralibs/rapid/binders`; the root re-exports them too,
+except `session`, which is the middleware there. A path and a group's prefix
+both accept a LIST, and the two multiply: `app.group(['', '/:orgCode:'])`
+serves every route both unscoped and tenant-scoped. See the
+[routes guide](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Routes).
 
-**OpenAPI comes from the same declarations.** On a route,
-`{ summary, description, tags, operationId, security, response }` document the
-operation; on the module, `@Module('Users', { description, tags, security })`
-sets what its routes inherit. A module's `name` is its routes' default tag,
-its `namespace` their tag group (`x-tagGroups` — the namespace is the parent,
-the module the sub-module within it), its `description` the tag's. Bind the
-body with a schema **object** — `payload(UserSchema)` — and it is validated
-_and_ documented (`toOpenAPI()` becomes the request body); `payload(Schema.parse)`
-validates only. The same duality on the way out: give `response` a schema
-that can `parse` (a guardian schema as-is) and DEVELOPMENT mode enforces it —
-a success reply whose `content` fails the declared shape is a loud
-`RAPID_RESPONSE_INVALID` (500) instead of a response the docs lie about;
-PRODUCTION never runs the check, and an emitter-only `response` stays
-documentation-only. A route that does not answer JSON names a reply kind
-instead, and every data route needs one or the other (see
-[Declaring the response](#declaring-the-response)). Only the body documents: `auth`/`session`/`cookie` binders are
-context-derived, not part of the request contract. `security: ['bearerAuth']`
-emits the requirement (the scheme is declared for you); `[]` marks a route
-deliberately public. `operationId` defaults to `<Module>_<method>`.
+**OpenAPI comes from the same declarations.** A route's `openapi` option takes
+`{ summary, description, tags, operationId, security, paging }`, and a group's
+is what its routes start from. A schema **object** in a binder,
+`payload(UserSchema)`, validates _and_ documents; `payload(Schema.parse)`
+validates only. `response` documents the reply, and DEVELOPMENT checks it when
+the schema can `parse` (see [Declaring the response](#declaring-the-response)).
+`security: ['bearerAuth']` emits the requirement (the scheme is declared for
+you); `[]` marks a route deliberately public.
 
-Decorations are recorded by method **name** in the class's TC39 decorator
-metadata, so they compose freely with third-party decorators — a wrapping
-decorator (a timer, retry, cache) may sit above or below a rapid one; the route
-binds whatever function ends up installed under that name. `Symbol.metadata`
-is polyfilled by rapid itself at load time (idempotent, the standard
-`Symbol.for('Symbol.metadata')` fallback), so nothing is required of you.
-
-The richer `RapidModule` tier adds a lifecycle, a scoped logger, typed
-`emit`/`invoke`, and event wiring. Boot it **once** with
-`app.modules({ modules: [...] })` (before `start()`/`fetch()`); `stop()` disposes
-it in reverse order. See `examples/` for a full module-based app.
+**Business code that more than one app needs**, scheduled jobs and events
+belong in `@tundralibs/modulator` classes. `@tundralibs/rapid/bridge` maps
+verbs and paths onto their operations with a route table, and each operation
+brings its own permission, input checks and documentation. See the
+[bridge guide](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Bridge).
 
 ## Dependency injection
 
 Each `Application` owns `app.container` — a child of the global
 [`@tundralibs/doctor`](https://jsr.io/@tundralibs/doctor) `Doctor`. It reads the
 global's registrations but holds its own instances, so two apps in one process
-never share module instances. An `inject()` inside a handler resolves against
+never share an instance. An `inject()` inside a handler resolves against
 **this** app's container — even after an `await`, because the container rides the
 request's async context. `stock()` an override to scope a fake or a per-app
 implementation to one app alone:
@@ -535,10 +514,8 @@ app.container.stock(Clock, { now: () => new Date().toISOString() });
 app.get('/time', () => ({ content: { at: inject(Clock).now() } }));
 ```
 
-Module classes registered as `@Vial` are dispensed from the container too — one
-instance per app, read-through to the global registration — and a plain
-`RapidModule` that calls `inject()` in a field initializer resolves against the
-same container when the module system boots.
+A class registered as `@Vial` is dispensed from the container too: one
+instance per app, read-through to the global registration.
 
 ## Validation
 
@@ -559,18 +536,16 @@ failure, not a server bug. The rule, in order of precedence:
 
 ```ts ignore
 import { validated } from '@tundralibs/rapid';
+import { payload } from '@tundralibs/rapid/binders';
 import { z } from 'zod'; // any validator with a .parse
 
 const Body = z.object({ email: z.string().email() });
 
-class Users {
-  // guardian: no wrapper needed — a failure is already a 400.
-  // zod / custom: wrap in validated() or an unexpected throw is a 500.
-  @POST('/', { bind: [payload(validated(Body))] })
-  create(body: unknown): RapidContextResponse {
-    return { content: body };
-  }
-}
+// guardian: no wrapper needed — a failure is already a 400.
+// zod / custom: wrap in validated() or an unexpected throw is a 500.
+app.post('/users', { bind: [payload(validated(Body))] }, (body) => ({
+  content: body,
+}));
 ```
 
 > The asymmetry is deliberate: guardian is first-class, everything else is
@@ -612,8 +587,7 @@ app.get('/events', (ctx) =>
 
 A client disconnect cancels the stream, which returns the source iterator — so
 an `async function*`'s `finally` block runs and is the place to unsubscribe or
-release a cursor. Stream bodies are HTTP-only (a job or socket reply rejects
-one) and opaque to body-inspecting middleware: `etag` skips them (a content
+release a cursor. Stream bodies are HTTP-only (a socket reply rejects one) and opaque to body-inspecting middleware: `etag` skips them (a content
 hash would need the whole body) and `compress` pipes them chunk-wise.
 
 ## UI (`./ui`)
@@ -657,8 +631,8 @@ frozen `view` bag carries `requestId`/`path`/`query`/`csrfToken` and
 — **nothing from `ctx.auth`** unless the `ui.view` projection names the
 fields that may cross. Pages compose from THREE tiers: an irreplaceable
 app `core` (the document — head/css/scripts; `title`, `meta`, `head` and
-`bodyEnd` are its per-page slots), the swappable module/route `layout` nesting inside it
-(route → `@Module` → app default; `false` opts out), and the content
+`bodyEnd` are its per-page slots), the swappable group/route `layout` nesting inside it
+(route → group → app default; `false` opts out), and the content
 fragment built from plain view components. The small (~400-line) runtime
 (`GET /__rapid/ui.js`, ETag-revalidated) swaps fragments via `data-action` /
 `data-target` / `data-swap` attributes (`data-load` for lazy regions —
@@ -685,8 +659,8 @@ per interaction (`data-push` / `rapid.history.push()`), no DOM cache
 routes — `api.example.com/users` or `/api/users` answer JSON only (pages
 included; `uiOnly` routes are 404 there), `onlyApi()` / `onlyUi()` scope middleware per side;
 `ui.enabled: false` makes every request that surface. A dashboard declares
-its tiles — `compose: { stats: 'org:Organisations:stats', people: { action:
-'org:People:list', defer: true } }` on the page route — and rapid runs them
+its tiles — `compose: { stats: '/orgs/:code:/stats', people: { route:
+'/orgs/:code:/people', defer: true } }` on the page route — and rapid runs them
 in-process under the one request (each judged by its own `access` for the
 caller, rendered by its own template, a denied tile its 403 fragment),
 fetching every deferred one in a single `?parts=` follow-up. `htmlDocument()`, `withQuery()`, `when()` / `each()`
@@ -745,11 +719,11 @@ Every handler's replies, options and probe guidance are in the
 
 rAPId owns the auth bag and the `access` string, and interprets neither. An
 app binds an auth platform once, `app.auth({ authenticate, authorize })`:
-`authenticate` runs once per request, job run or module `invoke()` and its
+`authenticate` runs once per request or socket frame and its
 answer is `ctx.auth` (`undefined` = anonymous); every `access` string a
-route, socket command, job or `@Action` declares goes to `authorize`, as
+route or socket command declares goes to `authorize`, as
 written — `false` is 401 anonymous / 403 identified. **No `access` means
-public**, and `rapid access <entry.ts>` lists every action so that stays a
+public**, and `rapid access <entry.ts>` lists every one so that stays a
 decision. Declaring `access` with nothing bound fails boot
 (`RAPID_AUTH_UNBOUND`); a binding whose `authenticate` breaks answers
 declared actions 503, never anonymous. The `@tundralibs/pact` adapter at
@@ -821,10 +795,8 @@ app.get('/login', () => ({
 ```
 
 The reply `cookies` and `redirect` keys are **HTTP-only**: the HTTP context
-consumes them, and a job or socket reply **silently ignores** them (a job has
-no cookies, and a redirect never becomes a 3xx there). So a module method
-decorated for several transports can return them without branching on the
-transport.
+consumes them, and a socket reply **silently ignores** them, so a function
+shared by a route and a command can return them without branching.
 
 `session()` — store-backed, per-client state across requests, keyed by a
 signed id cookie with a rolling idle TTL and a hard absolute cap (both in
@@ -863,22 +835,22 @@ A signing feature used without a configured `secret` fails loudly with
 - **Metrics are opt-in.** Set `server.metrics: true` and rapid records into a
   `@tundralibs/metro-man` meter (`app.meter`) plus server counters
   (`app.metrics`, `app.socketMetrics`); serve them with the `metrics()` endpoint.
-  Seven switchable families cover the invocation cycle (counts, a latency
+  Six switchable families cover the invocation cycle (counts, a latency
   histogram on the same clock as `x-response-time`, in-flight), every
-  disclosed error code, job outcomes and drift, socket upgrades and channel
+  disclosed error code, socket upgrades and channel
   subscriptions, the decisions each shipped middleware takes, request bytes
   and uploads, and UI representations and static hits — the object form
   (`server.metrics: { ui: false }`) turns a family off, and an off family
-  declares nothing. Register your own metrics on `app.meter.registry`. Cron
-  statistics (`app.jobMetrics`) are tracked unconditionally.
+  declares nothing. Register your own metrics on `app.meter.registry`.
 
 ## Graceful shutdown
 
 `app.stop()` drains in-flight HTTP requests before closing. `shutdownTimeout`
 (seconds, an integer from 1 to 30; default `25`) is the drain window: in-flight
 requests get up to that long to finish, then whatever is left is force-closed —
-WebSockets don't drain, so they are held to the deadline and then dropped. Jobs
-stop and the module runtime disposes (reverse init order) around the drain. A
+WebSockets don't drain, so they are held to the deadline and then dropped. The
+`app.onStop(hook)` hooks run after the drain, last registered first; one added
+with `{ first: true }` runs before all the others. A
 process-exit backstop fires a little past the window (`shutdownTimeout × 1.1`,
 unref'd) only if teardown itself wedges. A second `stop()` during the drain
 (two signal handlers) joins the first.
@@ -902,8 +874,8 @@ scaffold turns it on.
 
 `@tundralibs/rapid/testing` re-exports the `@tundralibs/compat/test` lifecycle
 (`describe`/`it`/`beforeAll`/…) and adds `client()` — a JSON-in/out client that
-drives routes through `app.fetch` with no port — and `harness()`, which boots the
-module system with stubbed dependencies.
+drives routes through `app.fetch` with no port — and `view()`, the bag a
+template test renders with.
 
 ```ts
 import { Guardian } from '@tundralibs/guardian'; // also: deno add @tundralibs/guardian
@@ -922,58 +894,25 @@ const res = await api.get('/ping');
 console.log(res.status, res.body);
 ```
 
-`harness()` stocks each `stub` into a **fresh child container** per call — never
-the process-wide `Doctor` — so tests isolate by construction and cannot leak into
-one another; pass `container` to boot against an app's own `app.container`
-instead. `dispose()` (or `await using`) tears the runtime down.
-
-```ts
-// also: deno add @tundralibs/doctor
-import { RapidModule } from '@tundralibs/rapid/modules';
-import { harness } from '@tundralibs/rapid/testing';
-import { inject, label } from '@tundralibs/doctor';
-
-const Clock = label<{ now(): string }>('Clock');
-
-class Stamper extends RapidModule {
-  readonly name = 'Stamper';
-  readonly namespace = 'stamp';
-  protected readonly events = {};
-  private readonly clock = inject(Clock);
-  stamp(): { at: string } {
-    return { at: this.clock.now() };
-  }
-}
-
-const h = await harness({
-  modules: [{ Stamper }],
-  stub: [[Clock, { now: () => 'FROZEN' }]], // stocked into a fresh child
-});
-console.log(h.modules.Stamper.stamp()); // { at: 'FROZEN' }
-await h.dispose();
-```
-
 ## Runtime support
 
 Every target **loads** the package cleanly. What runs depends on the target's
 capabilities:
 
 - **Deno / Bun / Node.js** — full support: `app.start()` opens a listening
-  server (TCP or Unix socket), cron jobs are scheduled, WebSocket commands and
-  file uploads work.
+  server (TCP or Unix socket), WebSocket commands and file uploads work.
   An app serving through its own compat `WebServer` mounts
   `await app.websocket()` beside `app.fetch()` to keep its socket commands
   and channels.
-- **Cloudflare Workers** — no listening socket, filesystem, or scheduler.
+- **Cloudflare Workers** — no listening socket or filesystem.
   Serve requests through the fetch handler instead of `start()`:
 
   ```ts ignore
   export default { fetch: (request: Request) => app.fetch(request) };
   ```
 
-  `fetch()` serves HTTP only — socket commands need a listener (and error if
-  registered), jobs are not scheduled (fire them from a cron trigger with
-  `app.triggerJob(name)`), and file uploads degrade gracefully: they are rejected
+  `fetch()` serves HTTP only — nothing can call a socket command there, which
+  is one warning — and file uploads degrade gracefully: they are rejected
   with a typed `RAPID_UPLOADS_UNAVAILABLE` (501) rather than crashing.
   `app.websocket()` rejects with compat's `UnsupportedRuntimeError`.
 - **The browser** — the package loads, but a browser has no
@@ -983,23 +922,26 @@ capabilities:
 
 ## Examples & docs
 
-A full module-based blog API (posts + nested comments over `@tundralibs/norm`,
-DI via `@tundralibs/doctor`, versioning, a cron digest job, a WebSocket module,
-and the endpoint + auth catalog) lives in
+A blog API (posts + nested comments over `@tundralibs/norm`, versioning, a
+WebSocket command, and the endpoint + auth catalog) lives in
 [`examples/`](https://github.com/TundraSoft/TundraLibs/tree/main/packages/rapid/examples) — run it with
 `deno run -A packages/rapid/examples/blog/main.ts`. The
-[examples walkthrough](https://github.com/TundraSoft/TundraLibs/blob/main/packages/rapid/examples/README.md) maps all four apps (blog, kanban,
-dashboard, htmx) to what each one shows and where to start reading.
+[examples walkthrough](https://github.com/TundraSoft/TundraLibs/blob/main/packages/rapid/examples/README.md) maps all five (blog, kanban,
+dashboard, htmx, shared-modules) to what each one shows and where to start
+reading.
 
 Guides:
 
 - [The context and the application object](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Context) — what
   `ctx` carries on each transport, reading input, shaping output, reaching
   services, and every `app.*` member.
-- [Modules](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Modules) — decorators, binders, the
-  `RapidModule` tier, events, `invoke`, lifecycle, and booting with
-  `app.modules()`.
-- [Testing](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Testing) — `client()`, `harness()`, `view()`,
+- [Routes](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Routes) — registering, route
+  options, path lists and groups, binders, socket commands.
+- [Migration](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Migration) — moving off the
+  removed module system, decorators and jobs.
+- [Bridge](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Bridge) — serving
+  `@tundralibs/modulator` classes from a route table or from ordinary routes.
+- [Testing](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Testing) — `client()`, `view()`,
   running on Deno, Bun and Node, and what each kind of test should cover.
 - [Configuration reference](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Configuration) — every
   `Application.yaml` key: type, default, unit, what validates it at boot, and
@@ -1009,7 +951,7 @@ Guides:
 - [Errors](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Errors) — how a throw becomes a response, what
   PRODUCTION discloses, and every `RAPID_*` code.
 - [Database access & connection pooling](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Database) — sharing one
-  pool across modules and middleware (with or without Norm), and staying safe
+  pool across handlers and middleware (with or without Norm), and staying safe
   under concurrency and pool limits.
 - [Authentication & authorization](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Auth) — the generic
   `ctx.auth` seam for bring-your-own auth, and the opt-in `@tundralibs/pact`
@@ -1022,9 +964,8 @@ Guides:
   credential box and try-it forms, and the two ways to customize it.
 
 Every public symbol carries JSDoc; the subpath exports are `.` (root),
-`./cli`, `./context`, `./decorators`, `./endpoints`, `./errors`,
-`./middlewares`, `./middlewares/pact`, `./modules`, `./testing`,
-`./types`, and `./ui`.
+`./binders`, `./bridge`, `./cli`, `./context`, `./endpoints`, `./errors`,
+`./middlewares`, `./middlewares/pact`, `./testing`, `./types`, and `./ui`.
 
 ## License
 

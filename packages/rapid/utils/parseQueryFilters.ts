@@ -6,8 +6,7 @@
  * keys are LOWERCASED and values normalised to single-operator objects
  * (`{ $eq: ... }`, `{ $in: [...] }`, ...), and that is ALL. The result
  * is an UNTRUSTED carrier: field allowlisting, re-casing, and type
- * validation belong to the consumer (or the binder tier, once modules
- * land). What IS enforced here are the always-on STRUCTURAL caps
+ * validation belong to the consumer. What IS enforced here are the always-on STRUCTURAL caps
  * (filter/sort counts, value lengths) — DoS guards, thrown as
  * `RAPID_QUERY_INVALID` (400).
  *
@@ -98,7 +97,7 @@ function coerceComparable(value: string): string | number {
   return PLAIN_DECIMAL.test(value) ? Number(value) : value;
 }
 
-/** Parse one `field=value` into a filter, per the module grammar. */
+/** Parse one `field=value` into a filter, per the grammar above. */
 function parseFilterValue(
   field: string,
   value: string,
@@ -185,7 +184,7 @@ function parseSortValue(value: string): RapidContextQuerySort | undefined {
 }
 
 /**
- * Parse `searchParams` into filters + sorting per the module grammar.
+ * Parse `searchParams` into filters + sorting per the grammar above.
  * NEVER consults an allowlist and NEVER validates semantics — see the
  * fileoverview for the trust model.
  *

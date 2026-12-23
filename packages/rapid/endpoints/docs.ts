@@ -77,7 +77,7 @@ export type DocsOptions = OpenApiDocumentOptions & {
    * @default `${app name} API`
    */
   title?: string;
-  /** The module-tier layout for the page; `false` renders straight into the core. */
+  /** The page layout; `false` renders straight into the core. */
   layout?: RapidTemplate<{ body: Html; title?: string }> | false;
   /**
    * Replace the page BODY (rapid viewer only): compose from the exported

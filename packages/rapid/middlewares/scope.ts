@@ -11,7 +11,7 @@
  * @module
  */
 
-import type { HTTPContext, JOBContext, SOCKETContext } from '../context/mod.ts';
+import type { HTTPContext, SOCKETContext } from '../context/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import type {
   RapidContextState,
@@ -74,7 +74,7 @@ function carry(
 
 /**
  * Run `middleware` only on `'api'`-surface HTTP requests; SKIP it on the
- * `'ui'` surface. Off-HTTP (sockets, jobs — no surface) the middleware
+ * `'ui'` surface. On a socket (no surface) the middleware
  * RUNS: fail-closed, unlike `onlyHTTP`, so `onlyApi(authenticate)`
  * never silently unguards a socket command (an HTTP-only middleware
  * inside still self-skips there). Transport scope metadata is carried
@@ -128,10 +128,6 @@ type SOCKETMw = (
   ctx: SOCKETContext<RapidContextState>,
   next: () => Promise<void>,
 ) => Promise<void>;
-type JOBMw = (
-  ctx: JOBContext<RapidContextState>,
-  next: () => Promise<void>,
-) => Promise<void>;
 
 /** Run `middleware` on HTTP; SKIP (continue) on other transports. */
 export function onlyHTTP(middleware: HTTPMw): RapidMiddleware {
@@ -154,18 +150,6 @@ export function onlySOCKET(middleware: SOCKETMw): RapidMiddleware {
     },
     middleware as unknown as RapidMiddleware,
     ['SOCKET'],
-  );
-}
-
-/** Run `middleware` on JOB; SKIP (continue) on other transports. */
-export function onlyJOB(middleware: JOBMw): RapidMiddleware {
-  return mark(
-    async (ctx, next) => {
-      if (ctx.type === 'JOB') return await middleware(ctx, next);
-      return await next();
-    },
-    middleware as unknown as RapidMiddleware,
-    ['JOB'],
   );
 }
 
@@ -201,22 +185,5 @@ export function guardSOCKET(middleware: SOCKETMw): RapidMiddleware {
     },
     middleware as unknown as RapidMiddleware,
     ['SOCKET'],
-  );
-}
-
-/**
- * Run `middleware` on JOB; REJECT every other transport.
- *
- * @throws {RapidError} RAPID_ACCESS_DENIED (as a rejection) on
- *   non-JOB transports.
- */
-export function guardJOB(middleware: JOBMw): RapidMiddleware {
-  return mark(
-    (ctx, next) => {
-      if (ctx.type === 'JOB') return middleware(ctx, next);
-      return Promise.reject(failClosed(ctx.type, ['JOB']));
-    },
-    middleware as unknown as RapidMiddleware,
-    ['JOB'],
   );
 }

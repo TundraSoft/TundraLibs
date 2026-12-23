@@ -10,11 +10,9 @@ and how to keep a suite green on Deno, Bun and Node at once.
 - `client(app)` drives routes through `app.fetch()` — no port, no network,
   the whole middleware onion. `{ status, headers, body, text }` back, JSON
   decoded.
-- `harness({ modules, stub })` boots the module system with fakes stocked
-  into a **fresh child** DI container, so tests cannot leak into each other.
 - `view(overrides)` builds the frozen view bag a template receives, for
   pure template tests.
-- Decorated methods are plain methods: `new Users().find('7')` needs no app.
+- Business code in `@tundralibs/modulator` classes is tested without an app.
 - One suite, three runtimes: import `describe`/`it` from
   `@tundralibs/rapid/testing` (re-exported from `@tundralibs/compat/test`).
 
@@ -89,57 +87,29 @@ plain http), the fragment / page / JSON
 matrix of a templated route (`swap: true` vs a plain request), and the api
 surface (`host: 'api.rapid.test'` or an `/api/...` path).
 
-## `harness()` — the module system with fakes
+## Fakes
+
+A route file is a function, so pass it the fake: `users(app, fakeStore)`. A
+handler that calls `inject()` resolves against the app's own container:
 
 ```ts
-import { RapidModule } from '@tundralibs/rapid/modules';
-import { harness } from '@tundralibs/rapid/testing';
+import { Application } from '@tundralibs/rapid';
+import { client } from '@tundralibs/rapid/testing';
 import { inject, label } from '@tundralibs/doctor'; // also: deno add @tundralibs/doctor
 import * as asserts from '@std/assert';
 
 const Clock = label<{ now(): string }>('Clock');
 
-class Stamper extends RapidModule {
-  readonly name = 'Stamper';
-  readonly namespace = 'stamp';
-  protected readonly events = {};
-  private readonly clock = inject(Clock);
-  stamp(): { at: string } {
-    return { at: this.clock.now() };
-  }
-}
-
-const h = await harness({
-  modules: [{ Stamper }],
-  stub: [[Clock, { now: () => 'FROZEN' }]],
-});
-asserts.assertEquals(h.modules.Stamper.stamp(), { at: 'FROZEN' });
-const result = await h.invoke(Stamper, 'stamp', []);
-asserts.assertEquals(result.status, 200);
-await h.dispose();
+const app = await Application.initialize({ name: 'test' });
+app.get('/time', () => ({ content: { at: inject(Clock).now() } }));
+app.container.stock(Clock, { now: () => 'FROZEN' }); // this app only
+asserts.assertEquals((await client(app).get('/time')).body, { at: 'FROZEN' });
 ```
 
-- `modules` are namespaces or plain objects of classes; `instances` hands
-  over pre-built modules with constructor arguments.
-- `stub` entries (`[token, value]`) are stocked into a **fresh child** of the
-  global doctor before boot and revoked on dispose; the process-wide registry
-  is never touched. Pass `container: app.container` to boot against exactly
-  what an app resolves.
-- `context` is the boot context (`{ name, mode?, logger? }`); the default is
-  a quiet in-memory logger. A module's `this.config` is empty under the
-  harness — stub the dependency that needs configuration.
-- The harness is `RapidModuleInitResult` plus `invoke` (bound to the
-  runtime), `dispose()` and `Symbol.asyncDispose`, so `await using h =
-  await harness(...)` tears it down at block end.
-- `h.runtime.emit('ns:Module:Event', payload)` fires subscribers;
-  `h.invoke(Target, 'method', args)` runs the target's `@Use` guards and
-  returns the envelope, so a denial is asserted as `result.status === 403`.
-- `auth` is the auth binding, **required** when any booted module declares
-  `access` (the harness fails with `RAPID_AUTH_UNBOUND` otherwise, exactly
-  as the app would). `allowAll` from the same subpath grants everything for
-  a test that is not about authorization; `h.as(identity)` returns an
-  `invoke` that runs as that caller — `h.as(undefined)` invokes anonymously,
-  so `(await h.as(undefined)(Posts, 'find', ['1'])).status` is `401`.
+A test of a route with `access` binds a small `app.auth({ authenticate,
+authorize })` of its own: `authorize: () => true` when authorization is not
+its subject. An app that declares `access` with nothing bound refuses to
+serve, as in production.
 
 ## Templates and the UI
 
@@ -168,19 +138,14 @@ integration test through `client()` with and without `swap: true`.
 The client runtime scripts have no DOM runner in the suite; rapid pins them
 by source-string invariants, and the examples are the manual check.
 
-## Jobs, sockets, events
+## Sockets
 
-- **Jobs**: `await app.triggerJob('name', args)` runs a job now through the
-  full cycle (bypassing the overlap guard and `jobs.enabled`) and returns
-  the outcome (`status`, `handlerRan`); no scheduler is started.
-- **Sockets**: `app.fetch()` serves HTTP only, so a socket command needs a
-  listening app: `await app.start()` on `server: { port: 0 }` and connect an
-  `@tundralibs/rpc` `Client` to `ws://127.0.0.1:${app.port}/ws`. Unit-test
-  the handler itself by constructing a `SOCKETContext` from
-  `@tundralibs/rapid/context`, as rapid's own suite does.
-- **Events**: assert through a subscriber module in the harness, or through
-  the emitting module's own observable effect; `runtime.drain()` waits for
-  fire-and-forget emissions.
+`app.fetch()` serves the HTTP routes of an app with socket commands, and only
+those. A command needs a listening app:
+`await app.start()` on `server: { port: 0 }` and connect an
+`@tundralibs/rpc` `Client` to `ws://127.0.0.1:${app.port}/ws`. A command with
+`bind` is a function of its arguments: test its meaning by calling the
+function it shares with the route.
 
 ## Three runtimes
 
@@ -205,8 +170,7 @@ node --import tsx --test 'src/**/*.test.ts'
 
 ## What each kind of test should cover
 
-- **A handler or module method**: call it directly. Validation and access
-  are middleware concerns; the method's job is its meaning.
+- **Business code**: call it directly, with no app.
 - **A route**: `client()`; assert status, body shape and the headers the
   route promises. Include one failure path per error code the route can
   produce.

@@ -8,6 +8,7 @@
 import type { RapidContextResponse } from './context/Response.ts';
 import type { SOCKETContext } from '../context/mod.ts';
 import type { RapidContextState } from './context/State.ts';
+import type { RapidTaggedReply } from './TaggedReply.ts';
 
 /**
  * A socket command handler — one invocation per inbound frame. Same
@@ -19,4 +20,8 @@ export type RapidSOCKETHandler<
   S extends RapidContextState = RapidContextState,
 > = (
   ctx: SOCKETContext<S>,
-) => RapidContextResponse | void | Promise<RapidContextResponse | void>;
+) =>
+  | RapidContextResponse
+  | RapidTaggedReply
+  | void
+  | Promise<RapidContextResponse | RapidTaggedReply | void>;

@@ -1,25 +1,24 @@
 /**
- * @fileoverview {@link RapidComposePart} — one part of a composed page:
- * the resource action it runs, how the page's path params reach it, and
- * whether it is deferred to the follow-up fetch.
+ * @fileoverview {@link RapidComposePart} — one part of a composed page: the
+ * route it is, how the page's path params reach it, and whether it is
+ * deferred to the follow-up fetch.
  *
  * @module
  */
 
-/** The long form of a `compose` entry; the short form is the `action` string alone. */
+/** The long form of a `compose` entry; the short form is the `route` alone. */
 export type RapidComposePart = {
   /**
-   * The action that produces the part, addressed like an event:
-   * `'namespace:Module:method'`. Resolved at boot to a mounted module
-   * method (`RAPID_COMPOSE_UNKNOWN_ACTION` otherwise); a method served by
-   * a non-GET route is refused — a part is a read.
+   * The path of the GET route that is the part, as it was registered:
+   * `'/orgs/:code:/stats'`. Found when the app boots
+   * (`RAPID_COMPOSE_UNKNOWN_ROUTE` otherwise), in the page's own `version`
+   * first. A route with another verb is refused — a part is a read.
    */
-  action: string;
+  route: string;
   /**
-   * How the target's `param()` binders are fed: target param name → the
-   * page's path param name. Absent, each target param takes the page's
-   * path param of the SAME name; a target param the page cannot supply
-   * either way fails the boot.
+   * The part's path param → the page's. Absent, each takes the page's
+   * param of the SAME name; one the page cannot supply either way fails
+   * the boot.
    */
   params?: Readonly<Record<string, string>>;
   /**

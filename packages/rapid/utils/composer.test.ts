@@ -7,23 +7,23 @@
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
-import { Application } from '../Application.ts';
+import { Guardian } from '@tundralibs/guardian';
 import {
-  Action,
-  GET,
+  AccessPoint,
+  BaseModule,
+  createHost,
   Module,
-  paging,
-  param,
-  POST,
-  state,
-} from '../decorators/mod.ts';
+  ModuleError,
+  one,
+} from '@tundralibs/modulator';
+import { Application } from '../Application.ts';
+import { auth, header, paging, param, payload, state } from '../binders/mod.ts';
 import { RapidError } from '../errors/mod.ts';
-import { RapidModule } from '../modules/mod.ts';
+import { getSession, session } from '../middlewares/mod.ts';
 import type {
   RapidApplicationOptions,
   RapidAuthBinding,
   RapidComposeSlot,
-  RapidContextPaging,
 } from '../types/mod.ts';
 import { html, template } from '../ui/html.ts';
 import { UI_RUNTIME } from '../ui/ui.ts';
@@ -67,113 +67,80 @@ let inflight = 0;
 let peak = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const EVENTS = {};
+/** A part that takes 20ms and counts itself in. */
+const counted = async <T>(content: T): Promise<{ content: T }> => {
+  inflight++;
+  peak = Math.max(peak, inflight);
+  await sleep(20);
+  inflight--;
+  return { content };
+};
 
-class Organisations extends RapidModule<typeof EVENTS> {
-  readonly name = 'Organisations';
-  readonly namespace = 'org';
-  protected readonly events = EVENTS;
-
-  @GET('/orgs/:code:/stats', {
-    bind: [param('code')],
-    access: 'Org:VIEW',
-    template: STATS,
-  })
-  async stats(code: string) {
-    inflight++;
-    peak = Math.max(peak, inflight);
-    await sleep(20);
-    inflight--;
-    return { content: { code, total: 3 } };
-  }
-
-  @GET('/orgs/:code:', {
-    bind: [param('code')],
-    access: 'Org:VIEW',
-    template: DASH,
-    compose: {
-      stats: 'org:Organisations:stats',
-      billing: 'org:Billing:subscription',
-      people: { action: 'org:People:list', defer: true },
-      raw: 'org:Billing:plan',
-    },
-  })
-  dashboard(code: string) {
-    return { content: { title: `Dash ${code}` } };
-  }
-
-  /** The page's path param under another name, mapped onto the part's. */
-  @GET('/teams/:team:', {
-    bind: [param('team')],
-    access: 'Org:VIEW',
-    template: DASH,
-    compose: {
-      stats: { action: 'org:Organisations:stats', params: { code: 'team' } },
-    },
-  })
-  team(team: string) {
-    return { content: { title: team } };
-  }
-
-  /** A public page composing a guarded part — where an auth outage shows per part. */
-  @GET('/public/:code:', {
-    bind: [param('code')],
-    template: DASH,
-    compose: { stats: 'org:Organisations:stats' },
-  })
-  open(code: string) {
-    return { content: { title: `Open ${code}` } };
-  }
-}
-
-class Billing extends RapidModule<typeof EVENTS> {
-  readonly name = 'Billing';
-  readonly namespace = 'org';
-  protected readonly events = EVENTS;
-
-  @GET('/orgs/:code:/subscription', {
-    bind: [param('code')],
-    access: 'Billing:VIEW',
-    template: SUB,
-  })
-  async subscription(_code: string) {
-    inflight++;
-    peak = Math.max(peak, inflight);
-    await sleep(20);
-    inflight--;
-    return { content: { plan: 'pro' } };
-  }
-
-  @Action()
-  plan() {
-    return { tier: 1 };
-  }
-
-  @POST('/orgs/:code:/rename', { bind: [param('code')] })
-  rename(_code: string) {
-    return { content: { ok: true } };
-  }
-}
-
-class People extends RapidModule<typeof EVENTS> {
-  readonly name = 'People';
-  readonly namespace = 'org';
-  protected readonly events = EVENTS;
-
-  @GET('/orgs/:code:/people', {
-    bind: [param('code'), paging()],
-    access: 'Org:VIEW',
-    template: PEOPLE,
-  })
-  list(code: string, window: RapidContextPaging) {
-    return { content: { code, page: window.page } };
-  }
-
-  @GET('/orgs/:code:/slow', { bind: [param('code')], template: SUB })
-  async slow(_code: string) {
-    await sleep(150);
-    return { content: { plan: 'late' } };
-  }
+/** The parts, each a route of its own, then the pages made of them. */
+function register(app: Application): void {
+  app.get(
+    '/orgs/:code:/stats',
+    { bind: [param('code')], access: 'Org:VIEW', template: STATS },
+    (code) => counted({ code, total: 3 }),
+  )
+    // This one reads the context: a part's params are its own there too.
+    .get(
+      '/accounts/:org:/subscription',
+      { access: 'Billing:VIEW', template: SUB },
+      (ctx) => counted({ plan: ctx.params['org'] === 'acme' ? 'pro' : 'none' }),
+    )
+    .get('/orgs/:code:/plan', () => ({ content: { tier: 1 } }))
+    .post('/orgs/:code:/rename', () => ({ content: { ok: true } }))
+    .get(
+      '/orgs/:code:/people',
+      { bind: [param('code'), paging()], access: 'Org:VIEW', template: PEOPLE },
+      (code, { page }) => ({ content: { code, page } }),
+    )
+    .get('/orgs/:code:/slow', { template: SUB }, async () => {
+      await sleep(150);
+      return { content: { plan: 'late' } };
+    })
+    .get(
+      '/orgs/:code:',
+      {
+        bind: [param('code')],
+        access: 'Org:VIEW',
+        template: DASH,
+        compose: {
+          stats: '/orgs/:code:/stats',
+          billing: {
+            route: '/accounts/:org:/subscription',
+            params: { org: 'code' },
+          },
+          people: { route: '/orgs/:code:/people', defer: true },
+          raw: '/orgs/:code:/plan',
+        },
+      },
+      (code) => ({ content: { title: `Dash ${code}` } }),
+    )
+    // The page's path param under another name, mapped onto the part's.
+    .get(
+      '/teams/:team:',
+      {
+        bind: [param('team')],
+        access: 'Org:VIEW',
+        template: DASH,
+        compose: {
+          stats: { route: '/orgs/:code:/stats', params: { code: 'team' } },
+        },
+      },
+      (team) => ({ content: { title: team } }),
+    )
+    // A public page with a guarded part — where an auth outage shows per part.
+    .get(
+      '/public/:code:',
+      {
+        bind: [param('code')],
+        template: DASH,
+        compose: { stats: '/orgs/:code:/stats' },
+      },
+      (code) => ({ content: { title: `Open ${code}` } }),
+    );
 }
 
 async function boot(
@@ -183,7 +150,7 @@ async function boot(
   const app = await Application.initialize({ name: 'compose', ...QUIET, ui });
   app.auth(binding);
   extra(app);
-  await app.modules({ modules: [{ Organisations, Billing, People }] });
+  register(app);
   return app;
 }
 
@@ -305,12 +272,12 @@ describe('rapid.compose: first paint', () => {
     const app = await boot(undefined, (a) => {
       a.get(
         '/bad/:code:',
-        { compose: { stats: 'org:Organisations:stats' } },
+        { compose: { stats: '/orgs/:code:/stats' } },
         () => ({ content: 'text' }),
       );
       a.get(
         '/go/:code:',
-        { compose: { stats: 'org:Organisations:stats' } },
+        { compose: { stats: '/orgs/:code:/stats' } },
         (ctx) => ctx.redirect('/orgs/acme'),
       );
     });
@@ -371,7 +338,7 @@ describe('rapid.compose: the follow-up fetch', () => {
       ui: { prefer: 'html' },
     });
     app.auth(binding);
-    await app.modules({ modules: [{ Organisations, Billing, People }] });
+    register(app);
     const body =
       await (await get(app, '/api/orgs/acme?parts=raw,stats', 'admin'))
         .json() as { parts: Record<string, RapidComposeSlot> };
@@ -387,7 +354,7 @@ describe('rapid.compose: caps', () => {
       (a) => {
         a.get(
           '/late/:code:',
-          { template: DASH, compose: { slow: 'org:People:slow' } },
+          { template: DASH, compose: { slow: '/orgs/:code:/slow' } },
           () => ({ content: { title: 'late' } }),
         );
       },
@@ -443,43 +410,39 @@ describe('rapid.compose: caps', () => {
 });
 
 describe('rapid.compose: the boot refuses what cannot run', () => {
-  it('an action no mounted module serves, or no modules at all', async () => {
-    const page = () => ({ content: {} });
-    const withModules = await boot(undefined, (a) => {
-      a.get('/p/:code:', { compose: { x: 'org:Nope:stats' } }, page);
+  it('a path no route has', async () => {
+    const app = await boot(undefined, (a) => {
+      a.get('/p/:code:', { compose: { x: '/orgs/:code:/nope' } }, () => ({
+        content: {},
+      }));
     });
     await bootError(
-      withModules,
+      app,
       '/p/acme',
-      'RAPID_COMPOSE_UNKNOWN_ACTION',
-      'no mounted module serves',
-    );
-    const bare = await Application.initialize({ name: 'bare', ...QUIET });
-    bare.get('/p/:code:', { compose: { x: 'org:Organisations:stats' } }, page);
-    await bootError(
-      bare,
-      '/p/acme',
-      'RAPID_COMPOSE_UNKNOWN_ACTION',
-      'no modules are mounted',
+      'RAPID_COMPOSE_UNKNOWN_ROUTE',
+      'no GET route has that path',
     );
   });
 
-  it('a mutating target, an unsatisfiable param, a params key the target does not bind, a deferred part without a template, too many parts', async () => {
+  it('a mutating target, an unsatisfiable param, a params key the part does not have, a page as a part, a part with a body, a deferred part without a template, too many parts', async () => {
     const page = () => ({ content: {} });
     const cases: [string, Record<string, unknown>, string][] = [
-      ['/m/:code:', { x: 'org:Billing:rename' }, 'served by POST'],
-      ['/u', { x: 'org:Organisations:stats' }, "needs param 'code'"],
+      ['/m/:code:', { x: '/orgs/:code:/rename' }, 'served by POST'],
+      ['/u', { x: '/orgs/:code:/stats' }, "needs param 'code'"],
       ['/k/:code:', {
-        x: { action: 'org:Organisations:stats', params: { nope: 'code' } },
+        x: { route: '/orgs/:code:/stats', params: { nope: 'code' } },
       }, "maps param 'nope'"],
       [
         '/d/:code:',
-        { x: { action: 'org:Billing:plan', defer: true } },
+        { x: { route: '/orgs/:code:/plan', defer: true } },
         'has no template',
       ],
+      ['/n/:code:', { x: '/orgs/:code:' }, 'itself a composed page'],
+      ['/b', { x: '/body' }, 'binds the request payload'],
     ];
     for (const [path, compose, fragment] of cases) {
       const app = await boot(undefined, (a) => {
+        a.get('/body', { bind: [payload()] }, page);
         a.get(path, { compose: compose as never }, page);
       });
       await bootError(
@@ -491,7 +454,7 @@ describe('rapid.compose: the boot refuses what cannot run', () => {
     }
     const capped = await boot({ compose: { maxParts: 1 } }, (a) => {
       a.get('/c/:code:', {
-        compose: { a: 'org:Organisations:stats', b: 'org:Organisations:stats' },
+        compose: { a: '/orgs/:code:/stats', b: '/orgs/:code:/stats' },
       }, page);
     });
     await bootError(
@@ -505,8 +468,7 @@ describe('rapid.compose: the boot refuses what cannot run', () => {
   it('compose on a non-GET route, or a malformed declaration, is refused at registration', async () => {
     const app = await Application.initialize({ name: 'shape', ...QUIET });
     asserts.assertThrows(
-      () =>
-        app.post('/x', { compose: { a: 'org:A:b' } }, () => ({ content: {} })),
+      () => app.post('/x', { compose: { a: '/a' } }, () => ({ content: {} })),
       RapidError,
       'compose is for GET routes',
     );
@@ -526,10 +488,10 @@ describe('rapid.compose: what the contract publishes', () => {
       paths: Record<string, Record<string, Record<string, unknown>>>;
     };
     asserts.assertEquals(doc.paths['/orgs/{code}']!['get']!['x-compose'], {
-      stats: { action: 'org:Organisations:stats' },
-      billing: { action: 'org:Billing:subscription' },
-      people: { action: 'org:People:list', defer: true },
-      raw: { action: 'org:Billing:plan' },
+      stats: { route: '/orgs/:code:/stats' },
+      billing: { route: '/accounts/:org:/subscription' },
+      people: { route: '/orgs/:code:/people', defer: true },
+      raw: { route: '/orgs/:code:/plan' },
     });
     asserts.assertStringIncludes(UI_RUNTIME, 'dataset.compose');
     asserts.assertStringIncludes(UI_RUNTIME, '[data-part="');
@@ -545,32 +507,6 @@ describe('rapid.compose — part state', () => {
     html`${d.parts.a?.html}${d.parts.b?.html}`
   );
 
-  class Tiles extends RapidModule<typeof EVENTS> {
-    readonly name = 'Tiles';
-    readonly namespace = 'st';
-    protected readonly events = EVENTS;
-
-    @GET('/tiles/a', { bind: [state('loader', loaderOf)], template: TILE })
-    a(loader: Loader) {
-      loader.reads.push('a');
-      return { content: { seen: loader.reads.length } };
-    }
-
-    @GET('/tiles/b', { bind: [state('loader', loaderOf)], template: TILE })
-    b(loader: Loader) {
-      loader.reads.push('b');
-      return { content: { seen: loader.reads.length } };
-    }
-
-    @GET('/board', {
-      template: BOARD,
-      compose: { a: 'st:Tiles:a', b: 'st:Tiles:b' },
-    })
-    board() {
-      return { content: {} };
-    }
-  }
-
   it('every part sees the SAME objects the page put in ctx.state — one loader per request, shared by its tiles', async () => {
     const loaders: Loader[] = [];
     const app = await Application.initialize({
@@ -584,7 +520,20 @@ describe('rapid.compose — part state', () => {
       ctx.state.loader = loader;
       return next();
     });
-    await app.modules({ modules: [{ Tiles }] });
+    for (const name of ['a', 'b']) {
+      app.get(
+        `/tiles/${name}`,
+        { bind: [state('loader', loaderOf)], template: TILE },
+        (loader) => {
+          loader.reads.push(name);
+          return { content: { seen: loader.reads.length } };
+        },
+      );
+    }
+    app.get('/board', {
+      template: BOARD,
+      compose: { a: '/tiles/a', b: '/tiles/b' },
+    }, () => ({ content: {} }));
     const res = await get(app, '/board');
     asserts.assertEquals(res.status, 200);
     await res.body?.cancel();
@@ -596,10 +545,10 @@ describe('rapid.compose — part state', () => {
 describe('rapid.compose — the handler chooses its parts', () => {
   /** A page whose handler names the parts it draws from `x-pick`. */
   const PICK = {
-    stats: 'org:Organisations:stats',
-    billing: 'org:Billing:subscription',
-    people: { action: 'org:People:list', defer: true },
-    slow: { action: 'org:People:slow', defer: true },
+    stats: '/orgs/:code:/stats',
+    billing: { route: '/accounts/:org:/subscription', params: { org: 'code' } },
+    people: { route: '/orgs/:code:/people', defer: true },
+    slow: { route: '/orgs/:code:/slow', defer: true },
   };
   const picking = (app: Application) =>
     app.get('/pick/:code:', {
@@ -708,13 +657,11 @@ describe('rapid.compose — the handler chooses its parts', () => {
       msg: string;
       meta: Record<string, unknown>;
     }[] = [];
-    for (const log of [app.log, app.moduleRuntime!.log]) {
-      for (const level of ['debug', 'info', 'warn', 'error'] as const) {
-        (log as unknown as Record<string, unknown>)[level] = (
-          msg: string,
-          meta: Record<string, unknown> = {},
-        ) => lines.push({ level, msg, meta });
-      }
+    for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+      (app.log as unknown as Record<string, unknown>)[level] = (
+        msg: string,
+        meta: Record<string, unknown> = {},
+      ) => lines.push({ level, msg, meta });
     }
     await (await get(app, '/orgs/acme', 'member')).body?.cancel();
     asserts.assertEquals(lines.filter((l) => l.level === 'error'), []);
@@ -723,5 +670,190 @@ describe('rapid.compose — the handler chooses its parts', () => {
     );
     asserts.assertEquals(refusal?.meta['code'], 'RAPID_ACCESS_DENIED');
     asserts.assertEquals('stack' in (refusal?.meta ?? {}), false);
+  });
+});
+
+describe('rapid.compose — a part is its route', () => {
+  const json = async (app: Application, path: string, user?: string) =>
+    await (await get(app, path, user)).json() as {
+      parts: Record<string, { status: number; content: unknown }>;
+    };
+  const start = () =>
+    Application.initialize({
+      name: 'compose-route',
+      ...QUIET,
+      mode: 'PRODUCTION',
+      server: { requireResponse: false },
+    });
+  const page = () => ({ content: {} });
+
+  it('runs its own middleware, in its own context, and leaves the page reply alone', async () => {
+    const app = await start();
+    const seen: unknown[] = [];
+    app.get('/tile/:id:', async (ctx, next) => {
+      seen.push([ctx.action, ctx.path, ctx.params, ctx.url]);
+      ctx.setHeader('x-tile', 'yes');
+      if (ctx.params['id'] === 'shut') {
+        ctx.response = { status: 429, content: { message: 'slow down' } };
+        return;
+      }
+      await next();
+    }, (ctx) => {
+      ctx.setCookie('tile', '1');
+      ctx.response = { status: 203, content: { id: ctx.params['id']! } };
+    });
+    app.get('/page/:id:', { compose: { tile: '/tile/:id:' } }, page);
+    const res = await get(app, '/page/a%20b');
+    asserts.assertEquals(res.status, 200);
+    asserts.assertEquals(res.headers.get('x-tile'), null);
+    asserts.assertEquals(res.headers.get('set-cookie'), null);
+    asserts.assertEquals((await res.json()).parts.tile, {
+      status: 203,
+      content: { id: 'a b' },
+    });
+    asserts.assertEquals(seen, [[
+      'GET /tile/:id:',
+      '/tile/a%20b',
+      { id: 'a b' },
+      'http://app/page/a%20b',
+    ]]);
+    asserts.assertEquals((await json(app, '/page/shut')).parts['tile'], {
+      status: 429,
+      content: { message: 'slow down' },
+    });
+  });
+
+  it('shares one cache entry with a direct visit, and an uncovered read is still caught', async () => {
+    const app = await start();
+    app.cache(memoryStore());
+    app.auth(binding);
+    app.use(session({ secure: false }));
+    let calls = 0;
+    app.option('secret');
+    app.get('/tile/:id:', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { id: ctx.params['id']!, calls: ++calls },
+    }));
+    app.get('/mine', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { user: (ctx.auth as { subject: string }).subject },
+    }));
+    app.get('/page/:org:', {
+      compose: {
+        tile: { route: '/tile/:id:', params: { id: 'org' } },
+        mine: '/mine',
+      },
+    }, page);
+    const first = await json(app, '/page/a', 'admin');
+    asserts.assertEquals(first.parts['tile']!.content, { id: 'a', calls: 1 });
+    asserts.assertEquals(
+      await (await get(app, '/tile/a', 'admin')).json(),
+      { id: 'a', calls: 1 },
+    );
+    asserts.assertEquals(first.parts['mine']!.content, { user: 'admin' });
+    const second = await json(app, '/page/a', 'member');
+    asserts.assertEquals(second.parts['mine']!.content, { user: 'member' });
+  });
+
+  it('is found in the version of its page, then unversioned', async () => {
+    const app = await start();
+    const say = (word: string) => () => ({ content: { word } });
+    app.get('/tile', { version: 'v1' }, say('one'))
+      .get('/tile', { version: 'v2' }, say('two'))
+      .get('/plain', say('plain'));
+    for (const version of ['v1', 'v2']) {
+      app.get('/page', {
+        version,
+        compose: { tile: '/tile', plain: '/plain' },
+      }, page);
+    }
+    const res = await app.fetch(
+      new Request('http://app/page', { headers: { 'x-api-version': 'v2' } }),
+    );
+    asserts.assertEquals((await res.json()).parts, {
+      tile: { status: 200, content: { word: 'two' } },
+      plain: { status: 200, content: { word: 'plain' } },
+    });
+  });
+
+  it('a part that answers bytes is refused', async () => {
+    const app = await start();
+    app.get('/file', () => ({ content: new Uint8Array(3) }));
+    app.get('/page', { compose: { file: '/file' } }, page);
+    asserts.assertEquals((await json(app, '/page')).parts['file']!.status, 500);
+  });
+
+  it('may be a row of a route table: the module judges the caller, and its refusal is the part', async () => {
+    // Loaded here: nothing in rapid imports the bridge.
+    const { GET: row, routes } = await import('../bridge/mod.ts');
+    @Module({ namespace: 'shop', name: 'Stock', description: 'Stock' })
+    class Stock extends BaseModule {
+      @AccessPoint({
+        command: 'stock.count',
+        permission: 'stock.read',
+        effect: 'read',
+        summary: 'How many are left',
+        input: { sku: Guardian.string() },
+        output: one(Guardian.object({ left: Guardian.number() })),
+      })
+      async count(sku: string) {
+        await sleep(1);
+        if (sku === 'gone') {
+          throw new ModuleError('NOT_FOUND', 'NO_SUCH_SKU', 'No such product');
+        }
+        return { left: 4 };
+      }
+    }
+    const app = await start();
+    app.auth({
+      authenticate: (ctx) => {
+        const id = ctx.type === 'HTTP' ? ctx.headers.get('x-user') : null;
+        return id === null
+          ? undefined
+          : { id, permissions: id === 'admin' ? ['stock.read'] : [] };
+      },
+      authorize: () => true,
+    });
+    await routes(app, createHost({ modules: [Stock] }), {}, [
+      row('/stock/:sku:', Stock, 'count'),
+    ]);
+    app.get('/product/:sku:', { compose: { stock: '/stock/:sku:' } }, page);
+    const stock = async (sku: string, user: string) =>
+      (await json(app, `/product/${sku}`, user)).parts['stock']!;
+    asserts.assertEquals(await stock('pen', 'admin'), {
+      status: 200,
+      content: { left: 4 },
+    });
+    asserts.assertEquals((await stock('pen', 'member')).status, 403);
+    const gone = await stock('gone', 'admin');
+    asserts.assertEquals(gone.status, 404);
+    asserts.assertEquals(
+      (gone.content as { details: { code: string } }).details.code,
+      'NO_SUCH_SKU',
+    );
+    await app.stop();
+  });
+});
+
+describe('adaptError', () => {
+  it("answers with the error it is given back, and leaves rapid's own alone", async () => {
+    const app = await Application.initialize({
+      name: 'adapt',
+      ...QUIET,
+      mode: 'PRODUCTION',
+    });
+    class Full extends Error {}
+    app.adaptError((error) =>
+      error instanceof Full
+        ? new RapidError('RAPID_CONFLICT', { message: 'No room left' })
+        : undefined
+    );
+    const throws = (error: Error) => () => {
+      throw error;
+    };
+    app.get('/full', { response: 'none' }, throws(new Full()))
+      .get('/other', { response: 'none' }, throws(new Error('secret')));
+    const full = await get(app, '/full');
+    asserts.assertEquals(full.status, 409);
+    asserts.assertEquals((await full.json()).message, 'No room left');
+    asserts.assertEquals((await get(app, '/other')).status, 500);
   });
 });

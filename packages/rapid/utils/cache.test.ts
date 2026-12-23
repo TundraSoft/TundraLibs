@@ -13,21 +13,18 @@ import type { HTTPContext } from '../context/HTTPContext.ts';
 import {
   auth,
   cookie,
-  GET,
   header,
   paging,
   param,
   query,
   state,
-} from '../decorators/mod.ts';
+} from '../binders/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import { getSession, session } from '../middlewares/session.ts';
-import { RapidModule } from '../modules/mod.ts';
 import type {
   RapidAuthBinding,
   RapidCacheStore,
   RapidComposeSlot,
-  RapidContextPaging,
 } from '../types/mod.ts';
 import { html, template } from '../ui/html.ts';
 import { formatAccessReport } from '../cli/commands/access.ts';
@@ -314,46 +311,19 @@ const PAGE = template<{ parts: Record<string, RapidComposeSlot> }>((d) =>
 );
 let statsRuns = 0;
 
-class Stats extends RapidModule {
-  readonly name = 'Stats';
-  readonly namespace = 'org';
-  protected readonly events = {};
-
-  @GET('/orgs/:code:/stats', {
+const stats = (app: Application) =>
+  app.get('/orgs/:code:/stats', {
     bind: [param('code')],
     template: STATS,
     cache: { seconds: 60 },
-  })
-  stats(code: string) {
-    statsRuns++;
-    return { content: { code, n: statsRuns } };
-  }
+  }, (code) => ({ content: { code, n: ++statsRuns } }))
+    .get(
+      '/orgs/:code:',
+      { template: PAGE, compose: { stats: '/orgs/:code:/stats' } },
+      () => ({ content: {} }),
+    );
 
-  @GET('/orgs/:code:', {
-    bind: [param('code')],
-    template: PAGE,
-    compose: { stats: 'org:Stats:stats' },
-  })
-  page(_code: string) {
-    return { content: {} };
-  }
-}
-
-class Leaky extends RapidModule {
-  readonly name = 'Leaky';
-  readonly namespace = 'org';
-  protected readonly events = {};
-
-  @GET('/people/:code:', {
-    bind: [param('code'), paging()],
-    cache: { seconds: 60 },
-  })
-  list(code: string, window: RapidContextPaging) {
-    return { content: { code, page: window.page } };
-  }
-}
-
-describe('rapid.cache: modules and composition', () => {
+describe('rapid.cache: binders and composition', () => {
   it("a composed part inherits its route's cache, and a direct visit shares the entry", async () => {
     statsRuns = 0;
     const app = await Application.initialize({
@@ -364,7 +334,7 @@ describe('rapid.cache: modules and composition', () => {
     });
     app.auth(binding);
     app.cache(memoryStore());
-    await app.modules({ modules: [{ Stats }] });
+    stats(app);
     asserts.assertStringIncludes(
       await (await get(app, '/orgs/acme')).text(),
       '<b>acme:1</b>',
@@ -381,17 +351,21 @@ describe('rapid.cache: modules and composition', () => {
       await (await get(app, '/orgs/other/stats')).text(),
       '<b>other:2</b>',
     );
-    await app.invalidateCache('org:Stats:stats');
+    await app.invalidateCache('GET /orgs/:code:/stats');
     asserts.assertStringIncludes(
       await (await get(app, '/orgs/acme')).text(),
       '<b>acme:3</b>',
     );
   });
 
-  it('a decorated route whose binders read what the key does not carry fails at mount', async () => {
+  it('a route whose binders read what the key does not carry is refused at registration', async () => {
     const app = await boot();
-    const error = await asserts.assertRejects(
-      () => app.modules({ modules: [{ Leaky }] }),
+    const error = asserts.assertThrows(
+      () =>
+        app.get('/people/:code:', {
+          bind: [param('code'), paging()],
+          cache: { seconds: 60 },
+        }, (code, { page }) => ({ content: { code, page } })),
       RapidError,
     );
     asserts.assertEquals(error.code, 'RAPID_CONFIG');
@@ -470,52 +444,41 @@ describe('rapid.cache: the declaration and the store', () => {
   });
 });
 
-class Vault extends RapidModule {
-  readonly name = 'Vault';
-  readonly namespace = 'org';
-  protected readonly events = {};
-  static runs = 0;
-  static down = false;
-
-  @GET('/vault/:code:/secret', {
+const tile = { runs: 0, down: false };
+const vaultRoutes = (app: Application) =>
+  app.get('/vault/:code:/secret', {
     bind: [param('code')],
     template: STATS,
     cache: { seconds: 60 },
     access: 'Admin',
-  })
-  secret(code: string) {
-    Vault.runs++;
+  }, (code) => {
+    tile.runs++;
     return { content: { code: `secret-${code}`, n: 1 } };
-  }
-
-  @GET('/vault/:code:/health', {
-    bind: [param('code')],
-    template: STATS,
-    cache: { seconds: 60 },
   })
-  health(code: string) {
-    Vault.runs++;
-    return Vault.down
-      ? { status: 503, content: { code: 'down', n: 0 } }
-      : { content: { code, n: Vault.runs } };
-  }
-
-  @GET('/vault/:code:', {
-    bind: [param('code')],
-    template: template<{ parts: Record<string, RapidComposeSlot> }>((d) =>
-      html`<main>${d.parts.secret?.html}${d.parts.health?.html}</main>`
-    ),
-    compose: { secret: 'org:Vault:secret', health: 'org:Vault:health' },
-  })
-  page(_code: string) {
-    return { content: {} };
-  }
-}
+    .get('/vault/:code:/health', {
+      bind: [param('code')],
+      template: STATS,
+      cache: { seconds: 60 },
+    }, (code) => {
+      tile.runs++;
+      return tile.down
+        ? { status: 503, content: { code: 'down', n: 0 } }
+        : { content: { code, n: tile.runs } };
+    })
+    .get('/vault/:code:', {
+      template: template<{ parts: Record<string, RapidComposeSlot> }>((d) =>
+        html`<main>${d.parts.secret?.html}${d.parts.health?.html}</main>`
+      ),
+      compose: {
+        secret: '/vault/:code:/secret',
+        health: '/vault/:code:/health',
+      },
+    }, () => ({ content: {} }));
 
 describe('rapid.cache: what a stored reply may reach', () => {
   const vault = async (mode: 'DEVELOPMENT' | 'PRODUCTION' = 'PRODUCTION') => {
-    Vault.runs = 0;
-    Vault.down = false;
+    tile.runs = 0;
+    tile.down = false;
     const app = await Application.initialize({
       name: 'cache-vault',
       mode,
@@ -524,7 +487,7 @@ describe('rapid.cache: what a stored reply may reach', () => {
     });
     app.auth(binding);
     app.cache(memoryStore());
-    await app.modules({ modules: [{ Vault }] });
+    vaultRoutes(app);
     return app;
   };
   const text = async (app: Application, path: string, user?: string) =>
@@ -544,13 +507,13 @@ describe('rapid.cache: what a stored reply may reach', () => {
       );
       asserts.assertEquals(page.includes('secret-acme'), false);
     }
-    // The admin still reads the stored tile: neither method ran again.
-    const runs = Vault.runs;
+    // The admin still reads the stored tile: neither handler ran again.
+    const runs = tile.runs;
     asserts.assertStringIncludes(
       await text(app, '/vault/acme', 'admin'),
       '<b>secret-acme:1</b>',
     );
-    asserts.assertEquals(Vault.runs, runs);
+    asserts.assertEquals(tile.runs, runs);
   });
 
   it('a part stores only what a direct visit would, and the two share the entry in both directions', async () => {
@@ -562,9 +525,9 @@ describe('rapid.cache: what a stored reply may reach', () => {
       'data-part="health" data-status="200"><b>a:1</b>',
     );
     // A 503 from the part is shown but never stored.
-    Vault.down = true;
+    tile.down = true;
     asserts.assertStringIncludes(await text(app, '/vault/b', 'admin'), 'down');
-    Vault.down = false;
+    tile.down = false;
     asserts.assertEquals((await get(app, '/vault/b/health')).status, 200);
   });
 
@@ -658,20 +621,13 @@ describe('rapid.cache: what a stored reply may reach', () => {
       asserts.assertEquals(await ask(path, 'bob'), { who: 'bob', q: 'bob' });
     }
 
-    class Token extends RapidModule {
-      readonly name = 'Token';
-      readonly namespace = 'org';
-      protected readonly events = {};
-      @GET('/token', {
-        bind: [header('authorization')],
-        cache: { seconds: 60, key: [header('accept-language')] },
-      })
-      token(value: string | null) {
-        return { content: { value } };
-      }
-    }
-    const error = await asserts.assertRejects(
-      async () => (await boot()).modules({ modules: [{ Token }] }),
+    const strict = await boot();
+    const error = asserts.assertThrows(
+      () =>
+        strict.get('/token', {
+          bind: [header('authorization')],
+          cache: { seconds: 60, key: [header('accept-language')] },
+        }, (value) => ({ content: { value } })),
       RapidError,
     );
     asserts.assertStringIncludes(error.message, "header('authorization')");

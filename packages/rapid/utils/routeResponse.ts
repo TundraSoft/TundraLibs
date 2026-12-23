@@ -18,7 +18,7 @@ import { isStreamBody } from './streams.ts';
 /** One surface's entry of a {@link RapidRouteResponse}. */
 type Entry = Exclude<RapidRouteResponse, { api?: unknown; ui?: unknown }>;
 
-/** The `{ body, status?, type? }` form of an {@link Entry}. */
+/** The `{ body, status?, type?, item? }` form of an {@link Entry}. */
 type Reply = Extract<Entry, { body: unknown }>;
 
 /** The schema half of an {@link Entry}. */
@@ -94,12 +94,15 @@ function assertEntry(route: string, value: unknown): boolean {
     });
   };
   const extra = Object.keys(value).filter((key) =>
-    key !== 'body' && key !== 'status' && key !== 'type'
+    !['body', 'status', 'type', 'item'].includes(key)
   );
   if (extra.length > 0) {
     fail(`{ body, status?, type? } has unknown keys: ${extra.join(', ')}`);
   }
-  const { body, status, type } = value as Record<string, unknown>;
+  const { body, status, type, item } = value as Record<string, unknown>;
+  if (item !== undefined && (body !== 'stream' || !isSchema(item))) {
+    fail("item is a schema, for body: 'stream' alone");
+  }
   if (
     !isSchema(body) && body !== 'text' && body !== 'bytes' && body !== 'stream'
   ) {
@@ -124,7 +127,7 @@ function assertEntry(route: string, value: unknown): boolean {
 
 /**
  * Check a declared `response` is a schema, a reply kind, `{ body,
- * status?, type? }`, or `{ api?, ui? }` naming at least one of those.
+ * status?, type?, item? }`, or `{ api?, ui? }` naming at least one of those.
  *
  * @throws {RapidError} RAPID_CONFIG otherwise — a misspelled kind or
  *   surface key would otherwise document and check nothing, silently; a
@@ -183,7 +186,7 @@ export function builtInHandler<H extends object>(handler: H): H {
 
 /**
  * The routes that answer data and declare no `response`: every route
- * except a `uiOnly` one, a page (`prefer: 'html'`) on an app with no api
+ * except a `uiOnly` or `partOnly` one, a page (`prefer: 'html'`) on an app with no api
  * surface, and rapid's own endpoints.
  */
 export function routesWithoutResponse(
@@ -192,6 +195,7 @@ export function routesWithoutResponse(
 ): string[] {
   return routes.filter((route) =>
     route.openapi?.response === undefined && route.uiOnly !== true &&
+    route.partOnly !== true &&
     !BUILT_IN.has(route.handler) &&
     !(route.template !== undefined && !app.api &&
       (route.template.prefer ?? app.uiPrefer) === 'html')

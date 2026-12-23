@@ -1,62 +1,12 @@
 /**
- * @fileoverview The test harness itself — `harness()` (fakes + boot +
- * restore) and `client()` (route driving over app.fetch).
+ * @fileoverview The test helpers themselves — `client()` (route driving
+ * over app.fetch) and `view()`.
  * @module
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
-import { Doctor, inject, label } from '@tundralibs/doctor';
 import { Application } from '../Application.ts';
-import { RapidModule } from '../modules/mod.ts';
-import { client, harness, view } from './mod.ts';
-
-type Clock = { now(): string };
-const CLOCK = label<Clock>('Clock');
-
-class Stamper extends RapidModule {
-  readonly name = 'Stamper';
-  readonly namespace = 'stamp';
-  protected readonly events = {};
-  private readonly __clock = inject(CLOCK);
-  stamp() {
-    return { at: this.__clock.now() };
-  }
-}
-
-describe('rapid/testing harness', () => {
-  it("boots modules with a stubbed dependency, then revokes it from the CALLER's container on dispose", async () => {
-    // A caller-supplied container is where a leaked stub would be visible
-    // (the default is a fresh child, so the global `Doctor` never sees it).
-    const container = Doctor.createContainer();
-    asserts.assertEquals(container.has(CLOCK), false);
-    const h = await harness({
-      modules: [{ Stamper }],
-      stub: [[CLOCK, { now: () => 'FROZEN' }]],
-      container,
-    });
-    asserts.assertEquals(container.has(CLOCK), true);
-    asserts.assertEquals(h.modules.Stamper.stamp(), { at: 'FROZEN' });
-    const res = await h.invoke(Stamper, 'stamp', []);
-    asserts.assertEquals(res.content, { at: 'FROZEN' });
-    await h.dispose();
-    asserts.assertEquals(container.has(CLOCK), false); // stub revoked
-    asserts.assertEquals(Doctor.has(CLOCK), false); // and the global untouched
-  });
-
-  it('await using disposes automatically', async () => {
-    let ref: { disposed?: boolean } = {};
-    {
-      await using h = await harness({
-        modules: [{ Stamper }],
-        stub: [[CLOCK, { now: () => 'X' }]],
-      });
-      ref = h.runtime as unknown as { disposed?: boolean };
-      asserts.assertEquals(h.modules.Stamper.stamp().at, 'X');
-    }
-    asserts.assertEquals(ref.disposed, true); // runtime.disposed after the block
-    asserts.assertEquals(Doctor.has(CLOCK), false);
-  });
-});
+import { client, view } from './mod.ts';
 
 describe('rapid/testing client', () => {
   it('drives routes over app.fetch with parsed responses', async () => {

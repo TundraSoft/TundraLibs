@@ -2,9 +2,8 @@
  * Database wiring: a norm `Norm` over local SQLite, and the Migrator that
  * OWNS the DDL (never hand-write SQL — snapshot the registry and apply it;
  * norm creates the tables, foreign keys and indexes). Returns the
- * connected `Norm` instance — the modules pull it via `inject(NORM)`
- * and derive their own schema handle with `norm.use(BlogSchema)` (a
- * scoped view over the same pool).
+ * connected `Norm` instance — `store.ts` derives its schema handle with
+ * `norm.use(BlogSchema)` (a scoped view over the same pool).
  *
  * SQLite runs in directory mode (a folder holds the `.db` file) rather
  * than `:memory:` because a named schema needs a real backing file. Both

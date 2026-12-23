@@ -2,13 +2,14 @@
  * @fileoverview Signed cookies + the reply `cookies` key, all keyed off the ONE
  * app `secret`: a signed cookie round-trips through ctx.signedCookie, a
  * tampered value verifies to undefined, the reply key sets plain and signed
- * cookies (HTTP) and is ignored on a JOB, and a weak/missing secret fails
+ * cookies (HTTP) and is ignored on a SOCKET, and a weak/missing secret fails
  * loudly at the right moment.
  * @module
  */
 import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { Application } from '../Application.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 import { RapidError } from '../errors/mod.ts';
 
 const SECRET = 'test-secret-0123456789-abcdefghijklmnop'; // ≥ 32 chars
@@ -80,14 +81,16 @@ describe('signed cookies + reply cookies', () => {
     );
   });
 
-  it('the reply `cookies` key is ignored on a JOB (HTTP-only, harmless on a shared method)', async () => {
+  it('the reply `cookies` key is ignored on a SOCKET (HTTP-only, harmless on a shared function)', async () => {
     const app = await make(SECRET);
-    app.job('j', '* * * * *', () => ({
+    app.socket('j', () => ({
       content: { ok: true },
       cookies: [{ name: 'x', value: 'y' }],
     }));
-    const out = await app.triggerJob('j');
-    asserts.assertEquals(out.status, 200);
+    asserts.assertEquals(await withSocket(app, (call) => call('j')), {
+      ok: true,
+      content: { ok: true },
+    });
   });
 
   it('a weak secret is refused at boot (RAPID_CONFIG)', async () => {

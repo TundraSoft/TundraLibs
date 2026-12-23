@@ -1,0 +1,194 @@
+{
+  "format": 1,
+  "generatedAt": "2026-12-23T19:25:04.193Z",
+  "hash": "def40182dca126d8",
+  "entities": {
+    "AuditEntries": {
+      "kind": "TABLE",
+      "name": "audit_entries",
+      "columns": {
+        "actor": {
+          "type": "VARCHAR",
+          "length": 64
+        },
+        "app": {
+          "type": "VARCHAR",
+          "length": 32
+        },
+        "at": {
+          "type": "TIMESTAMP"
+        },
+        "event": {
+          "type": "VARCHAR",
+          "length": 64
+        },
+        "id": {
+          "type": "UUID"
+        },
+        "subject": {
+          "type": "VARCHAR",
+          "length": 64
+        },
+        "tenant": {
+          "type": "VARCHAR",
+          "length": 16
+        }
+      },
+      "primaryKeys": [
+        "id"
+      ]
+    },
+    "JobLocks": {
+      "kind": "TABLE",
+      "name": "job_locks",
+      "columns": {
+        "expiresAt": {
+          "type": "TIMESTAMP"
+        },
+        "name": {
+          "type": "VARCHAR",
+          "length": 64
+        },
+        "owner": {
+          "type": "UUID"
+        }
+      },
+      "primaryKeys": [
+        "name"
+      ]
+    },
+    "Orders": {
+      "kind": "TABLE",
+      "name": "orders",
+      "columns": {
+        "basket": {
+          "type": "JSONB"
+        },
+        "customer": {
+          "type": "VARCHAR",
+          "length": 64
+        },
+        "id": {
+          "type": "UUID"
+        },
+        "placedAt": {
+          "type": "TIMESTAMP"
+        },
+        "status": {
+          "type": "VARCHAR",
+          "length": 4
+        },
+        "tenant": {
+          "type": "VARCHAR",
+          "length": 16
+        },
+        "totalCents": {
+          "type": "INTEGER"
+        }
+      },
+      "primaryKeys": [
+        "id"
+      ]
+    },
+    "Products": {
+      "kind": "TABLE",
+      "name": "products",
+      "columns": {
+        "createdAt": {
+          "type": "TIMESTAMP"
+        },
+        "id": {
+          "type": "UUID"
+        },
+        "name": {
+          "type": "VARCHAR",
+          "length": 120
+        },
+        "note": {
+          "type": "TEXT",
+          "nullable": true
+        },
+        "photo": {
+          "type": "VARCHAR",
+          "length": 40,
+          "nullable": true
+        },
+        "priceCents": {
+          "type": "INTEGER"
+        },
+        "sku": {
+          "type": "VARCHAR",
+          "length": 32
+        },
+        "status": {
+          "type": "VARCHAR",
+          "length": 7
+        },
+        "tenant": {
+          "type": "VARCHAR",
+          "length": 16
+        },
+        "version": {
+          "type": "INTEGER"
+        }
+      },
+      "primaryKeys": [
+        "id"
+      ],
+      "uniques": {
+        "sku": [
+          "tenant",
+          "sku"
+        ]
+      }
+    },
+    "Reports": {
+      "kind": "TABLE",
+      "name": "reports",
+      "columns": {
+        "askedAt": {
+          "type": "TIMESTAMP"
+        },
+        "askedBy": {
+          "type": "VARCHAR",
+          "length": 64
+        },
+        "body": {
+          "type": "TEXT",
+          "nullable": true
+        },
+        "tenant": {
+          "type": "VARCHAR",
+          "length": 16
+        },
+        "ticket": {
+          "type": "UUID"
+        }
+      },
+      "primaryKeys": [
+        "ticket"
+      ]
+    },
+    "Stock": {
+      "kind": "TABLE",
+      "name": "stock",
+      "columns": {
+        "onHand": {
+          "type": "INTEGER"
+        },
+        "sku": {
+          "type": "VARCHAR",
+          "length": 32
+        },
+        "tenant": {
+          "type": "VARCHAR",
+          "length": 16
+        }
+      },
+      "primaryKeys": [
+        "tenant",
+        "sku"
+      ]
+    }
+  }
+}

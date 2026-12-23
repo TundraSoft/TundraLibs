@@ -47,6 +47,7 @@
 
 import { Guardian } from '@tundralibs/guardian';
 import { Application, RapidError } from '@tundralibs/rapid';
+import { param, payload } from '@tundralibs/rapid/binders';
 import {
   html,
   type Html,
@@ -274,8 +275,11 @@ app.get('/poll', { template: PollView, response: Poll }, () => ({
   content: { tallies: tallies() },
 }));
 
-app.post('/poll/vote/:dish:', { template: VoteView, response: Totals }, (ctx) => {
-  const dish = String(ctx.args.params['dish'] ?? '');
+app.post('/poll/vote/:dish:', {
+  template: VoteView,
+  response: Totals,
+  bind: [param('dish')],
+}, (dish) => {
   if (!votes.has(dish)) {
     // A thrown code takes the ERROR path (JSON envelope / errorTemplate)
     // — never this route's template, whose data shape a 404 can't fill.
@@ -285,15 +289,19 @@ app.post('/poll/vote/:dish:', { template: VoteView, response: Totals }, (ctx) =>
   return { content: { tallies: tallies(), total: total() } };
 });
 
-app.post('/poll/suggest', { template: SuggestView, response: Suggested }, async (ctx) => {
-  const body = (await ctx.payload ?? {}) as { dish?: string };
-  const dish = (body.dish ?? '').trim();
+app.post('/poll/suggest', {
+  template: SuggestView,
+  response: Suggested,
+  bind: [payload()],
+}, (body) => {
+  const { dish: value = '' } = (body ?? {}) as { dish?: string };
+  const dish = value.trim();
   if (dish === '') {
     return {
       content: {
         state: 'error',
         message: 'Name a dish first.',
-        value: body.dish ?? '',
+        value,
       },
     };
   }
@@ -303,11 +311,13 @@ app.post('/poll/suggest', { template: SuggestView, response: Suggested }, async 
   };
 });
 
-// A reply `redirect` on a swap becomes 200 + HX-Redirect — htmx
-// navigates; a no-JS form POST here would get the real 302 (PRG).
-app.post('/poll/reset', { response: 'redirect' }, (ctx) => {
+// A reply `redirect` on a TEMPLATED route becomes 200 + HX-Redirect on a
+// swap — htmx navigates; a no-JS form POST here would get the real 302 (PRG).
+app.post('/poll/reset', {
+  template: { render: PollView, prefer: 'html' },
+}, () => {
   for (const dish of votes.keys()) votes.set(dish, 0);
-  return ctx.redirect('/poll/ui');
+  return { content: '', redirect: '/poll/ui' };
 });
 
 await app.start();

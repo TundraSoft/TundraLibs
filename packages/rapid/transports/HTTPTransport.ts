@@ -16,25 +16,26 @@ import type { SOCKETConnection } from '../context/mod.ts';
 import { asValidationError, RapidError } from '../errors/mod.ts';
 import { flashNotice, represent, verifyNoticeFlash } from '../ui/represent.ts';
 import {
-  cached,
   chosenParts,
   compose,
   type ComposePlan,
-  extractBind,
+  type ComposeRun,
   isSocketOriginAllowed,
   isSwap,
+  isThenable,
   mark,
   partsFragment,
   requestHostname,
   resolveSurface,
   resolveVersion,
   runCompose,
+  runHandler,
   selectParts,
   serveStaticFile,
   socketOutcome,
   STATIC_SERVED,
-  storableReply,
   stripApiPrefix,
+  untagged,
 } from '../utils/mod.ts';
 import { isStreamBody, toReadableStream } from '../utils/streams.ts';
 import {
@@ -52,6 +53,7 @@ import type {
   RapidContextState,
   RapidMiddleware,
   RapidRouteEntry,
+  RapidTaggedReply,
 } from '../types/mod.ts';
 import { Transport } from './Transport.ts';
 
@@ -463,7 +465,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
             // args validation throws inside the cycle (logged, error
             // envelope), even for handlers that never read args.
             void ctx.args;
-            const returned = await entry.handler(ctx);
+            const returned = untagged(await entry.handler(ctx), ctx);
             if (returned !== undefined && ctx.response === null) {
               ctx.response = returned;
             }
@@ -483,7 +485,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
           outcome = ctx.respond();
           if (outcome.paging !== undefined) window = ctx.args.paging;
         } catch (error) {
-          // Parity with HTTP __finalize and JOB __run: an early
+          // Parity with HTTP __finalize: an early
           // respond() (a middleware breaking the contract) becomes a
           // uniform disclosure envelope, never a raw throw into rpc.
           const err = RapidError.from(error);
@@ -728,6 +730,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       action: route !== undefined ? route.action : `${method} ${pathname}`,
       matched: route !== undefined,
       template: route?.entry.template,
+      uploads: route?.entry.uploads,
       // The transport knows WHERE to look; the app owns the POLICY.
       requestId: this._app.newRequestId(request.headers.get(requestIdHeader)),
     });
@@ -771,16 +774,12 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     const entry = route.entry;
     if (route.fast) {
       const returned = entry.handler(ctx);
-      if (
-        returned != null &&
-        typeof (returned as Promise<RapidContextResponse | void>).then ===
-          'function'
-      ) {
-        return (returned as Promise<RapidContextResponse | void>).then(
-          (value) => this.__applyFast(ctx, value),
+      if (isThenable(returned)) {
+        return returned.then((reply) =>
+          this.__applyFast(ctx, untagged(reply, ctx))
         );
       }
-      this.__applyFast(ctx, returned as RapidContextResponse | void);
+      this.__applyFast(ctx, untagged(returned, ctx));
       return;
     }
     // A notice flash the request carries is verified (an async HMAC)
@@ -808,34 +807,12 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     // A cached route runs its handler through the store — AFTER the
     // chain (so after `access`), BEFORE representation (data is what
     // is kept; each request still renders its own face).
-    const returned = entry.cache !== undefined
-      ? this.__cached(ctx, entry)
-      : entry.handler(ctx);
-    const thenable = returned != null &&
-      typeof (returned as Promise<RapidContextResponse | void>).then ===
-        'function';
-    if (plan !== undefined) {
-      return thenable
-        ? (returned as Promise<RapidContextResponse | void>).then((reply) =>
-          this.__applyComposed(ctx, entry, plan, reply)
-        )
-        : this.__applyComposed(
-          ctx,
-          entry,
-          plan,
-          returned as RapidContextResponse | void,
-        );
-    }
-    if (thenable) {
-      return (returned as Promise<RapidContextResponse | void>).then((reply) =>
-        this.__applyReply(ctx, entry, reply)
-      );
-    }
-    return this.__applyReply(
-      ctx,
-      entry,
-      returned as RapidContextResponse | void,
-    );
+    const returned = runHandler(ctx, this._app, entry);
+    const apply = (reply: RapidContextResponse | RapidTaggedReply | void) =>
+      plan !== undefined
+        ? this.__applyComposed(ctx, entry, plan, untagged(reply, ctx))
+        : this.__applyReply(ctx, entry, untagged(reply, ctx));
+    return isThenable(returned) ? returned.then(apply) : apply(returned);
   }
 
   /** Fast-path reply commit for PRODUCTION routes with no template/compose/cache. */
@@ -1098,42 +1075,6 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     return true;
   }
 
-  /**
-   * The handler through the route cache (see `cached`): a 2xx data reply
-   * without cookies is what is stored — `status`, `content`, `paging`
-   * and its headers, those the handler set on the context included.
-   */
-  private __cached(
-    ctx: HTTPContext<S>,
-    entry: RapidRouteEntry<S>,
-  ): Promise<RapidContextResponse | void> {
-    let set: [string, string][] = [];
-    return cached<RapidContextResponse | void>(
-      ctx as unknown as HTTPContext<RapidContextState>,
-      this._app,
-      {
-        // The auto-HEAD sibling shares its GET's entries, so one
-        // invalidation drops both.
-        source: entry.source ?? `GET ${entry.path}`,
-        ...(entry.version !== undefined ? { version: entry.version } : {}),
-        cache: entry.cache!,
-        params: ctx.params,
-        bind: (binder) => extractBind(binder, ctx),
-        checkReads: true,
-      },
-      async () => {
-        const before = new Map(ctx._outboundHeaders());
-        const reply = await entry.handler(ctx);
-        set = ctx._outboundHeaders().filter(([name, value]) =>
-          name !== 'set-cookie' && before.get(name) !== value
-        );
-        return reply;
-      },
-      (reply) => storableReply(reply, set),
-      (stored) => stored as RapidContextResponse,
-    );
-  }
-
   /** Run a composed page's parts for this request (see `runCompose`). */
   private __compose(
     ctx: HTTPContext<S>,
@@ -1151,11 +1092,9 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       (select !== undefined || isSwap(ctx, ui) ||
         (entry.template.prefer ?? ui?.prefer ?? 'json') === 'html');
     return runCompose(ctx as unknown as HTTPContext<RapidContextState>, plan, {
-      // Present by construction: the plan resolved against it at boot.
-      runtime: this._app.moduleRuntime!,
       limits: this._app.composeLimits,
       mode: this._app.mode,
-      host: this._app,
+      app: this._app as unknown as ComposeRun['app'],
       asHtml,
       ...(select !== undefined ? { select } : {}),
       ...(chosen !== undefined ? { chosen } : {}),
@@ -1185,9 +1124,9 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     };
   }
 
-  /** Api-only routes do not exist on the ui surface. */
+  /** Api-only routes do not exist on the ui surface, part-only ones on neither. */
   private __hiddenOnUi(entry: RapidRouteEntry<S>): boolean {
-    return entry.apiOnly === true;
+    return entry.apiOnly === true || entry.partOnly === true;
   }
 
   /**
@@ -1196,7 +1135,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
    * hidden — the api surface serves it as JSON (see `represent`).
    */
   private __hiddenOnApi(entry: RapidRouteEntry<S>): boolean {
-    return entry.uiOnly === true;
+    return entry.uiOnly === true || entry.partOnly === true;
   }
 
   private __finalize(
@@ -1256,7 +1195,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     // parse may have written temp files before the finalize-time
     // failure, and skipping the sweep here leaks them per request
     // (cleanup drains its file list, so reaching both paths is safe).
-    if (ctx.hasPendingCleanup) ctx.detach(ctx.cleanup());
+    if (ctx.hasPendingCleanup) ctx.cleanup().catch(() => {});
     const headers = ctx.responseHeaders;
     headers.set('content-type', 'application/json');
     headers.delete('content-length');
@@ -1297,12 +1236,12 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     // Cleanup (settle a still-in-flight body parse, unlink upload temp files)
     // runs AFTER the response — and must NOT delay it, as the client gains
     // nothing from waiting on `unlink()`s. Nothing to clean → return
-    // synchronously; otherwise DETACH it (fire-and-forget; `detach` absorbs
-    // the rejection, and `cleanup()` logs its own per-file failures) so the
+    // synchronously; otherwise do not wait for it (`cleanup()` logs its own
+    // per-file failures) so the
     // response flushes immediately. Upload temp files live only on
     // Deno/Bun/Node, where a background task settles fine, and `app.stop()`
     // removes the owned upload dir regardless.
-    if (ctx.hasPendingCleanup) ctx.detach(ctx.cleanup());
+    if (ctx.hasPendingCleanup) ctx.cleanup().catch(() => {});
     return response;
   }
 }

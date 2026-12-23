@@ -43,8 +43,8 @@ export const RAPID_ERROR_CODES = {
   },
   /** A route declares `cache` but no `app.cache()` store exists — thrown at boot. */
   RAPID_CACHE_UNBOUND: { status: 500, message: 'Invalid configuration' },
-  /** A `compose` part names an action no mounted module serves — thrown at boot. */
-  RAPID_COMPOSE_UNKNOWN_ACTION: {
+  /** A `compose` part names a path no GET route has — thrown at boot. */
+  RAPID_COMPOSE_UNKNOWN_ROUTE: {
     status: 500,
     message: 'Invalid configuration',
   },

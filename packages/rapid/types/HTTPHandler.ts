@@ -7,14 +7,18 @@
 import type { HTTPContext } from '../context/mod.ts';
 import type { RapidContextResponse } from './context/Response.ts';
 import type { RapidContextState } from './context/State.ts';
+import type { RapidTaggedReply } from './TaggedReply.ts';
 
 /**
- * A phase-1 handler either SETS `ctx.response` (Oak-style) or RETURNS
- * the response payload (the return-value channel — applied only when
- * nothing was set). Same payload type, two entry points. `S` is the
- * app's state shape — `ctx.state` is typed accordingly.
+ * A handler either SETS `ctx.response` or RETURNS the reply, which applies
+ * only when nothing was set. A returned {@link RapidTaggedReply} goes
+ * through the app's `adaptReply`. `S` is the app's state shape.
  */
 export type RapidHTTPHandler<S extends RapidContextState = RapidContextState> =
   (
     ctx: HTTPContext<S>,
-  ) => RapidContextResponse | void | Promise<RapidContextResponse | void>;
+  ) =>
+    | RapidContextResponse
+    | RapidTaggedReply
+    | void
+    | Promise<RapidContextResponse | RapidTaggedReply | void>;

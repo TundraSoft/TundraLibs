@@ -2,12 +2,9 @@
  * @fileoverview The blog's `@tundralibs/pact` wiring, through
  * `@tundralibs/rapid/middlewares/pact`: one instance with in-memory hooks
  * (users, sessions, API keys — a real app backs `getUser`/`getApiKey`/
- * `saveSession` with norm the same way `Posts`/`Comments` are, see
+ * `saveSession` with norm the same way posts and comments are, see
  * `docs/Rapid-Database.md`; pact's hooks are just persistence), two demo
  * accounts, and the two middlewares every route imports.
- *
- * Created at module load (not in `main.ts`) so `authorize` can be used
- * inside route decorators too.
  *
  * @module
  */

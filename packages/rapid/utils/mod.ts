@@ -7,6 +7,7 @@
  * @module
  */
 
+export { assertUploads } from './assertUploads.ts';
 export {
   type ApiSurface,
   normalizeApiSurface,
@@ -15,6 +16,7 @@ export {
   resolveSurface,
   stripApiPrefix,
 } from './apiSurface.ts';
+export { attachment } from './attachment.ts';
 export { buildExporter } from './buildExporter.ts';
 export { buildState, type StateMode } from './buildState.ts';
 export { isSwap, type SwapOptions } from './isSwap.ts';
@@ -56,11 +58,20 @@ export {
   enforceAccess,
 } from './access.ts';
 export {
+  assertBindable,
+  assertBoundParams,
+  buildInvoker,
   extractBind,
-  hasDecorations,
-  type ModuleMountTarget,
-  mountModule,
-} from './mountModule.ts';
+  untagged,
+} from './bindings.ts';
+export {
+  assertAccess,
+  assertMiddlewareList,
+  joinPaths,
+  mergeOptions,
+  pathSlug,
+  splitChain,
+} from './registration.ts';
 export {
   assertRouteCache,
   cached,
@@ -91,6 +102,7 @@ export {
   readCapped,
 } from './parseBody.ts';
 export {
+  isDefaultSize,
   type PagingCandidates,
   pagingFromHeaders,
   pagingFromQuery,
@@ -106,6 +118,7 @@ export {
   resolveClientAddress,
   type ResolvedClientAddress,
 } from './resolveClientAddress.ts';
+export { runHandler } from './runHandler.ts';
 export { serializeResponse } from './serializeResponse.ts';
 export {
   frameSseEvent,
@@ -132,7 +145,6 @@ export {
   type OpenApiSecuritySchemes,
   type OpenApiServer,
 } from './buildOpenApi.ts';
-export { pinHidden } from './hiddenSlot.ts';
 export { pickEncoding } from './pickEncoding.ts';
 export { assertRedirectTarget } from './redirectTarget.ts';
 export { isSocketOriginAllowed } from './socketOrigin.ts';

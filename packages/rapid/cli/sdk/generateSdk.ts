@@ -603,10 +603,12 @@ export function generateSdk(
         ? 'json'
         : media === undefined || (media === 'text/html' && types.length === 1)
         ? (isJson(responses['204']) ? 'none' : undefined)
+        : (ok as Json)['x-stream'] === true
+        ? 'stream'
         : media === 'application/octet-stream' ||
             (isJson(described) && isJson(described.schema) &&
               described.schema.format === 'binary')
-        ? ((ok as Json)['x-stream'] === true ? 'stream' : 'bytes')
+        ? 'bytes'
         : 'text';
       if (kind === undefined) {
         skipped.push(
@@ -658,7 +660,15 @@ export function generateSdk(
         `path: ${urlPath === path ? `'${path}'` : `\`${urlPath}\``}`,
       ];
 
-      if (operation.requestBody !== undefined) {
+      const form = isJson(operation.requestBody) &&
+        isJson(operation.requestBody.content) &&
+        'multipart/form-data' in operation.requestBody.content;
+      if (form) {
+        // Files are read as they are sent, so there is nothing to validate.
+        args.push('body: FormData');
+        docs.push('@param body - The form, with its files.');
+        endpoint.push('payload: body', `contentType: 'FORM'`);
+      } else if (operation.requestBody !== undefined) {
         const body = use(
           'Body',
           `Request body of \`${method}\`.`,

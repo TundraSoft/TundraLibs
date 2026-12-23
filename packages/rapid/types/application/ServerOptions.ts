@@ -189,8 +189,7 @@ export type RapidApplicationServerOptions = {
    */
   query?: RapidApplicationQueryOptions;
   /**
-   * Inbound API-version resolution for `@GET(path, {version})`-style
-   * versioned routes — a dimension separate from `path` (radrouter's
+   * Inbound API-version resolution for routes with a `version` — a dimension separate from `path` (radrouter's
    * own concept). A request's version resolves: the header's value,
    * exact match → `default` → the unversioned slot. Leaving both unset
    * makes every route effectively unversioned, regardless of whether

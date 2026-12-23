@@ -1,6 +1,6 @@
 /**
  * @fileoverview {@link RapidAccessLogOptions} — the access line the core
- * writes for every invocation (HTTP request, socket frame, job firing)
+ * writes for every invocation (HTTP request, socket frame)
  * through the application's slogger.
  *
  * @module
@@ -11,10 +11,10 @@
  * for 5xx, `warn` for 4xx, `info` otherwise (an unmatched 404 is `info`
  * — scanner noise is not a warning), `warn` + `slow: true` past `slow`.
  * The message reads on a bare console — `GET /users 200 12ms`,
- * `JOB posts.digest 200 41ms` — and the structured fields ride the
+ * `SOCKET chat.send 200 3ms` — and the structured fields ride the
  * context for logfmt/JSON handlers: `type`, `action`, `status`, `ms`,
- * `code` (when the chain threw), `matched`/`surface` on HTTP, `drift` on
- * jobs; `requestId` rides the ambient context. Handler levels, sampling
+ * `code` (when the chain threw), `matched`/`surface` on HTTP;
+ * `requestId` rides the ambient context. Handler levels, sampling
  * and masking stay slogger's job.
  */
 export type RapidAccessLogOptions = {
@@ -25,7 +25,7 @@ export type RapidAccessLogOptions = {
   enabled?: boolean;
   /**
    * Routed HTTP paths never logged — exact (`/healthz`) or a prefix
-   * (`/assets/*`). Sockets and jobs are never skipped this way.
+   * (`/assets/*`). Sockets are never skipped this way.
    * @default []
    */
   skip?: readonly string[];

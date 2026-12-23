@@ -6,6 +6,7 @@
  */
 
 import type { HTTPMethod } from '@tundralibs/compat/http';
+import type { RapidApplicationUploadOptions } from './application/UploadOptions.ts';
 import type { RapidComposeOptions } from './ComposeOptions.ts';
 import type { RapidHTTPHandler } from './HTTPHandler.ts';
 import type { RapidRouteCache } from './RouteCache.ts';
@@ -29,7 +30,7 @@ export type RapidRouteEntry<S extends RapidContextState = RapidContextState> = {
    * unversioned.
    */
   version?: string;
-  /** OpenAPI metadata (decorated routes only); read by the assembler. */
+  /** OpenAPI metadata, with the route's binders and response; read by the assembler. */
   openapi?: RapidRouteOpenApi;
   /** Normalized template config; presence makes the route representable. */
   template?: RapidRouteTemplate;
@@ -41,12 +42,14 @@ export type RapidRouteEntry<S extends RapidContextState = RapidContextState> = {
   uiOnly?: boolean;
   /** Serve on the `api` surface only — absent from the `ui` route table. */
   apiOnly?: boolean;
+  /** Never served by its own URL: only a page's part. */
+  partOnly?: boolean;
+  /** This route's upload limits, over the app's. */
+  uploads?: Omit<RapidApplicationUploadOptions, 'path'>;
   /** The declared `access` string, judged by the auth binding before the route's own middleware. */
   access?: string;
   /** The declared parts of a composed page, as written; resolved to a plan at boot. */
   compose?: RapidComposeOptions;
   /** The reply cache this route declares (GET only). */
   cache?: RapidRouteCache;
-  /** The action identity (`namespace:Module:method`) a module mount recorded; the cache keys by it. */
-  source?: string;
 };

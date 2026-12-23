@@ -1,8 +1,7 @@
 /**
  * @fileoverview `rateLimit` — fixed-window rate limiting with
  * transport-aware keying: client address on HTTP, connection id on
- * sockets, and jobs pass through untouched (schedulers don't get rate
- * limited). Counting is ONE hook, {@link RateLimitHooks.increment},
+ * sockets. Counting is ONE hook, {@link RateLimitHooks.increment},
  * atomic by contract — a redis `INCR` + `EXPIRE NX`, a cacher increment
  * — so a shared window across replicas has no read-modify-write race.
  * The bundled {@link memoryRateLimitHooks} is the per-process default.
@@ -58,7 +57,7 @@ export type RateLimitOptions = {
    * all in-network traffic, every client shares the single `'unknown'`
    * bucket. Set `trustProxy`, or key on an identity of your own.
    * @default `remoteAddress` on HTTP ('unknown' when unresolvable), the
-   *   connection id on SOCKET (a per-connection budget), `null` on JOB
+   *   connection id on SOCKET (a per-connection budget)
    */
   key?: (ctx: RapidContext) => string | null;
   /**
@@ -138,10 +137,9 @@ export function memoryRateLimitHooks(
 }
 
 /** The default transport-aware key (see {@link RateLimitOptions.key}). */
-function defaultKey(ctx: RapidContext): string | null {
+function defaultKey(ctx: RapidContext): string {
   if (ctx.type === 'HTTP') return ctx.remoteAddress || 'unknown';
-  if (ctx.type === 'SOCKET') return ctx.connectionId;
-  return null; // JOB — schedulers don't get rate limited
+  return ctx.connectionId;
 }
 
 /**

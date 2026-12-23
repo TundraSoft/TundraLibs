@@ -4,7 +4,7 @@
  * over), logout, and a CSRF-protected mutation. Driven over `app.fetch` with a
  * tiny cookie jar so it runs with no port.
  *
- * Run: `deno run -A packages/rapid/examples/sessions.ts`
+ * Run: `deno run -A packages/rapid/examples/blog/sessions.ts`
  * @module
  */
 import { Guardian } from '@tundralibs/guardian';

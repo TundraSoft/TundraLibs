@@ -4,8 +4,8 @@
  *
  * Dual-source on HTTP: the configured paging HEADERS are the base,
  * `page`/`pagelimit`/`limit` query params OVERRIDE them. Sockets feed
- * their frame params through the same resolver, jobs resolve pure
- * defaults — one nomenclature everywhere.
+ * their frame params through the same resolver — one nomenclature
+ * everywhere.
  *
  * Resolution is FORGIVING, never throwing: an invalid candidate
  * (non-numeric, zero, negative, fractional) is IGNORED in favour of the
@@ -37,6 +37,16 @@ export type PagingCandidates = {
   page?: unknown;
   size?: unknown;
 };
+
+/** Windows whose `size` is the app's default: the request named none. */
+const defaulted = new WeakSet<RapidContextPaging>();
+
+/**
+ * Whether `paging` got its `size` from `defaultSize` rather than from the
+ * request — what lets another owner of the page size fill in its own.
+ */
+export const isDefaultSize = (paging: RapidContextPaging): boolean =>
+  defaulted.has(paging);
 
 /** Plain DECIMAL digits only — see {@link positiveInt}. */
 const DECIMAL_DIGITS = /^\d+$/;
@@ -115,11 +125,13 @@ export function parsePaging(
     page = positiveInt(source.page) ?? page;
     size = positiveInt(source.size) ?? size;
   }
-  return {
+  const window = {
     // BOTH are clamped: an unbounded page is an unbounded OFFSET
     // downstream, which is the same denial-of-service shape an
     // unbounded size is.
     page: Math.min(page ?? 1, maxPage),
     size: Math.min(size ?? defaultSize, maxSize),
   };
+  if (size === undefined) defaulted.add(window);
+  return window;
 }

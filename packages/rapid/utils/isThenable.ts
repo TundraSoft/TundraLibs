@@ -1,6 +1,6 @@
 /**
  * @fileoverview `isThenable` — the one promise-detection guard the
- * sync-fast-path seams share (stores, module invokes, formState), so
+ * sync-fast-path seams share (stores, handlers, formState), so
  * every seam treats the same values as async.
  *
  * @module

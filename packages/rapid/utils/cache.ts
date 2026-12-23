@@ -84,7 +84,7 @@ const covered = (key: readonly RapidBinder[]): number =>
  * @throws {RapidError} RAPID_CONFIG — a non-GET route, `seconds` not a
  *   positive number, a `key` that is not an array of binders, or a key
  *   binder whose source cannot key a reply (`payload`, `session`,
- *   `connection`); with `binds` (a decorated route's own binders), one
+ *   `connection`); with `binds` (the route's own binders), one
  *   that reads a channel the key does not carry.
  */
 export function assertRouteCache(

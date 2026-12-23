@@ -22,6 +22,7 @@ import { RapidError } from '../errors/mod.ts';
 import { assertRedirectTarget } from '../utils/redirectTarget.ts';
 import {
   assertCookieAttributes,
+  attachment,
   bodyCapFor,
   type CookieOptions,
   isSwap,
@@ -52,6 +53,7 @@ import type {
   RapidContextState,
   RapidContextSurface,
   RapidHTTPRequestBody,
+  RapidRouteEntry,
   RapidRouteTemplate,
 } from '../types/mod.ts';
 import { Context, CTX_READ } from './Context.ts';
@@ -89,6 +91,8 @@ export type HTTPContextInit = {
   requestId?: string;
   /** The matched route's template config (see {@link HTTPContext.routeTemplate}). */
   template?: RapidRouteTemplate;
+  /** The matched route's upload limits, over the app's. */
+  uploads?: RapidRouteEntry['uploads'];
 };
 
 /**
@@ -243,6 +247,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    * for middleware.
    */
   public readonly routeTemplate?: RapidRouteTemplate;
+  private readonly __uploads?: RapidRouteEntry['uploads'];
   /**
    * Whether a registered route matched this request. When `false`,
    * {@link Context.action} is the RAW pathname — attacker-controlled
@@ -502,11 +507,35 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
     this.__method = method;
     this.params = init.params ?? EMPTY_HTTP_PARAMS;
     this.routeTemplate = init.template;
+    this.__uploads = init.uploads;
     this.matched = init.matched ?? false;
     this.surface = init.surface ?? 'ui';
     this.basePath = init.basePath ?? '';
     this.path = path;
     this.__rawRemoteAddress = remoteAddress;
+  }
+
+  /**
+   * This request as a composed page's part sees it: the part's own params,
+   * path and template, the page's query, headers, cookies and identity. What
+   * the part sets on its reply stays off the page's. @internal
+   */
+  public _part(init: {
+    action: string;
+    path: string;
+    params: Readonly<Record<string, string>>;
+    template: RapidRouteTemplate | undefined;
+  }): HTTPContext<S> {
+    return Object.assign(this._fork(init.action), {
+      path: init.path,
+      params: Object.freeze(init.params),
+      routeTemplate: init.template,
+      __args: undefined,
+      __named: undefined,
+      __rawHeaders: undefined,
+      __headersObj: undefined,
+      __replyCookies: undefined,
+    });
   }
 
   /**
@@ -593,13 +622,13 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
     return value;
   }
 
-  /** Body caps and upload policy from the app options. */
+  /** Body caps and upload policy: the route's limits over the app's. */
   private __parseOptions() {
     const server = this.app.option('server')!;
     const uploads = this.app.option('uploads')!;
     return {
       maxBodySize: server.maxBodySize!,
-      uploads: { ...uploads, path: uploads.path },
+      uploads: { ...uploads, ...this.__uploads, path: uploads.path },
     };
   }
 
@@ -738,14 +767,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
         : path.slice(
           Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1,
         );
-      // A header value must be Latin-1 (`Headers.set` THROWS on a code point
-      // > U+00FF — a CJK/emoji filename would 500). Emit an ASCII-safe
-      // `filename=` (non-ASCII → '_', quotes/backslashes dropped) AND an RFC
-      // 5987 `filename*` carrying the real UTF-8 name for modern clients.
-      const ascii = raw.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
-      const encoded = encodeURIComponent(raw);
-      headers['content-disposition'] =
-        `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+      headers['content-disposition'] = attachment(raw);
     }
     return { content, status: options.status ?? 200, headers };
   }
@@ -799,7 +821,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    * ignored, so a middleware assigns it instead
    * (`ctx.response = ctx.redirect('/login')`). Equivalent to returning
    * `{ content: '', redirect: { url, permanent } }` — the reply key is the
-   * transport-blind form a module method can use without `ctx`. The
+   * form a bound handler can use without `ctx`. The
    * target is NOT made surface-relative — wrap it in {@link href} to
    * keep an api-prefix request on its prefix.
    *
@@ -982,7 +1004,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
     }
     if (response.status !== undefined) this._status = response.status;
     // The reply `redirect` key wins over `status`: 302 (or 301 when
-    // permanent) + a `location` header. Interpreted ONLY here — JOB/SOCKET
+    // permanent) + a `location` header. Interpreted ONLY here — SOCKET
     // never see it, so it can't become a 3xx there.
     if (response.redirect !== undefined) {
       const r = response.redirect;

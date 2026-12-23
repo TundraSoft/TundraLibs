@@ -1,18 +1,18 @@
 {
   "name": "@tundralibs/rapid",
   "version": "0.20.0",
-  "description": "rAPId — config-driven application framework: HTTP routes, WebSocket commands and cron jobs behind one middleware onion, decorated modules, an HTML-over-the-wire UI layer, native observability (slogger, tracer, ambient correlation) and pact authentication.",
+  "description": "rAPId — config-driven application framework: HTTP routes and WebSocket commands behind one middleware onion, a bridge to modulator's business modules, an HTML-over-the-wire UI layer, native observability (slogger, tracer, ambient correlation) and pact authentication.",
   "license": "MIT",
   "exports": {
     ".": "./mod.ts",
+    "./binders": "./binders/mod.ts",
+    "./bridge": "./bridge/mod.ts",
     "./cli": "./cli/mod.ts",
     "./context": "./context/mod.ts",
-    "./decorators": "./decorators/mod.ts",
     "./endpoints": "./endpoints/mod.ts",
     "./errors": "./errors/mod.ts",
     "./middlewares": "./middlewares/mod.ts",
     "./middlewares/pact": "./middlewares/pact.ts",
-    "./modules": "./modules/mod.ts",
     "./testing": "./testing/mod.ts",
     "./types": "./types/mod.ts",
     "./ui": "./ui/mod.ts"

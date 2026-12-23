@@ -1,6 +1,6 @@
 /**
  * @fileoverview {@link RapidRouteResponse} — what a route declares it
- * answers with (`@GET(..., { response })` / the `response` route option),
+ * answers with (the `response` route option),
  * for every surface or per surface.
  *
  * @module
@@ -28,6 +28,11 @@ type ResponseReply = {
    *   `application/octet-stream` for `'bytes'` and `'stream'`
    */
   type?: string;
+  /**
+   * What one item of a `'stream'` is, for one that sends a value at a time:
+   * a line of `application/x-ndjson`. Documented as the stream's schema.
+   */
+  item?: ResponseSchema;
 };
 
 /**
