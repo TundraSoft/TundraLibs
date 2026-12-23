@@ -1,0 +1,45 @@
+{
+  "name": "@tundralibs/modulator",
+  "version": "0.0.0",
+  "description": "Business code as modules for Deno, Bun, Node.js, Cloudflare Workers and browsers: published methods with permissions and guardian input schemas, typed events, cron jobs, units of work and a JSON spec, run from code, a command line or agent (MCP) tools.",
+  "keywords": [
+    "typescript",
+    "deno",
+    "bun",
+    "nodejs",
+    "cross-runtime",
+    "modules",
+    "access-points",
+    "permissions",
+    "jobs",
+    "events",
+    "cli",
+    "mcp",
+    "agent-tools",
+    "unit-of-work"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "main": "mod.ts",
+  "exports": {
+    ".": "./mod.ts",
+    "./cli": "./cli/mod.ts",
+    "./errors": "./errors/mod.ts",
+    "./testing": "./testing/mod.ts",
+    "./tools": "./tools/mod.ts",
+    "./types": "./types/mod.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@tundralibs/compat": "workspace:*",
+    "@tundralibs/cronus": "workspace:*",
+    "@tundralibs/doctor": "workspace:*",
+    "@tundralibs/guardian": "workspace:*",
+    "@tundralibs/utils": "workspace:*"
+  }
+}
