@@ -21,7 +21,7 @@ export class Notes extends AppModule<NotesEvents> {
       throw new ApplicationError('NOTE_LIMIT_REACHED', { module: this.name });
     }
     this._db.notes.set(id, text);
-    this._log(`stored note ${id} on connection ${this._db.id}`);
+    this._log(`stored note ${id}`);
     this._emit('added', id, text);
   }
 

@@ -25,12 +25,9 @@ npx jsr add @tundralibs/modulator
 
 A module declares `name`, and a `ModuleManager` builds it. It raises events
 under short names with the protected `_emit`, or `_emitSync` to await each
-listener. The manager emits them as `name:event`, and you subscribe on the
-manager, before or after the module is built.
-
-`namespace` and `moduleName` split `name` at its last colon:
-`brevily:billing` and `Invoices` in `brevily:billing:Invoices`. An event name
-cannot contain a colon.
+listener. The manager emits them as `name:event`, and you subscribe on it, before
+or after the module is built. `namespace` and `moduleName` split `name` at its
+last colon; an event name cannot contain one.
 
 ```ts
 import { BaseModule, ModuleManager } from '@tundralibs/modulator';
@@ -84,8 +81,7 @@ const app: App = new ModuleManager(modules); // builds nothing
 
 app.getModule('demo:Notes').add('1'); // builds Notes, then Quota
 app.call('demo:Notes', 'add', '2'); // typed name, method, arguments, result
-const wanted: string = 'demo:Notes';
-if (app.hasModule(wanted)) app.getModule(wanted);
+app.hasModule('demo:Nope'); // false; narrows a string to a registered name
 ```
 
 A module's fields live for the life of the app, so nothing tied to one request
@@ -111,35 +107,41 @@ return type, or TypeScript may not be able to infer it.
 
 ## Shared items: the application base class
 
-Modulator has no container: declare shared items in the app's base class, here
-with [Doctor](https://github.com/TundraSoft/TundraLibs/wiki/Doctor). A
-`SINGLETON`, such as config, can be a field. A `SCOPED` item, such as a database
-connection per request, must be a getter read at each use, with the scope found
-then, here with [Ambient](https://github.com/TundraSoft/TundraLibs/wiki/Ambient).
-Never copy it into a field: built during a request, the module would keep that
-request's item.
+Modulator has no container: declare shared items as fields of the app's base
+class, here with [Doctor](https://github.com/TundraSoft/TundraLibs/wiki/Doctor).
 
 ```ts
-// Needs a separate install: deno add @tundralibs/ambient @tundralibs/doctor
-import { ambient } from '@tundralibs/ambient';
+// Needs a separate install: deno add @tundralibs/doctor
 import { Doctor, inject, label } from '@tundralibs/doctor';
 import { BaseModule } from '@tundralibs/modulator';
-const Db = label<{ id: string }>('Db');
-Doctor.stock(Db, {
-  mode: 'SCOPED',
-  factory: () => ({ id: crypto.randomUUID() }),
-});
+const Db = label<{ notes: Map<string, string> }>('Db');
+const Log = label<(line: string) => void>('Log');
+const Settings = label<{ maxNotes: number }>('Settings');
+Doctor.stock(Db, { notes: new Map() });
+Doctor.stock(Log, (line) => console.log(line));
+Doctor.stock(Settings, { maxNotes: 10 });
 
 abstract class AppModule extends BaseModule {
-  protected get _db(): { id: string } {
-    return inject(Db, ambient.get()?.requestId as string | undefined);
+  protected readonly _db = inject(Db);
+  protected readonly _log = inject(Log);
+  protected readonly _config = inject(Settings);
+}
+```
+
+### An item per request
+
+Read a `SCOPED` item in a getter: a field would keep the first request's item.
+`@tundralibs/ambient` can give the id. See [lifetimes](https://github.com/TundraSoft/TundraLibs/wiki/Modulator-Lifetimes).
+
+```ts
+import { inject, label } from '@tundralibs/doctor'; // deno add @tundralibs/doctor
+declare function currentRequestId(): string;
+const Tx = label<{ id: string }>('Tx');
+class AppModule { // your base class
+  protected get _tx(): { id: string } {
+    return inject(Tx, currentRequestId());
   }
 }
-
-// Around each request:
-const requestId = crypto.randomUUID();
-ambient.run({ requestId }, () => {/* call modules */});
-Doctor.discharge(requestId); // after its work has finished
 ```
 
 ## Errors

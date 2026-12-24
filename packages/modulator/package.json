@@ -31,7 +31,6 @@
     "@tundralibs/utils": "workspace:*"
   },
   "devDependencies": {
-    "@tundralibs/ambient": "workspace:*",
     "@tundralibs/compat": "workspace:*",
     "@tundralibs/doctor": "workspace:*"
   }
