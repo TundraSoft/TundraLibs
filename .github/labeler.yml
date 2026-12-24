@@ -34,6 +34,9 @@
 'pkg: metro-man':
   - changed-files:
       - any-glob-to-any-file: packages/metro-man/**
+'pkg: modulator':
+  - changed-files:
+      - any-glob-to-any-file: packages/modulator/**
 'pkg: norm':
   - changed-files:
       - any-glob-to-any-file: packages/norm/**

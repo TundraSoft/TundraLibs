@@ -126,6 +126,14 @@ component_management:
         - type: project
           target: auto
           threshold: 1%
+    - component_id: modulator
+      name: modulator
+      paths:
+        - packages/modulator/**
+      statuses:
+        - type: project
+          target: auto
+          threshold: 1%
     - component_id: norm
       name: norm
       paths:

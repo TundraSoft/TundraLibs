@@ -1,0 +1,30 @@
+{
+  "name": "@tundralibs/modulator",
+  "version": "0.0.0",
+  "description": "A base class for modules: a namespace:name id and typed events.",
+  "keywords": [
+    "typescript",
+    "deno",
+    "bun",
+    "nodejs",
+    "cross-runtime",
+    "module",
+    "events",
+    "base-class"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "main": "mod.ts",
+  "exports": {
+    ".": "./mod.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@tundralibs/utils": "workspace:*"
+  }
+}
