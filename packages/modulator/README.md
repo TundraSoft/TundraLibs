@@ -58,6 +58,31 @@ Without a type argument it accepts any name. `off` needs the listener to remove.
 or the names widen to `string`. A listener that throws under `_emit` is
 reported to `console.error`; under `_emitSync` the module gets the error.
 
+## Shared items: the application base class
+
+Modulator has no container: it cannot know your app's database or logger. Declare
+them in one abstract class and extend it in every module.
+
+```ts
+import { BaseModule } from '@tundralibs/modulator';
+import type { EventCallback } from '@tundralibs/utils'; // deno add @tundralibs/utils
+
+abstract class AppModule<
+  E extends Record<string, EventCallback> = Record<string, EventCallback>,
+> extends BaseModule<E> {
+  protected readonly _log = (line: string): void => console.log(line);
+}
+
+class Notes extends AppModule<{ added: (id: string) => void }> {
+  public readonly name = 'demo:Notes';
+
+  public add(id: string): void {
+    this._log(`added ${id}`);
+    this._emit('added', id);
+  }
+}
+```
+
 ## Errors
 
 An app has one `ModuleError` subclass for all its modules. Name its codes in the

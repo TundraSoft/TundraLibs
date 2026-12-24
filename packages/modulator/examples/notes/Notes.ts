@@ -1,36 +1,35 @@
-import { BaseModule } from '@tundralibs/modulator';
 import { ApplicationError } from './ApplicationError.ts';
-
-const MAX_LENGTH = 40;
+import { AppModule } from './AppModule.ts';
 
 type NotesEvents = {
   added: (id: string, text: string) => void;
   removed: (id: string) => void;
 };
 
-export class Notes extends BaseModule<NotesEvents> {
+export class Notes extends AppModule<NotesEvents> {
   public readonly name = 'demo:Notes';
-  private readonly __notes = new Map<string, string>();
 
   public add(id: string, text: string): void {
-    if (text.length > MAX_LENGTH) {
+    const max = this._config.get<number>('notes.maxLength');
+    if (text.length > max) {
       throw new ApplicationError('NOTE_TOO_LONG', {
         module: this.name,
-        max: MAX_LENGTH,
+        max,
       });
     }
-    this.__notes.set(id, text);
+    this._store.set(id, text);
+    this._log(`stored note ${id}`);
     this._emit('added', id, text);
   }
 
   public read(id: string): string {
-    const text = this.__notes.get(id);
+    const text = this._store.get(id);
     if (text === undefined) throw this.__notFound(id);
     return text;
   }
 
   public remove(id: string): void {
-    if (!this.__notes.delete(id)) throw this.__notFound(id);
+    if (!this._store.delete(id)) throw this.__notFound(id);
     this._emit('removed', id);
   }
 

@@ -1,5 +1,6 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
+import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
 import { moduleEvents } from './channel.ts';
 
@@ -44,6 +45,26 @@ class Bare extends BaseModule<{ added: () => void; 'a:b': () => void }> {
   }
 }
 
+/** An app's own base class between `BaseModule` and its modules. */
+abstract class AppModule<
+  E extends Record<string, EventCallback> = Record<string, EventCallback>,
+> extends BaseModule<E> {}
+
+class Posts extends AppModule<{ added: (id: string, size: number) => void }> {
+  public readonly name = 'app:Posts';
+
+  public add(id: string, size: number): void {
+    this._emit('added', id, size);
+  }
+
+  public typos(): void {
+    // @ts-expect-error: not an event of Posts
+    this._emit('addded', '1', 1);
+    // @ts-expect-error: wrong argument
+    this._emit('added', 1, 1);
+  }
+}
+
 const events = moduleEvents<Notes | Tags>();
 
 describe('modulator.moduleEvents', () => {
@@ -85,6 +106,24 @@ describe('modulator.moduleEvents', () => {
     new Bare().add();
     moduleEvents<Bare>().off('Notes:added', listener);
     asserts.assertStrictEquals(count, 1);
+  });
+
+  it('keeps the typing through an application base class', () => {
+    const posts = moduleEvents<Posts>();
+    const seen: [string, number][] = [];
+    const listener = (id: string, size: number) => seen.push([id, size]);
+    posts.on('app:Posts:added', listener);
+    new Posts().add('1', 2);
+    posts.off('app:Posts:added', listener);
+    asserts.assertEquals(seen, [['1', 2]]);
+    // Never called: only the compiler reads it.
+    const typeOnly = () => {
+      // @ts-expect-error: a misspelt full name
+      posts.on('app:Posts:addded', () => {});
+      // @ts-expect-error: wrong listener argument
+      posts.on('app:Posts:added', (_id: number) => {});
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
 
   it('accepts any name without a type argument', () => {

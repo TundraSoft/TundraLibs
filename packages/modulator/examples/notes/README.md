@@ -1,12 +1,14 @@
 # Notes — the modulator example
 
-One module and the app's error class.
+One module, the app's base class and the app's error class.
 
-| File                  | Shows                                             |
-| --------------------- | ------------------------------------------------- |
-| `ApplicationError.ts` | the code table and `ModuleError` subclass         |
-| `Notes.ts`            | a `BaseModule` with typed events that throws them |
-| `main.ts`             | subscribing, calling, and reading a caught error  |
+| File                  | Shows                                                |
+| --------------------- | ---------------------------------------------------- |
+| `services.ts`         | the store, logger and config every module may use    |
+| `AppModule.ts`        | the app's base class, reading them through getters   |
+| `ApplicationError.ts` | the code table and `ModuleError` subclass            |
+| `Notes.ts`            | an `AppModule` with typed events that uses all three |
+| `main.ts`             | subscribing, calling, and reading a caught error     |
 
 Run it on any runtime:
 
