@@ -224,6 +224,13 @@ describe('modulator.ModuleManager', () => {
         method,
       );
     }
+    for (const method of [123, null, undefined, ['count']]) {
+      asserts.assertEquals(
+        code(() => app.call('demo:Notes', method as unknown as 'count')),
+        ['METHOD_NOT_FOUND', 'demo:Notes'],
+        String(method),
+      );
+    }
   });
 
   it('types names, methods, arguments and results', () => {

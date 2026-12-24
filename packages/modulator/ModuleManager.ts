@@ -31,7 +31,8 @@ type Result<F> = F extends Fn ? ReturnType<F> : never;
  * instance or its classes below {@link BaseModule}, when it holds a function.
  * Getters are not read.
  */
-const methodOf = (module: BaseModule, name: string): Fn | undefined => {
+const methodOf = (module: BaseModule, name: unknown): Fn | undefined => {
+  if (typeof name !== 'string') return undefined;
   if (name === 'constructor' || name.startsWith('_')) return undefined;
   for (
     let at: object | null = module;
