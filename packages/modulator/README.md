@@ -2,14 +2,16 @@
 
 `BaseModule`, a base class for a named module with typed events,
 `ModuleManager`, which builds modules on first use and reaches them by name, and
-`ModuleError`, an error with its own codes. Its tests run on Deno, Bun and
-Node.js.
+`ModuleError`, an error with its own codes. It runs on Deno, Bun, Node.js,
+Cloudflare Workers and in the browser, and uses no runtime-specific API.
 
 [![JSR](https://jsr.io/badges/@tundralibs/modulator)](https://jsr.io/@tundralibs/modulator)
 [![JSR Score](https://jsr.io/badges/@tundralibs/modulator/score)](https://jsr.io/@tundralibs/modulator)
 ![Deno](https://img.shields.io/badge/Deno-000000?logo=deno)
 ![Bun](https://img.shields.io/badge/Bun-f9f1e1?logo=bun)
 ![Node.js](https://img.shields.io/badge/Node.js-339933?logo=node.js&logoColor=white)
+![Cloudflare Workers](https://img.shields.io/badge/Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white)
+![Browsers](https://img.shields.io/badge/Browsers-4285F4?logo=googlechrome&logoColor=white)
 
 It has no host, decorators, permissions, input validation or jobs. See the [runnable example](https://github.com/TundraSoft/TundraLibs/tree/main/packages/modulator/examples/notes).
 
