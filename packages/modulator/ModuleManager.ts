@@ -78,8 +78,8 @@ const methodOf = (module: BaseModule, name: unknown): Fn | undefined => {
  * An app's modules by name. Each is built on first use, with the manager as its
  * constructor argument, and that instance is kept as long as the manager.
  *
- * The manager also emits what its modules `_emit`, under `name:event`; only its
- * own listeners hear it. A listener that throws or rejects under `_emit` is
+ * The manager also emits what its modules `_emit`, under `name:event`, with the
+ * name it built the module under; only its own listeners hear it. A listener that throws or rejects under `_emit` is
  * reported to `console.error` and the others still run. Under `_emitSync` the
  * error reaches the module and later listeners do not run.
  *
@@ -225,6 +225,7 @@ export class ModuleManager<R extends Registry<R>> {
           declared: module.name,
         });
       }
+      this[EMITTER].register(module, name);
       return module;
     } finally {
       this.__building.delete(name);

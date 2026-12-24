@@ -23,11 +23,12 @@ npx jsr add @tundralibs/modulator
 
 ## Usage
 
-A module declares `name`, and a `ModuleManager` builds it. It raises events
-under short names with the protected `_emit`, or `_emitSync` to await each
-listener. The manager emits them as `name:event`, and you subscribe on it, before
-or after the module is built. `namespace` and `moduleName` split `name` at its
-last colon; an event name cannot contain one.
+A module declares `name`, and a `ModuleManager` builds it. It raises the events
+of its type argument with `_emit`, or `_emitSync` to await each listener, passing
+only the event's own name, without a colon. The manager adds the name it built
+the module under, so a module cannot emit as another. Subscribe on the manager,
+before or after the build.
+`namespace` and `moduleName` split `name` at its last colon.
 
 ```ts
 import { BaseModule, ModuleManager } from '@tundralibs/modulator';
@@ -46,11 +47,11 @@ app.on('demo:Notes:added', (id, text) => console.log(id, text));
 app.getModule('demo:Notes').add('1', 'bread');
 ```
 
-The manager has `on`, `once` and `off`, which needs the listener, and checks
-names and arguments against the modules of its map; a module that declares no
-events type allows any event of its own. Each manager hears only its own modules,
-and only they can emit. A listener that throws under `_emit` is reported to
-`console.error`; under `_emitSync` the module gets the error.
+`on`, `once` and `off` check names and arguments against the map; `off` needs the
+listener. A module with no events type can emit nothing, so your own base class
+passes it on: `AppModule<E extends Record<string, EventCallback> = Record<never,
+never>> extends BaseModule<E>`. A listener that throws under `_emit` is reported
+to `console.error`; under `_emitSync` the module gets it.
 
 ## Module manager
 
@@ -85,10 +86,8 @@ app.hasModule('demo:Nope'); // false; narrows a string to a registered name
 ```
 
 A module's fields live for the life of the app, so nothing tied to one request
-belongs in them. `call` reaches public methods only: not a name starting with
-`_`, a getter, or what `BaseModule` or `Object` provide, so give a private method
-its `_`. The errors are `ModuleError`s, and what a constructor throws is passed
-on, with the next use building again.
+belongs in them. `call` reaches public methods only, so give a private method its
+`_`. The errors are `ModuleError`s; what a constructor throws is passed on.
 
 | Code                   | When                                             |
 | ---------------------- | ------------------------------------------------ |
@@ -97,13 +96,15 @@ on, with the next use building again.
 | `MODULE_NOT_FOUND`     | no module under the name                         |
 | `MODULE_BUILD_CYCLE`   | constructors ask for each other                  |
 | `METHOD_NOT_FOUND`     | `call` got something that is not a public method |
+| `INVALID_EVENT_NAME`   | an emitted name is empty or has a colon          |
+| `MODULE_NOT_BUILT`     | an emit from a constructor, or a hand-built one  |
 
 ## Calling another module
 
-A module gets the manager as `_app`. Its type knows no names, so narrow it in the
-app's base class, taking `App` with `import type` from a separate file. Modules
-may call each other in methods, not while being built. Give such a method a
-return type, or TypeScript may not be able to infer it.
+A module gets the manager as `_app`, whose type knows no names until the app's
+base class narrows it, taking `App` with `import type` from a separate file.
+Modules may call each other in methods, not while being built; give such a method
+a return type, or TypeScript may not be able to infer it.
 
 ## Shared items: the application base class
 
@@ -160,7 +161,6 @@ const ApplicationErrorCodes = {
 class ApplicationError extends ModuleError<keyof typeof ApplicationErrorCodes> {
   protected static override readonly _codes = ApplicationErrorCodes;
 }
-
 // Inside a module, pass `module: this.name`.
 throw new ApplicationError('NOTE_NOT_FOUND', { module: 'demo:Notes', id: '9' });
 ```

@@ -7,6 +7,12 @@ import { ModuleManager } from './ModuleManager.ts';
 
 let built = 0;
 
+/** Reaches any module name. */
+abstract class Loose extends BaseModule {
+  // deno-lint-ignore no-explicit-any
+  declare protected readonly _app: ModuleManager<any>;
+}
+
 /** An app's own base class: its methods are public methods of each module. */
 abstract class AppModule extends BaseModule {
   public shared(): string {
@@ -15,6 +21,7 @@ abstract class AppModule extends BaseModule {
 }
 
 class Notes extends AppModule {
+  declare protected readonly _app: App;
   public readonly name = 'demo:Notes';
   public readonly items: string[] = [];
   public readonly handler = (text: string): string => `${this.name}:${text}`;
@@ -48,6 +55,7 @@ class Notes extends AppModule {
 }
 
 class Quota extends BaseModule {
+  declare protected readonly _app: App;
   public readonly name = 'demo:Quota';
 
   public allows(): boolean {
@@ -56,6 +64,7 @@ class Quota extends BaseModule {
 }
 
 const modules = { 'demo:Notes': Notes, 'demo:Quota': Quota };
+type App = ModuleManager<typeof modules>;
 const manager = () => new ModuleManager(modules);
 
 const code = (action: () => unknown): [string, string] => {
@@ -149,15 +158,15 @@ describe('modulator.ModuleManager', () => {
   });
 
   it('refuses modules that ask for each other while being built', () => {
-    class Ping extends BaseModule {
+    class Ping extends Loose {
       public readonly name = 'test:Ping';
       public readonly other = this._app.getModule('test:Pong');
     }
-    class Pong extends BaseModule {
+    class Pong extends Loose {
       public readonly name = 'test:Pong';
       public readonly other = this._app.getModule('test:Ping');
     }
-    class Self extends BaseModule {
+    class Self extends Loose {
       public readonly name = 'test:Self';
       public readonly other = this._app.getModule('test:Self');
     }
@@ -291,7 +300,7 @@ class Tags extends BaseModule<{ added: (tag: string) => void }> {
 
 /** An app's own base class between `BaseModule` and its modules. */
 abstract class EventedModule<
-  E extends Record<string, EventCallback> = Record<string, EventCallback>,
+  E extends Record<string, EventCallback> = Record<never, never>,
 > extends BaseModule<E> {}
 
 class Invoices extends EventedModule<{ paid: (amount: number) => void }> {
@@ -456,5 +465,160 @@ describe('modulator.ModuleManager events', () => {
       app.getModule('demo:Tags').on('added', () => {});
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+});
+
+/** Emits what it is given, past the types. */
+class Forger extends BaseModule<{ added: () => void }> {
+  public readonly name = 'demo:Forger';
+
+  public raw(event: unknown): void {
+    this._emit(event as 'added');
+  }
+
+  public rawAndWait(event: unknown): Promise<this> {
+    return this._emitSync(event as 'added');
+  }
+}
+
+/** Its `name` can change after it is built. */
+class Renamed extends BaseModule<{ added: () => void }> {
+  public called = 'demo:Renamed';
+
+  public get name(): 'demo:Renamed' {
+    return this.called as 'demo:Renamed';
+  }
+
+  public add(): void {
+    this._emit('added');
+  }
+}
+
+class Early extends BaseModule<{ added: () => void }> {
+  public readonly name = 'demo:Early';
+
+  public constructor(app: ConstructorParameters<typeof BaseModule>[0]) {
+    super(app);
+    this._emit('added');
+  }
+}
+
+class Silent extends BaseModule {
+  public readonly name = 'demo:Silent';
+
+  public attempts(): void {
+    // @ts-expect-error: no declared events
+    this._emit('added');
+    // @ts-expect-error: no declared events
+    this._emitSync('added');
+    // @ts-expect-error: this base has not narrowed `_app`
+    this._app.getModule('demo:Tags');
+    // @ts-expect-error: this base has not narrowed `_app`
+    this._app.call('demo:Tags', 'add', 'x');
+  }
+}
+
+/** The narrowed form of what `Silent` cannot do. */
+abstract class Narrowed extends BaseModule {
+  declare protected readonly _app: NarrowApp;
+}
+class Reader extends Narrowed {
+  public readonly name = 'demo:Reader';
+
+  public read(): void {
+    this._app.getModule('demo:Tags').add('x');
+    this._app.call('demo:Tags', 'add', 'y');
+  }
+}
+const narrow = { 'demo:Reader': Reader, 'demo:Tags': Tags };
+type NarrowApp = ModuleManager<typeof narrow>;
+
+describe('modulator.ModuleManager strictness', () => {
+  it('lets a module without events be subscribed to under no name', () => {
+    const app = new ModuleManager({
+      'demo:Silent': Silent,
+      'demo:Tags': Tags,
+    });
+    // Never called: only the compiler reads it.
+    const typeOnly = () => {
+      // @ts-expect-error: Silent declares no events
+      app.on('demo:Silent:added', () => {});
+      // @ts-expect-error: Silent declares no events
+      app.once('demo:Silent:added', () => {});
+      // @ts-expect-error: Silent declares no events
+      app.off('demo:Silent:added', () => {});
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+
+  it('reaches other modules once `_app` is narrowed', () => {
+    const app: NarrowApp = new ModuleManager(narrow);
+    const seen: string[] = [];
+    app.on('demo:Tags:added', (tag) => seen.push(tag));
+    app.getModule('demo:Reader').read();
+    asserts.assertEquals(seen, ['x', 'y']);
+  });
+
+  it('refuses all but a bare event name and publishes nothing', async () => {
+    const app = new ModuleManager({
+      'demo:Forger': Forger,
+      'demo:Posts': Posts,
+    });
+    const heard: unknown[] = [];
+    const forger = app.getModule('demo:Forger');
+    // deno-lint-ignore no-explicit-any
+    const loose: ModuleManager<any> = app;
+    for (
+      const full of [
+        'demo:Posts:added',
+        'demo:Forger:Other:added',
+        'demo:Forger:',
+        'demo:Forger:123',
+      ]
+    ) loose.on(full, () => heard.push(full));
+    for (const event of ['Other:added', ':added', '', 123, undefined, null]) {
+      const error = asserts.assertThrows(() => forger.raw(event), ModuleError);
+      asserts.assertStrictEquals(error.code, 'INVALID_EVENT_NAME');
+      asserts.assertStrictEquals(error.module, 'demo:Forger');
+      const rejected = await asserts.assertRejects(
+        () => forger.rawAndWait(event),
+        ModuleError,
+      );
+      asserts.assertStrictEquals(rejected.code, 'INVALID_EVENT_NAME');
+    }
+    asserts.assertEquals(heard, []);
+  });
+
+  it('emits under the name it built the module under', () => {
+    const app = new ModuleManager({
+      'demo:Renamed': Renamed,
+      'demo:Posts': Posts,
+    });
+    const module = app.getModule('demo:Renamed');
+    const heard: string[] = [];
+    app.on('demo:Renamed:added', () => heard.push('own'));
+    // deno-lint-ignore no-explicit-any
+    const loose: ModuleManager<any> = app;
+    loose.on('demo:Posts:added', () => heard.push('posts'));
+    module.called = 'demo:Posts';
+    module.add();
+    asserts.assertEquals(heard, ['own']);
+  });
+
+  it('refuses an emit from a constructor or an unbuilt module', () => {
+    const app = new ModuleManager({ 'demo:Early': Early });
+    const heard: unknown[] = [];
+    app.on('demo:Early:added', () => heard.push('early'));
+    asserts.assertEquals(
+      code(() => app.getModule('demo:Early')),
+      ['MODULE_NOT_BUILT', 'demo:Early'],
+    );
+    const own = new ModuleManager({ 'demo:Renamed': Renamed });
+    own.on('demo:Renamed:added', () => heard.push('by hand'));
+    asserts.assertEquals(
+      code(() => new Renamed(own).add()),
+      ['MODULE_NOT_BUILT', 'demo:Renamed'],
+    );
+    asserts.assertEquals(heard, []);
   });
 });
