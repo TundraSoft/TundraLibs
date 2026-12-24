@@ -39,7 +39,7 @@ export class Emitter extends Events {
     // and may do so long after. A view per emission keeps the event's name.
     const view = Object.create(this) as Emitter;
     view.__heard = name;
-    view._emitRaw(`${owner}:*`, event, ...args);
+    view._emitRaw(`${owner}:*`, { event, args });
   }
 
   public async publishSync(
@@ -50,7 +50,7 @@ export class Emitter extends Events {
     const [owner, name] = this.__resolve(module, event);
     this.tap?.(name, args);
     await this._emitSync(name, ...args);
-    await this._emitSync(`${owner}:*`, event, ...args);
+    await this._emitSync(`${owner}:*`, { event, args });
   }
 
   protected override _onListenerError(key: PropertyKey, error: unknown): void {

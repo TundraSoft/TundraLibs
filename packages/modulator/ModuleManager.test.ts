@@ -539,7 +539,10 @@ describe('modulator.ModuleManager strictness', () => {
     for (const full of ['demo:Posts:added', 'demo:Forger:123']) {
       loose.on(full, () => heard.push(full));
     }
-    loose.on('demo:Forger:*', (event: string) => heard.push(event));
+    loose.on(
+      'demo:Forger:*',
+      ({ event }: { event: string }) => heard.push(event),
+    );
     for (
       const event of ['Other:added', ':added', '', '*', 123, undefined, null]
     ) {
@@ -804,7 +807,7 @@ describe('modulator.ModuleManager catch-all', () => {
   it('hears every event of one module, after the exact listeners', async () => {
     const app = ModuleManager.from([Cart, Tags]);
     const heard: unknown[] = [];
-    app.on('demo:Cart:*', (event, ...args) => heard.push([event, ...args]))
+    app.on('demo:Cart:*', (all) => heard.push(all))
       .on('demo:Cart:added', () => heard.push('exact'))
       .on('demo:Cart:cleared', () => heard.push('exact'));
     app.getModule('demo:Cart').add('1');
@@ -812,17 +815,17 @@ describe('modulator.ModuleManager catch-all', () => {
     app.getModule('demo:Tags').add('x');
     asserts.assertEquals(heard, [
       'exact',
-      ['added', '1'],
+      { event: 'added', args: ['1'] },
       'exact',
-      ['cleared', 2],
+      { event: 'cleared', args: [2] },
     ]);
   });
 
   it('works with once and off', () => {
     const app = ModuleManager.from([Cart]);
     const heard: string[] = [];
-    const kept = (event: string) => heard.push(`on ${event}`);
-    const first = (event: string) => heard.push(`once ${event}`);
+    const kept = ({ event }: { event: string }) => heard.push(`on ${event}`);
+    const first = ({ event }: { event: string }) => heard.push(`once ${event}`);
     const never = () => heard.push('never');
     // deno-lint-ignore no-explicit-any
     const loose: ModuleManager<any> = app;
@@ -855,20 +858,26 @@ describe('modulator.ModuleManager catch-all', () => {
     const app = ModuleManager.from([Cart, Silent]);
     // Never called: only the compiler reads it.
     const typeOnly = () => {
-      app.on('demo:Cart:*', (...heard) => {
-        if (heard[0] === 'added') {
-          const id: string = heard[1];
-          return id;
+      app.on('demo:Cart:*', ({ event, args }) => {
+        if (event === 'added') {
+          const id: string = args[0];
+          // @ts-expect-error: `added` carries a string
+          const count: number = args[0];
+          return [id, count];
         }
-        const count: number = heard[1];
+        const count: number = args[0];
         // @ts-expect-error: `cleared` carries a number
-        const id: string = heard[1];
+        const id: string = args[0];
         return [count, id];
       });
-      app.once('demo:Cart:*', (event, ...args) => {
+      app.once('demo:Cart:*', ({ event }) => {
         // @ts-expect-error: not an event of Cart
-        if (event === 'removed') return args;
+        if (event === 'removed') return 0;
         return event;
+      });
+      app.on('demo:Cart:*', () => {}).off('demo:Cart:*', async (heard) => {
+        const event: 'added' | 'cleared' = heard.event;
+        await event;
       });
       // @ts-expect-error: Silent declares no events
       app.on('demo:Silent:*', () => {});

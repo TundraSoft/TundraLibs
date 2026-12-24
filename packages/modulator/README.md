@@ -56,10 +56,8 @@ Record<string, EventCallback> = Record<never, never>> extends BaseModule<E>`.
 ### Every event of a module
 
 A `name:*` listener hears every event of that one module, after the exact
-listeners. It gets the event's own name, then its arguments, so `*` is not an
-event name. TypeScript narrows the arguments only when they are taken as one
-tuple, not as `(event, ...args)`, and does not accept a listener that takes the
-name alone.
+listeners. It gets one object, `{ event, args }`: the event's own name and its
+arguments. Checking `event` narrows `args`. `*` is not an event name.
 
 ```ts
 import { BaseModule, ModuleManager } from '@tundralibs/modulator';
@@ -70,9 +68,9 @@ class Cart extends BaseModule<
   public static readonly module = 'demo:Cart';
 }
 
-ModuleManager.from([Cart]).on('demo:Cart:*', (...heard) => {
-  if (heard[0] === 'added') console.log(heard[1].toUpperCase());
-  else console.log(heard[1].toFixed());
+ModuleManager.from([Cart]).on('demo:Cart:*', ({ event, args }) => {
+  if (event === 'added') console.log(args[0].toUpperCase());
+  else console.log(args[0].toFixed());
 });
 ```
 

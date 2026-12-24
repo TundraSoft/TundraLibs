@@ -22,12 +22,12 @@ type Args<F> = F extends Fn ? Parameters<F> : never;
 type Result<F> = F extends Fn ? ReturnType<F> : never;
 /** The names in `E` a module can emit. */
 type Emitted<E> = Exclude<keyof E & string, `${string}:${string}` | '*'>;
-/** Hears every event of `E`: its bare name, then what it was emitted with. */
-type CatchAll<E> = (
-  ...heard: {
-    [K in Emitted<E>]: [event: K, ...args: Args<E[K]>];
-  }[Emitted<E>]
-) => unknown;
+/** One event of `E`: its bare name and what it was emitted with. */
+type Heard<E> = {
+  [K in Emitted<E>]: { readonly event: K; readonly args: Args<E[K]> };
+}[Emitted<E>];
+/** Hears every event of `E`. */
+type CatchAll<E> = (heard: Heard<E>) => unknown;
 /** One class's events under `name:event`, and `name:*` when it has any. */
 type EventsOfModule<C> = C extends ModuleClass
   ? InstanceType<C> extends { eventTypes?: infer E } ?
@@ -94,6 +94,7 @@ const methodOf = (module: BaseModule, name: unknown): Fn | undefined => {
  * }
  * const app = ModuleManager.from([Notes]); // builds nothing
  * app.on('demo:Notes:added', (id) => console.log(id));
+ * app.on('demo:Notes:*', ({ event, args }) => console.log(event, ...args));
  * app.getModule('demo:Notes').add('1'); // builds Notes
  * app.call('demo:Notes', 'add', '2');
  * ```
@@ -145,8 +146,9 @@ export class ModuleManager<C extends ModuleClass> {
    * Adds a listener, or each listener of an array, for `name:event`. The module
    * need not be built yet, and subscribing does not build it.
    *
-   * For `name:*` the listener hears every event of that module: it gets the
-   * bare event name, then the event's arguments.
+   * For `name:*` the listener hears every event of that module: it gets one
+   * object, `{ event, args }`, with the bare event name and the event's
+   * arguments.
    *
    * @throws {@link ModuleError} `INVALID_EVENT_NAME` for a name without a colon
    *   or ending in one, and `MODULE_NOT_FOUND` when the part before the last
