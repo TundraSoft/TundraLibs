@@ -7,7 +7,7 @@ import { AppConfig, Db, Log } from './services.ts';
 
 /** The app's base class: every module extends it. */
 export abstract class AppModule<
-  E extends Record<string, EventCallback> = Record<string, EventCallback>,
+  E extends Record<string, EventCallback> = Record<never, never>,
 > extends BaseModule<E> {
   declare protected readonly _app: App;
   protected readonly _db = inject(Db);
