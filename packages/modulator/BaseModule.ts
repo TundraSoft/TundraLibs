@@ -5,11 +5,14 @@
  */
 
 import type { EventCallback } from '@tundralibs/utils';
-import { EMITTER } from './emitter.ts';
+import { emitterOf } from './emitter.ts';
 import type { ModuleManager } from './ModuleManager.ts';
 
-/** `never` for an event name with a colon: the event is the last segment. */
-type EventName<K> = K extends `${string}:${string}` ? never : K;
+/**
+ * `never` for an event name with a colon, the event being the last segment,
+ * and for `*`, which subscribers use for every event of a module.
+ */
+type EventName<K> = K extends `${string}:${string}` | '*' ? never : K;
 
 /**
  * A module with an id and typed events. It declares its id once, on the class:
@@ -20,7 +23,7 @@ type EventName<K> = K extends `${string}:${string}` ? never : K;
  * with its `on`.
  *
  * @typeParam E - Map of event names to callback signatures. Without it the
- *   module can emit nothing. A name with a colon cannot be emitted.
+ *   module can emit nothing. `*` and a name with a colon cannot be emitted.
  *
  * @example
  * ```ts
@@ -77,15 +80,15 @@ export abstract class BaseModule<
    * Has the manager emit `event` as `name:event` without awaiting listeners. A
    * listener that throws or rejects is reported and does not reach the module.
    *
-   * @throws {@link ModuleError} `INVALID_EVENT_NAME` for an event that is not a
-   *   non-empty string without a colon, and `MODULE_NOT_BUILT` from a module in
-   *   its constructor or one no manager built.
+   * @throws {@link ModuleError} `INVALID_EVENT_NAME` for an event that is `*`
+   *   or not a non-empty string without a colon, and `MODULE_NOT_BUILT` from a
+   *   module in its constructor or one no manager built.
    */
   protected _emit<K extends keyof E & string>(
     event: EventName<K>,
     ...args: Parameters<E[K]>
   ): this {
-    this._app[EMITTER].publish(this, event, args);
+    emitterOf(this._app).publish(this, event, args);
     return this;
   }
 
@@ -99,7 +102,7 @@ export abstract class BaseModule<
     event: EventName<K>,
     ...args: Parameters<E[K]>
   ): Promise<this> {
-    await this._app[EMITTER].publishSync(this, event, args);
+    await emitterOf(this._app).publishSync(this, event, args);
     return this;
   }
 }

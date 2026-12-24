@@ -1,4 +1,4 @@
-import { EMITTER } from '../emitter.ts';
+import { emitterOf } from '../emitter.ts';
 import { ModuleManager } from '../ModuleManager.ts';
 import type { ModuleClass } from '../types/mod.ts';
 import type { Harness, HarnessEvent } from './types/mod.ts';
@@ -16,6 +16,6 @@ export function harness<C extends ModuleClass>(
 ): Harness<C> {
   const app = ModuleManager.from(classes);
   const events: HarnessEvent[] = [];
-  app[EMITTER].tap = (name, args) => events.push({ name, args });
+  emitterOf(app).tap = (name, args) => events.push({ name, args });
   return { app, events };
 }

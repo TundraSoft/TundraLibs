@@ -403,7 +403,6 @@ describe('modulator.ModuleManager events', () => {
     const loose: ModuleManager<any> = app;
     const seen: unknown[] = [];
     loose.on('demo:Tags:added', (tag: unknown) => seen.push(tag));
-    loose.on('anything:at:all', () => {});
     app.getModule('demo:Tags').add('x');
     asserts.assertEquals(seen, ['x']);
   });
@@ -537,15 +536,13 @@ describe('modulator.ModuleManager strictness', () => {
     const forger = app.getModule('demo:Forger');
     // deno-lint-ignore no-explicit-any
     const loose: ModuleManager<any> = app;
+    for (const full of ['demo:Posts:added', 'demo:Forger:123']) {
+      loose.on(full, () => heard.push(full));
+    }
+    loose.on('demo:Forger:*', (event: string) => heard.push(event));
     for (
-      const full of [
-        'demo:Posts:added',
-        'demo:Forger:Other:added',
-        'demo:Forger:',
-        'demo:Forger:123',
-      ]
-    ) loose.on(full, () => heard.push(full));
-    for (const event of ['Other:added', ':added', '', 123, undefined, null]) {
+      const event of ['Other:added', ':added', '', '*', 123, undefined, null]
+    ) {
       const error = asserts.assertThrows(() => forger.raw(event), ModuleError);
       asserts.assertStrictEquals(error.code, 'INVALID_EVENT_NAME');
       asserts.assertStrictEquals(error.module, 'demo:Forger');
@@ -692,5 +689,249 @@ describe('modulator.ModuleManager.from', () => {
       new ModuleManager([Quota]);
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+});
+
+/** Runs `action` and returns what it sent to `console.error`. */
+const logged = async (action: () => unknown): Promise<unknown[][]> => {
+  const calls: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => calls.push(args);
+  try {
+    await action();
+    // A rejection is handled a few turns after the emit.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  } finally {
+    console.error = original;
+  }
+  return calls;
+};
+
+const thrower = (error: Error) => () => {
+  throw error;
+};
+
+describe('modulator.ModuleManager.onListenerError', () => {
+  it('gets the full event name of a throw and of a rejection', async () => {
+    const app = eventful();
+    const [thrown, rejected, all, allRejected] = [1, 2, 3, 4].map((i) =>
+      new Error(`${i}`)
+    );
+    const seen: [string, unknown][] = [];
+    const replaced: unknown[] = [];
+    app.onListenerError((event) => replaced.push(event));
+    app.onListenerError((event, error) => seen.push([event, error]));
+    app.on('demo:Tags:added', thrower(thrown!))
+      .on('demo:Tags:added', () => Promise.reject(rejected))
+      .on('demo:Tags:*', thrower(all!))
+      .on('demo:Tags:*', () => Promise.reject(allRejected));
+    const log = await logged(() => app.getModule('demo:Tags').add('x'));
+    asserts.assertEquals(seen, [
+      ['demo:Tags:added', thrown],
+      ['demo:Tags:added', all],
+      ['demo:Tags:added', rejected],
+      ['demo:Tags:added', allRejected],
+    ]);
+    asserts.assertEquals(replaced, []);
+    asserts.assertEquals(log, []);
+  });
+
+  it('leaves a catch-all error on console.error without one', async () => {
+    const app = eventful();
+    const boom = new Error('boom');
+    app.on('demo:Tags:*', () => Promise.reject(boom));
+    const log = await logged(() => app.getModule('demo:Tags').add('x'));
+    asserts.assertEquals(log, [
+      ["[events] 'demo:Tags:added' listener error:", boom],
+    ]);
+  });
+
+  it('falls back to console.error when the handler fails', async () => {
+    for (const rejects of [false, true]) {
+      const app = eventful();
+      const boom = new Error('boom');
+      const fault = new Error('handler');
+      let ran = false;
+      app.onListenerError(() => {
+        if (rejects) return Promise.reject(fault);
+        throw fault;
+      });
+      app.on('demo:Tags:added', thrower(boom))
+        .on('demo:Tags:added', () => ran = true);
+      const log = await logged(() => app.getModule('demo:Tags').add('x'));
+      asserts.assert(ran);
+      asserts.assertEquals(log.map((call) => call[1]), [boom, fault]);
+    }
+  });
+
+  it('is not used under _emitSync', async () => {
+    const app = eventful();
+    const boom = new Error('boom');
+    const seen: unknown[] = [];
+    app.onListenerError((event) => seen.push(event));
+    app.on('demo:Posts:added', thrower(boom));
+    const error = await asserts.assertRejects(() =>
+      app.getModule('demo:Posts').addAndWait('1')
+    );
+    asserts.assertStrictEquals(error, boom);
+    asserts.assertEquals(seen, []);
+  });
+});
+
+/** Two events of different shapes. */
+class Cart extends BaseModule<
+  { added: (id: string) => void; cleared: (count: number) => void }
+> {
+  public static readonly module = 'demo:Cart';
+
+  public add(id: string): void {
+    this._emit('added', id);
+  }
+
+  public clear(): Promise<this> {
+    return this._emitSync('cleared', 2);
+  }
+
+  public star(): void {
+    // @ts-expect-error: reserved
+    this._emit('*');
+    // @ts-expect-error: reserved
+    this._emitSync('*');
+  }
+}
+
+describe('modulator.ModuleManager catch-all', () => {
+  it('hears every event of one module, after the exact listeners', async () => {
+    const app = ModuleManager.from([Cart, Tags]);
+    const heard: unknown[] = [];
+    app.on('demo:Cart:*', (event, ...args) => heard.push([event, ...args]))
+      .on('demo:Cart:added', () => heard.push('exact'))
+      .on('demo:Cart:cleared', () => heard.push('exact'));
+    app.getModule('demo:Cart').add('1');
+    await app.getModule('demo:Cart').clear();
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(heard, [
+      'exact',
+      ['added', '1'],
+      'exact',
+      ['cleared', 2],
+    ]);
+  });
+
+  it('works with once and off', () => {
+    const app = ModuleManager.from([Cart]);
+    const heard: string[] = [];
+    const kept = (event: string) => heard.push(`on ${event}`);
+    const first = (event: string) => heard.push(`once ${event}`);
+    const never = () => heard.push('never');
+    // deno-lint-ignore no-explicit-any
+    const loose: ModuleManager<any> = app;
+    loose.on('demo:Cart:*', kept).once('demo:Cart:*', [first])
+      .once('demo:Cart:*', never).off('demo:Cart:*', never);
+    app.getModule('demo:Cart').add('1');
+    app.getModule('demo:Cart').add('2');
+    loose.off('demo:Cart:*', kept);
+    app.getModule('demo:Cart').add('3');
+    asserts.assertEquals(heard, ['on added', 'once added', 'on added']);
+  });
+
+  it('is awaited in turn under _emitSync and passes on its error', async () => {
+    const app = ModuleManager.from([Cart]);
+    const boom = new Error('boom');
+    const seen: string[] = [];
+    app.on('demo:Cart:*', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      seen.push('slow');
+    }).on('demo:Cart:*', thrower(boom))
+      .on('demo:Cart:*', () => seen.push('after'));
+    const error = await asserts.assertRejects(() =>
+      app.getModule('demo:Cart').clear()
+    );
+    asserts.assertStrictEquals(error, boom);
+    asserts.assertEquals(seen, ['slow']);
+  });
+
+  it('types the listener by the module events', () => {
+    const app = ModuleManager.from([Cart, Silent]);
+    // Never called: only the compiler reads it.
+    const typeOnly = () => {
+      app.on('demo:Cart:*', (...heard) => {
+        if (heard[0] === 'added') {
+          const id: string = heard[1];
+          return id;
+        }
+        const count: number = heard[1];
+        // @ts-expect-error: `cleared` carries a number
+        const id: string = heard[1];
+        return [count, id];
+      });
+      app.once('demo:Cart:*', (event, ...args) => {
+        // @ts-expect-error: not an event of Cart
+        if (event === 'removed') return args;
+        return event;
+      });
+      // @ts-expect-error: Silent declares no events
+      app.on('demo:Silent:*', () => {});
+      // @ts-expect-error: no namespace catch-all
+      app.on('demo:*', () => {});
+      // @ts-expect-error: no application catch-all
+      app.on('*', () => {});
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+});
+
+describe('modulator.ModuleManager subscribing', () => {
+  it('refuses a malformed or unregistered name and builds nothing', () => {
+    built = 0;
+    // deno-lint-ignore no-explicit-any
+    const app: ModuleManager<any> = manager();
+    const listener = () => {};
+    for (const method of ['on', 'once', 'off'] as const) {
+      for (
+        const name of [
+          'added',
+          '*',
+          '',
+          'demo:Notes:',
+          123 as unknown as string,
+        ]
+      ) {
+        asserts.assertEquals(
+          code(() => app[method](name, listener))[0],
+          'INVALID_EVENT_NAME',
+          `${method} ${name}`,
+        );
+      }
+      for (
+        const [name, module] of [
+          [':added', ''],
+          ['demo:Nope:added', 'demo:Nope'],
+          ['demo:*', 'demo'],
+          ['demo:Notes:a:b', 'demo:Notes:a'],
+        ] as const
+      ) {
+        asserts.assertEquals(
+          code(() => app[method](name, listener)),
+          ['MODULE_NOT_FOUND', module],
+          `${method} ${name}`,
+        );
+      }
+      app[method]('demo:Notes:anything', listener);
+      app[method]('demo:Notes:*', listener);
+    }
+    asserts.assertStrictEquals(built, 0);
+  });
+
+  it('gives no route from the manager to publishing', () => {
+    const app = eventful();
+    app.onListenerError(() => {}).on('demo:Tags:added', () => {});
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(Object.getOwnPropertySymbols(app), []);
+    for (const key of Reflect.ownKeys(app)) {
+      const value = (app as unknown as Record<PropertyKey, unknown>)[key];
+      asserts.assertInstanceOf(value, key === '__building' ? Set : Map);
+    }
+    asserts.assertEquals(Reflect.ownKeys(app), Object.keys(app));
   });
 });

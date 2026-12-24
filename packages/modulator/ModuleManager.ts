@@ -7,7 +7,7 @@
 
 import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
-import { EMITTER, Emitter } from './emitter.ts';
+import { emitterOf } from './emitter.ts';
 import { ModuleError } from './errors/mod.ts';
 import type { MethodName, ModuleClass } from './types/mod.ts';
 
@@ -20,14 +20,20 @@ type Instance<C extends ModuleClass, N extends ModuleName<C>> =
   Registry<C>[N] extends abstract new (app: never) => infer I ? I : never;
 type Args<F> = F extends Fn ? Parameters<F> : never;
 type Result<F> = F extends Fn ? ReturnType<F> : never;
-/** One class's events under `name:event`; a name with a colon is left out. */
+/** The names in `E` a module can emit. */
+type Emitted<E> = Exclude<keyof E & string, `${string}:${string}` | '*'>;
+/** Hears every event of `E`: its bare name, then what it was emitted with. */
+type CatchAll<E> = (
+  ...heard: {
+    [K in Emitted<E>]: [event: K, ...args: Args<E[K]>];
+  }[Emitted<E>]
+) => unknown;
+/** One class's events under `name:event`, and `name:*` when it has any. */
 type EventsOfModule<C> = C extends ModuleClass
-  ? InstanceType<C> extends { eventTypes?: infer E } ? {
-      [
-        K in keyof E & string as K extends `${string}:${string}` ? never
-          : `${C['module']}:${K}`
-      ]: E[K];
-    }
+  ? InstanceType<C> extends { eventTypes?: infer E } ?
+      & { [K in Emitted<E> as `${C['module']}:${K}`]: E[K] }
+      & ([Emitted<E>] extends [never] ? unknown
+        : { [K in `${C['module']}:*`]: CatchAll<E> })
   : never
   : never;
 /** Turns a union of types into their intersection. */
@@ -69,10 +75,11 @@ const methodOf = (module: BaseModule, name: unknown): Fn | undefined => {
  * instance is kept as long as the manager.
  *
  * The manager also emits what its modules `_emit`, under `name:event`, with the
- * name it registered the class under; only its own listeners hear it. A
- * listener that throws or rejects under `_emit` is reported to `console.error`
- * and the others still run. Under `_emitSync` the error reaches the module and
- * later listeners do not run.
+ * name it registered the class under; only its own listeners hear it, first
+ * those of that name, then those of `name:*`. A listener that throws or rejects
+ * under `_emit` is reported to the {@link ModuleManager.onListenerError}
+ * handler and the others still run. Under `_emitSync` the error reaches the
+ * module and later listeners do not run.
  *
  * @typeParam C - The union of the module classes it reaches.
  *
@@ -114,9 +121,6 @@ export class ModuleManager<C extends ModuleClass> {
     return new ModuleManager(source);
   }
 
-  /** @ignore */
-  public readonly [EMITTER]: Emitter = new Emitter();
-
   private readonly __modules = new Map<string, ModuleClass>();
   private readonly __built = new Map<string, BaseModule>();
   private readonly __building = new Set<string>();
@@ -139,22 +143,35 @@ export class ModuleManager<C extends ModuleClass> {
 
   /**
    * Adds a listener, or each listener of an array, for `name:event`. The module
-   * need not be built yet.
+   * need not be built yet, and subscribing does not build it.
+   *
+   * For `name:*` the listener hears every event of that module: it gets the
+   * bare event name, then the event's arguments.
+   *
+   * @throws {@link ModuleError} `INVALID_EVENT_NAME` for a name without a colon
+   *   or ending in one, and `MODULE_NOT_FOUND` when the part before the last
+   *   colon is not a registered name.
    */
   public on<K extends keyof EventsOf<C> & string>(
     event: K,
     callback: Listener<C, K>,
   ): this {
-    this[EMITTER].on(event, callback as EventCallback);
+    this.__checkEvent(event);
+    emitterOf(this).on(event, callback as EventCallback);
     return this;
   }
 
-  /** Like {@link ModuleManager.on}, but each listener fires at most once. */
+  /**
+   * Like {@link ModuleManager.on}, but each listener fires at most once.
+   *
+   * @throws {@link ModuleError} As {@link ModuleManager.on} does.
+   */
   public once<K extends keyof EventsOf<C> & string>(
     event: K,
     callback: Listener<C, K>,
   ): this {
-    this[EMITTER].once(event, callback as EventCallback);
+    this.__checkEvent(event);
+    emitterOf(this).once(event, callback as EventCallback);
     return this;
   }
 
@@ -162,6 +179,7 @@ export class ModuleManager<C extends ModuleClass> {
    * Removes a listener, or each listener of an array.
    *
    * @throws {TypeError} Without a listener, which would remove every one.
+   * @throws {@link ModuleError} As {@link ModuleManager.on} does.
    */
   public off<K extends keyof EventsOf<C> & string>(
     event: K,
@@ -170,7 +188,20 @@ export class ModuleManager<C extends ModuleClass> {
     if (callback === undefined) {
       throw new TypeError(`off('${event}') needs the listener to remove`);
     }
-    this[EMITTER].off(event, callback as EventCallback);
+    this.__checkEvent(event);
+    emitterOf(this).off(event, callback as EventCallback);
+    return this;
+  }
+
+  /**
+   * Sets the one handler of errors from listeners run by `_emit`, replacing any
+   * earlier one. It gets the full name of the event. Without it, and when it
+   * throws or rejects, the error goes to `console.error`.
+   */
+  public onListenerError(
+    handler: (event: string, error: unknown) => void,
+  ): this {
+    emitterOf(this).onError = handler;
     return this;
   }
 
@@ -219,6 +250,20 @@ export class ModuleManager<C extends ModuleClass> {
     return found.apply(module, args);
   }
 
+  private __checkEvent(event: string): void {
+    const colon = typeof event === 'string' ? event.lastIndexOf(':') : -1;
+    const module = colon === -1 ? '' : event.slice(0, colon);
+    if (colon === -1 || colon === event.length - 1) {
+      throw new ModuleError('INVALID_EVENT_NAME', {
+        module,
+        event: String(event),
+      });
+    }
+    if (!this.__modules.has(module)) {
+      throw new ModuleError('MODULE_NOT_FOUND', { module });
+    }
+  }
+
   private __build(name: string): BaseModule {
     const Module = this.__modules.get(name) as
       | (new (app: ModuleManager<C>) => BaseModule)
@@ -232,7 +277,7 @@ export class ModuleManager<C extends ModuleClass> {
     this.__building.add(name);
     try {
       const module = new Module(this);
-      this[EMITTER].register(module, name);
+      emitterOf(this).register(module, name);
       return module;
     } finally {
       this.__building.delete(name);

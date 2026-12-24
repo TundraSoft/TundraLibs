@@ -48,11 +48,44 @@ app.getModule('demo:Notes').add('1', 'bread');
 ```
 
 `on`, `once` and `off` check names and arguments against the registered
-classes; `off` needs the listener. A module with no events type can emit
-nothing, so your own base class passes it on: `AppModule<E extends
-Record<string, EventCallback> = Record<never, never>> extends BaseModule<E>`. A
-listener that throws under `_emit` is reported to `console.error`; under
-`_emitSync` the module gets it.
+classes, and throw at run time for a name with no module or event part, or a
+module that is not registered; `off` needs the listener. A module with no events
+type can emit nothing, so your own base class passes it on: `AppModule<E extends
+Record<string, EventCallback> = Record<never, never>> extends BaseModule<E>`.
+
+### Every event of a module
+
+A `name:*` listener hears every event of that one module, after the exact
+listeners. It gets the event's own name, then its arguments, so `*` is not an
+event name. TypeScript narrows the arguments only when they are taken as one
+tuple, not as `(event, ...args)`, and does not accept a listener that takes the
+name alone.
+
+```ts
+import { BaseModule, ModuleManager } from '@tundralibs/modulator';
+
+class Cart extends BaseModule<
+  { added: (id: string) => void; cleared: (count: number) => void }
+> {
+  public static readonly module = 'demo:Cart';
+}
+
+ModuleManager.from([Cart]).on('demo:Cart:*', (...heard) => {
+  if (heard[0] === 'added') console.log(heard[1].toUpperCase());
+  else console.log(heard[1].toFixed());
+});
+```
+
+### Listener errors
+
+A listener that throws or rejects under `_emit` is reported to `console.error`,
+or to the handler the application sets; under `_emitSync` the module gets it.
+
+```ts
+import type { ModuleManager } from '@tundralibs/modulator';
+declare const app: ModuleManager<never>;
+app.onListenerError((event, error) => console.warn(event, error));
+```
 
 ## Module manager
 
@@ -90,7 +123,7 @@ belongs in them. `call` reaches public methods only, so give a private method it
 | `MODULE_NOT_FOUND`      | no module under the name                         |
 | `MODULE_BUILD_CYCLE`    | constructors ask for each other                  |
 | `METHOD_NOT_FOUND`      | `call` got something that is not a public method |
-| `INVALID_EVENT_NAME`    | an emitted name is empty or has a colon          |
+| `INVALID_EVENT_NAME`    | a bad event name is emitted or subscribed to     |
 | `MODULE_NOT_BUILT`      | an emit from a constructor, or a hand-built one  |
 
 ## Calling another module
