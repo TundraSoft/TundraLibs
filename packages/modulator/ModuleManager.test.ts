@@ -5,6 +5,7 @@ import { BaseModule } from './BaseModule.ts';
 import { ModuleError } from './errors/mod.ts';
 import * as fixtures from './fixtures/barrel/mod.ts';
 import { ModuleManager } from './ModuleManager.ts';
+import { harness, stub } from './testing/mod.ts';
 import type { RunningEvent } from './types/mod.ts';
 
 let built = 0;
@@ -1166,5 +1167,179 @@ describe('modulator.ModuleManager running and idle', () => {
     }).once('demo:Tags:added', () => ran++);
     app.getModule('demo:Tags').add('x');
     asserts.assertEquals(ran, 1);
+  });
+});
+
+/** A thenable that is not a `Promise`, rejecting when `error` is given. */
+const thenable = (wait: PromiseLike<unknown>, error?: Error) => ({
+  then(done: (value: unknown) => void, fail: (error: unknown) => void) {
+    wait.then(() => error === undefined ? done(undefined) : fail(error));
+  },
+});
+
+interface MailEvents {
+  sent: (to: string) => void;
+}
+
+type PostEvents = { sent: (count: number) => void };
+
+class Mail extends BaseModule<MailEvents> {
+  public static readonly module = 'demo:Mail';
+
+  public send(to: string): void {
+    this._emit('sent', to);
+    // @ts-expect-error: wrong argument
+    if (to === '') this._emit('sent', 1);
+    // @ts-expect-error: not an event
+    if (to === '') this._emit('lost', to);
+  }
+}
+
+class Post extends EventedModule<PostEvents> {
+  public static readonly module = 'demo:Post';
+
+  public send(): void {
+    this._emit('sent', 1);
+  }
+}
+
+describe('modulator.ModuleManager review findings', () => {
+  it('arms no timer for Infinity and clamps a huge limit', async () => {
+    for (const limit of [Infinity, 2 ** 31, Number.MAX_SAFE_INTEGER]) {
+      const app = eventful();
+      const slow = gate();
+      app.on('demo:Tags:added', () => slow.promise);
+      app.getModule('demo:Tags').add('x');
+      let done = false;
+      const idle = app.idle(limit).then(() => done = true);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      asserts.assertFalse(done, String(limit));
+      slow.open();
+      await idle;
+    }
+  });
+
+  it('tracks a thenable and reports its rejection', async () => {
+    const app = eventful();
+    const slow = gate();
+    const boom = new Error('boom');
+    const seen: unknown[] = [];
+    app.onListenerError((_event, error) => seen.push(error));
+    app.on('demo:Tags:added', () => thenable(slow.promise, boom));
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(table(app), [['demo:Tags:added', 1]]);
+    slow.open();
+    asserts.assertEquals(await app.idle(), []);
+    asserts.assertEquals(seen, [boom]);
+  });
+
+  it('waits for the handler, also after a synchronous throw', async () => {
+    for (const fails of [false, true]) {
+      for (const wrap of [(p: Promise<void>) => p, thenable]) {
+        const app = eventful();
+        const slow = gate();
+        app.onListenerError(() => wrap(slow.promise) as Promise<void>);
+        app.on(
+          'demo:Tags:added',
+          fails
+            ? () => Promise.reject(new Error('x'))
+            : thrower(new Error('x')),
+        );
+        app.getModule('demo:Tags').add('x');
+        await turn();
+        asserts.assertEquals(table(app), [['demo:Tags:added', 1]]);
+        slow.open();
+        asserts.assertEquals(await app.idle(), []);
+      }
+    }
+  });
+
+  it('reports a thenable handler that rejects', async () => {
+    const app = eventful();
+    const fault = new Error('handler');
+    app.onListenerError(() =>
+      thenable(Promise.resolve(), fault) as unknown as void
+    ).on('demo:Tags:added', thrower(new Error('boom')));
+    const log = await logged(() => app.getModule('demo:Tags').add('x'));
+    asserts.assertStrictEquals(log[1]![1], fault);
+  });
+
+  it('runs a removed listener in the emit under way, once or not', () => {
+    const app = eventful();
+    const seen: string[] = [];
+    const on = () => seen.push('on');
+    const once = () => seen.push('once');
+    app.once('demo:Tags:added', () => {
+      app.off('demo:Tags:added', on).off('demo:Tags:added', once);
+    }).on('demo:Tags:added', on).once('demo:Tags:added', once);
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(seen.splice(0), ['on', 'once']);
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(seen, []);
+  });
+
+  it('refuses a listener that is not a function and adds none', () => {
+    const app = eventful();
+    // deno-lint-ignore no-explicit-any
+    const loose: ModuleManager<any> = app;
+    let ran = 0;
+    const real = () => ran++;
+    for (const method of ['on', 'once', 'off'] as const) {
+      for (const bad of [undefined, null, 'x', {}, [real, 1], [[real]]]) {
+        asserts.assertThrows(
+          () => loose[method]('demo:Tags:added', bad as unknown as () => void),
+          TypeError,
+          `${method}('demo:Tags:added') needs a listener function`,
+        );
+      }
+    }
+    app.getModule('demo:Tags').add('x');
+    asserts.assertStrictEquals(ran, 0);
+  });
+
+  it('refuses an emit from a module with no manager', async () => {
+    for (const app of [undefined, null, {}]) {
+      const module = new Renamed(app as unknown as ModuleManager<never>);
+      asserts.assertEquals(
+        code(() => module.add()),
+        ['MODULE_NOT_BUILT', 'demo:Renamed'],
+      );
+      const cart = new Cart(app as unknown as ModuleManager<never>);
+      const error = await asserts.assertRejects(
+        () => cart.clear(),
+        ModuleError,
+      );
+      asserts.assertStrictEquals(error.code, 'MODULE_NOT_BUILT');
+    }
+  });
+
+  it('takes events typed as an interface or a type', () => {
+    const app = ModuleManager.from([Mail, Post]);
+    const seen: unknown[] = [];
+    app.on('demo:Mail:sent', (to) => seen.push(to.toUpperCase()))
+      .on('demo:Post:sent', (count) => seen.push(count.toFixed()))
+      .on('demo:Mail:*', ({ event, args }) => seen.push(event, args[0]));
+    app.getModule('demo:Mail').send('a');
+    app.getModule('demo:Post').send();
+    asserts.assertEquals(seen, ['A', 'sent', 'a', '1']);
+    // Never called: only the compiler reads it.
+    const typeOnly = () => {
+      // @ts-expect-error: wrong listener argument
+      app.on('demo:Mail:sent', (_to: number) => {});
+      // @ts-expect-error: not an event
+      app.on('demo:Mail:lost', () => {});
+      app.on('demo:Mail:*', ({ args }) => {
+        // @ts-expect-error: a string
+        const count: number = args[0];
+        return count;
+      });
+      harness([
+        stub<typeof Mail>('demo:Mail', { send: (to) => to.toUpperCase() }),
+      ]).app.on('demo:Mail:sent', (to: string) => to);
+      // @ts-expect-error: not a listener signature
+      abstract class Bad extends BaseModule<{ sent: string }> {}
+      return Bad;
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
 });

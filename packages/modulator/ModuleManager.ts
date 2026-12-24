@@ -7,7 +7,7 @@
 
 import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
-import { emitterOf } from './emitter.ts';
+import { addEmitter, emitterOf } from './emitter.ts';
 import { ModuleError } from './errors/mod.ts';
 import type { MethodName, ModuleClass, RunningEvent } from './types/mod.ts';
 
@@ -114,7 +114,11 @@ export class ModuleManager<C extends ModuleClass> {
   public static from<C extends ModuleClass>(
     classes: readonly C[],
   ): ModuleManager<C>;
-  /** @param barrel - A module namespace object. */
+  /**
+   * The same, from a barrel.
+   *
+   * @param barrel - A module namespace object.
+   */
   public static from<B extends object>(
     barrel: B & (B extends readonly unknown[] ? never : unknown),
   ): ModuleManager<Extract<B[keyof B], ModuleClass>>;
@@ -127,6 +131,7 @@ export class ModuleManager<C extends ModuleClass> {
   private readonly __building = new Set<string>();
 
   private constructor(source: object) {
+    addEmitter(this);
     for (const found of Object.values(source)) {
       if (!(found?.prototype instanceof BaseModule)) continue;
       const name: unknown = found.module;
@@ -150,6 +155,8 @@ export class ModuleManager<C extends ModuleClass> {
    * object, `{ event, args }`, with the bare event name and the event's
    * arguments.
    *
+   * @throws {TypeError} For a listener, or one of an array, that is not a
+   *   function. Nothing of that call is then added.
    * @throws {@link ModuleError} `INVALID_EVENT_NAME` for a name without a colon
    *   or ending in one, and `MODULE_NOT_FOUND` when the part before the last
    *   colon is not a registered name.
@@ -158,6 +165,7 @@ export class ModuleManager<C extends ModuleClass> {
     event: K,
     callback: Listener<C, K>,
   ): this {
+    this.__checkListener('on', event, callback);
     this.__checkEvent(event);
     emitterOf(this).on(event, callback as EventCallback);
     return this;
@@ -166,12 +174,14 @@ export class ModuleManager<C extends ModuleClass> {
   /**
    * Like {@link ModuleManager.on}, but each listener fires at most once.
    *
+   * @throws {TypeError} As {@link ModuleManager.on} does.
    * @throws {@link ModuleError} As {@link ModuleManager.on} does.
    */
   public once<K extends keyof EventsOf<C> & string>(
     event: K,
     callback: Listener<C, K>,
   ): this {
+    this.__checkListener('once', event, callback);
     this.__checkEvent(event);
     emitterOf(this).once(event, callback as EventCallback);
     return this;
@@ -180,16 +190,15 @@ export class ModuleManager<C extends ModuleClass> {
   /**
    * Removes a listener, or each listener of an array.
    *
-   * @throws {TypeError} Without a listener, which would remove every one.
+   * @throws {TypeError} Without a listener, which would remove every one, or
+   *   for one that is not a function. Nothing of that call is then removed.
    * @throws {@link ModuleError} As {@link ModuleManager.on} does.
    */
   public off<K extends keyof EventsOf<C> & string>(
     event: K,
     callback: Listener<C, K>,
   ): this {
-    if (callback === undefined) {
-      throw new TypeError(`off('${event}') needs the listener to remove`);
-    }
+    this.__checkListener('off', event, callback);
     this.__checkEvent(event);
     emitterOf(this).off(event, callback as EventCallback);
     return this;
@@ -251,7 +260,8 @@ export class ModuleManager<C extends ModuleClass> {
   /**
    * Calls a method of a module and returns what it returns. A public method is
    * a function on the module or its classes below {@link BaseModule}, under a
-   * name that does not start with `_` and is not `constructor`.
+   * name that does not start with `_` and is not `constructor`. A getter that
+   * returns a function type-checks but is refused.
    *
    * @throws {@link ModuleError} `METHOD_NOT_FOUND` for anything else, and what
    *   {@link ModuleManager.getModule} and the method throw.
@@ -272,6 +282,20 @@ export class ModuleManager<C extends ModuleClass> {
     return found.apply(module, args);
   }
 
+  /** Refuses a listener, or one of an array, that is not a function. */
+  private __checkListener(
+    method: string,
+    event: string,
+    callback: unknown,
+  ): void {
+    for (const each of Array.isArray(callback) ? callback : [callback]) {
+      if (typeof each !== 'function') {
+        throw new TypeError(`${method}('${event}') needs a listener function`);
+      }
+    }
+  }
+
+  /** Refuses a name no registered module could emit under. */
   private __checkEvent(event: string): void {
     const colon = typeof event === 'string' ? event.lastIndexOf(':') : -1;
     const module = colon === -1 ? '' : event.slice(0, colon);
@@ -286,6 +310,7 @@ export class ModuleManager<C extends ModuleClass> {
     }
   }
 
+  /** A new instance of the module under `name`, able to emit. */
   private __build(name: string): BaseModule {
     const Module = this.__modules.get(name) as
       | (new (app: ModuleManager<C>) => BaseModule)

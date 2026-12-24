@@ -1,7 +1,7 @@
 {
   "name": "@tundralibs/modulator",
   "version": "0.0.0",
-  "description": "A base class for named modules with typed events, and an error class with its own codes.",
+  "description": "A base class for named modules with typed events, a manager that builds them lazily and delivers their events, and an error class with its own codes.",
   "keywords": [
     "typescript",
     "deno",

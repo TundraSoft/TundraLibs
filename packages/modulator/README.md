@@ -2,7 +2,8 @@
 
 `BaseModule`, a base class for a named module with typed events,
 `ModuleManager`, which builds modules on first use and reaches them by name, and
-`ModuleError`, an error with its own codes, for Deno, Bun and Node.js.
+`ModuleError`, an error with its own codes. Its tests run on Deno, Bun and
+Node.js.
 
 [![JSR](https://jsr.io/badges/@tundralibs/modulator)](https://jsr.io/@tundralibs/modulator)
 [![JSR Score](https://jsr.io/badges/@tundralibs/modulator/score)](https://jsr.io/@tundralibs/modulator)
@@ -50,8 +51,10 @@ app.getModule('demo:Notes').add('1', 'bread');
 `on`, `once` and `off` check names and arguments against the registered
 classes, and throw at run time for a name with no module or event part, or a
 module that is not registered; `off` needs the listener. A module with no events
-type can emit nothing, so your own base class passes it on: `AppModule<E extends
-Record<string, EventCallback> = Record<never, never>> extends BaseModule<E>`.
+type can emit nothing, so your own base class passes it on: `AppModule<E extends { [K in keyof
+E]: EventCallback } = Record<never, never>> extends BaseModule<E>`. The events
+type may be a `type` or an `interface`. Keep `static module` `readonly`: one
+class without it turns off name checking for its whole manager.
 
 ### Every event of a module
 
@@ -112,7 +115,7 @@ ctx.waitUntil(app.idle(25_000));
 - Always pass a limit in production: a hung listener otherwise never resolves it.
 - It waits for the whole application, not for one request.
 - It sees only work a listener returns or awaits.
-- Never await it in a listener.
+- Never await it in a listener or in the error handler.
 - It is best effort, not a delivery guarantee.
 
 ## Module manager

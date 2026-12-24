@@ -16,8 +16,9 @@ type EventName<K> = K extends `${string}:${string}` | '*' ? never : K;
 
 /**
  * A module with an id and typed events. It declares its id once, on the class:
- * `public static readonly module = 'demo:Notes'`. Keep it `readonly`, or the
- * name widens to `string`. The part after the last colon is the module name and
+ * `public static readonly module = 'demo:Notes'`. Keep it `readonly`: one class
+ * without it widens to `string` and turns off name checking for its whole
+ * manager. The part after the last colon is the module name and
  * the part before it the namespace. It emits under short names, and the
  * {@link ModuleManager} that built it emits them as `name:event`; subscribe
  * with its `on`.
@@ -37,7 +38,7 @@ type EventName<K> = K extends `${string}:${string}` | '*' ? never : K;
  * ```
  */
 export abstract class BaseModule<
-  E extends Record<string, EventCallback> = Record<never, never>,
+  E extends { [K in keyof E]: EventCallback } = Record<never, never>,
 > {
   /**
    * Type only: carries `E`, from which {@link ModuleManager} types its events.
@@ -53,6 +54,8 @@ export abstract class BaseModule<
   protected readonly _app: ModuleManager<never>;
 
   /**
+   * Keeps the manager as `_app`.
+   *
    * @param app - The manager that builds the module.
    */
   // deno-lint-ignore no-explicit-any
@@ -88,7 +91,7 @@ export abstract class BaseModule<
     event: EventName<K>,
     ...args: Parameters<E[K]>
   ): this {
-    emitterOf(this._app).publish(this, event, args);
+    emitterOf(this._app, this).publish(this, event, args);
     return this;
   }
 
@@ -102,7 +105,7 @@ export abstract class BaseModule<
     event: EventName<K>,
     ...args: Parameters<E[K]>
   ): Promise<this> {
-    await emitterOf(this._app).publishSync(this, event, args);
+    await emitterOf(this._app, this).publishSync(this, event, args);
     return this;
   }
 }

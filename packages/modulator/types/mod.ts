@@ -4,6 +4,7 @@
  * @module
  */
 
+export type { EventCallback } from '@tundralibs/utils';
 export type { MethodName } from './MethodName.ts';
 export type { ModuleClass } from './ModuleClass.ts';
 export type { ModuleErrorCodes } from './ModuleErrorCodes.ts';

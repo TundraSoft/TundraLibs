@@ -4,7 +4,7 @@
  * @module
  */
 
-import { BaseError, type BaseErrorJson } from '@tundralibs/utils';
+import { BaseError, type BaseErrorJson } from '@tundralibs/utils/BaseError';
 import type { ModuleErrorCodes, ModuleErrorMeta } from '../types/mod.ts';
 import { ModulatorErrorCodes } from './ModulatorErrorCodes.ts';
 

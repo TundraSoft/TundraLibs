@@ -6,6 +6,7 @@ import type { StubClass, StubMethods } from './types/mod.ts';
  * A module class that stands in for `C` in a harness. Give `C` as a type
  * argument, from a type-only import: the real module is then not loaded.
  *
+ * Only the own properties of `methods` are copied, so pass a plain object.
  * A method not given is not there: `call` refuses it with `METHOD_NOT_FOUND`,
  * and calling it on the instance is a `TypeError`, though it type-checks.
  *

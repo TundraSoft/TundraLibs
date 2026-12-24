@@ -10,8 +10,7 @@ export type StubClass<C extends ModuleClass> =
     // deno-lint-ignore no-explicit-any
     app: any,
   ) =>
-    & BaseModule<
-      InstanceType<C> extends BaseModule<infer E> ? E : Record<never, never>
-    >
+    & (InstanceType<C> extends BaseModule<infer E> ? BaseModule<E>
+      : BaseModule)
     & Pick<InstanceType<C>, MethodName<InstanceType<C>>>)
   & { readonly module: C['module'] };

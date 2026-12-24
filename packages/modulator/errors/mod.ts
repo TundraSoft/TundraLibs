@@ -5,4 +5,4 @@
  */
 
 export { ModulatorErrorCodes } from './ModulatorErrorCodes.ts';
-export { ModuleError } from './ModuleError.ts';
+export { ModuleError } from './Base.ts';

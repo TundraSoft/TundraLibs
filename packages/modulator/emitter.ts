@@ -10,6 +10,18 @@ import type { EventCallback } from '@tundralibs/utils';
 import { ModuleError } from './errors/mod.ts';
 import type { RunningEvent } from './types/mod.ts';
 
+/** Whether `value` is to be awaited, a `Promise` or not. */
+const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  typeof (value as { then?: unknown } | null | undefined)?.then === 'function';
+
+const notBuilt = (module: object): ModuleError =>
+  new ModuleError('MODULE_NOT_BUILT', {
+    module: String((module as { name?: unknown }).name),
+  });
+
+/** The largest delay `setTimeout` takes; a larger one fires at once. */
+const MAX_DELAY = 2_147_483_647;
+
 /** An entry of the running table, while the package can still change it. */
 type Running = { -readonly [K in keyof RunningEvent]: RunningEvent[K] };
 
@@ -64,10 +76,14 @@ export class Emitter {
       this.__once.set(event, wrappers = new Map());
     }
     if (wrappers.has(callback)) return;
+    let fired = false;
     const wrapper: EventCallback = (...args) => {
-      // An emit already under way may still hold this wrapper.
-      if (wrappers.get(callback) !== wrapper) return;
-      wrappers.delete(callback);
+      // An emit already under way may hold this wrapper after it has run, or
+      // after it was removed: only the first of those skips it.
+      if (fired) return;
+      fired = true;
+      // A later `once` of the same callback keeps its own registration.
+      if (wrappers.get(callback) === wrapper) wrappers.delete(callback);
       this.__listeners.get(event)?.delete(wrapper);
       return callback(...args);
     };
@@ -102,7 +118,9 @@ export class Emitter {
         resolve(this.running());
       };
       this.__waiting.add(done);
-      if (limit !== undefined) timer = setTimeout(done, limit);
+      if (limit !== undefined && limit !== Infinity) {
+        timer = setTimeout(done, Math.min(limit, MAX_DELAY));
+      }
     });
   }
 
@@ -111,17 +129,23 @@ export class Emitter {
     this.tap?.(name, args);
     const entry: Running = { event: name, since: Date.now(), pending: 0 };
     for (const call of this.__calls(owner, name, event as string, args)) {
+      // A listener's promise, or the one of the handler told of its error.
+      let work: PromiseLike<unknown> | undefined;
       try {
         const out = call();
-        if (out instanceof Promise) {
-          entry.pending++;
-          this.__running.add(entry);
-          out.catch((error) => this.__report(name, error))
-            .then(() => this.__settle(entry));
+        if (isThenable(out)) {
+          work = Promise.resolve(out).then(
+            undefined,
+            (error) => this.__report(name, error),
+          );
         }
       } catch (error) {
-        this.__report(name, error);
+        work = this.__report(name, error);
       }
+      if (work === undefined) continue;
+      entry.pending++;
+      this.__running.add(entry);
+      work.then(() => this.__settle(entry));
     }
   }
 
@@ -178,7 +202,11 @@ export class Emitter {
     for (const done of [...this.__waiting]) done();
   }
 
-  private __report(event: string, error: unknown): void {
+  /**
+   * Tells the handler, or `console.error`. Returns what settles when an async
+   * handler has, and never rejects.
+   */
+  private __report(event: string, error: unknown): Promise<void> | undefined {
     const log = () =>
       console.error(`[events] '${event}' listener error:`, error);
     if (this.onError === undefined) {
@@ -191,20 +219,17 @@ export class Emitter {
     };
     try {
       const out = this.onError(event, error) as unknown;
-      if (out instanceof Promise) out.catch(failed);
+      if (isThenable(out)) return Promise.resolve(out).then(() => {}, failed);
     } catch (fault) {
       failed(fault);
     }
+    return;
   }
 
   /** The module's registered name, and the full name of its `event`. */
   private __resolve(module: object, event: unknown): [string, string] {
     const name = this.__names.get(module);
-    if (name === undefined) {
-      throw new ModuleError('MODULE_NOT_BUILT', {
-        module: String((module as { name?: unknown }).name),
-      });
-    }
+    if (name === undefined) throw notBuilt(module);
     if (
       typeof event !== 'string' || event === '' || event === '*' ||
       event.includes(':')
@@ -220,12 +245,19 @@ export class Emitter {
 
 const EMITTERS = new WeakMap<object, Emitter>();
 
-/** The {@link Emitter} of the manager `app`, made on first use. */
-export function emitterOf(app: object): Emitter {
-  let emitter = EMITTERS.get(app);
-  if (emitter === undefined) {
-    emitter = new Emitter();
-    EMITTERS.set(app, emitter);
-  }
+/** Gives the manager `app` its {@link Emitter}. */
+export function addEmitter(app: object): void {
+  EMITTERS.set(app, new Emitter());
+}
+
+/**
+ * The {@link Emitter} of the manager `app`.
+ *
+ * @param module - The module asking, when `app` may not be a manager.
+ * @throws {@link ModuleError} `MODULE_NOT_BUILT` when it is not.
+ */
+export function emitterOf(app: object, module: object = app): Emitter {
+  const emitter = EMITTERS.get(app);
+  if (emitter === undefined) throw notBuilt(module);
   return emitter;
 }

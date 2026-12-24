@@ -1,6 +1,6 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
-import { ModuleError } from './ModuleError.ts';
+import { ModuleError } from './Base.ts';
 import type { ModuleErrorCodes } from '../types/mod.ts';
 
 const CODES = {
