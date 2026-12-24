@@ -3,7 +3,7 @@ import { ApplicationError } from './ApplicationError.ts';
 import { Notes } from './Notes.ts';
 
 const notes = new Notes();
-console.log(notes.id);
+console.log(notes.name);
 
 const events = moduleEvents<Notes>();
 events.on('demo:Notes:added', (id, text) => console.log('added', id, text));

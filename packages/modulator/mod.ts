@@ -1,6 +1,6 @@
 /**
  * @fileoverview `@tundralibs/modulator` — {@link BaseModule}, a base class for
- * a module with a `namespace:name` id and typed events, {@link moduleEvents} to
+ * a module with a name and typed events, {@link moduleEvents} to
  * subscribe to them, and {@link ModuleError}, an error whose class holds its
  * code table.
  *

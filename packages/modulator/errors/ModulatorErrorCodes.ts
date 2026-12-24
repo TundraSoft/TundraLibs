@@ -12,6 +12,9 @@
 export const ModulatorErrorCodes: {
   /** Also what a code found in neither table becomes. */
   readonly UNKNOWN_ERROR: string;
+  /** A module's `name` has an empty part between colons, or is empty. */
+  readonly INVALID_MODULE_NAME: string;
 } = {
   UNKNOWN_ERROR: 'Unknown error',
+  INVALID_MODULE_NAME: 'Module name "${module}" has an empty part',
 };

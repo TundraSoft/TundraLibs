@@ -9,14 +9,13 @@ type NotesEvents = {
 };
 
 export class Notes extends BaseModule<NotesEvents> {
-  public readonly namespace = 'demo';
-  public readonly name = 'Notes';
+  public readonly name = 'demo:Notes';
   private readonly __notes = new Map<string, string>();
 
   public add(id: string, text: string): void {
     if (text.length > MAX_LENGTH) {
       throw new ApplicationError('NOTE_TOO_LONG', {
-        module: this.id,
+        module: this.name,
         max: MAX_LENGTH,
       });
     }
@@ -36,6 +35,6 @@ export class Notes extends BaseModule<NotesEvents> {
   }
 
   private __notFound(id: string): ApplicationError {
-    return new ApplicationError('NOTE_NOT_FOUND', { module: this.id, id });
+    return new ApplicationError('NOTE_NOT_FOUND', { module: this.name, id });
   }
 }

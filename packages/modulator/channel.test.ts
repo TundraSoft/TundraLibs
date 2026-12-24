@@ -4,8 +4,7 @@ import { BaseModule } from './BaseModule.ts';
 import { moduleEvents } from './channel.ts';
 
 class Notes extends BaseModule<{ added: (id: string, size: number) => void }> {
-  public readonly namespace = 'demo';
-  public readonly name = 'Notes';
+  public readonly name = 'demo:Notes';
 
   public add(id: string, size: number): void {
     this._emit('added', id, size);
@@ -17,11 +16,31 @@ class Notes extends BaseModule<{ added: (id: string, size: number) => void }> {
 }
 
 class Tags extends BaseModule<{ added: (tag: string) => void }> {
-  public readonly namespace = 'demo';
-  public readonly name = 'Tags';
+  public readonly name = 'demo:Tags';
 
   public add(tag: string): void {
     this._emit('added', tag);
+  }
+}
+
+class Invoices extends BaseModule<{ paid: (amount: number) => void }> {
+  public readonly name = 'brevily:billing:Invoices';
+
+  public pay(amount: number): void {
+    this._emit('paid', amount);
+  }
+}
+
+class Bare extends BaseModule<{ added: () => void; 'a:b': () => void }> {
+  public readonly name = 'Notes';
+
+  public add(): void {
+    this._emit('added');
+  }
+
+  public typo(): void {
+    // @ts-expect-error: an event name with a colon
+    this._emit('a:b');
   }
 }
 
@@ -47,6 +66,25 @@ describe('modulator.moduleEvents', () => {
     new Tags().add('tag');
     new Tags().add('again');
     asserts.assertEquals(tags, ['tag']);
+  });
+
+  it('publishes a deep namespace under the whole name', () => {
+    const seen: number[] = [];
+    const listener = (amount: number) => seen.push(amount);
+    const billing = moduleEvents<Invoices>();
+    billing.on('brevily:billing:Invoices:paid', listener);
+    new Invoices().pay(3);
+    billing.off('brevily:billing:Invoices:paid', listener);
+    asserts.assertEquals(seen, [3]);
+  });
+
+  it('publishes a module without a namespace as name:event', () => {
+    let count = 0;
+    const listener = () => count++;
+    moduleEvents<Bare>().on('Notes:added', listener);
+    new Bare().add();
+    moduleEvents<Bare>().off('Notes:added', listener);
+    asserts.assertStrictEquals(count, 1);
   });
 
   it('accepts any name without a type argument', () => {
@@ -108,6 +146,8 @@ describe('modulator.moduleEvents', () => {
       events.on('demo:Notes:added', (_id: number) => {});
       // @ts-expect-error: no listener, on a chained call
       events.on('demo:Notes:added', () => {}).off('demo:Notes:added');
+      // @ts-expect-error: a colon event is not on the channel
+      moduleEvents<Bare>().on('Notes:a:b', () => {});
       // @ts-expect-error: the instance has no `on`
       new Notes().on('added', () => {});
     };

@@ -50,7 +50,7 @@ export const publishSync = (event: string, args: unknown[]): Promise<void> =>
 
 /**
  * The channel every module publishes on, to subscribe by full event name,
- * `namespace:name:event`. There is one per copy of the package in a process.
+ * `name:event`. There is one per copy of the package in a process.
  *
  * A listener that throws or rejects under `_emit` is reported to
  * `console.error` and the others still run. Under `_emitSync` the error reaches
@@ -62,8 +62,7 @@ export const publishSync = (event: string, args: unknown[]): Promise<void> =>
  * @example
  * ```ts
  * class Notes extends BaseModule<{ added: (id: string) => void }> {
- *   public readonly namespace = 'demo';
- *   public readonly name = 'Notes';
+ *   public readonly name = 'demo:Notes';
  * }
  * moduleEvents<Notes>().on('demo:Notes:added', (id) => console.log(id));
  * ```

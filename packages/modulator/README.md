@@ -1,6 +1,6 @@
 # Modulator
 
-`BaseModule`, a base class for a module with a `namespace:name` id and typed
+`BaseModule`, a base class for a named module with typed
 events, and `ModuleError`, an error with its own codes, for Deno, Bun and
 Node.js.
 
@@ -24,10 +24,15 @@ npx jsr add @tundralibs/modulator
 
 ## Usage
 
-A module sets `namespace` and `name`, and `id` joins them. It raises events
-under short names with the protected `_emit`, or `_emitSync` to await each
-listener. All modules publish on one shared channel as `namespace:name:event`,
-and only a module can publish.
+A module declares `name`. It raises events under short names with the protected
+`_emit`, or `_emitSync` to await each listener. All modules publish on one shared
+channel as `name:event`, and only a module can publish.
+
+`namespace` and `moduleName` split `name` at its last colon. In
+`brevily:billing:Invoices` they are `brevily:billing` and `Invoices`; a name
+without a colon has no namespace. An event name cannot contain a colon.
+A name with an empty part, such as `a::b`, throws `INVALID_MODULE_NAME` when the
+namespace or module name is read or an event is emitted.
 
 ```ts
 import { BaseModule, moduleEvents } from '@tundralibs/modulator';
@@ -35,8 +40,7 @@ import { BaseModule, moduleEvents } from '@tundralibs/modulator';
 type NotesEvents = { added: (id: string, text: string) => void };
 
 class Notes extends BaseModule<NotesEvents> {
-  public readonly namespace = 'demo';
-  public readonly name = 'Notes';
+  public readonly name = 'demo:Notes';
 
   public add(id: string, text: string): void {
     this._emit('added', id, text);
@@ -50,8 +54,8 @@ new Notes().add('1', 'bread');
 
 `moduleEvents` has `on`, `off` and `once`, and type-checks names and listener
 arguments against the classes named, so `import type` of a class is enough.
-Without a type argument it accepts any name. `off` needs the listener to remove. Declare `namespace` and `name` as
-literals, or the names widen to `string`. A listener that throws under `_emit` is
+Without a type argument it accepts any name. `off` needs the listener to remove. Declare `name` as a literal,
+or the names widen to `string`. A listener that throws under `_emit` is
 reported to `console.error`; under `_emitSync` the module gets the error.
 
 ## Errors
@@ -59,8 +63,9 @@ reported to `console.error`; under `_emitSync` the module gets the error.
 An app has one `ModuleError` subclass for all its modules. Name its codes in the
 type argument and set the message templates in `_codes`; a code the class does
 not have does not compile. `meta.module` records which module raised the error.
-`ModulatorErrorCodes` holds the package's own codes, today `UNKNOWN_ERROR`, and
-an entry of the same name in `_codes` rewords one.
+`ModulatorErrorCodes` holds the package's own codes, `UNKNOWN_ERROR` and
+`INVALID_MODULE_NAME`, and an entry
+of the same name in `_codes` rewords one.
 
 ```ts
 import {
@@ -78,11 +83,10 @@ class ApplicationError extends ModuleError<keyof typeof ApplicationErrorCodes> {
 }
 
 class Notes extends BaseModule {
-  public readonly namespace = 'demo';
-  public readonly name = 'Notes';
+  public readonly name = 'demo:Notes';
 
   public read(id: string): never {
-    throw new ApplicationError('NOTE_NOT_FOUND', { module: this.id, id });
+    throw new ApplicationError('NOTE_NOT_FOUND', { module: this.name, id });
   }
 }
 

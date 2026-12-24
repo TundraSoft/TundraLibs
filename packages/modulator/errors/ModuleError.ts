@@ -45,7 +45,7 @@ export class ModuleError<C extends string = never>
 
   /** A code of the class's table or of {@link ModulatorErrorCodes}. */
   public readonly code: C | keyof typeof ModulatorErrorCodes;
-  /** Id of the module that raised it, from `meta.module`. */
+  /** Name of the module that raised it, from `meta.module`. */
   public readonly module: string;
 
   /**
@@ -54,7 +54,7 @@ export class ModuleError<C extends string = never>
    *
    * @param code - A code of either table. Any other string becomes
    *   `UNKNOWN_ERROR`, with the string kept in `context.originalCode`.
-   * @param meta - Template values; `module` is the id of the raising module.
+   * @param meta - Template values; `module` is the name of the raising module.
    * @param cause - Underlying error to chain.
    */
   constructor(
