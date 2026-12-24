@@ -1,6 +1,7 @@
 /**
  * @fileoverview Benchmarks for `WebServer` — the runtime's NATIVE HTTP
- * server vs. bare `WebServer`, same two hand-routed routes, measured as
+ * server vs. bare `WebServer`, same hand-routed routes (two GETs and a
+ * small POST whose body the handler reads), measured as
  * sequential localhost fetch round trips. Isolates WebServer's own
  * per-request cost (Fetch-API translation on Node, bookkeeping
  * everywhere) from any consumer's.
@@ -32,9 +33,21 @@ const COMPAT_PORT = 4124;
 const JSON_TYPE = 'application/json';
 const USERS_RE = /^\/users\/([^/]+)$/;
 
+/** The small POST body every POST bench sends. */
+const POST_BODY = JSON.stringify({ name: 'bench', tags: ['a', 'b'], n: 42 });
+
+/** POST /echo reads the whole body, so the body stream is part of the cost. */
+const echoHandler = async (request: Request): Promise<Response> => {
+  const text = await request.text();
+  return new Response(JSON.stringify({ length: text.length }), {
+    headers: { 'content-type': JSON_TYPE },
+  });
+};
+
 /** The shared route logic — Fetch shape, used verbatim on every lane. */
-const fetchHandler = (request: Request): Response => {
+const fetchHandler = (request: Request): Response | Promise<Response> => {
   const url = new URL(request.url);
+  if (url.pathname === '/echo') return echoHandler(request);
   if (url.pathname === '/') {
     return new Response(JSON.stringify({ ok: true }), {
       headers: { 'content-type': JSON_TYPE },
@@ -92,6 +105,16 @@ const ensureServers = (): Promise<void> => (ready ??= (async () => {
     // that difference IS what the Node lane measures.
     const http = await import('node:http');
     const server = http.createServer((req, res) => {
+      if (req.url === '/echo') {
+        let text = '';
+        req.setEncoding('utf8');
+        req.on('data', (chunk: string) => (text += chunk));
+        req.on('end', () => {
+          res.writeHead(200, { 'content-type': JSON_TYPE });
+          res.end(JSON.stringify({ length: text.length }));
+        });
+        return;
+      }
       if (req.url === '/') {
         res.writeHead(200, { 'content-type': JSON_TYPE });
         res.end(JSON.stringify({ ok: true }));
@@ -129,6 +152,17 @@ const roundTrip = async (port: number, path: string): Promise<number> => {
   return response.status;
 };
 
+/** One measured POST round trip — a small JSON body the handler reads. */
+const postTrip = async (port: number): Promise<number> => {
+  const response = await fetch(`http://localhost:${port}/echo`, {
+    method: 'POST',
+    headers: { 'content-type': JSON_TYPE },
+    body: POST_BODY,
+  });
+  await response.arrayBuffer();
+  return response.status;
+};
+
 bench('native GET /', { group: 'GET /', baseline: true }, async (b) => {
   await ensureServers();
   b.start();
@@ -161,6 +195,26 @@ bench('WebServer GET /users/:id', { group: 'GET /users/:id' }, async (b) => {
   await ensureServers();
   b.start();
   const status = await roundTrip(COMPAT_PORT, '/users/42');
+  b.end();
+  return status;
+});
+
+bench(
+  'native POST /echo',
+  { group: 'POST /echo', baseline: true },
+  async (b) => {
+    await ensureServers();
+    b.start();
+    const status = await postTrip(NATIVE_PORT);
+    b.end();
+    return status;
+  },
+);
+
+bench('WebServer POST /echo', { group: 'POST /echo' }, async (b) => {
+  await ensureServers();
+  b.start();
+  const status = await postTrip(COMPAT_PORT);
   b.end();
   return status;
 });
@@ -214,5 +268,23 @@ bench(
   async () => {
     await ensureServers();
     return roundTrip(COMPAT_PORT, '/users/42');
+  },
+);
+
+bench(
+  'native POST /echo [throughput]',
+  { group: 'tp POST /echo', baseline: true, concurrency: CONC },
+  async () => {
+    await ensureServers();
+    return postTrip(NATIVE_PORT);
+  },
+);
+
+bench(
+  'WebServer POST /echo [throughput]',
+  { group: 'tp POST /echo', concurrency: CONC },
+  async () => {
+    await ensureServers();
+    return postTrip(COMPAT_PORT);
   },
 );

@@ -92,6 +92,7 @@ import { UnsupportedRuntimeError } from '../Error.ts';
 import { assertBuiltin } from '../_guards.ts';
 import { type ResolvedUpgrade, resolveUpgrade } from './_resolveUpgrade.ts';
 import { nodeLightRequest } from './_lightRequest.ts';
+import { nodeRequestBody } from './_nodeRequestBody.ts';
 import { hasPermissionSync } from '../permissions.ts';
 // Local aliases for runtime-only types — see _runtime-globals.ts. Using
 // `any` decouples us from Deno's lib types (no clash on the consumer
@@ -2014,7 +2015,7 @@ export class WebServer<T = unknown> {
    * Node.js-specific behavior:
    * - Uses `http.createServer()` or `https.createServer()`
    * - Converts Node.js request/response to Fetch API objects
-   * - Streams request body via ReadableStream
+   * - Streams the request body at the handler's pace (see _nodeRequestBody.ts)
    * - WebSocket upgrades handled via the `ws` npm package, loaded
    *   lazily so non-WS users don't pull it in
    * - Supports backlog and all TCP options
@@ -2038,7 +2039,7 @@ export class WebServer<T = unknown> {
       // 400 instead of letting the throw escape.
       let request: Request;
       try {
-        request = this.__nodeReqToFetchRequest(req);
+        request = this.__nodeReqToFetchRequest(req, res);
       } catch {
         res.statusCode = 400;
         res.end('Bad Request');
@@ -2646,6 +2647,7 @@ export class WebServer<T = unknown> {
    */
   private __nodeReqToFetchRequest(
     req: InstanceType<typeof nodeHttp.IncomingMessage>,
+    res?: InstanceType<typeof nodeHttp.ServerResponse>,
   ): Request {
     const protocol = 'encrypted' in req.socket && req.socket.encrypted
       ? 'https'
@@ -2677,16 +2679,11 @@ export class WebServer<T = unknown> {
         headers.push([key, value]);
       }
     }
-    let body: ReadableStream<Uint8Array> | null = null;
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      body = new ReadableStream({
-        start(controller) {
-          req.on('data', (chunk: Uint8Array) => controller.enqueue(chunk));
-          req.on('end', () => controller.close());
-          req.on('error', (err: Error) => controller.error(err));
-        },
-      });
-    }
+    // Pulled at the handler's pace; an unread or cancelled body is
+    // discarded the way Node's HTTP server expects (see _nodeRequestBody.ts).
+    const body = req.method !== 'GET' && req.method !== 'HEAD'
+      ? nodeRequestBody(req, res)
+      : null;
     // A LIGHTWEIGHT Request: method/url/headers/body are cheap own state; a real
     // `Request` (undici's ~1.8µs constructor) is built only if a handler touches
     // a heavy member. Full fidelity — `instanceof Request` holds. Measured

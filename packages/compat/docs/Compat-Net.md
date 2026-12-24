@@ -225,7 +225,7 @@ type Connection = {
 
 **Methods:**
 
-- `read()` - Reads data from the connection. Returns binary data as a `Uint8Array`, or `null` if the connection has been closed (EOF). TCP does not preserve message boundaries, so data may be partial, complete, or multiple messages.
+- `read()` - Reads data from the connection. Returns binary data as a `Uint8Array`, or `null` if the connection has been closed (EOF). TCP does not preserve message boundaries, so data may be partial, complete, or multiple messages. On Bun and Node, at most about 64 KiB of unread data is held before the socket is paused, so a peer that sends faster than you read is slowed by TCP flow control instead of filling memory.
 - `write(data)` - Writes data to the connection. Accepts either a `Uint8Array` or a `string`. Returns the number of bytes written.
 - `close()` - Closes the connection. Safe to call multiple times.
 

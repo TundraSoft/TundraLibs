@@ -2435,6 +2435,353 @@ h87g/qBXJrxZ7o+w+KxL/Q==
   });
 
   // ===========================================================================
+  // Request body: cancelled, unread, and slowly read bodies
+  // ===========================================================================
+
+  describe('request body', () => {
+    const encoder = new TextEncoder();
+    const MIB = 1024 * 1024;
+
+    /** A promise with its resolver, for handler/client hand-offs. */
+    const signal = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => (resolve = r));
+      return { promise, resolve };
+    };
+
+    const postHead = (length: number) =>
+      encoder.encode(
+        `POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${length}\r\n\r\n`,
+      );
+
+    /**
+     * Reads from `conn` until the text holds `count` status lines and ends
+     * with `tail`, or the peer closes. A peer that resets the connection
+     * (Linux, when a server closes with the upload still unread) counts as
+     * closed, with `reset` set. Throws on timeout.
+     */
+    const readResponses = async (
+      conn: Awaited<ReturnType<typeof connect>>,
+      count: number,
+      tail: string,
+    ): Promise<{ text: string; closed: boolean; reset: boolean }> => {
+      const decoder = new TextDecoder();
+      let text = '';
+      const deadline = Date.now() + 10_000;
+      while (
+        (text.match(/HTTP\/1\.1 \d{3}/g)?.length ?? 0) < count ||
+        !text.endsWith(tail)
+      ) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const chunk = await Promise.race([
+          conn.read().catch(() => 'reset' as const),
+          new Promise<'timeout'>((r) => {
+            timer = setTimeout(() => r('timeout'), deadline - Date.now());
+          }),
+        ]);
+        clearTimeout(timer);
+        if (chunk === 'timeout') {
+          throw new Error(`timed out; got ${JSON.stringify(text)}`);
+        }
+        if (chunk === 'reset') return { text, closed: true, reset: true };
+        if (chunk === null) return { text, closed: true, reset: false };
+        text += decoder.decode(chunk, { stream: true });
+      }
+      return { text, closed: false, reset: false };
+    };
+
+    it('a handler that cancels the body mid-upload does not crash the server', async () => {
+      const port = getNextPort();
+      const cancelled = signal();
+      const restSent = signal();
+      activeServer = new WebServer('Test', {
+        mode: 'TCP',
+        port,
+        hostname: '127.0.0.1',
+        handler: async (request) => {
+          if (request.method === 'GET') return new Response('alive');
+          const reader = request.body!.getReader();
+          await reader.read();
+          await reader.cancel();
+          cancelled.resolve();
+          await restSent.promise;
+          return new Response('cancelled');
+        },
+      });
+      await activeServer.start();
+
+      const conn = await connect({ port, hostname: '127.0.0.1' });
+      await conn.write(postHead(4 * MIB));
+      await conn.write(new Uint8Array(64 * 1024));
+      await cancelled.promise;
+      // The rest arrives after the cancel; whether the server reads it is
+      // the runtime's call, so the write is not awaited.
+      conn.write(new Uint8Array(4 * MIB - 64 * 1024)).catch(() => {});
+      await delay(200);
+      restSent.resolve();
+      const { text } = await readResponses(conn, 1, 'cancelled');
+      conn.close();
+
+      if (!text.startsWith('HTTP/1.1 200')) {
+        throw new Error(`Expected 200 after cancel, got ${text}`);
+      }
+      const after = await fetch(`http://127.0.0.1:${port}/`);
+      if ((await after.text()) !== 'alive') {
+        throw new Error('server stopped serving after a cancelled body');
+      }
+    });
+
+    it({
+      name:
+        'Node: an unread body is not read off the socket while the handler waits',
+      deno: false,
+      bun: false,
+      fn: async () => {
+        const port = getNextPort();
+        const release = signal();
+        activeServer = new WebServer('Test', {
+          mode: 'TCP',
+          port,
+          hostname: '127.0.0.1',
+          handler: async () => {
+            await release.promise;
+            return new Response('denied', { status: 403 });
+          },
+        });
+        await activeServer.start();
+
+        const total = 64 * MIB;
+        const chunk = new Uint8Array(64 * 1024);
+        const conn = await connect({ port, hostname: '127.0.0.1' });
+        await conn.write(postHead(total));
+        // Write until a chunk stops draining: the server has stopped
+        // reading. Without backpressure all 64 MiB drain at once.
+        let flushed = 0;
+        let pending: Promise<number> | undefined;
+        while (flushed < total) {
+          const write = conn.write(chunk);
+          const drained = await Promise.race([
+            write.then(() => true),
+            delay(500).then(() => false),
+          ]);
+          if (!drained) {
+            pending = write;
+            break;
+          }
+          flushed += chunk.byteLength;
+        }
+        if (pending === undefined || flushed > 16 * MIB) {
+          conn.close();
+          throw new Error(
+            `server read ${flushed / MIB} MiB of a body nobody read`,
+          );
+        }
+
+        release.resolve();
+        await pending;
+        flushed += chunk.byteLength;
+        while (flushed < total) {
+          await conn.write(chunk);
+          flushed += chunk.byteLength;
+        }
+        const { text } = await readResponses(conn, 1, 'denied');
+        conn.close();
+        if (!text.startsWith('HTTP/1.1 403')) {
+          throw new Error(`Expected 403, got ${text}`);
+        }
+      },
+    });
+
+    it({
+      name:
+        'Node: a body never read before an early response is discarded, not buffered',
+      deno: false,
+      bun: false,
+      fn: async () => {
+        const port = getNextPort();
+        let body: ReadableStream<Uint8Array> | null = null;
+        activeServer = new WebServer('Test', {
+          mode: 'TCP',
+          port,
+          hostname: '127.0.0.1',
+          handler: (request) => {
+            if (request.method === 'GET') return new Response('alive');
+            body = request.body;
+            return new Response('denied', { status: 403 });
+          },
+        });
+        await activeServer.start();
+
+        const total = 32 * MIB;
+        const conn = await connect({ port, hostname: '127.0.0.1' });
+        await conn.write(postHead(total));
+        await conn.write(new Uint8Array(total));
+        await conn.write(
+          encoder.encode('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'),
+        );
+        // The GET's answer proves the server has consumed the whole body.
+        await readResponses(conn, 2, 'alive');
+        conn.close();
+
+        // A read after the response fails rather than passing off the
+        // discarded body as empty.
+        let buffered = 0;
+        let failed = false;
+        const reader = body!.getReader();
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffered += value.byteLength;
+          }
+        } catch {
+          failed = true;
+        }
+        if (buffered !== 0 || !failed) {
+          throw new Error(
+            `late read got ${buffered / MIB} MiB and ${
+              failed ? 'failed' : 'did not fail'
+            }`,
+          );
+        }
+      },
+    });
+
+    for (const firstRead of ['never', 'partly'] as const) {
+      it({
+        name:
+          `a keep-alive connection serves the next request after a body ${firstRead} read`,
+        // Deno.serve itself neither reuses nor closes a connection whose
+        // body was partly read (same with a bare Deno.serve); not compat's.
+        deno: firstRead === 'never',
+        fn: async () => {
+          const port = getNextPort();
+          activeServer = new WebServer('Test', {
+            mode: 'TCP',
+            port,
+            hostname: '127.0.0.1',
+            handler: async (request) => {
+              if (new URL(request.url).pathname === '/echo') {
+                return new Response(`echo:${await request.text()}`);
+              }
+              if (firstRead === 'partly') {
+                await request.body!.getReader().read();
+              }
+              return new Response('first');
+            },
+          });
+          await activeServer.start();
+
+          const firstLength = 1 * MIB;
+          const conn = await connect({ port, hostname: '127.0.0.1' });
+          await conn.write(postHead(firstLength));
+          await conn.write(new Uint8Array(firstLength));
+          await conn.write(
+            encoder.encode(
+              'POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello',
+            ),
+          );
+          const { text, closed, reset } = await readResponses(
+            conn,
+            2,
+            'echo:hello',
+          );
+          conn.close();
+
+          // A reset can take the first response with it; nothing arrived.
+          if (!text.startsWith('HTTP/1.1 200') && !(reset && text === '')) {
+            throw new Error(`first request failed: ${text}`);
+          }
+          // Reused correctly, or (on a runtime that chooses to) closed
+          // cleanly after the first response; never a garbled second request.
+          const reused = text.includes('echo:hello');
+          if (!reused && (!closed || /HTTP\/1\.1 [45]/.test(text))) {
+            throw new Error(`second request garbled: ${JSON.stringify(text)}`);
+          }
+          if (RUNTIME === 'NODE' && !reused) {
+            throw new Error('Node should reuse the keep-alive connection');
+          }
+        },
+      });
+    }
+
+    it('a large body read slowly arrives complete and in order', async () => {
+      const port = getNextPort();
+      const total = 4 * MIB;
+      const payload = new Uint8Array(total);
+      for (let i = 0; i < total; i++) payload[i] = i % 251;
+      activeServer = new WebServer('Test', {
+        mode: 'TCP',
+        port,
+        hostname: '127.0.0.1',
+        handler: async (request) => {
+          const reader = request.body!.getReader();
+          let offset = 0;
+          let mismatch = -1;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            for (let i = 0; i < value.byteLength && mismatch < 0; i++) {
+              if (value[i] !== (offset + i) % 251) mismatch = offset + i;
+            }
+            offset += value.byteLength;
+            await delay(1);
+          }
+          return Response.json({ offset, mismatch });
+        },
+      });
+      await activeServer.start();
+
+      const response = await fetch(`http://127.0.0.1:${port}/`, {
+        method: 'POST',
+        body: payload,
+      });
+      const result = await response.json();
+      if (result.offset !== total || result.mismatch !== -1) {
+        throw new Error(`body arrived as ${JSON.stringify(result)}`);
+      }
+    });
+
+    it({
+      name: 'Node: a client that disconnects mid-body fails the pending read',
+      deno: false,
+      bun: false,
+      fn: async () => {
+        const port = getNextPort();
+        const outcome = Promise.withResolvers<string>();
+        activeServer = new WebServer('Test', {
+          mode: 'TCP',
+          port,
+          hostname: '127.0.0.1',
+          handler: async (request) => {
+            try {
+              await request.text();
+              outcome.resolve('resolved');
+            } catch {
+              outcome.resolve('rejected');
+            }
+            return new Response('unreachable');
+          },
+        });
+        await activeServer.start();
+
+        const conn = await connect({ port, hostname: '127.0.0.1' });
+        await conn.write(postHead(MIB));
+        await conn.write(new Uint8Array(1024));
+        await delay(100);
+        conn.close();
+        const result = await Promise.race([
+          outcome.promise,
+          delay(3000).then(() => 'hung'),
+        ]);
+        if (result !== 'rejected') {
+          throw new Error(`Expected the read to reject, it ${result}`);
+        }
+      },
+    });
+  });
+
+  // ===========================================================================
   // ref/unref Tests
   // ===========================================================================
 

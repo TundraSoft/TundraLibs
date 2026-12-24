@@ -721,6 +721,10 @@ server.on('onResponse', [
   (Node ≥ 22.12), a no-op on macOS/Windows (see the Features table)
 - `drain` callback fires from the underlying socket's `drain` event —
   it reflects real send backpressure (see the Features table)
+- The request body is read off the socket only as fast as the handler
+  reads it. A body the handler cancels, or has not fully read when the
+  response is sent, is discarded so the keep-alive connection can serve
+  the next request; reading it after the response fails.
 - Node's HTTP server hands the handler an `IncomingMessage`, not a Fetch
   `Request`, so `WebServer` passes a lightweight `Request`-shaped view
   instead of building one eagerly (a measurable throughput win — see

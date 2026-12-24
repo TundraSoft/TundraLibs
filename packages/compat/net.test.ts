@@ -676,6 +676,57 @@ describe('compat.net', () => {
     }
   });
 
+  describe('backpressure', () => {
+    it('should stop taking data from the peer while the connection is not read', async () => {
+      const port = 9977;
+      const total = 64 * 1024 * 1024;
+      const chunk = new Uint8Array(64 * 1024);
+      const listener = await listen({ port, hostname: '127.0.0.1' });
+      const conn = await connect({ port, hostname: '127.0.0.1' });
+      const server = await listener.accept();
+      try {
+        // Write until a chunk stops draining. Without backpressure the
+        // unread side buffers all 64 MiB.
+        let flushed = 0;
+        let pending: Promise<number> | undefined;
+        while (flushed < total) {
+          const write = server.write(chunk);
+          const drained = await Promise.race([
+            write.then(() => true),
+            new Promise<boolean>((r) => setTimeout(() => r(false), 500)),
+          ]);
+          if (!drained) {
+            pending = write;
+            break;
+          }
+          flushed += chunk.byteLength;
+        }
+        asserts.assertExists(pending, 'the unread side took the whole stream');
+        asserts.assert(flushed <= 16 * 1024 * 1024, `flushed ${flushed}`);
+
+        // Reading resumes the flow and every byte arrives.
+        const writing = (async () => {
+          await pending;
+          for (let sent = flushed + chunk.byteLength; sent < total;) {
+            await server.write(chunk);
+            sent += chunk.byteLength;
+          }
+          server.close();
+        })();
+        let received = 0;
+        for (let data = await conn.read(); data; data = await conn.read()) {
+          received += data.byteLength;
+        }
+        await writing;
+        asserts.assertEquals(received, total);
+      } finally {
+        conn.close();
+        server.close();
+        listener.close();
+      }
+    });
+  });
+
   describe('listen with signal', () => {
     it('should close listener when signal is aborted', async () => {
       const port = 9958;
