@@ -258,7 +258,9 @@ class Notes extends AppModule {
 
 `harness(classes)` from `@tundralibs/modulator/testing` gives a new manager,
 `app`, and the `events` its modules emit. `stub<typeof Quota>` stands in for a
-module. Await `h.app.idle()` before asserting on async listeners. To replace a
+module. `await h.emit('demo:Notes:added', '1')` has the module emit, to test its
+subscribers, and waits for them. Await `h.app.idle()` before asserting on async
+listeners of anything else. To replace a
 shared item, stock it in a child container for the test.
 
 ```ts

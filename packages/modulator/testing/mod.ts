@@ -1,7 +1,7 @@
 /**
  * @fileoverview `@tundralibs/modulator/testing` — {@link harness}, a manager
- * for a test that records its modules' events, and {@link stub}, a stand-in
- * for a module.
+ * for a test that records its modules' events and can make one emit, and
+ * {@link stub}, a stand-in for a module.
  *
  * @example
  * ```ts
@@ -28,6 +28,7 @@
  * ]);
  * h.app.getModule('demo:Notes').add('1');
  * h.events; // [{ name: 'demo:Notes:added', args: ['1'] }]
+ * await h.emit('demo:Notes:added', '2'); // as if Notes had emitted it
  * ```
  *
  * @module

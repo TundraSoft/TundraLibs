@@ -3,7 +3,8 @@ import { describe, it } from '@tundralibs/compat/test';
 import { BaseModule } from '../BaseModule.ts';
 import { ModuleError } from '../errors/mod.ts';
 import type { ModuleManager } from '../ModuleManager.ts';
-import { harness, stub } from './mod.ts';
+import type { ModuleClass } from '../types/mod.ts';
+import { type Harness, harness, stub } from './mod.ts';
 
 class Quota extends BaseModule<{ refused: (count: number) => void }> {
   public static readonly module = 'demo:Quota';
@@ -100,6 +101,86 @@ describe('modulator.testing.harness', () => {
     const h = harness([Notes]);
     await h.app.getModule('demo:Notes').addAndWait('1');
     asserts.assertEquals(h.events, [added('1', '')]);
+  });
+});
+
+describe('modulator.testing.harness emit', () => {
+  it('has the module emit, building it, and waits for listeners', async () => {
+    const h = harness([Notes, roomy()]);
+    const heard: unknown[] = [];
+    h.app.on('demo:Notes:added', async (id, text) => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      heard.push(id, text);
+    }).on('demo:Notes:*', ({ event }) => heard.push(event));
+    const emit = h.emit('demo:Notes:added', '1', 'bread');
+    asserts.assertEquals(h.events, [added('1', 'bread')]);
+    await emit;
+    asserts.assertEquals(heard, ['added', '1', 'bread']);
+  });
+
+  it('has a stand-in emit under its name', async () => {
+    const h = harness([roomy()]);
+    const heard: number[] = [];
+    h.app.on('demo:Quota:refused', (count) => heard.push(count));
+    await h.emit('demo:Quota:refused', 3);
+    asserts.assertEquals(heard, [3]);
+  });
+
+  it('goes through an _emit the module overrides', async () => {
+    class Loud extends Notes {
+      protected override _emit(
+        _event: unknown,
+        ...[id]: unknown[]
+      ): Promise<void> {
+        return super._emit('added', String(id), 'loud');
+      }
+    }
+    const h = harness([Loud]);
+    await h.emit('demo:Notes:added', '1', 'quiet');
+    asserts.assertEquals(h.events, [added('1', 'loud')]);
+  });
+
+  it('reports a failing listener and resolves', async () => {
+    const h = harness([Notes]);
+    const boom = new Error('boom');
+    const seen: unknown[] = [];
+    h.app.onListenerError((_event, error) => seen.push(error))
+      .on('demo:Notes:added', () => Promise.reject(boom));
+    await h.emit('demo:Notes:added', '1', '');
+    asserts.assertEquals(seen, [boom]);
+  });
+
+  it('refuses a name no module can emit', () => {
+    const h: Harness<ModuleClass> = harness([Notes]);
+    for (
+      const [name, expected] of [
+        ['added', 'INVALID_EVENT_NAME'],
+        ['demo:Notes:*', 'INVALID_EVENT_NAME'],
+        ['demo:Notes:', 'INVALID_EVENT_NAME'],
+        ['demo:Nope:added', 'MODULE_NOT_FOUND'],
+      ] as const
+    ) {
+      const error = asserts.assertThrows(() => h.emit(name), ModuleError);
+      asserts.assertStrictEquals(error.code, expected, name);
+    }
+    asserts.assertEquals(h.events, []);
+  });
+
+  it('is typed as the events of its modules, or takes any when loose', () => {
+    // Never called: only the compiler reads it.
+    const typeOnly = (loose: Harness<ModuleClass>, name: string) => {
+      const h = harness([Notes, Quota]);
+      // @ts-expect-error: misspelt
+      h.emit('demo:Notes:addded', '1', 'a');
+      // @ts-expect-error: wrong argument
+      h.emit('demo:Notes:added', 1, 'a');
+      // @ts-expect-error: missing argument
+      h.emit('demo:Notes:added', '1');
+      // @ts-expect-error: nothing emits the catch-all
+      h.emit('demo:Notes:*', { event: 'added', args: ['1', 'a'] });
+      return loose.emit(name, 1, 'a');
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
 });
 
