@@ -65,6 +65,8 @@ export class Emitter {
     }
     if (wrappers.has(callback)) return;
     const wrapper: EventCallback = (...args) => {
+      // An emit already under way may still hold this wrapper.
+      if (wrappers.get(callback) !== wrapper) return;
       wrappers.delete(callback);
       this.__listeners.get(event)?.delete(wrapper);
       return callback(...args);
@@ -107,9 +109,20 @@ export class Emitter {
   public publish(module: object, event: unknown, args: unknown[]): void {
     const [owner, name] = this.__resolve(module, event);
     this.tap?.(name, args);
-    // Without `awaited` it never yields: every listener is called before this
-    // returns.
-    this.__dispatch(owner, name, event as string, args, false);
+    const entry: Running = { event: name, since: Date.now(), pending: 0 };
+    for (const call of this.__calls(owner, name, event as string, args)) {
+      try {
+        const out = call();
+        if (out instanceof Promise) {
+          entry.pending++;
+          this.__running.add(entry);
+          out.catch((error) => this.__report(name, error))
+            .then(() => this.__settle(entry));
+        }
+      } catch (error) {
+        this.__report(name, error);
+      }
+    }
   }
 
   public async publishSync(
@@ -119,66 +132,41 @@ export class Emitter {
   ): Promise<void> {
     const [owner, name] = this.__resolve(module, event);
     this.tap?.(name, args);
-    await this.__dispatch(owner, name, event as string, args, true);
+    const calls = this.__calls(owner, name, event as string, args);
+    if (calls.length === 0) return;
+    const entry: Running = {
+      event: name,
+      since: Date.now(),
+      pending: calls.length,
+    };
+    this.__running.add(entry);
+    try {
+      for (const call of calls) {
+        await call();
+        entry.pending--;
+      }
+    } finally {
+      this.__remove(entry);
+    }
   }
 
   /**
-   * Calls the listeners of `name`, then those of `owner:*`, each list copied
-   * as it is reached. With `awaited` each is awaited in turn and its error
-   * thrown; without, an error is reported and a returned promise tracked.
+   * One call per listener of `name`, then of `owner:*`, copied now so a
+   * listener added or removed during the emit does not change it.
    */
-  private async __dispatch(
+  private __calls(
     owner: string,
     name: string,
     event: string,
     args: unknown[],
-    awaited: boolean,
-  ): Promise<void> {
-    const entry: Running = { event: name, since: Date.now(), pending: 0 };
-    const all = `${owner}:*`;
-    const exact = [...this.__listeners.get(name) ?? []];
-    if (awaited) {
-      entry.pending = exact.length + (this.__listeners.get(all)?.size ?? 0);
-      if (entry.pending > 0) this.__running.add(entry);
-    }
+  ): (() => unknown)[] {
     const heard = { event, args };
-    try {
-      for (const key of [name, all]) {
-        const listeners = key === name
-          ? exact
-          : [...this.__listeners.get(all) ?? []];
-        if (awaited && key === all) {
-          entry.pending = listeners.length;
-          if (entry.pending > 0) this.__running.add(entry);
-        }
-        for (const listener of listeners) {
-          const call = () => key === name ? listener(...args) : listener(heard);
-          if (awaited) {
-            await call();
-            entry.pending--;
-            continue;
-          }
-          try {
-            const out = call();
-            if (out instanceof Promise) {
-              out.then(
-                () => this.__settle(entry),
-                (error) => {
-                  this.__report(name, error);
-                  this.__settle(entry);
-                },
-              );
-              entry.pending++;
-              this.__running.add(entry);
-            }
-          } catch (error) {
-            this.__report(name, error);
-          }
-        }
-      }
-    } finally {
-      if (awaited) this.__remove(entry);
-    }
+    return [
+      ...[...this.__listeners.get(name) ?? []].map((to) => () => to(...args)),
+      ...[...this.__listeners.get(`${owner}:*`) ?? []].map((to) => () =>
+        to(heard)
+      ),
+    ];
   }
 
   private __settle(entry: Running): void {

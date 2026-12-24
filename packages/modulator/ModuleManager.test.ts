@@ -1154,4 +1154,17 @@ describe('modulator.ModuleManager running and idle', () => {
     app.getModule('demo:Tags').add('x');
     asserts.assertEquals(seen, ['late']);
   });
+
+  it('runs a once listener once when an earlier listener re-emits', () => {
+    const app = eventful();
+    let again = true;
+    let ran = 0;
+    app.on('demo:Tags:added', () => {
+      if (!again) return;
+      again = false;
+      app.getModule('demo:Tags').add('y');
+    }).once('demo:Tags:added', () => ran++);
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(ran, 1);
+  });
 });
