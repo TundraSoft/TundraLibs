@@ -2456,13 +2456,15 @@ h87g/qBXJrxZ7o+w+KxL/Q==
 
     /**
      * Reads from `conn` until the text holds `count` status lines and ends
-     * with `tail`, or the peer closes. Throws on timeout.
+     * with `tail`, or the peer closes. A peer that resets the connection
+     * (Linux, when a server closes with the upload still unread) counts as
+     * closed, with `reset` set. Throws on timeout.
      */
     const readResponses = async (
       conn: Awaited<ReturnType<typeof connect>>,
       count: number,
       tail: string,
-    ): Promise<{ text: string; closed: boolean }> => {
+    ): Promise<{ text: string; closed: boolean; reset: boolean }> => {
       const decoder = new TextDecoder();
       let text = '';
       const deadline = Date.now() + 10_000;
@@ -2472,7 +2474,7 @@ h87g/qBXJrxZ7o+w+KxL/Q==
       ) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const chunk = await Promise.race([
-          conn.read(),
+          conn.read().catch(() => 'reset' as const),
           new Promise<'timeout'>((r) => {
             timer = setTimeout(() => r('timeout'), deadline - Date.now());
           }),
@@ -2481,10 +2483,11 @@ h87g/qBXJrxZ7o+w+KxL/Q==
         if (chunk === 'timeout') {
           throw new Error(`timed out; got ${JSON.stringify(text)}`);
         }
-        if (chunk === null) return { text, closed: true };
+        if (chunk === 'reset') return { text, closed: true, reset: true };
+        if (chunk === null) return { text, closed: true, reset: false };
         text += decoder.decode(chunk, { stream: true });
       }
-      return { text, closed: false };
+      return { text, closed: false, reset: false };
     };
 
     it('a handler that cancels the body mid-upload does not crash the server', async () => {
@@ -2678,10 +2681,15 @@ h87g/qBXJrxZ7o+w+KxL/Q==
               'POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nhello',
             ),
           );
-          const { text, closed } = await readResponses(conn, 2, 'echo:hello');
+          const { text, closed, reset } = await readResponses(
+            conn,
+            2,
+            'echo:hello',
+          );
           conn.close();
 
-          if (!text.startsWith('HTTP/1.1 200')) {
+          // A reset can take the first response with it; nothing arrived.
+          if (!text.startsWith('HTTP/1.1 200') && !(reset && text === '')) {
             throw new Error(`first request failed: ${text}`);
           }
           // Reused correctly, or (on a runtime that chooses to) closed
