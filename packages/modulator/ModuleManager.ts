@@ -9,41 +9,26 @@ import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
 import { addEmitter, emitterOf } from './emitter.ts';
 import { ModuleError } from './errors/mod.ts';
-import type { MethodName, ModuleClass, RunningEvent } from './types/mod.ts';
+import type {
+  EventsOf,
+  MethodName,
+  ModuleClass,
+  RunningEvent,
+} from './types/mod.ts';
 
 // deno-lint-ignore no-explicit-any
 type Fn = (...args: any[]) => any;
 /** Name to module class. */
 type Registry<C extends ModuleClass> = { [K in C as K['module']]: K };
 type ModuleName<C extends ModuleClass> = keyof Registry<C> & string;
+/** `unknown` is left when `N` is `any`, as when two managers are compared. */
 type Instance<C extends ModuleClass, N extends ModuleName<C>> =
-  Registry<C>[N] extends abstract new (app: never) => infer I ? I : never;
+  Registry<C>[N] extends abstract new (app: never) => infer I
+    // deno-lint-ignore no-explicit-any
+    ? unknown extends I ? BaseModule<any> : I
+    : never;
 type Args<F> = F extends Fn ? Parameters<F> : never;
 type Result<F> = F extends Fn ? ReturnType<F> : never;
-/** The names in `E` a module can emit. */
-type Emitted<E> = Exclude<keyof E & string, `${string}:${string}` | '*'>;
-/** One event of `E`: its bare name and what it was emitted with. */
-type Heard<E> = {
-  [K in Emitted<E>]: { readonly event: K; readonly args: Args<E[K]> };
-}[Emitted<E>];
-/** Hears every event of `E`. */
-type CatchAll<E> = (heard: Heard<E>) => unknown;
-/** One class's events under `name:event`, and `name:*` when it has any. */
-type EventsOfModule<C> = C extends ModuleClass
-  ? InstanceType<C> extends { eventTypes?: infer E } ?
-      & { [K in Emitted<E> as `${C['module']}:${K}`]: E[K] }
-      & ([Emitted<E>] extends [never] ? unknown
-        : { [K in `${C['module']}:*`]: CatchAll<E> })
-  : never
-  : never;
-/** Turns a union of types into their intersection. */
-type UnionToIntersection<U> = (
-  U extends unknown ? (member: U) => void : never
-) extends (all: infer I) => void ? I : never;
-/** Full event name to listener; any name for a loosely typed manager. */
-type EventsOf<C extends ModuleClass> = string extends C['module']
-  ? Record<string, EventCallback>
-  : UnionToIntersection<EventsOfModule<C>>;
 type Listener<C extends ModuleClass, K extends keyof EventsOf<C>> =
   | EventsOf<C>[K]
   | EventsOf<C>[K][];

@@ -6,7 +6,7 @@ import { ModuleError } from './errors/mod.ts';
 import * as fixtures from './fixtures/barrel/mod.ts';
 import { ModuleManager } from './ModuleManager.ts';
 import { harness, stub } from './testing/mod.ts';
-import type { RunningEvent } from './types/mod.ts';
+import type { EventsOf, ModuleClass, RunningEvent } from './types/mod.ts';
 
 let built = 0;
 
@@ -1339,6 +1339,92 @@ describe('modulator.ModuleManager review findings', () => {
       // @ts-expect-error: not a listener signature
       abstract class Bad extends BaseModule<{ sent: string }> {}
       return Bad;
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+});
+
+type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+
+/** 100 module classes, `big:ns:M00` to `big:ns:M99`, with 10 events each. */
+type Big = {
+  [I in `${Digit}${Digit}`]:
+    & (abstract new (
+      // deno-lint-ignore no-explicit-any
+      app: any,
+    ) => BaseModule<{ [K in `e${I}${Digit}`]: (id: string, of: K) => void }> & {
+      run(count: number): I;
+    })
+    & { readonly module: `big:ns:M${I}` };
+}[`${Digit}${Digit}`];
+
+class Archive extends BaseModule<{ added: (at: Date) => void }> {
+  public static readonly module = 'demo:Tags:Archive';
+
+  public add(at: Date): void {
+    this._emit('added', at);
+  }
+}
+
+describe('modulator.ModuleManager events at scale', () => {
+  it('types the events of an application with 1,000 of them', () => {
+    // Never called: only the compiler reads it.
+    const typeOnly = (app: ModuleManager<Big>) => {
+      app.on('big:ns:M42:e427', (id, of) => {
+        const [text, name]: [string, 'e427'] = [id, of];
+        return text + name;
+      }).once('big:ns:M07:e070', [(id) => id.toUpperCase()])
+        .off('big:ns:M99:e999', () => {})
+        .on('big:ns:M42:*', ({ event, args }) => {
+          if (event !== 'e427') return;
+          const name: 'e427' = args[1];
+          return name;
+        });
+      // @ts-expect-error: wrong listener argument
+      app.on('big:ns:M42:e427', (id: number) => id);
+      // @ts-expect-error: an event of another module
+      app.on('big:ns:M42:e437', () => {});
+      // @ts-expect-error: not a module
+      app.on('big:ns:M4:e427', () => {});
+      const result: '42' = app.getModule('big:ns:M42').run(1);
+      const same: '42' = app.call('big:ns:M42', 'run', 1);
+      // @ts-expect-error: wrong argument
+      app.call('big:ns:M42', 'run', 'x');
+      return [result, same];
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+
+  it('tells a module from one whose name starts with its name', () => {
+    const app = ModuleManager.from([Tags, Archive]);
+    const seen: unknown[] = [];
+    app.on('demo:Tags:added', (tag) => seen.push(tag.toUpperCase()))
+      .on('demo:Tags:Archive:added', (at) => seen.push(at.getTime()))
+      .on('demo:Tags:*', ({ args }) => seen.push(args[0].toUpperCase()));
+    app.getModule('demo:Tags').add('x');
+    app.getModule('demo:Tags:Archive').add(new Date(5));
+    asserts.assertEquals(seen, ['X', 'X', 5]);
+  });
+
+  it('lists the event names and listeners of a set of classes', () => {
+    // Never called: only the compiler reads it.
+    const typeOnly = (name: keyof EventsOf<typeof Tags | typeof Silent>) => {
+      const all: 'demo:Tags:added' | 'demo:Tags:*' = name;
+      return all;
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+
+  it('gives a loosely typed manager any name', () => {
+    // Never called: only the compiler reads it.
+    const typeOnly = <C extends ModuleClass>(
+      app: ModuleManager<C>,
+      name: string,
+    ) => {
+      const loose: ModuleManager<ModuleClass> = app;
+      loose.getModule(name).namespace?.toUpperCase();
+      loose.on(name, (first) => first).once(name, [() => {}])
+        .off('demo:Tags:*', ({ event }) => event);
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
   });

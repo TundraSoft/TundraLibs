@@ -12,6 +12,7 @@ export { ModulatorErrorCodes, ModuleError } from './errors/mod.ts';
 export { ModuleManager } from './ModuleManager.ts';
 export type {
   EventCallback,
+  EventsOf,
   MethodName,
   ModuleClass,
   ModuleErrorCodes,
