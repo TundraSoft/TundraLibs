@@ -17,19 +17,19 @@ export class Notes extends AppModule<NotesEvents> {
         max,
       });
     }
-    this._store.set(id, text);
+    this._db.notes.set(id, text);
     this._log(`stored note ${id}`);
     this._emit('added', id, text);
   }
 
   public read(id: string): string {
-    const text = this._store.get(id);
+    const text = this._db.notes.get(id);
     if (text === undefined) throw this.__notFound(id);
     return text;
   }
 
   public remove(id: string): void {
-    if (!this._store.delete(id)) throw this.__notFound(id);
+    if (!this._db.notes.delete(id)) throw this.__notFound(id);
     this._emit('removed', id);
   }
 
