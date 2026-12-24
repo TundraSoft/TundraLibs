@@ -1,7 +1,7 @@
 import { inject } from '@tundralibs/doctor';
 import { BaseModule } from '@tundralibs/modulator';
 import type { EventCallback } from '@tundralibs/utils';
-import { AppConfig, Db, Log } from './services.ts';
+import { AppConfig, Db, Log } from './labels.ts';
 
 /** The app's base class: every module extends it. */
 export abstract class AppModule<
@@ -11,9 +11,4 @@ export abstract class AppModule<
   protected readonly _db = inject(Db);
   protected readonly _log = inject(Log);
   protected readonly _config = inject(AppConfig);
-
-  /** Lets the example show which objects a module was given. */
-  public get items() {
-    return { db: this._db, config: this._config };
-  }
 }

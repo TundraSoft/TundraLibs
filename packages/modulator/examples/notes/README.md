@@ -1,14 +1,16 @@
 # Notes — the modulator example
 
-One module, the app's base class and the app's error class.
+Two modules, the app's base class and the app's error class.
 
-| File                  | Shows                                                   |
-| --------------------- | ------------------------------------------------------- |
-| `services.ts`         | labels and registrations: singletons and a SCOPED db    |
-| `AppModule.ts`        | the app's base class, taking them with `inject`         |
-| `ApplicationError.ts` | the code table and `ModuleError` subclass               |
-| `Notes.ts`            | an `AppModule` with typed events that uses all three    |
-| `main.ts`             | building modules per scope, subscribing, catching error |
+| File                  | Shows                                               |
+| --------------------- | --------------------------------------------------- |
+| `labels.ts`           | the typed names of the shared items                 |
+| `services.ts`         | every registration: items and the injected module   |
+| `AppModule.ts`        | the app's base class, taking the items              |
+| `ApplicationError.ts` | the code table and `ModuleError` subclass           |
+| `Notes.ts`            | a module with typed events that calls `Quota`       |
+| `Quota.ts`            | a module another module injects                     |
+| `main.ts`             | building modules per scope, subscribing, catching   |
 
 Run it on any runtime:
 

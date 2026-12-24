@@ -36,7 +36,6 @@ cannot contain a colon, and a name with an empty part, such as `a::b`, throws
 import { BaseModule, moduleEvents } from '@tundralibs/modulator';
 
 type NotesEvents = { added: (id: string, text: string) => void };
-
 class Notes extends BaseModule<NotesEvents> {
   public readonly name = 'demo:Notes';
 
@@ -70,7 +69,6 @@ builds the module names the scope: one request, one job run.
 import { Doctor, inject, label } from '@tundralibs/doctor';
 import { BaseModule } from '@tundralibs/modulator';
 import type { EventCallback } from '@tundralibs/utils';
-
 const Db = label<{ id: string }>('Db');
 Doctor.stock(Db, {
   mode: 'SCOPED',
@@ -86,9 +84,24 @@ abstract class AppModule<
 class Notes extends AppModule {
   public readonly name = 'demo:Notes';
 }
-
 Doctor.resolve(Notes, 'request-1'); // its `_db` belongs to request-1
 Doctor.discharge('request-1');
+```
+
+## Calling another module
+
+Inject its class, registered with Doctor: `SCOPED` shares the caller's scope and
+instance. Two modules cannot inject each other as fields.
+
+```ts
+import { Doctor, inject } from '@tundralibs/doctor'; // deno add @tundralibs/doctor
+import { BaseModule } from '@tundralibs/modulator';
+declare const Quota: new () => { allows(): boolean }; // another module
+Doctor.prescribe(Quota, 'SCOPED');
+class Notes extends BaseModule {
+  public readonly name = 'demo:Notes';
+  private readonly __quota = inject(Quota);
+}
 ```
 
 ## Errors
@@ -104,7 +117,6 @@ import { ModuleError, type ModuleErrorCodes } from '@tundralibs/modulator';
 const ApplicationErrorCodes = {
   NOTE_NOT_FOUND: 'No note with id ${id}',
 } as const satisfies ModuleErrorCodes;
-
 class ApplicationError extends ModuleError<keyof typeof ApplicationErrorCodes> {
   protected static override readonly _codes = ApplicationErrorCodes;
 }
