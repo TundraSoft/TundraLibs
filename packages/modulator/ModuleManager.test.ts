@@ -5,6 +5,7 @@ import { BaseModule } from './BaseModule.ts';
 import { ModuleError } from './errors/mod.ts';
 import * as fixtures from './fixtures/barrel/mod.ts';
 import { ModuleManager } from './ModuleManager.ts';
+import type { RunningEvent } from './types/mod.ts';
 
 let built = 0;
 
@@ -942,5 +943,215 @@ describe('modulator.ModuleManager subscribing', () => {
       asserts.assertInstanceOf(value, key === '__building' ? Set : Map);
     }
     asserts.assertEquals(Reflect.ownKeys(app), Object.keys(app));
+  });
+});
+
+/** A promise and what settles it. */
+const gate = () => {
+  let open!: () => void;
+  let fail!: (error: Error) => void;
+  const promise = new Promise<void>((resolve, reject) => {
+    open = resolve;
+    fail = reject;
+  });
+  return { promise, open, fail };
+};
+
+const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** The entries without their time. */
+const table = (app: { running(): readonly RunningEvent[] }) =>
+  app.running().map(({ event, pending }) => [event, pending]);
+
+describe('modulator.ModuleManager running and idle', () => {
+  it('is idle at once with nothing running', async () => {
+    const app = eventful();
+    app.on('demo:Tags:added', () => {});
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(app.running(), []);
+    asserts.assertEquals(await app.idle(), []);
+  });
+
+  it('holds one entry per emit until its last promise settles', async () => {
+    const app = eventful();
+    const [a, b] = [gate(), gate()];
+    app.on('demo:Tags:added', () => a.promise)
+      .on('demo:Tags:added', () => {})
+      .on('demo:Tags:*', () => b.promise);
+    const before = Date.now();
+    app.getModule('demo:Tags').add('x');
+    app.getModule('demo:Tags').add('y');
+    asserts.assertEquals(table(app), [
+      ['demo:Tags:added', 2],
+      ['demo:Tags:added', 2],
+    ]);
+    const { since } = app.running()[0]!;
+    asserts.assert(since >= before && since <= Date.now());
+    let done: unknown;
+    const idle = app.idle().then((left) => done = left);
+    a.open();
+    await turn();
+    asserts.assertEquals(table(app), [
+      ['demo:Tags:added', 1],
+      ['demo:Tags:added', 1],
+    ]);
+    asserts.assertStrictEquals(done, undefined);
+    b.open();
+    await idle;
+    asserts.assertEquals(done, []);
+    asserts.assertEquals(app.running(), []);
+  });
+
+  it('waits for an event a listener emits after an await', async () => {
+    const app = eventful();
+    const seen: string[] = [];
+    app.on('demo:Tags:added', async () => {
+      await turn();
+      app.getModule('demo:Posts').add('1', 1);
+    }).on('demo:Posts:added', async () => {
+      await turn();
+      await turn();
+      seen.push('second');
+    });
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(await app.idle(), []);
+    asserts.assertEquals(seen, ['second']);
+  });
+
+  it('resolves at the limit with what is still running', async () => {
+    const app = eventful();
+    const stuck = gate();
+    app.on('demo:Tags:added', () => stuck.promise);
+    app.getModule('demo:Tags').add('x');
+    const left = await app.idle(5);
+    asserts.assertEquals(
+      left.map(({ event, pending }) => [event, pending]),
+      [['demo:Tags:added', 1]],
+    );
+    stuck.open();
+    asserts.assertEquals(await app.idle(), []);
+  });
+
+  it('clears its timer when it resolves before the limit', async () => {
+    const app = eventful();
+    const slow = gate();
+    app.on('demo:Tags:added', () => slow.promise);
+    app.getModule('demo:Tags').add('x');
+    const { setTimeout: set, clearTimeout: clear } = globalThis;
+    const open = new Set<unknown>();
+    let made = 0;
+    globalThis.setTimeout = ((run: () => void, ms: number) => {
+      const timer = set(run, ms);
+      made++;
+      open.add(timer);
+      return timer;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((timer: ReturnType<typeof setTimeout>) => {
+      open.delete(timer);
+      clear(timer);
+    }) as typeof clearTimeout;
+    let idle: Promise<unknown>;
+    try {
+      idle = app.idle(60_000);
+      slow.open();
+      asserts.assertEquals(await idle, []);
+    } finally {
+      globalThis.setTimeout = set;
+      globalThis.clearTimeout = clear;
+    }
+    asserts.assertStrictEquals(made, 1);
+    asserts.assertEquals(open.size, 0);
+  });
+
+  it('gives copies of the table', async () => {
+    const app = eventful();
+    const slow = gate();
+    app.on('demo:Tags:added', () => slow.promise);
+    app.getModule('demo:Tags').add('x');
+    const first = app.running() as unknown as {
+      event: string;
+      pending: number;
+    }[];
+    first[0]!.pending = 0;
+    first[0]!.event = 'changed';
+    first.length = 0;
+    asserts.assertEquals(table(app), [['demo:Tags:added', 1]]);
+    slow.open();
+    asserts.assertEquals(await app.idle(), []);
+  });
+
+  it('drops a rejected listener after reporting it, and never rejects', async () => {
+    const app = eventful();
+    const slow = gate();
+    const boom = new Error('boom');
+    const seen: unknown[] = [];
+    app.onListenerError((event, error) =>
+      seen.push([event, error, app.running().length])
+    ).on('demo:Tags:added', () => slow.promise);
+    app.getModule('demo:Tags').add('x');
+    const idle = app.idle();
+    slow.fail(boom);
+    asserts.assertEquals(await idle, []);
+    asserts.assertEquals(seen, [['demo:Tags:added', boom, 1]]);
+    asserts.assertEquals(app.running(), []);
+  });
+
+  it('shows an _emitSync run while it is awaited', async () => {
+    const app = ModuleManager.from([Cart]);
+    const [a, b] = [gate(), gate()];
+    app.on('demo:Cart:cleared', () => a.promise)
+      .on('demo:Cart:*', () => b.promise);
+    const run = app.getModule('demo:Cart').clear();
+    asserts.assertEquals(table(app), [['demo:Cart:cleared', 2]]);
+    a.open();
+    await turn();
+    asserts.assertEquals(table(app), [['demo:Cart:cleared', 1]]);
+    b.open();
+    await run;
+    asserts.assertEquals(app.running(), []);
+  });
+
+  it('drops a failed _emitSync run', async () => {
+    const app = ModuleManager.from([Cart]);
+    app.on('demo:Cart:cleared', thrower(new Error('boom')))
+      .on('demo:Cart:cleared', () => {});
+    await asserts.assertRejects(() => app.getModule('demo:Cart').clear());
+    asserts.assertEquals(app.running(), []);
+  });
+
+  it('keeps one table per manager', async () => {
+    const [a, b] = [eventful(), eventful()];
+    const slow = gate();
+    a.on('demo:Tags:added', () => slow.promise);
+    a.getModule('demo:Tags').add('x');
+    asserts.assertEquals(b.running(), []);
+    asserts.assertEquals(await b.idle(), []);
+    asserts.assertEquals(a.running().length, 1);
+    slow.open();
+    await a.idle();
+  });
+
+  it('keeps on and once apart, and copies listeners per emit', () => {
+    const app = eventful();
+    const seen: string[] = [];
+    const both = () => seen.push('both');
+    const late = () => seen.push('late');
+    const gone = () => seen.push('gone');
+    app.on('demo:Tags:added', [() => {
+      app.off('demo:Tags:added', gone).on('demo:Tags:added', late);
+    }, both]).once('demo:Tags:added', [both, both]).on('demo:Tags:added', [
+      both,
+      gone,
+    ]);
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(seen.splice(0), ['both', 'both', 'gone']);
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(seen.splice(0), ['both', 'late']);
+    app.once('demo:Tags:added', both).off('demo:Tags:added', both);
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(seen.splice(0), ['both', 'late']);
+    app.off('demo:Tags:added', both);
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(seen, ['late']);
   });
 });

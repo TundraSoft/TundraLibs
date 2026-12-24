@@ -9,7 +9,7 @@ import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
 import { emitterOf } from './emitter.ts';
 import { ModuleError } from './errors/mod.ts';
-import type { MethodName, ModuleClass } from './types/mod.ts';
+import type { MethodName, ModuleClass, RunningEvent } from './types/mod.ts';
 
 // deno-lint-ignore no-explicit-any
 type Fn = (...args: any[]) => any;
@@ -205,6 +205,26 @@ export class ModuleManager<C extends ModuleClass> {
   ): this {
     emitterOf(this).onError = handler;
     return this;
+  }
+
+  /**
+   * The emits with listeners still running, as fresh copies. Under `_emit`
+   * only a listener that returned a promise counts.
+   */
+  public running(): readonly RunningEvent[] {
+    return emitterOf(this).running();
+  }
+
+  /**
+   * Resolves with an empty list once no listener is running, those of events
+   * emitted while waiting included. Never rejects. Never await it in a
+   * listener, which would wait for itself.
+   *
+   * @param limit - Milliseconds after which it resolves with what is still
+   *   running. Without it a listener that never settles is waited for forever.
+   */
+  public idle(limit?: number): Promise<readonly RunningEvent[]> {
+    return emitterOf(this).idle(limit);
   }
 
   /** Whether a module is registered under `name`. */

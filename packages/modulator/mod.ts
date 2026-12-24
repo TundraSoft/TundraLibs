@@ -10,4 +10,8 @@
 export { BaseModule } from './BaseModule.ts';
 export { ModulatorErrorCodes, ModuleError } from './errors/mod.ts';
 export { ModuleManager } from './ModuleManager.ts';
-export type { ModuleErrorCodes, ModuleErrorMeta } from './types/mod.ts';
+export type {
+  ModuleErrorCodes,
+  ModuleErrorMeta,
+  RunningEvent,
+} from './types/mod.ts';

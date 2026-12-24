@@ -85,6 +85,36 @@ declare const app: ModuleManager<never>;
 app.onListenerError((event, error) => console.warn(event, error));
 ```
 
+### Running events
+
+`app.running()` lists the emits whose listeners have not finished, as
+`{ event, since, pending }`. `app.idle(limit)` resolves when none are left, or
+after `limit` milliseconds with those still running. A server calls it at
+shutdown, before closing what listeners write to:
+
+```ts
+import type { ModuleManager } from '@tundralibs/modulator';
+declare const app: ModuleManager<never>;
+declare function closeDatabase(): Promise<void>;
+for (const { event, pending } of await app.idle(5_000)) {
+  console.warn(`${event}: ${pending} still running`);
+}
+await closeDatabase();
+```
+
+A test awaits it before asserting. On Cloudflare Workers, hand it to
+`waitUntil`, so the listeners may finish after the response:
+
+```ts ignore
+ctx.waitUntil(app.idle(25_000));
+```
+
+- Always pass a limit in production: a hung listener otherwise never resolves it.
+- It waits for the whole application, not for one request.
+- It sees only work a listener returns or awaits.
+- Never await it in a listener.
+- It is best effort, not a delivery guarantee.
+
 ## Module manager
 
 `ModuleManager.from` takes a list of classes, or a barrel:
@@ -202,7 +232,8 @@ class Notes extends AppModule {
 
 `harness(classes)` from `@tundralibs/modulator/testing` gives a new manager,
 `app`, and the `events` its modules emit. `stub<typeof Quota>` stands in for a
-module. To replace a shared item, stock it in a child container for the test.
+module. Await `h.app.idle()` before asserting on async listeners. To replace a
+shared item, stock it in a child container for the test.
 
 ```ts
 import { Doctor, label, setContainerProvider } from '@tundralibs/doctor';
