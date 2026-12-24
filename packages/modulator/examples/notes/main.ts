@@ -1,16 +1,11 @@
 import { ambient } from '@tundralibs/ambient';
 import { Doctor } from '@tundralibs/doctor';
-import {
-  ModuleError,
-  moduleEvents,
-  type ModulesOf,
-} from '@tundralibs/modulator';
-import { app, type modules } from './modules.ts';
+import { ModuleError } from '@tundralibs/modulator';
+import { app } from './modules.ts';
 
-const events = moduleEvents<ModulesOf<typeof modules>>();
-events.on('demo:Notes:added', (id, text) => console.log('added', id, text));
-events.on('demo:Notes:removed', (id) => console.log('removed', id));
-events.on('demo:Quota:refused', (count) => console.log('quota full at', count));
+app.on('demo:Notes:added', (id, text) => console.log('added', id, text));
+app.on('demo:Notes:removed', (id) => console.log('removed', id));
+app.on('demo:Quota:refused', (count) => console.log('quota full at', count));
 
 /** One request: its own ambient frame, and its own scoped items. */
 function request(id: string, work: () => void): void {

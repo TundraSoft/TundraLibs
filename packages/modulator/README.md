@@ -23,16 +23,17 @@ npx jsr add @tundralibs/modulator
 
 ## Usage
 
-A module declares `name`. It raises events under short names with the protected
-`_emit`, or `_emitSync` to await each listener. All modules publish on one shared
-channel as `name:event`, and only a module can publish.
+A module declares `name`, and a `ModuleManager` builds it. It raises events
+under short names with the protected `_emit`, or `_emitSync` to await each
+listener. The manager emits them as `name:event`, and you subscribe on the
+manager, before or after the module is built.
 
 `namespace` and `moduleName` split `name` at its last colon:
 `brevily:billing` and `Invoices` in `brevily:billing:Invoices`. An event name
 cannot contain a colon.
 
 ```ts
-import { BaseModule, moduleEvents, ModuleManager } from '@tundralibs/modulator';
+import { BaseModule, ModuleManager } from '@tundralibs/modulator';
 
 type NotesEvents = { added: (id: string, text: string) => void };
 class Notes extends BaseModule<NotesEvents> {
@@ -43,17 +44,16 @@ class Notes extends BaseModule<NotesEvents> {
   }
 }
 
-const events = moduleEvents<Notes>(); // or <Notes | Billing>
-events.on('demo:Notes:added', (id, text) => console.log(id, text));
 const app = new ModuleManager({ 'demo:Notes': Notes });
+app.on('demo:Notes:added', (id, text) => console.log(id, text));
 app.getModule('demo:Notes').add('1', 'bread');
 ```
 
-`moduleEvents` has `on`, `once` and `off`, which needs the listener, and checks
-names and arguments against the classes named. `import type` of a class is enough,
-and without a type argument any name is accepted. Declare `name` as a literal. A
-listener that throws under `_emit` is reported to `console.error`; under
-`_emitSync` the module gets the error.
+The manager has `on`, `once` and `off`, which needs the listener, and checks
+names and arguments against the modules of its map; a module that declares no
+events type allows any event of its own. Each manager hears only its own modules,
+and only they can emit. A listener that throws under `_emit` is reported to
+`console.error`; under `_emitSync` the module gets the error.
 
 ## Module manager
 
@@ -108,7 +108,6 @@ A module gets the manager as `_app`. Its type knows no names, so narrow it in th
 app's base class, taking `App` with `import type` from a separate file. Modules
 may call each other in methods, not while being built. Give such a method a
 return type, or TypeScript may not be able to infer it.
-`ModulesOf<typeof modules>` is the union of the modules, for `moduleEvents`.
 
 ## Shared items: the application base class
 

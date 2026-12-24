@@ -5,18 +5,17 @@
  */
 
 import type { EventCallback } from '@tundralibs/utils';
-import { publish, publishSync } from './channel.ts';
+import { EMITTER } from './emitter.ts';
 import type { ModuleManager } from './ModuleManager.ts';
 
 /** `never` for an event name with a colon: the event is the last segment. */
 type EventName<K> = K extends `${string}:${string}` ? never : K;
 
 /**
- * A module with an id and typed events. It emits under short names, and they are
- * published on the shared channel as `name:event`; subscribe through
- * {@link moduleEvents}. A {@link ModuleManager} builds it, once. Declare `name`
- * as a literal, e.g. `readonly name = 'demo:Notes'`, or the full names widen to
- * `string`.
+ * A module with an id and typed events. It emits under short names, and the
+ * {@link ModuleManager} that built it emits them as `name:event`; subscribe
+ * with its `on`. Declare `name` as a literal, e.g.
+ * `readonly name = 'demo:Notes'`, or the full names widen to `string`.
  *
  * @typeParam E - Map of event names to callback signatures. A name with a colon
  *   cannot be emitted.
@@ -36,8 +35,8 @@ export abstract class BaseModule<
   E extends Record<string, EventCallback> = Record<string, EventCallback>,
 > {
   /**
-   * Type only: carries `E` so that {@link ModuleEventsOf} can read it. It never
-   * holds a value.
+   * Type only: carries `E`, from which {@link ModuleManager} types its events.
+   * It never holds a value.
    */
   declare public readonly eventTypes?: E;
 
@@ -76,14 +75,14 @@ export abstract class BaseModule<
   }
 
   /**
-   * Publishes `event` as `name:event` without awaiting listeners. A listener that
-   * throws or rejects is reported and does not reach the module.
+   * Has the manager emit `event` as `name:event` without awaiting listeners. A
+   * listener that throws or rejects is reported and does not reach the module.
    */
   protected _emit<K extends keyof E & string>(
     event: EventName<K>,
     ...args: Parameters<E[K]>
   ): this {
-    publish(`${this.name}:${event}`, args);
+    this._app[EMITTER].publish(`${this.name}:${event}`, args);
     return this;
   }
 
@@ -96,7 +95,7 @@ export abstract class BaseModule<
     event: EventName<K>,
     ...args: Parameters<E[K]>
   ): Promise<this> {
-    await publishSync(`${this.name}:${event}`, args);
+    await this._app[EMITTER].publishSync(`${this.name}:${event}`, args);
     return this;
   }
 }

@@ -1,9 +1,9 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
+import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
 import { ModuleError } from './errors/mod.ts';
 import { ModuleManager } from './ModuleManager.ts';
-import type { ModulesOf } from './types/mod.ts';
 
 let built = 0;
 
@@ -252,13 +252,208 @@ describe('modulator.ModuleManager', () => {
       app.call('demo:Notes', 'add', '1');
       // @ts-expect-error: wrong result
       const text: string = app.call('demo:Notes', 'count');
-      const all: ModulesOf<typeof modules>['name'][] = [
-        'demo:Notes',
-        'demo:Quota',
-      ];
-      // @ts-expect-error: not a module of the map
-      all.push('demo:Nope');
       return [count, text];
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+});
+
+class Posts extends BaseModule<
+  { added: (id: string, size: number) => void; 'a:b': () => void }
+> {
+  public readonly name = 'demo:Posts';
+
+  public add(id: string, size: number): void {
+    this._emit('added', id, size);
+  }
+
+  public addAndWait(id: string): Promise<this> {
+    return this._emitSync('added', id, 0);
+  }
+
+  public typos(): void {
+    // @ts-expect-error: not an event of Posts
+    this._emit('addded', '1', 1);
+    // @ts-expect-error: wrong argument
+    this._emit('added', 1, 1);
+    // @ts-expect-error: an event name with a colon
+    this._emit('a:b');
+  }
+}
+
+class Tags extends BaseModule<{ added: (tag: string) => void }> {
+  public readonly name = 'demo:Tags';
+
+  public add(tag: string): void {
+    this._emit('added', tag);
+  }
+}
+
+/** An app's own base class between `BaseModule` and its modules. */
+abstract class EventedModule<
+  E extends Record<string, EventCallback> = Record<string, EventCallback>,
+> extends BaseModule<E> {}
+
+class Invoices extends EventedModule<{ paid: (amount: number) => void }> {
+  public readonly name = 'brevily:billing:Invoices';
+
+  public pay(amount: number): void {
+    this._emit('paid', amount);
+  }
+}
+
+class Bare extends BaseModule<{ added: () => void }> {
+  public readonly name = 'Bare';
+
+  public add(): void {
+    this._emit('added');
+  }
+}
+
+const eventful = () =>
+  new ModuleManager({
+    'demo:Posts': Posts,
+    'demo:Tags': Tags,
+    'brevily:billing:Invoices': Invoices,
+    Bare,
+  });
+
+describe('modulator.ModuleManager events', () => {
+  it('delivers the first event to a listener added before the build', () => {
+    const app = eventful();
+    const seen: [string, number][] = [];
+    app.on('demo:Posts:added', (id, size) => seen.push([id, size]));
+    app.getModule('demo:Posts').add('1', 5);
+    asserts.assertEquals(seen, [['1', 5]]);
+  });
+
+  it('keeps the events of two managers apart', () => {
+    const [a, b] = [eventful(), eventful()];
+    const heard: string[] = [];
+    a.on('demo:Tags:added', (tag) => heard.push(`a ${tag}`));
+    b.on('demo:Tags:added', (tag) => heard.push(`b ${tag}`));
+    a.getModule('demo:Tags').add('x');
+    asserts.assertEquals(heard, ['a x']);
+  });
+
+  it('keeps the same short name of two modules apart', () => {
+    const app = eventful();
+    const tags: string[] = [];
+    app.once('demo:Tags:added', (tag) => tags.push(tag));
+    app.getModule('demo:Posts').add('post', 1);
+    app.getModule('demo:Tags').add('tag');
+    app.getModule('demo:Tags').add('again');
+    asserts.assertEquals(tags, ['tag']);
+  });
+
+  it('emits a deep namespace and no namespace under the whole name', () => {
+    const app = eventful();
+    const seen: unknown[] = [];
+    app.on('brevily:billing:Invoices:paid', (amount) => seen.push(amount))
+      .on('Bare:added', () => seen.push('bare'));
+    app.getModule('brevily:billing:Invoices').pay(3);
+    app.getModule('Bare').add();
+    asserts.assertEquals(seen, [3, 'bare']);
+  });
+
+  it('removes only the listener given to off', () => {
+    const app = eventful();
+    const seen: string[] = [];
+    const a = (id: string) => seen.push(`a${id}`);
+    const b = (id: string) => seen.push(`b${id}`);
+    const c = (id: string) => seen.push(`c${id}`);
+    app.on('demo:Posts:added', [a, b]).once('demo:Posts:added', c);
+    app.off('demo:Posts:added', b).off('demo:Posts:added', c);
+    asserts.assertThrows(
+      // @ts-expect-error: no listener
+      () => app.off('demo:Posts:added'),
+      TypeError,
+    );
+    app.getModule('demo:Posts').add('1', 1);
+    asserts.assertEquals(seen, ['a1']);
+  });
+
+  it('reports a throwing listener under _emit and runs the others', () => {
+    const app = eventful();
+    const boom = new Error('boom');
+    const reported: unknown[] = [];
+    let ran = false;
+    app.on('demo:Tags:added', () => {
+      throw boom;
+    }).on('demo:Tags:added', () => ran = true);
+    const original = console.error;
+    console.error = (...args: unknown[]) => reported.push(args[1]);
+    try {
+      app.getModule('demo:Tags').add('x');
+    } finally {
+      console.error = original;
+    }
+    asserts.assert(ran);
+    asserts.assertEquals(reported, [boom]);
+  });
+
+  it('awaits listeners under _emitSync and passes on their error', async () => {
+    const app = eventful();
+    const boom = new Error('boom');
+    const seen: string[] = [];
+    app.on('demo:Posts:added', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      seen.push('slow');
+    });
+    await app.getModule('demo:Posts').addAndWait('1');
+    asserts.assertEquals(seen, ['slow']);
+    app.on('demo:Posts:added', () => {
+      throw boom;
+    }).on('demo:Posts:added', () => seen.push('after'));
+    const error = await asserts.assertRejects(() =>
+      app.getModule('demo:Posts').addAndWait('2')
+    );
+    asserts.assertStrictEquals(error, boom);
+    asserts.assertEquals(seen, ['slow', 'slow']);
+  });
+
+  it('accepts any name when loosely typed', () => {
+    const app = eventful();
+    // deno-lint-ignore no-explicit-any
+    const loose: ModuleManager<any> = app;
+    const seen: unknown[] = [];
+    loose.on('demo:Tags:added', (tag: unknown) => seen.push(tag));
+    loose.on('anything:at:all', () => {});
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(seen, ['x']);
+  });
+
+  it('has no public way to emit', () => {
+    const app = eventful();
+    for (
+      const key of ['emit', 'publish', '_emit', '_emitRaw', '_emitSync']
+    ) {
+      asserts.assertFalse(key in app, key);
+    }
+  });
+
+  it('refuses wrong names and listeners at compile time', () => {
+    const app = eventful();
+    // Never called: only the compiler reads it.
+    const typeOnly = () => {
+      // @ts-expect-error: a short name
+      app.on('added', () => {});
+      // @ts-expect-error: a misspelt full name
+      app.on('demo:Posts:addded', () => {});
+      // @ts-expect-error: a colon event is not emitted
+      app.on('demo:Posts:a:b', () => {});
+      // @ts-expect-error: wrong listener argument
+      app.on('demo:Posts:added', (_id: number) => {});
+      // @ts-expect-error: wrong listener argument
+      app.once('demo:Tags:added', (_tag: number) => {});
+      // @ts-expect-error: wrong listener argument
+      app.off('brevily:billing:Invoices:paid', (_amount: string) => {});
+      // @ts-expect-error: no listener, on a chained call
+      app.on('Bare:added', () => {}).off('Bare:added');
+      // @ts-expect-error: a module of another map
+      manager().on('demo:Tags:added', () => {});
+      // @ts-expect-error: the module has no `on`
+      app.getModule('demo:Tags').on('added', () => {});
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
