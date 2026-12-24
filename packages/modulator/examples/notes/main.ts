@@ -1,41 +1,60 @@
+import { ambient } from '@tundralibs/ambient';
 import { Doctor } from '@tundralibs/doctor';
-import { moduleEvents } from '@tundralibs/modulator';
-import { ApplicationError } from './ApplicationError.ts';
-import { Notes } from './Notes.ts';
-import type { Quota } from './Quota.ts';
+import {
+  ModuleError,
+  moduleEvents,
+  type ModulesOf,
+} from '@tundralibs/modulator';
+import { app, type modules } from './modules.ts';
 
-// Whoever builds a module names the scope: here, one per request.
-const notes = Doctor.resolve(Notes, 'request-1');
-console.log(notes.name);
-
-const events = moduleEvents<Notes | Quota>();
+const events = moduleEvents<ModulesOf<typeof modules>>();
 events.on('demo:Notes:added', (id, text) => console.log('added', id, text));
 events.on('demo:Notes:removed', (id) => console.log('removed', id));
 events.on('demo:Quota:refused', (count) => console.log('quota full at', count));
+
+/** One request: its own ambient frame, and its own scoped items. */
+function request(id: string, work: () => void): void {
+  console.log('--', id);
+  try {
+    ambient.run({ requestId: id }, work);
+  } finally {
+    Doctor.discharge(id);
+  }
+}
 
 function attempt(action: () => unknown): void {
   try {
     action();
   } catch (error) {
-    if (!(error instanceof ApplicationError)) throw error;
+    if (!(error instanceof ModuleError)) throw error;
     console.log(error.code, error.module, error.message);
   }
 }
 
-notes.add('1', 'bread');
-console.log('read', notes.read('1'));
+console.log('ready, no module built yet');
+let first: unknown;
 
-attempt(() => notes.add('2', 'milk')); // Notes asks Quota, which refuses
+request('request-1', () => {
+  const notes = app.getModule('demo:Notes'); // built here
+  first = notes;
+  notes.add('1', 'bread'); // Quota is built here, and asks Notes back
+  console.log('read', app.call('demo:Notes', 'read', '1'));
+  attempt(() => notes.add('2', 'milk')); // Quota refuses
+});
 
-const other = Doctor.resolve(Notes, 'request-2');
-console.log('other scope reads', other.read('1'));
-notes.remove('1');
-other.add('2', 'milk'); // the log shows another connection
-other.remove('2');
+request('request-2', () => {
+  const notes = app.getModule('demo:Notes');
+  console.log('same module', notes === first);
+  notes.remove('1');
+  notes.add('2', 'milk'); // the log shows another connection
+  notes.remove('2');
 
-attempt(() => notes.read('1'));
-attempt(() => notes.remove('1'));
-attempt(() => notes.add('3', 'x'.repeat(41)));
+  attempt(() => notes.read('1'));
+  attempt(() => notes.remove('1'));
+  attempt(() => notes.add('3', 'x'.repeat(41)));
 
-Doctor.discharge('request-1');
-Doctor.discharge('request-2');
+  // A name that arrives as data is checked before use.
+  const wanted: string = 'demo:Quota';
+  if (app.hasModule(wanted)) console.log('has', wanted);
+  attempt(() => app.call('demo:Notes', 'toString' as 'count'));
+});

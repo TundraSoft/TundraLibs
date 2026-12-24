@@ -6,7 +6,7 @@
 
 import type { EventCallback } from '@tundralibs/utils';
 import { publish, publishSync } from './channel.ts';
-import { ModuleError } from './errors/mod.ts';
+import type { ModuleManager } from './ModuleManager.ts';
 
 /** `never` for an event name with a colon: the event is the last segment. */
 type EventName<K> = K extends `${string}:${string}` ? never : K;
@@ -14,8 +14,9 @@ type EventName<K> = K extends `${string}:${string}` ? never : K;
 /**
  * A module with an id and typed events. It emits under short names, and they are
  * published on the shared channel as `name:event`; subscribe through
- * {@link moduleEvents}. Declare `name` as a literal, e.g.
- * `readonly name = 'demo:Notes'`, or the full names widen to `string`.
+ * {@link moduleEvents}. A {@link ModuleManager} builds it, once. Declare `name`
+ * as a literal, e.g. `readonly name = 'demo:Notes'`, or the full names widen to
+ * `string`.
  *
  * @typeParam E - Map of event names to callback signatures. A name with a colon
  *   cannot be emitted.
@@ -41,72 +42,61 @@ export abstract class BaseModule<
   declare public readonly eventTypes?: E;
 
   /**
-   * The module's full identity, e.g. `demo:Notes`. The part after the last
-   * colon is the module name and the part before it the namespace. No part may
-   * be empty; {@link BaseModule.namespace}, {@link BaseModule.moduleName} and
-   * emitting check this.
+   * The manager that built this module, to reach other modules. An app narrows
+   * its type in its own base class:
+   * `declare protected readonly _app: App;`.
+   */
+  // deno-lint-ignore no-explicit-any
+  protected readonly _app: ModuleManager<any>;
+
+  /**
+   * The module's full identity, e.g. `demo:Notes`, and its key in the
+   * {@link ModuleManager}. The part after the last colon is the module name and
+   * the part before it the namespace. The manager refuses an empty part.
    */
   public abstract readonly name: string;
 
   /**
-   * `name` before its last colon; `undefined` when it has none.
-   *
-   * @throws {@link ModuleError} `INVALID_MODULE_NAME` for an empty part.
+   * @param app - The manager that builds the module.
    */
-  public get namespace(): string | undefined {
-    const name = this.__checkedName();
-    const colon = name.lastIndexOf(':');
-    return colon === -1 ? undefined : name.slice(0, colon);
+  // deno-lint-ignore no-explicit-any
+  public constructor(app: ModuleManager<any>) {
+    this._app = app;
   }
 
-  /**
-   * `name` after its last colon.
-   *
-   * @throws {@link ModuleError} `INVALID_MODULE_NAME` for an empty part.
-   */
+  /** `name` before its last colon; `undefined` when it has none. */
+  public get namespace(): string | undefined {
+    const colon = this.name.lastIndexOf(':');
+    return colon === -1 ? undefined : this.name.slice(0, colon);
+  }
+
+  /** `name` after its last colon. */
   public get moduleName(): string {
-    const name = this.__checkedName();
-    return name.slice(name.lastIndexOf(':') + 1);
+    return this.name.slice(this.name.lastIndexOf(':') + 1);
   }
 
   /**
    * Publishes `event` as `name:event` without awaiting listeners. A listener that
    * throws or rejects is reported and does not reach the module.
-   *
-   * @throws {@link ModuleError} `INVALID_MODULE_NAME` for an empty part.
    */
   protected _emit<K extends keyof E & string>(
     event: EventName<K>,
     ...args: Parameters<E[K]>
   ): this {
-    publish(`${this.__checkedName()}:${event}`, args);
+    publish(`${this.name}:${event}`, args);
     return this;
   }
 
   /**
    * Like {@link BaseModule._emit}, but awaits each listener in turn.
    *
-   * @throws {@link ModuleError} `INVALID_MODULE_NAME` for an empty part.
    * @throws What a listener throws or rejects with; later listeners do not run.
    */
   protected async _emitSync<K extends keyof E & string>(
     event: EventName<K>,
     ...args: Parameters<E[K]>
   ): Promise<this> {
-    await publishSync(`${this.__checkedName()}:${event}`, args);
+    await publishSync(`${this.name}:${event}`, args);
     return this;
-  }
-
-  /**
-   * `name`, refused when a part is empty. Not checked in the constructor, since
-   * a subclass sets `name` after it has run.
-   *
-   * @throws {@link ModuleError} `INVALID_MODULE_NAME`.
-   */
-  private __checkedName(): string {
-    if (this.name.split(':').includes('')) {
-      throw new ModuleError('INVALID_MODULE_NAME', { module: this.name });
-    }
-    return this.name;
   }
 }

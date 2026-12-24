@@ -1,105 +1,109 @@
 /**
- * @fileoverview The lifetimes and the module call in `examples/notes`. Here
- * because the Deno test run skips `examples/`.
+ * @fileoverview The lifetimes in `examples/notes`. Here because the Deno test
+ * run skips `examples/`.
  */
 
 import * as asserts from '@std/asserts';
+import { ambient } from '@tundralibs/ambient';
 import { describe, it } from '@tundralibs/compat/test';
-import {
-  CircularDependencyError,
-  Doctor,
-  inject,
-  ScopeRequiredError,
-} from '@tundralibs/doctor';
+import { Doctor, inject, ScopeRequiredError } from '@tundralibs/doctor';
 import { ApplicationError } from './examples/notes/ApplicationError.ts';
-import { Notes } from './examples/notes/Notes.ts';
-import { Quota } from './examples/notes/Quota.ts';
-import { BaseModule } from './BaseModule.ts';
+import { AppModule } from './examples/notes/AppModule.ts';
+import { modules } from './examples/notes/modules.ts';
+import { Db } from './examples/notes/services.ts';
+import { ModuleManager } from './ModuleManager.ts';
 
-/** Reads what a module was given. */
-class Probe extends Notes {
-  public get given() {
-    return {
-      db: this._db,
-      config: this._config,
-      quota: inject(Quota, 'probe'),
-    };
+/** Takes the scoped db when built, not when used. */
+class Injected extends AppModule {
+  public readonly name = 'test:Injected';
+  public readonly db = inject(Db);
+}
+
+/** The same, through the base class's getter. */
+class Copied extends AppModule {
+  public readonly name = 'test:Copied';
+  public readonly db = this._db;
+
+  public current() {
+    return this._db;
   }
 }
 
-// Two modules that need each other, eagerly on both sides.
-class Ping extends BaseModule {
-  public readonly name = 'test:Ping';
-  public readonly pong: Pong = inject(Pong);
-}
-class Pong extends BaseModule {
-  public readonly name = 'test:Pong';
-  public readonly ping: Ping = inject(Ping);
-}
-Doctor.prescribe(Ping, 'SCOPED');
-Doctor.prescribe(Pong, 'SCOPED');
+const eager = () =>
+  new ModuleManager({ 'test:Injected': Injected, 'test:Copied': Copied });
 
-// The same, with one side lazy.
-class Caller extends BaseModule {
-  public readonly name = 'test:Caller';
-  public readonly callee: Callee = inject(Callee);
-}
-class Callee extends BaseModule {
-  public readonly name = 'test:Callee';
-  public get caller(): Caller {
-    return inject(Caller);
-  }
-  public callerIn(scope: string): Caller {
-    return inject(Caller, scope);
+function request<R>(id: string, work: () => R): R {
+  try {
+    return ambient.run({ requestId: id }, work);
+  } finally {
+    Doctor.discharge(id);
   }
 }
-Doctor.prescribe(Caller, 'SCOPED');
-Doctor.prescribe(Callee, 'SCOPED');
 
 describe('modulator notes example', () => {
-  it('cannot be built without a scope, since its db is SCOPED', () => {
-    asserts.assertThrows(() => new Notes(), ScopeRequiredError);
-    asserts.assertThrows(() => Doctor.resolve(Notes), ScopeRequiredError);
+  it('keeps the module and changes the connection per request', () => {
+    const app = new ModuleManager(modules);
+    const use = () => {
+      const notes = app.getModule('demo:Notes');
+      const db = notes['_db'];
+      asserts.assertStrictEquals(notes['_db'], db);
+      asserts.assertStrictEquals(app.getModule('demo:Quota')['_db'], db);
+      return { notes, db };
+    };
+    const first = request('one', use);
+    const second = request('two', use);
+    asserts.assertStrictEquals(second.notes, first.notes);
+    asserts.assertNotStrictEquals(second.db.id, first.db.id);
+    asserts.assertStrictEquals(second.db.notes, first.db.notes);
   });
 
-  it('shares a connection within a scope and not across scopes', () => {
-    const first = Doctor.resolve(Probe, 'probe').given;
-    const same = Doctor.resolve(Probe, 'probe').given;
-    const other = Doctor.resolve(Probe, 'other').given;
-    asserts.assertStrictEquals(same.db, first.db);
-    asserts.assertNotStrictEquals(other.db.id, first.db.id);
-    asserts.assertStrictEquals(other.db.notes, first.db.notes);
-    asserts.assertStrictEquals(other.config, first.config);
-    Doctor.discharge('probe');
-    Doctor.discharge('other');
+  it('refuses a second note, each module asking the other', () => {
+    const app = new ModuleManager(modules);
+    request('quota', () => {
+      const notes = app.getModule('demo:Notes');
+      notes.add('q1', 'bread');
+      const error = asserts.assertThrows(
+        () => notes.add('q2', 'milk'),
+        ApplicationError,
+      );
+      asserts.assertStrictEquals(error.code, 'NOTE_LIMIT_REACHED');
+      asserts.assertStrictEquals(notes.count(), 1);
+      notes.remove('q1');
+    });
   });
 
-  it('asks Quota, which reads the same connection, before adding', () => {
-    const notes = Doctor.resolve(Probe, 'probe');
-    const { db, quota } = notes.given;
-    asserts.assertStrictEquals(quota['_db'], db);
-    notes.add('q1', 'bread');
-    const error = asserts.assertThrows(
-      () => notes.add('q2', 'milk'),
-      ApplicationError,
-    );
-    asserts.assertStrictEquals(error.code, 'NOTE_LIMIT_REACHED');
-    asserts.assertFalse(db.notes.has('q2'));
-    notes.remove('q1');
-    Doctor.discharge('probe');
+  it('cannot read the scoped db outside a request', () => {
+    const notes = new ModuleManager(modules).getModule('demo:Notes');
+    asserts.assertThrows(() => notes.count(), ScopeRequiredError);
   });
 
-  it('cannot build two modules that inject each other eagerly', () => {
+  it('cannot build a module that injects the scoped db as a field', () => {
+    const app = eager();
     asserts.assertThrows(
-      () => Doctor.dispense(Ping, 'cycle'),
-      CircularDependencyError,
+      () => app.getModule('test:Injected'),
+      ScopeRequiredError,
     );
+    // An ambient request is not a doctor scope, so it fails there too.
+    request('eager', () => {
+      asserts.assertThrows(
+        () => app.getModule('test:Injected'),
+        ScopeRequiredError,
+      );
+    });
   });
 
-  it('needs the scope named for a lazy inject made after building', () => {
-    const caller = Doctor.dispense(Caller, 'lazy');
-    asserts.assertThrows(() => caller.callee.caller, ScopeRequiredError);
-    asserts.assertStrictEquals(caller.callee.callerIn('lazy'), caller);
-    Doctor.discharge('lazy');
+  // The trap that does not fail: the README warns against it.
+  it('keeps the first request connection in a field read from _db', () => {
+    const app = eager();
+    asserts.assertThrows(
+      () => app.getModule('test:Copied'),
+      ScopeRequiredError,
+    );
+    const first = request('first', () => app.getModule('test:Copied').db);
+    request('second', () => {
+      const copied = app.getModule('test:Copied');
+      asserts.assertStrictEquals(copied.db, first);
+      asserts.assertNotStrictEquals(copied.current(), first);
+    });
   });
 });

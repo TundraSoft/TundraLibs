@@ -1,4 +1,4 @@
-/** The shared items the app's modules can inject. */
+/** The shared items the app's modules use. */
 import { Doctor, label } from '@tundralibs/doctor';
 import { Config, type ConfigType } from '@tundralibs/utils';
 

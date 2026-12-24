@@ -1,6 +1,7 @@
 # Modulator
 
-`BaseModule`, a base class for a named module with typed events, and
+`BaseModule`, a base class for a named module with typed events,
+`ModuleManager`, which builds modules on first use and reaches them by name, and
 `ModuleError`, an error with its own codes, for Deno, Bun and Node.js.
 
 [![JSR](https://jsr.io/badges/@tundralibs/modulator)](https://jsr.io/@tundralibs/modulator)
@@ -9,8 +10,7 @@
 ![Bun](https://img.shields.io/badge/Bun-f9f1e1?logo=bun)
 ![Node.js](https://img.shields.io/badge/Node.js-339933?logo=node.js&logoColor=white)
 
-The package holds these two classes. It has no host, registry, decorators,
-permissions, input validation or jobs. See the
+It has no host, decorators, permissions, input validation or jobs. See the
 [runnable example](https://github.com/TundraSoft/TundraLibs/tree/main/packages/modulator/examples/notes).
 
 ## Installation
@@ -29,11 +29,10 @@ channel as `name:event`, and only a module can publish.
 
 `namespace` and `moduleName` split `name` at its last colon:
 `brevily:billing` and `Invoices` in `brevily:billing:Invoices`. An event name
-cannot contain a colon, and a name with an empty part, such as `a::b`, throws
-`INVALID_MODULE_NAME` when it is split or an event is emitted.
+cannot contain a colon.
 
 ```ts
-import { BaseModule, moduleEvents } from '@tundralibs/modulator';
+import { BaseModule, moduleEvents, ModuleManager } from '@tundralibs/modulator';
 
 type NotesEvents = { added: (id: string, text: string) => void };
 class Notes extends BaseModule<NotesEvents> {
@@ -46,7 +45,8 @@ class Notes extends BaseModule<NotesEvents> {
 
 const events = moduleEvents<Notes>(); // or <Notes | Billing>
 events.on('demo:Notes:added', (id, text) => console.log(id, text));
-new Notes().add('1', 'bread');
+const app = new ModuleManager({ 'demo:Notes': Notes });
+app.getModule('demo:Notes').add('1', 'bread');
 ```
 
 `moduleEvents` has `on`, `once` and `off`, which needs the listener, and checks
@@ -55,61 +55,100 @@ and without a type argument any name is accepted. Declare `name` as a literal. A
 listener that throws under `_emit` is reported to `console.error`; under
 `_emitSync` the module gets the error.
 
-## Shared items: the application base class
+## Module manager
 
-Modulator has no container: declare your app's items in one abstract class and
-extend it in every module, injecting them with
-[Doctor](https://github.com/TundraSoft/TundraLibs/wiki/Doctor). A `SINGLETON` is
-one object per process, such as config. A `SCOPED` item is one per scope, such as
-a database connection. A `TRANSIENT` item is new at every `inject`. Whoever
-builds the module names the scope: one request, one job run.
+Register every module once, under the `name` its class declares. The manager
+builds a module on first use and keeps that instance.
 
 ```ts
-// Needs a separate install: deno add @tundralibs/doctor @tundralibs/utils
+import { BaseModule, ModuleManager } from '@tundralibs/modulator';
+
+abstract class AppModule extends BaseModule {
+  declare protected readonly _app: App;
+}
+class Quota extends AppModule {
+  public readonly name = 'demo:Quota';
+  public allows(count: number): boolean {
+    return count < 10;
+  }
+}
+class Notes extends AppModule {
+  public readonly name = 'demo:Notes';
+  public add(id: string): boolean {
+    return this._app.getModule('demo:Quota').allows(1);
+  }
+}
+const modules = { 'demo:Notes': Notes, 'demo:Quota': Quota };
+type App = ModuleManager<typeof modules>;
+const app: App = new ModuleManager(modules); // builds nothing
+
+app.getModule('demo:Notes').add('1'); // builds Notes, then Quota
+app.call('demo:Notes', 'add', '2'); // typed name, method, arguments, result
+const wanted: string = 'demo:Notes';
+if (app.hasModule(wanted)) app.getModule(wanted);
+```
+
+A module's fields live for the life of the app, so nothing tied to one request
+belongs in them. `call` reaches public methods only: not a name starting with
+`_`, a getter, or what `BaseModule` or `Object` provide, so give a private method
+its `_`. The errors are `ModuleError`s, and what a constructor throws is passed
+on, with the next use building again.
+
+| Code                   | When                                             |
+| ---------------------- | ------------------------------------------------ |
+| `INVALID_MODULE_NAME`  | a key has an empty part, such as `a::b`          |
+| `MODULE_NAME_MISMATCH` | a class declares another name than its key       |
+| `MODULE_NOT_FOUND`     | no module under the name                         |
+| `MODULE_BUILD_CYCLE`   | constructors ask for each other                  |
+| `METHOD_NOT_FOUND`     | `call` got something that is not a public method |
+
+## Calling another module
+
+A module gets the manager as `_app`. Its type knows no names, so narrow it in the
+app's base class, taking `App` with `import type` from a separate file. Modules
+may call each other in methods, not while being built. Give such a method a
+return type, or TypeScript may not be able to infer it.
+`ModulesOf<typeof modules>` is the union of the modules, for `moduleEvents`.
+
+## Shared items: the application base class
+
+Modulator has no container: declare shared items in the app's base class, here
+with [Doctor](https://github.com/TundraSoft/TundraLibs/wiki/Doctor). A
+`SINGLETON`, such as config, can be a field. A `SCOPED` item, such as a database
+connection per request, must be a getter read at each use, with the scope found
+then, here with [Ambient](https://github.com/TundraSoft/TundraLibs/wiki/Ambient).
+Never copy it into a field: built during a request, the module would keep that
+request's item.
+
+```ts
+// Needs a separate install: deno add @tundralibs/ambient @tundralibs/doctor
+import { ambient } from '@tundralibs/ambient';
 import { Doctor, inject, label } from '@tundralibs/doctor';
 import { BaseModule } from '@tundralibs/modulator';
-import type { EventCallback } from '@tundralibs/utils';
 const Db = label<{ id: string }>('Db');
 Doctor.stock(Db, {
   mode: 'SCOPED',
   factory: () => ({ id: crypto.randomUUID() }),
 });
 
-abstract class AppModule<
-  E extends Record<string, EventCallback> = Record<string, EventCallback>,
-> extends BaseModule<E> {
-  protected readonly _db = inject(Db);
+abstract class AppModule extends BaseModule {
+  protected get _db(): { id: string } {
+    return inject(Db, ambient.get()?.requestId as string | undefined);
+  }
 }
 
-class Notes extends AppModule {
-  public readonly name = 'demo:Notes';
-}
-Doctor.resolve(Notes, 'request-1'); // its `_db` belongs to request-1
-Doctor.discharge('request-1');
-```
-
-## Calling another module
-
-Inject its class, registered with Doctor: `SCOPED` shares the caller's scope and
-instance. Two modules cannot inject each other as fields.
-
-```ts
-import { Doctor, inject } from '@tundralibs/doctor'; // deno add @tundralibs/doctor
-import { BaseModule } from '@tundralibs/modulator';
-declare const Quota: new () => { allows(): boolean }; // another module
-Doctor.prescribe(Quota, 'SCOPED');
-class Notes extends BaseModule {
-  public readonly name = 'demo:Notes';
-  private readonly __quota = inject(Quota);
-}
+// Around each request:
+const requestId = crypto.randomUUID();
+ambient.run({ requestId }, () => {/* call modules */});
+Doctor.discharge(requestId); // after its work has finished
 ```
 
 ## Errors
 
 An app has one `ModuleError` subclass for all its modules. Name its codes in the
 type argument and set the message templates in `_codes`; a code the class does
-not have does not compile. `ModulatorErrorCodes` holds the package's own,
-`UNKNOWN_ERROR` and `INVALID_MODULE_NAME`, which `_codes` can reword.
+not have does not compile. `ModulatorErrorCodes` holds the package's own, the
+ones above and `UNKNOWN_ERROR`, which `_codes` can reword.
 
 ```ts
 import { ModuleError, type ModuleErrorCodes } from '@tundralibs/modulator';

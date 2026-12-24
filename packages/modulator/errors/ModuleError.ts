@@ -16,8 +16,8 @@ import { ModulatorErrorCodes } from './ModulatorErrorCodes.ts';
  * parent's into it.
  *
  * An app has one such subclass for all its modules; `meta.module` says which
- * module raised the error. Branch on `code`, not on the message. A placeholder with no value in `meta`
- * stays in the message as written.
+ * module raised the error. Branch on `code`, not on the message. A placeholder
+ * with no value in `meta` stays in the message as written.
  *
  * @typeParam C - The codes of the subclass's table.
  *
@@ -45,7 +45,7 @@ export class ModuleError<C extends string = never>
 
   /** A code of the class's table or of {@link ModulatorErrorCodes}. */
   public readonly code: C | keyof typeof ModulatorErrorCodes;
-  /** Name of the module that raised it, from `meta.module`. */
+  /** The module it is about, usually the one that raised it: `meta.module`. */
   public readonly module: string;
 
   /**

@@ -3,6 +3,7 @@ import { describe, it } from '@tundralibs/compat/test';
 import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
 import { moduleEvents } from './channel.ts';
+import { ModuleManager } from './ModuleManager.ts';
 
 class Notes extends BaseModule<{ added: (id: string, size: number) => void }> {
   public readonly name = 'demo:Notes';
@@ -65,6 +66,7 @@ class Posts extends AppModule<{ added: (id: string, size: number) => void }> {
   }
 }
 
+const app = new ModuleManager({});
 const events = moduleEvents<Notes | Tags>();
 
 describe('modulator.moduleEvents', () => {
@@ -72,10 +74,10 @@ describe('modulator.moduleEvents', () => {
     const seen: [string, number][] = [];
     const listener = (id: string, size: number) => seen.push([id, size]);
     events.on('demo:Notes:added', listener);
-    new Notes().add('1', 5);
-    new Notes().add('2', 6);
+    new Notes(app).add('1', 5);
+    new Notes(app).add('2', 6);
     events.off('demo:Notes:added', listener);
-    new Notes().add('3', 7);
+    new Notes(app).add('3', 7);
     asserts.assertEquals(seen, [['1', 5], ['2', 6]]);
   });
 
@@ -83,9 +85,9 @@ describe('modulator.moduleEvents', () => {
     const tags: string[] = [];
     const listener = (tag: string) => tags.push(tag);
     events.once('demo:Tags:added', listener);
-    new Notes().add('note', 1);
-    new Tags().add('tag');
-    new Tags().add('again');
+    new Notes(app).add('note', 1);
+    new Tags(app).add('tag');
+    new Tags(app).add('again');
     asserts.assertEquals(tags, ['tag']);
   });
 
@@ -94,7 +96,7 @@ describe('modulator.moduleEvents', () => {
     const listener = (amount: number) => seen.push(amount);
     const billing = moduleEvents<Invoices>();
     billing.on('brevily:billing:Invoices:paid', listener);
-    new Invoices().pay(3);
+    new Invoices(app).pay(3);
     billing.off('brevily:billing:Invoices:paid', listener);
     asserts.assertEquals(seen, [3]);
   });
@@ -103,7 +105,7 @@ describe('modulator.moduleEvents', () => {
     let count = 0;
     const listener = () => count++;
     moduleEvents<Bare>().on('Notes:added', listener);
-    new Bare().add();
+    new Bare(app).add();
     moduleEvents<Bare>().off('Notes:added', listener);
     asserts.assertStrictEquals(count, 1);
   });
@@ -113,7 +115,7 @@ describe('modulator.moduleEvents', () => {
     const seen: [string, number][] = [];
     const listener = (id: string, size: number) => seen.push([id, size]);
     posts.on('app:Posts:added', listener);
-    new Posts().add('1', 2);
+    new Posts(app).add('1', 2);
     posts.off('app:Posts:added', listener);
     asserts.assertEquals(seen, [['1', 2]]);
     // Never called: only the compiler reads it.
@@ -130,7 +132,7 @@ describe('modulator.moduleEvents', () => {
     const seen: unknown[] = [];
     const listener = (tag: unknown) => seen.push(tag);
     moduleEvents().on('demo:Tags:added', listener);
-    new Tags().add('x');
+    new Tags(app).add('x');
     moduleEvents().off('demo:Tags:added', listener);
     asserts.assertEquals(seen, ['x']);
   });
@@ -142,7 +144,7 @@ describe('modulator.moduleEvents', () => {
       done = true;
     };
     events.on('demo:Notes:added', listener);
-    await new Notes().addAndWait('1');
+    await new Notes(app).addAndWait('1');
     events.off('demo:Notes:added', listener);
     asserts.assert(done);
   });
@@ -158,7 +160,7 @@ describe('modulator.moduleEvents', () => {
       () => events.off('demo:Notes:added'),
       TypeError,
     );
-    new Notes().add('1', 1);
+    new Notes(app).add('1', 1);
     events.off('demo:Notes:added', a);
     asserts.assertEquals(seen, ['a1']);
   });
@@ -188,7 +190,7 @@ describe('modulator.moduleEvents', () => {
       // @ts-expect-error: a colon event is not on the channel
       moduleEvents<Bare>().on('Notes:a:b', () => {});
       // @ts-expect-error: the instance has no `on`
-      new Notes().on('added', () => {});
+      new Notes(app).on('added', () => {});
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
