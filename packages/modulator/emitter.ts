@@ -18,6 +18,9 @@ export const EMITTER: unique symbol = Symbol('modulator.emitter');
  * manager built it under.
  */
 export class Emitter extends Events {
+  /** Sees each event before its listeners do; set by the test harness. */
+  public tap?: (name: string, args: unknown[]) => void;
+
   private readonly __names = new WeakMap<object, string>();
 
   /** Lets `module` emit as `name`. */
@@ -26,7 +29,9 @@ export class Emitter extends Events {
   }
 
   public publish(module: object, event: unknown, args: unknown[]): void {
-    this._emitRaw(this.__fullName(module, event), ...args);
+    const name = this.__fullName(module, event);
+    this.tap?.(name, args);
+    this._emitRaw(name, ...args);
   }
 
   public async publishSync(
@@ -34,7 +39,9 @@ export class Emitter extends Events {
     event: unknown,
     args: unknown[],
   ): Promise<void> {
-    await this._emitSync(this.__fullName(module, event), ...args);
+    const name = this.__fullName(module, event);
+    this.tap?.(name, args);
+    await this._emitSync(name, ...args);
   }
 
   private __fullName(module: object, event: unknown): string {

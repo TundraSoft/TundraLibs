@@ -9,26 +9,15 @@ import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
 import { EMITTER, Emitter } from './emitter.ts';
 import { ModuleError } from './errors/mod.ts';
+import type { MethodName, ModuleClass } from './types/mod.ts';
 
 // deno-lint-ignore no-explicit-any
 type Fn = (...args: any[]) => any;
-/** A class {@link ModuleManager.from} registers. */
-type ModuleClass =
-  // deno-lint-ignore no-explicit-any
-  & (abstract new (app: any) => BaseModule<any>)
-  & { readonly module: string };
 /** Name to module class. */
 type Registry<C extends ModuleClass> = { [K in C as K['module']]: K };
 type ModuleName<C extends ModuleClass> = keyof Registry<C> & string;
 type Instance<C extends ModuleClass, N extends ModuleName<C>> =
   Registry<C>[N] extends abstract new (app: never) => infer I ? I : never;
-type MethodName<T> =
-  & {
-    [K in keyof T]: K extends `_${string}` ? never
-      : T[K] extends Fn ? K
-      : never;
-  }[keyof T]
-  & string;
 type Args<F> = F extends Fn ? Parameters<F> : never;
 type Result<F> = F extends Fn ? ReturnType<F> : never;
 /** One class's events under `name:event`; a name with a colon is left out. */

@@ -4,5 +4,7 @@
  * @module
  */
 
+export type { MethodName } from './MethodName.ts';
+export type { ModuleClass } from './ModuleClass.ts';
 export type { ModuleErrorCodes } from './ModuleErrorCodes.ts';
 export type { ModuleErrorMeta } from './ModuleErrorMeta.ts';

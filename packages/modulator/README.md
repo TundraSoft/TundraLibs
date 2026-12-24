@@ -151,6 +151,31 @@ class AppModule { // your base class
 }
 ```
 
+## Testing
+
+`harness(classes)` from `@tundralibs/modulator/testing` gives a new manager,
+`app`, and the `events` its modules emit. `stub<typeof Quota>` stands in for a
+module. To replace a shared item, stock it in a child container for the test.
+
+```ts
+import { Doctor, label, setContainerProvider } from '@tundralibs/doctor';
+import type { BaseModule } from '@tundralibs/modulator';
+import { harness } from '@tundralibs/modulator/testing';
+const Db = label<Set<string>>('Db'); // the app's item
+declare class Notes extends BaseModule { // and a module that injects it
+  public static readonly module: 'demo:Notes';
+  public add(id: string): void;
+}
+const test = Doctor.createContainer();
+test.stock(Db, new Set<string>());
+setContainerProvider(() => test);
+try {
+  harness([Notes]).app.getModule('demo:Notes').add('1'); // uses the test's set
+} finally {
+  setContainerProvider(undefined);
+}
+```
+
 ## Errors
 
 An app has one `ModuleError` subclass for all its modules. Name its codes in the
