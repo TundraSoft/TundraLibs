@@ -1,5 +1,5 @@
 import * as asserts from '@std/asserts';
-import { describe, it } from 'node:test';
+import { describe, it } from '@tundralibs/compat/test';
 import { BaseModule } from './BaseModule.ts';
 
 class Notes extends BaseModule<{ added: (id: string, size: number) => void }> {

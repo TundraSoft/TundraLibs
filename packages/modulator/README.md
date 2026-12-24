@@ -1,7 +1,8 @@
 # Modulator
 
 `BaseModule`, a base class for a module with a `namespace:name` id and typed
-events, for Deno, Bun and Node.js.
+events, and `ModuleError`, an error with its own codes, for Deno, Bun and
+Node.js.
 
 [![JSR](https://jsr.io/badges/@tundralibs/modulator)](https://jsr.io/@tundralibs/modulator)
 [![JSR Score](https://jsr.io/badges/@tundralibs/modulator/score)](https://jsr.io/@tundralibs/modulator)
@@ -9,7 +10,7 @@ events, for Deno, Bun and Node.js.
 ![Bun](https://img.shields.io/badge/Bun-f9f1e1?logo=bun)
 ![Node.js](https://img.shields.io/badge/Node.js-339933?logo=node.js&logoColor=white)
 
-The package holds the base class only. It has no host, registry, decorators,
+The package holds these two classes. It has no host, registry, decorators,
 permissions, input validation or jobs.
 
 ## Installation
@@ -47,6 +48,45 @@ const notes = new Notes();
 notes.on('added', (id, text) => console.log(id, text));
 notes.add('1', 'bread');
 notes.id; // 'demo:Notes'
+```
+
+## Errors
+
+An app has one `ModuleError` subclass for all its modules. Name its codes in the
+type argument and set the message templates in `_codes`; a code the class does
+not have does not compile. `meta.module` records which module raised the error.
+`ModulatorErrorCodes` holds the package's own codes, today `UNKNOWN_ERROR`, and
+an entry of the same name in `_codes` rewords one.
+
+```ts
+import {
+  BaseModule,
+  ModuleError,
+  type ModuleErrorCodes,
+} from '@tundralibs/modulator';
+
+const ApplicationErrorCodes = {
+  NOTE_NOT_FOUND: 'No note with id ${id}',
+} as const satisfies ModuleErrorCodes;
+
+class ApplicationError extends ModuleError<keyof typeof ApplicationErrorCodes> {
+  protected static override readonly _codes = ApplicationErrorCodes;
+}
+
+class Notes extends BaseModule {
+  public readonly namespace = 'demo';
+  public readonly name = 'Notes';
+
+  public read(id: string): never {
+    throw new ApplicationError('NOTE_NOT_FOUND', { module: this.id, id });
+  }
+}
+
+try {
+  new Notes().read('9');
+} catch (error) {
+  if (error instanceof ApplicationError) console.log(error.code, error.module);
+}
 ```
 
 ## License

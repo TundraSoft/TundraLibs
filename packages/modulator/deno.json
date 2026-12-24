@@ -1,10 +1,12 @@
 {
   "name": "@tundralibs/modulator",
   "version": "0.0.0",
-  "description": "A base class for modules: a namespace:name id and typed events.",
+  "description": "A base class for modules with a namespace:name id and typed events, and an error class with its own codes.",
   "license": "MIT",
   "exports": {
-    ".": "./mod.ts"
+    ".": "./mod.ts",
+    "./errors": "./errors/mod.ts",
+    "./types": "./types/mod.ts"
   },
   "imports": {}
 }

@@ -1,7 +1,7 @@
 {
   "name": "@tundralibs/modulator",
   "version": "0.0.0",
-  "description": "A base class for modules: a namespace:name id and typed events.",
+  "description": "A base class for modules with a namespace:name id and typed events, and an error class with its own codes.",
   "keywords": [
     "typescript",
     "deno",
@@ -10,13 +10,16 @@
     "cross-runtime",
     "module",
     "events",
-    "base-class"
+    "base-class",
+    "error-codes"
   ],
   "license": "MIT",
   "type": "module",
   "main": "mod.ts",
   "exports": {
-    ".": "./mod.ts"
+    ".": "./mod.ts",
+    "./errors": "./errors/mod.ts",
+    "./types": "./types/mod.ts"
   },
   "engines": {
     "node": ">=22"
@@ -26,5 +29,8 @@
   },
   "dependencies": {
     "@tundralibs/utils": "workspace:*"
+  },
+  "devDependencies": {
+    "@tundralibs/compat": "workspace:*"
   }
 }

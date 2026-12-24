@@ -1,0 +1,84 @@
+/**
+ * @fileoverview {@link ModuleError}, an error whose class holds its code table.
+ *
+ * @module
+ */
+
+import { BaseError, type BaseErrorJson } from '@tundralibs/utils';
+import type { ModuleErrorCodes, ModuleErrorMeta } from '../types/mod.ts';
+import { ModulatorErrorCodes } from './ModulatorErrorCodes.ts';
+
+/**
+ * An error built from a code. Extend it, name your codes in the type argument
+ * and set the table in `_codes`; {@link ModulatorErrorCodes} are always
+ * included, and an entry of the same name in `_codes` replaces one. A subclass
+ * of your subclass that sets `_codes` replaces that table, so spread the
+ * parent's into it.
+ *
+ * An app has one such subclass for all its modules; `meta.module` says which
+ * module raised the error. Branch on `code`, not on the message. A placeholder with no value in `meta`
+ * stays in the message as written.
+ *
+ * @typeParam C - The codes of the subclass's table.
+ *
+ * @example
+ * ```ts
+ * class ApplicationError extends ModuleError<'NOTE_NOT_FOUND'> {
+ *   protected static override readonly _codes = {
+ *     NOTE_NOT_FOUND: 'No note with id ${id}',
+ *   };
+ * }
+ * const error = new ApplicationError('NOTE_NOT_FOUND', {
+ *   module: 'demo:Notes',
+ *   id: '9',
+ * });
+ * error.message; // 'No note with id 9'
+ * ```
+ */
+export class ModuleError<C extends string = never>
+  extends BaseError<ModuleErrorMeta> {
+  /** @ignore */
+  static override readonly errorName: string = 'ModuleError';
+
+  /** The subclass's table: code to message template. */
+  protected static readonly _codes: ModuleErrorCodes = {};
+
+  /** A code of the class's table or of {@link ModulatorErrorCodes}. */
+  public readonly code: C | keyof typeof ModulatorErrorCodes;
+  /** Id of the module that raised it, from `meta.module`. */
+  public readonly module: string;
+
+  /**
+   * Looks `code` up in the table of the class being constructed, then in
+   * {@link ModulatorErrorCodes}, and fills the template from `meta`.
+   *
+   * @param code - A code of either table. Any other string becomes
+   *   `UNKNOWN_ERROR`, with the string kept in `context.originalCode`.
+   * @param meta - Template values; `module` is the id of the raising module.
+   * @param cause - Underlying error to chain.
+   */
+  constructor(
+    code: NoInfer<C> | keyof typeof ModulatorErrorCodes,
+    meta: ModuleErrorMeta,
+    cause?: Error,
+  ) {
+    const table: ModuleErrorCodes = {
+      ...ModulatorErrorCodes,
+      ...(new.target as typeof ModuleError)._codes,
+    };
+    const known = Object.hasOwn(table, code);
+    super(
+      table[known ? code : 'UNKNOWN_ERROR']!,
+      known ? meta : { ...meta, originalCode: code },
+      cause,
+    );
+    this.code = known ? code : 'UNKNOWN_ERROR';
+    this.module = meta.module;
+  }
+
+  /** Adds `code` and `module` to {@link BaseError.toJSON}. */
+  public override toJSON<T extends BaseErrorJson = BaseErrorJson>(): T {
+    const { code, module } = this;
+    return { ...super.toJSON<T>(), code, module };
+  }
+}
