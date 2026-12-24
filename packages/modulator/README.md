@@ -24,32 +24,35 @@ npx jsr add @tundralibs/modulator
 
 ## Usage
 
-A module sets `namespace` and `name`, and `id` joins them. It raises events with
-the protected `_emit`, and callers subscribe with `on`, `once` and `off`, all
-inherited from
-[`Events` in utils](https://github.com/TundraSoft/TundraLibs/wiki/utils).
+A module sets `namespace` and `name`, and `id` joins them. It raises events
+under short names with the protected `_emit`, or `_emitSync` to await each
+listener. All modules publish on one shared channel as `namespace:name:event`,
+and only a module can publish.
 
 ```ts
-import { BaseModule } from '@tundralibs/modulator';
+import { BaseModule, moduleEvents } from '@tundralibs/modulator';
 
 type NotesEvents = { added: (id: string, text: string) => void };
 
 class Notes extends BaseModule<NotesEvents> {
   public readonly namespace = 'demo';
   public readonly name = 'Notes';
-  private readonly __notes = new Map<string, string>();
 
   public add(id: string, text: string): void {
-    this.__notes.set(id, text);
     this._emit('added', id, text);
   }
 }
 
-const notes = new Notes();
-notes.on('added', (id, text) => console.log(id, text));
-notes.add('1', 'bread');
-notes.id; // 'demo:Notes'
+const events = moduleEvents<Notes>(); // or <Notes | Billing>
+events.on('demo:Notes:added', (id, text) => console.log(id, text));
+new Notes().add('1', 'bread');
 ```
+
+`moduleEvents` has `on`, `off` and `once`, and type-checks names and listener
+arguments against the classes named, so `import type` of a class is enough.
+Without a type argument it accepts any name. `off` needs the listener to remove. Declare `namespace` and `name` as
+literals, or the names widen to `string`. A listener that throws under `_emit` is
+reported to `console.error`; under `_emitSync` the module gets the error.
 
 ## Errors
 
