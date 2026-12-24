@@ -19,6 +19,15 @@ const notBuilt = (module: object): ModuleError =>
     module: String((module as { name?: unknown }).name),
   });
 
+/** `console.error`, which throws for an error that cannot be printed. */
+const print = (...args: unknown[]): void => {
+  try {
+    console.error(...args);
+  } catch {
+    // Nothing is left to tell, and an emit never fails.
+  }
+};
+
 /** The largest delay `setTimeout` takes; a larger one fires at once. */
 const MAX_DELAY = 2_147_483_647;
 
@@ -124,10 +133,16 @@ export class Emitter {
     });
   }
 
-  public publish(module: object, event: unknown, args: unknown[]): void {
+  /** Resolves when every listener has settled. Never rejects. */
+  public publish(
+    module: object,
+    event: unknown,
+    args: unknown[],
+  ): Promise<void> {
     const [owner, name] = this.__resolve(module, event);
     this.tap?.(name, args);
     const entry: Running = { event: name, since: Date.now(), pending: 0 };
+    const settled: PromiseLike<void>[] = [];
     for (const call of this.__calls(owner, name, event as string, args)) {
       // A listener's promise, or the one of the handler told of its error.
       let work: PromiseLike<unknown> | undefined;
@@ -145,8 +160,9 @@ export class Emitter {
       if (work === undefined) continue;
       entry.pending++;
       this.__running.add(entry);
-      work.then(() => this.__settle(entry));
+      settled.push(work.then(() => this.__settle(entry)));
     }
+    return Promise.all(settled).then(() => {});
   }
 
   public async publishSync(
@@ -207,15 +223,14 @@ export class Emitter {
    * handler has, and never rejects.
    */
   private __report(event: string, error: unknown): Promise<void> | undefined {
-    const log = () =>
-      console.error(`[events] '${event}' listener error:`, error);
+    const log = () => print(`[events] '${event}' listener error:`, error);
     if (this.onError === undefined) {
       log();
       return;
     }
     const failed = (fault: unknown): void => {
       log();
-      console.error('[modulator] onListenerError handler failed:', fault);
+      print('[modulator] onListenerError handler failed:', fault);
     };
     try {
       const out = this.onError(event, error) as unknown;

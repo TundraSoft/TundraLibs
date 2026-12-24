@@ -1,4 +1,5 @@
 import * as asserts from '@std/asserts';
+import { onUnhandledRejection } from '@tundralibs/compat/runtime';
 import { describe, it } from '@tundralibs/compat/test';
 import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
@@ -1484,5 +1485,124 @@ describe('modulator.ModuleManager events at scale', () => {
         .off('demo:Tags:*', ({ event }) => event);
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+});
+
+/** Gives a test what `_emit` returns. */
+class Orders extends BaseModule<{ placed: (id: string) => void }> {
+  public static readonly module = 'demo:Orders';
+
+  public place(id: string): Promise<void> {
+    return this._emit('placed', id);
+  }
+}
+
+describe('modulator.BaseModule._emit awaited', () => {
+  it('starts every listener at once and resolves when all settled', async () => {
+    const app = ModuleManager.from([Orders]);
+    const [a, b] = [gate(), gate()];
+    const started: string[] = [];
+    app.on('demo:Orders:placed', () => {
+      started.push('exact');
+      return a.promise;
+    }).on('demo:Orders:*', () => {
+      started.push('all');
+      return b.promise;
+    });
+    let done = false;
+    const emit = app.getModule('demo:Orders').place('1').then(() => {
+      done = true;
+    });
+    asserts.assertEquals(started, ['exact', 'all']);
+    a.open();
+    await turn();
+    asserts.assertFalse(done);
+    b.open();
+    await emit;
+    asserts.assertEquals(app.running(), []);
+  });
+
+  it('reports a failing listener, waits for the others and resolves', async () => {
+    const app = ModuleManager.from([Orders]);
+    const [thrown, rejected] = [new Error('thrown'), new Error('rejected')];
+    const slow = gate();
+    const seen: unknown[] = [];
+    app.onListenerError((event, error) => seen.push([event, error]))
+      .on('demo:Orders:placed', thrower(thrown))
+      .on('demo:Orders:placed', () => Promise.reject(rejected))
+      .on('demo:Orders:placed', () => slow.promise.then(() => seen.push('ok')));
+    const emit = app.getModule('demo:Orders').place('1');
+    await turn();
+    slow.open();
+    asserts.assertStrictEquals(await emit, undefined);
+    asserts.assertEquals(seen, [
+      ['demo:Orders:placed', thrown],
+      ['demo:Orders:placed', rejected],
+      'ok',
+    ]);
+  });
+
+  it('waits for the listeners of its own emit only', async () => {
+    const app = ModuleManager.from([Orders]);
+    const slow = gate();
+    app.on('demo:Orders:placed', (id) => id === '1' ? slow.promise : undefined);
+    const orders = app.getModule('demo:Orders');
+    const first = orders.place('1');
+    await orders.place('2');
+    asserts.assertEquals(table(app), [['demo:Orders:placed', 1]]);
+    slow.open();
+    await first;
+  });
+
+  it('resolves with no listener', async () => {
+    const app = ModuleManager.from([Orders]);
+    asserts.assertStrictEquals(
+      await app.getModule('demo:Orders').place('1'),
+      undefined,
+    );
+  });
+
+  it('leaves no unhandled rejection when not awaited', async () => {
+    const app = ModuleManager.from([Orders]);
+    const unhandled: unknown[] = [];
+    const reported: unknown[] = [];
+    const boom = new Error('boom');
+    app.onListenerError((_event, error) => {
+      reported.push(error);
+      return Promise.reject(new Error('handler'));
+    }).on('demo:Orders:placed', () => Promise.reject(boom))
+      .on('demo:Orders:placed', thrower(boom));
+    const detach = onUnhandledRejection((reason) => unhandled.push(reason));
+    try {
+      await logged(async () => {
+        app.getModule('demo:Orders').place('1');
+        await turn();
+        await turn();
+      });
+    } finally {
+      detach();
+    }
+    asserts.assertEquals(reported, [boom, boom]);
+    asserts.assertEquals(unhandled, []);
+  });
+
+  it('resolves when neither the handler nor the console works', async () => {
+    const app = ModuleManager.from([Orders]);
+    app.onListenerError(() => Promise.reject(new Error('handler')))
+      .on('demo:Orders:placed', () => Promise.reject(new Error('boom')))
+      .on('demo:Orders:placed', thrower(new Error('boom')));
+    const original = console.error;
+    let printed = 0;
+    console.error = () => {
+      printed++;
+      throw new Error('console');
+    };
+    try {
+      await app.getModule('demo:Orders').place('1');
+    } finally {
+      console.error = original;
+    }
+    asserts.assertStrictEquals(printed, 4);
+    asserts.assertEquals(app.running(), []);
   });
 });

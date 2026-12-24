@@ -27,8 +27,8 @@ npx jsr add @tundralibs/modulator
 
 A module declares its name once, as `static module`, and
 `ModuleManager.from` registers its class. It raises the events of its type
-argument with `_emit`, or `_emitSync` to await each listener, passing only the
-event's own name, without a colon. The manager adds the module's name, so a
+argument with `_emit` or `_emitSync`, passing only the event's own name, without
+a colon. The manager adds the module's name, so a
 module cannot emit as another. Subscribe on the manager, before or after the
 build. `name` reads the static; `namespace` and `moduleName` split it at its
 last colon.
@@ -77,6 +77,25 @@ ModuleManager.from([Cart]).on('demo:Cart:*', ({ event, args }) => {
   if (event === 'added') console.log(args[0].toUpperCase());
   else console.log(args[0].toFixed());
 });
+```
+
+### Waiting for listeners
+
+`_emit` starts every listener at once and returns a promise that resolves when
+all have settled. It never rejects, so a module awaits it only when it needs the
+listeners done. `_emitSync` runs them one after another and throws the first
+error into the module.
+
+```ts
+import { BaseModule } from '@tundralibs/modulator';
+
+class Orders extends BaseModule<{ placed: (id: string) => void }> {
+  public static readonly module = 'demo:Orders';
+
+  public async place(id: string): Promise<void> {
+    await this._emit('placed', id); // every listener has settled
+  }
+}
 ```
 
 ### Listener errors

@@ -80,9 +80,13 @@ export abstract class BaseModule<
   }
 
   /**
-   * Has the manager emit `event` as `name:event` without awaiting listeners. A
-   * listener that throws or rejects is reported and does not reach the module.
+   * Has the manager emit `event` as `name:event`, starting every listener at
+   * once. A listener that throws or rejects is reported and does not reach the
+   * module.
    *
+   * @returns A promise that resolves when every listener, and an async
+   *   {@link ModuleManager.onListenerError} handler told of an error, has
+   *   settled. It never rejects, so it need not be awaited.
    * @throws {@link ModuleError} `INVALID_EVENT_NAME` for an event that is `*`
    *   or not a non-empty string without a colon, and `MODULE_NOT_BUILT` from a
    *   module in its constructor or one no manager built.
@@ -90,13 +94,13 @@ export abstract class BaseModule<
   protected _emit<K extends keyof E & string>(
     event: EventName<K>,
     ...args: Parameters<E[K]>
-  ): this {
-    emitterOf(this._app, this).publish(this, event, args);
-    return this;
+  ): Promise<void> {
+    return emitterOf(this._app, this).publish(this, event, args);
   }
 
   /**
-   * Like {@link BaseModule._emit}, but awaits each listener in turn.
+   * Like {@link BaseModule._emit}, but runs the listeners one after another,
+   * awaiting each.
    *
    * @throws {@link ModuleError} As {@link BaseModule._emit} does.
    * @throws What a listener throws or rejects with; later listeners do not run.
