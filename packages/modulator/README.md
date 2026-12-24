@@ -11,7 +11,8 @@ Node.js.
 ![Node.js](https://img.shields.io/badge/Node.js-339933?logo=node.js&logoColor=white)
 
 The package holds these two classes. It has no host, registry, decorators,
-permissions, input validation or jobs.
+permissions, input validation or jobs. See the
+[runnable example](https://github.com/TundraSoft/TundraLibs/tree/main/packages/modulator/examples/notes).
 
 ## Installation
 
