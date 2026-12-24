@@ -1,7 +1,7 @@
 import { inject } from '@tundralibs/doctor';
 import { BaseModule } from '@tundralibs/modulator';
 import type { EventCallback } from '@tundralibs/utils';
-import { AppConfig, Db, Log } from './labels.ts';
+import { AppConfig, Db, Log } from './services.ts';
 
 /** The app's base class: every module extends it. */
 export abstract class AppModule<

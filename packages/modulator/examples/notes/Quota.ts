@@ -1,3 +1,4 @@
+import { Doctor } from '@tundralibs/doctor';
 import { AppModule } from './AppModule.ts';
 
 type QuotaEvents = { refused: (count: number) => void };
@@ -13,3 +14,5 @@ export class Quota extends AppModule<QuotaEvents> {
     return false;
   }
 }
+// A module that other modules inject registers itself with its lifetime.
+Doctor.prescribe(Quota, 'SCOPED');

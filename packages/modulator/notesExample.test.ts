@@ -14,7 +14,6 @@ import {
 import { ApplicationError } from './examples/notes/ApplicationError.ts';
 import { Notes } from './examples/notes/Notes.ts';
 import { Quota } from './examples/notes/Quota.ts';
-import './examples/notes/services.ts';
 import { BaseModule } from './BaseModule.ts';
 
 /** Reads what a module was given. */

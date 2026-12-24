@@ -3,7 +3,6 @@ import { moduleEvents } from '@tundralibs/modulator';
 import { ApplicationError } from './ApplicationError.ts';
 import { Notes } from './Notes.ts';
 import type { Quota } from './Quota.ts';
-import './services.ts';
 
 // Whoever builds a module names the scope: here, one per request.
 const notes = Doctor.resolve(Notes, 'request-1');
