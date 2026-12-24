@@ -27,8 +27,17 @@ type Instance<C extends ModuleClass, N extends ModuleName<C>> =
     // deno-lint-ignore no-explicit-any
     ? unknown extends I ? BaseModule<any> : I
     : never;
-type Args<F> = F extends Fn ? Parameters<F> : never;
-type Result<F> = F extends Fn ? ReturnType<F> : never;
+/** Whether `N` is known only as a `string`, and so are its methods. */
+type IsLoose<C extends ModuleClass, N extends ModuleName<C>> = string extends
+  (Registry<C>[N] & ModuleClass)['module'] ? true : false;
+/** What `call` takes as a method of `N`. */
+type Callable<C extends ModuleClass, N extends ModuleName<C>> =
+  IsLoose<C, N> extends true ? string : MethodName<Instance<C, N>>;
+/** The method `K` of `N`. */
+type Method<C extends ModuleClass, N extends ModuleName<C>, K> =
+  IsLoose<C, N> extends true ? (...args: unknown[]) => unknown
+    : K extends keyof Instance<C, N> ? Extract<Instance<C, N>[K], Fn>
+    : never;
 type Listener<C extends ModuleClass, K extends keyof EventsOf<C>> =
   | EventsOf<C>[K]
   | EventsOf<C>[K][];
@@ -248,17 +257,20 @@ export class ModuleManager<C extends ModuleClass> {
    * name that does not start with `_` and is not `constructor`. A getter that
    * returns a function type-checks but is refused.
    *
+   * For a name known only as a `string`, any method name type-checks, and the
+   * arguments and the result are `unknown`.
+   *
    * @throws {@link ModuleError} `METHOD_NOT_FOUND` for anything else, and what
    *   {@link ModuleManager.getModule} and the method throw.
    */
   public call<
     N extends ModuleName<C>,
-    K extends MethodName<Instance<C, N>>,
+    K extends Callable<C, N>,
   >(
     name: N,
     method: K,
-    ...args: Args<Instance<C, N>[K]>
-  ): Result<Instance<C, N>[K]> {
+    ...args: Parameters<Method<C, N, K>>
+  ): ReturnType<Method<C, N, K>> {
     const module = this.getModule(name) as BaseModule;
     const found = methodOf(module, method);
     if (found === undefined) {

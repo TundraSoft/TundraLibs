@@ -251,6 +251,63 @@ describe('modulator.ModuleManager', () => {
   });
 });
 
+/** Its static is not `readonly`, so its type is only `string`. */
+class Unlisted extends BaseModule {
+  public static module = 'demo:Unlisted';
+}
+
+describe('modulator.ModuleManager loosely typed', () => {
+  it('calls a method by a name from data', () => {
+    const app: ModuleManager<ModuleClass> = manager();
+    const [name, method, args]: [string, string, unknown[]] = [
+      'demo:Notes',
+      'handler',
+      ['x'],
+    ];
+    asserts.assertStrictEquals(app.call(name, method, ...args), 'demo:Notes:x');
+    asserts.assertEquals(
+      code(() => app.call(name, 'nope')),
+      ['METHOD_NOT_FOUND', 'demo:Notes'],
+    );
+  });
+
+  it('takes any name and method and returns unknown', () => {
+    // Never called: only the compiler reads it.
+    const typeOnly = <C extends ModuleClass>(
+      generic: ModuleManager<C>,
+      // deno-lint-ignore no-explicit-any
+      any: ModuleManager<any>,
+      name: string,
+      args: unknown[],
+    ) => {
+      const loose: ModuleManager<ModuleClass> = generic;
+      const result = loose.call(name, name, ...args);
+      // @ts-expect-error: unknown
+      result.length;
+      const other = any.call(name, name, ...args);
+      // @ts-expect-error: unknown
+      other.length;
+      // @ts-expect-error: not a method name
+      loose.call(name, 1);
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+
+  it('keeps the types of a literal name beside a class without one', () => {
+    const app = ModuleManager.from([Notes, Unlisted]);
+    // Never called: only the compiler reads it.
+    const typeOnly = (name: string) => {
+      const count: number = app.call('demo:Notes', 'count');
+      // @ts-expect-error: wrong argument
+      app.call('demo:Notes', 'add', 1, 'a');
+      // @ts-expect-error: not a method of Notes
+      app.call('demo:Notes', 'allows');
+      return [count, app.call(name, 'anything', 1)];
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+});
+
 class Posts extends BaseModule<
   { added: (id: string, size: number) => void; 'a:b': () => void }
 > {

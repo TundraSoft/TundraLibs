@@ -144,7 +144,9 @@ duplicate. Importing the barrel loads every module file; each instance is still
 built on first use and kept.
 
 `app.getModule(name)` and `app.call(name, method, ...args)` are typed from the
-registered classes. `app.hasModule(name)` says whether a name is registered.
+registered classes. A manager held as `ModuleManager<ModuleClass>` takes any
+name and method, and `call` then returns `unknown`. `app.hasModule(name)` says
+whether a name is registered.
 A module's fields live for the life of the app, so nothing tied to one request
 belongs in them. `call` reaches public methods only, so give a private method its
 `_`. The errors are `ModuleError`s; what a constructor throws is passed on.
