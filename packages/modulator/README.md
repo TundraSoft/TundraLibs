@@ -151,6 +151,22 @@ class AppModule { // your base class
 }
 ```
 
+## Access
+
+Modulator never knows who is calling, so the application checks access on its
+own base class. See [handling access](https://github.com/TundraSoft/TundraLibs/wiki/Modulator-Access).
+
+```ts
+declare class AppModule { // your base class
+  protected _require(need: string): void;
+}
+class Notes extends AppModule {
+  public add(): void {
+    this._require('notes:write');
+  }
+}
+```
+
 ## Testing
 
 `harness(classes)` from `@tundralibs/modulator/testing` gives a new manager,
