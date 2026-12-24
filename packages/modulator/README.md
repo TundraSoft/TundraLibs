@@ -10,8 +10,7 @@
 ![Bun](https://img.shields.io/badge/Bun-f9f1e1?logo=bun)
 ![Node.js](https://img.shields.io/badge/Node.js-339933?logo=node.js&logoColor=white)
 
-It has no host, decorators, permissions, input validation or jobs. See the
-[runnable example](https://github.com/TundraSoft/TundraLibs/tree/main/packages/modulator/examples/notes).
+It has no host, decorators, permissions, input validation or jobs. See the [runnable example](https://github.com/TundraSoft/TundraLibs/tree/main/packages/modulator/examples/notes).
 
 ## Installation
 
@@ -23,88 +22,101 @@ npx jsr add @tundralibs/modulator
 
 ## Usage
 
-A module declares `name`, and a `ModuleManager` builds it. It raises the events
-of its type argument with `_emit`, or `_emitSync` to await each listener, passing
-only the event's own name, without a colon. The manager adds the name it built
-the module under, so a module cannot emit as another. Subscribe on the manager,
-before or after the build.
-`namespace` and `moduleName` split `name` at its last colon.
+A module declares its name once, as `static module`, and
+`ModuleManager.from` registers its class. It raises the events of its type
+argument with `_emit`, or `_emitSync` to await each listener, passing only the
+event's own name, without a colon. The manager adds the module's name, so a
+module cannot emit as another. Subscribe on the manager, before or after the
+build. `name` reads the static; `namespace` and `moduleName` split it at its
+last colon.
 
 ```ts
 import { BaseModule, ModuleManager } from '@tundralibs/modulator';
 
 type NotesEvents = { added: (id: string, text: string) => void };
 class Notes extends BaseModule<NotesEvents> {
-  public readonly name = 'demo:Notes';
+  public static readonly module = 'demo:Notes';
 
   public add(id: string, text: string): void {
     this._emit('added', id, text);
   }
 }
 
-const app = new ModuleManager({ 'demo:Notes': Notes });
+const app = ModuleManager.from([Notes]);
 app.on('demo:Notes:added', (id, text) => console.log(id, text));
 app.getModule('demo:Notes').add('1', 'bread');
 ```
 
-`on`, `once` and `off` check names and arguments against the map; `off` needs the
-listener. A module with no events type can emit nothing, so your own base class
-passes it on: `AppModule<E extends Record<string, EventCallback> = Record<never,
-never>> extends BaseModule<E>`. A listener that throws under `_emit` is reported
-to `console.error`; under `_emitSync` the module gets it.
+`on`, `once` and `off` check names and arguments against the registered
+classes; `off` needs the listener. A module with no events type can emit
+nothing, so your own base class passes it on: `AppModule<E extends
+Record<string, EventCallback> = Record<never, never>> extends BaseModule<E>`. A
+listener that throws under `_emit` is reported to `console.error`; under
+`_emitSync` the module gets it.
 
 ## Module manager
 
-Register every module once, under the `name` its class declares. The manager
-builds a module on first use and keeps that instance.
+`ModuleManager.from` takes a list of classes, or a barrel:
 
-```ts
-import { BaseModule, ModuleManager } from '@tundralibs/modulator';
+```ts ignore
+// modules/mod.ts
+export { Notes } from './Notes.ts';
+export { Quota } from './Quota.ts';
+// app.ts
+import { ModuleManager } from '@tundralibs/modulator';
+import * as modules from './modules/mod.ts';
 
-abstract class AppModule extends BaseModule {
-  declare protected readonly _app: App;
-}
-class Quota extends AppModule {
-  public readonly name = 'demo:Quota';
-  public allows(count: number): boolean {
-    return count < 10;
-  }
-}
-class Notes extends AppModule {
-  public readonly name = 'demo:Notes';
-  public add(id: string): boolean {
-    return this._app.getModule('demo:Quota').allows(1);
-  }
-}
-const modules = { 'demo:Notes': Notes, 'demo:Quota': Quota };
-type App = ModuleManager<typeof modules>;
-const app: App = new ModuleManager(modules); // builds nothing
-
-app.getModule('demo:Notes').add('1'); // builds Notes, then Quota
-app.call('demo:Notes', 'add', '2'); // typed name, method, arguments, result
-app.hasModule('demo:Nope'); // false; narrows a string to a registered name
+export const app = ModuleManager.from(modules); // builds nothing
 ```
 
+From a barrel it takes every export that extends `BaseModule` and has a string
+`static module`, under that name, whatever the export is called; `export *` of a
+sub-barrel too. **A module left out of the barrel is unknown to the
+manager, and a class that extends the base without the static is skipped.** A
+subclass inherits the static, so registering it beside its parent is a
+duplicate. Importing the barrel loads every module file; each instance is still
+built on first use and kept.
+
+`app.getModule(name)` and `app.call(name, method, ...args)` are typed from the
+registered classes. `app.hasModule(name)` says whether a name is registered.
 A module's fields live for the life of the app, so nothing tied to one request
 belongs in them. `call` reaches public methods only, so give a private method its
 `_`. The errors are `ModuleError`s; what a constructor throws is passed on.
 
-| Code                   | When                                             |
-| ---------------------- | ------------------------------------------------ |
-| `INVALID_MODULE_NAME`  | a key has an empty part, such as `a::b`          |
-| `MODULE_NAME_MISMATCH` | a class declares another name than its key       |
-| `MODULE_NOT_FOUND`     | no module under the name                         |
-| `MODULE_BUILD_CYCLE`   | constructors ask for each other                  |
-| `METHOD_NOT_FOUND`     | `call` got something that is not a public method |
-| `INVALID_EVENT_NAME`   | an emitted name is empty or has a colon          |
-| `MODULE_NOT_BUILT`     | an emit from a constructor, or a hand-built one  |
+| Code                    | When                                             |
+| ----------------------- | ------------------------------------------------ |
+| `INVALID_MODULE_NAME`   | a name has an empty part, such as `a::b`         |
+| `DUPLICATE_MODULE_NAME` | two classes have the same name                   |
+| `MODULE_NOT_FOUND`      | no module under the name                         |
+| `MODULE_BUILD_CYCLE`    | constructors ask for each other                  |
+| `METHOD_NOT_FOUND`      | `call` got something that is not a public method |
+| `INVALID_EVENT_NAME`    | an emitted name is empty or has a colon          |
+| `MODULE_NOT_BUILT`      | an emit from a constructor, or a hand-built one  |
 
 ## Calling another module
 
-A module gets the manager as `_app`, whose type knows no names until the app's
-base class narrows it, taking `App` with `import type` from a separate file.
-Modules may call each other in methods, not while being built; give such a method
-a return type, or TypeScript may not be able to infer it.
+A module gets the manager as `_app`, which knows no names until the module
+lists the classes it calls. Import them with `import type`, so two modules can
+list each other. Modules may call each other in methods, not while being built;
+give such a method a return type, or TypeScript may not be able to infer it.
+
+```ts
+import { BaseModule, ModuleManager } from '@tundralibs/modulator';
+
+class Quota extends BaseModule {
+  public static readonly module = 'demo:Quota';
+  public allows(count: number): boolean {
+    return count < 10;
+  }
+}
+class Notes extends BaseModule {
+  public static readonly module = 'demo:Notes';
+  declare protected readonly _app: ModuleManager<typeof Quota>;
+  public add(): boolean {
+    return this._app.getModule('demo:Quota').allows(1); // no other name compiles
+  }
+}
+```
 
 ## Shared items: the application base class
 
@@ -116,16 +128,10 @@ class, here with [Doctor](https://github.com/TundraSoft/TundraLibs/wiki/Doctor).
 import { Doctor, inject, label } from '@tundralibs/doctor';
 import { BaseModule } from '@tundralibs/modulator';
 const Db = label<{ notes: Map<string, string> }>('Db');
-const Log = label<(line: string) => void>('Log');
-const Settings = label<{ maxNotes: number }>('Settings');
 Doctor.stock(Db, { notes: new Map() });
-Doctor.stock(Log, (line) => console.log(line));
-Doctor.stock(Settings, { maxNotes: 10 });
 
 abstract class AppModule extends BaseModule {
   protected readonly _db = inject(Db);
-  protected readonly _log = inject(Log);
-  protected readonly _config = inject(Settings);
 }
 ```
 
@@ -154,7 +160,6 @@ ones above and `UNKNOWN_ERROR`, which `_codes` can reword.
 
 ```ts
 import { ModuleError, type ModuleErrorCodes } from '@tundralibs/modulator';
-
 const ApplicationErrorCodes = {
   NOTE_NOT_FOUND: 'No note with id ${id}',
 } as const satisfies ModuleErrorCodes;

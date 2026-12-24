@@ -6,12 +6,12 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { ApplicationError } from './examples/notes/ApplicationError.ts';
-import { modules } from './examples/notes/modules.ts';
+import * as modules from './examples/notes/modules/mod.ts';
 import { ModuleManager } from './ModuleManager.ts';
 
 describe('modulator notes example', () => {
   it('refuses a second note, each module asking the other', () => {
-    const app = new ModuleManager(modules);
+    const app = ModuleManager.from(modules);
     const notes = app.getModule('demo:Notes');
     const refused: number[] = [];
     app.on('demo:Quota:refused', (count) => refused.push(count));

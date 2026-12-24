@@ -1,5 +1,8 @@
-import { ApplicationError } from './ApplicationError.ts';
-import { AppModule } from './AppModule.ts';
+import type { ModuleManager } from '@tundralibs/modulator';
+import { ApplicationError } from '../ApplicationError.ts';
+import { AppModule } from '../AppModule.ts';
+// A type only, so there is no import cycle at run time.
+import type { Quota } from './Quota.ts';
 
 type NotesEvents = {
   added: (id: string, text: string) => void;
@@ -7,7 +10,8 @@ type NotesEvents = {
 };
 
 export class Notes extends AppModule<NotesEvents> {
-  public readonly name = 'demo:Notes';
+  public static readonly module = 'demo:Notes';
+  declare protected readonly _app: ModuleManager<typeof Quota>;
 
   public add(id: string, text: string): void {
     const max = this._config.get<number>('notes.maxLength');

@@ -1,16 +1,17 @@
 # Notes — the modulator example
 
-Two modules that call each other, the app's module map, base class and error
-class.
+Two modules that call each other, the barrel that registers them, the app's base
+class and error class.
 
 | File                  | Shows                                                |
 | --------------------- | ---------------------------------------------------- |
-| `modules.ts`          | the map, the `App` type and the manager              |
+| `modules/mod.ts`      | the barrel: what it exports is registered            |
+| `modules/Notes.ts`    | a module with typed events that calls `Quota`        |
+| `modules/Quota.ts`    | a module that lists and calls `Notes` back           |
+| `app.ts`              | the manager, from the barrel                         |
 | `services.ts`         | the shared items: typed names and registrations      |
-| `AppModule.ts`        | the base class: `_app` and the shared items          |
+| `AppModule.ts`        | the base class: the shared items                     |
 | `ApplicationError.ts` | the code table and `ModuleError` subclass            |
-| `Notes.ts`            | a module with typed events that calls `Quota`        |
-| `Quota.ts`            | a module that calls `Notes` back                     |
 | `main.ts`             | subscribing, calling by name, catching               |
 
 Run it on any runtime:

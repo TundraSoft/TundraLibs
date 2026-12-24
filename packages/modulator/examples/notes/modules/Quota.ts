@@ -1,9 +1,12 @@
-import { AppModule } from './AppModule.ts';
+import type { ModuleManager } from '@tundralibs/modulator';
+import { AppModule } from '../AppModule.ts';
+import type { Notes } from './Notes.ts';
 
 type QuotaEvents = { refused: (count: number) => void };
 
 export class Quota extends AppModule<QuotaEvents> {
-  public readonly name = 'demo:Quota';
+  public static readonly module = 'demo:Quota';
+  declare protected readonly _app: ModuleManager<typeof Notes>;
 
   /** Whether there is room for one more note. */
   public allows(): boolean {

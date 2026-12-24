@@ -14,8 +14,8 @@ export const ModulatorErrorCodes: {
   readonly UNKNOWN_ERROR: string;
   /** A registered name has an empty part between colons, or is empty. */
   readonly INVALID_MODULE_NAME: string;
-  /** A module declares another `name` than the one it is registered under. */
-  readonly MODULE_NAME_MISMATCH: string;
+  /** Two registered classes have the same `static module`. */
+  readonly DUPLICATE_MODULE_NAME: string;
   /** No module is registered under the name asked for. */
   readonly MODULE_NOT_FOUND: string;
   /** A constructor asked, maybe through others, for its own module. */
@@ -29,8 +29,7 @@ export const ModulatorErrorCodes: {
 } = {
   UNKNOWN_ERROR: 'Unknown error',
   INVALID_MODULE_NAME: 'Module name "${module}" has an empty part',
-  MODULE_NAME_MISMATCH:
-    'Module registered as "${module}" declares the name "${declared}"',
+  DUPLICATE_MODULE_NAME: 'More than one module class is named "${module}"',
   MODULE_NOT_FOUND: 'No module is registered as "${module}"',
   MODULE_BUILD_CYCLE: 'Module "${module}" was asked for while being built',
   METHOD_NOT_FOUND: 'Module "${module}" has no public method "${method}"',

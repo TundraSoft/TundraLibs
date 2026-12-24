@@ -3,6 +3,7 @@ import { describe, it } from '@tundralibs/compat/test';
 import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
 import { ModuleError } from './errors/mod.ts';
+import * as fixtures from './fixtures/barrel/mod.ts';
 import { ModuleManager } from './ModuleManager.ts';
 
 let built = 0;
@@ -21,8 +22,8 @@ abstract class AppModule extends BaseModule {
 }
 
 class Notes extends AppModule {
-  declare protected readonly _app: App;
-  public readonly name = 'demo:Notes';
+  public static readonly module = 'demo:Notes';
+  declare protected readonly _app: ModuleManager<typeof Quota>;
   public readonly items: string[] = [];
   public readonly handler = (text: string): string => `${this.name}:${text}`;
   public readonly pending = Promise.resolve(1);
@@ -55,17 +56,15 @@ class Notes extends AppModule {
 }
 
 class Quota extends BaseModule {
-  declare protected readonly _app: App;
-  public readonly name = 'demo:Quota';
+  public static readonly module = 'demo:Quota';
+  declare protected readonly _app: ModuleManager<typeof Notes>;
 
   public allows(): boolean {
     return this._app.getModule('demo:Notes').count() < 1;
   }
 }
 
-const modules = { 'demo:Notes': Notes, 'demo:Quota': Quota };
-type App = ModuleManager<typeof modules>;
-const manager = () => new ModuleManager(modules);
+const manager = () => ModuleManager.from([Notes, Quota]);
 
 const code = (action: () => unknown): [string, string] => {
   const error = asserts.assertThrows(action, ModuleError);
@@ -89,26 +88,19 @@ describe('modulator.ModuleManager', () => {
     asserts.assertStrictEquals(app.call('demo:Notes', 'add', '2', 'b'), -1);
   });
 
-  it('refuses a name with an empty part at construction', () => {
+  it('refuses a name with an empty part at creation', () => {
     for (const name of ['', ':Notes', 'Notes:', 'a::b']) {
-      // A computed key is only a `string` to the compiler.
+      class Invalid extends BaseModule {
+        public static readonly module = name;
+      }
       asserts.assertEquals(
-        code(() => new ModuleManager({ [name]: Quota })),
+        code(() => ModuleManager.from([Invalid])),
         ['INVALID_MODULE_NAME', name],
       );
-    }
-  });
-
-  it('refuses a key that is not the name of its class', () => {
-    // @ts-expect-error: the key is not the class's name
-    const app = new ModuleManager({ 'demo:Other': Quota });
-    for (let i = 0; i < 2; i++) {
-      const error = asserts.assertThrows(
-        () => app.getModule('demo:Other'),
-        ModuleError,
-        'declares the name "demo:Quota"',
+      asserts.assertEquals(
+        code(() => ModuleManager.from({ Invalid })),
+        ['INVALID_MODULE_NAME', name],
       );
-      asserts.assertStrictEquals(error.code, 'MODULE_NAME_MISMATCH');
     }
   });
 
@@ -123,19 +115,13 @@ describe('modulator.ModuleManager', () => {
     }
     const array = ['demo:Notes'] as unknown as string;
     asserts.assertFalse(app.hasModule(array));
+    asserts.assert(app.hasModule('demo:Notes'));
   });
 
-  it('narrows a string to a registered name', () => {
-    const app = manager();
-    const name: string = 'demo:Notes';
-    asserts.assert(app.hasModule(name));
-    asserts.assertStrictEquals(app.getModule(name).name, name);
-  });
-
-  it('keeps the map it was given', () => {
-    const map = { 'demo:Quota': Quota };
-    const app = new ModuleManager(map);
-    Reflect.deleteProperty(map, 'demo:Quota');
+  it('keeps the classes it was given', () => {
+    const list = [Quota];
+    const app = ModuleManager.from(list);
+    list.length = 0;
     asserts.assert(app.hasModule('demo:Quota'));
   });
 
@@ -143,12 +129,12 @@ describe('modulator.ModuleManager', () => {
     const boom = new Error('boom');
     let fail = true;
     class Flaky extends BaseModule {
-      public readonly name = 'demo:Flaky';
+      public static readonly module = 'demo:Flaky';
       private readonly __check = (() => {
         if (fail) throw boom;
       })();
     }
-    const app = new ModuleManager({ 'demo:Flaky': Flaky });
+    const app = ModuleManager.from([Flaky]);
     asserts.assertStrictEquals(
       asserts.assertThrows(() => app.getModule('demo:Flaky')),
       boom,
@@ -159,22 +145,18 @@ describe('modulator.ModuleManager', () => {
 
   it('refuses modules that ask for each other while being built', () => {
     class Ping extends Loose {
-      public readonly name = 'test:Ping';
+      public static readonly module = 'test:Ping';
       public readonly other = this._app.getModule('test:Pong');
     }
     class Pong extends Loose {
-      public readonly name = 'test:Pong';
+      public static readonly module = 'test:Pong';
       public readonly other = this._app.getModule('test:Ping');
     }
     class Self extends Loose {
-      public readonly name = 'test:Self';
+      public static readonly module = 'test:Self';
       public readonly other = this._app.getModule('test:Self');
     }
-    const app = new ModuleManager({
-      'test:Ping': Ping,
-      'test:Pong': Pong,
-      'test:Self': Self,
-    });
+    const app = ModuleManager.from([Ping, Pong, Self]);
     // Twice: the names being built are forgotten after a failure.
     for (let i = 0; i < 2; i++) {
       asserts.assertEquals(
@@ -270,7 +252,7 @@ describe('modulator.ModuleManager', () => {
 class Posts extends BaseModule<
   { added: (id: string, size: number) => void; 'a:b': () => void }
 > {
-  public readonly name = 'demo:Posts';
+  public static readonly module = 'demo:Posts';
 
   public add(id: string, size: number): void {
     this._emit('added', id, size);
@@ -291,7 +273,7 @@ class Posts extends BaseModule<
 }
 
 class Tags extends BaseModule<{ added: (tag: string) => void }> {
-  public readonly name = 'demo:Tags';
+  public static readonly module = 'demo:Tags';
 
   public add(tag: string): void {
     this._emit('added', tag);
@@ -304,7 +286,7 @@ abstract class EventedModule<
 > extends BaseModule<E> {}
 
 class Invoices extends EventedModule<{ paid: (amount: number) => void }> {
-  public readonly name = 'brevily:billing:Invoices';
+  public static readonly module = 'brevily:billing:Invoices';
 
   public pay(amount: number): void {
     this._emit('paid', amount);
@@ -312,20 +294,14 @@ class Invoices extends EventedModule<{ paid: (amount: number) => void }> {
 }
 
 class Bare extends BaseModule<{ added: () => void }> {
-  public readonly name = 'Bare';
+  public static readonly module = 'Bare';
 
   public add(): void {
     this._emit('added');
   }
 }
 
-const eventful = () =>
-  new ModuleManager({
-    'demo:Posts': Posts,
-    'demo:Tags': Tags,
-    'brevily:billing:Invoices': Invoices,
-    Bare,
-  });
+const eventful = () => ModuleManager.from([Posts, Tags, Invoices, Bare]);
 
 describe('modulator.ModuleManager events', () => {
   it('delivers the first event to a listener added before the build', () => {
@@ -459,7 +435,7 @@ describe('modulator.ModuleManager events', () => {
       app.off('brevily:billing:Invoices:paid', (_amount: string) => {});
       // @ts-expect-error: no listener, on a chained call
       app.on('Bare:added', () => {}).off('Bare:added');
-      // @ts-expect-error: a module of another map
+      // @ts-expect-error: a module of another manager
       manager().on('demo:Tags:added', () => {});
       // @ts-expect-error: the module has no `on`
       app.getModule('demo:Tags').on('added', () => {});
@@ -470,7 +446,7 @@ describe('modulator.ModuleManager events', () => {
 
 /** Emits what it is given, past the types. */
 class Forger extends BaseModule<{ added: () => void }> {
-  public readonly name = 'demo:Forger';
+  public static readonly module = 'demo:Forger';
 
   public raw(event: unknown): void {
     this._emit(event as 'added');
@@ -481,13 +457,9 @@ class Forger extends BaseModule<{ added: () => void }> {
   }
 }
 
-/** Its `name` can change after it is built. */
+/** Its static is changed by a test. */
 class Renamed extends BaseModule<{ added: () => void }> {
-  public called = 'demo:Renamed';
-
-  public get name(): 'demo:Renamed' {
-    return this.called as 'demo:Renamed';
-  }
+  public static readonly module = 'demo:Renamed';
 
   public add(): void {
     this._emit('added');
@@ -495,7 +467,7 @@ class Renamed extends BaseModule<{ added: () => void }> {
 }
 
 class Early extends BaseModule<{ added: () => void }> {
-  public readonly name = 'demo:Early';
+  public static readonly module = 'demo:Early';
 
   public constructor(app: ConstructorParameters<typeof BaseModule>[0]) {
     super(app);
@@ -504,41 +476,41 @@ class Early extends BaseModule<{ added: () => void }> {
 }
 
 class Silent extends BaseModule {
-  public readonly name = 'demo:Silent';
+  public static readonly module = 'demo:Silent';
 
   public attempts(): void {
     // @ts-expect-error: no declared events
     this._emit('added');
     // @ts-expect-error: no declared events
     this._emitSync('added');
-    // @ts-expect-error: this base has not narrowed `_app`
+    // @ts-expect-error: lists no module
     this._app.getModule('demo:Tags');
-    // @ts-expect-error: this base has not narrowed `_app`
+    // @ts-expect-error: lists no module
     this._app.call('demo:Tags', 'add', 'x');
   }
 }
 
-/** The narrowed form of what `Silent` cannot do. */
-abstract class Narrowed extends BaseModule {
-  declare protected readonly _app: NarrowApp;
-}
-class Reader extends Narrowed {
-  public readonly name = 'demo:Reader';
+/** Lists `Tags` and no other module. */
+class Reader extends BaseModule {
+  public static readonly module = 'demo:Reader';
+  declare protected readonly _app: ModuleManager<typeof Tags>;
 
   public read(): void {
     this._app.getModule('demo:Tags').add('x');
     this._app.call('demo:Tags', 'add', 'y');
   }
+
+  public unlisted(): void {
+    // @ts-expect-error: registered in the app, but not listed here
+    this._app.getModule('demo:Posts');
+    // @ts-expect-error: registered in the app, but not listed here
+    this._app.call('demo:Posts', 'add', '1', 1);
+  }
 }
-const narrow = { 'demo:Reader': Reader, 'demo:Tags': Tags };
-type NarrowApp = ModuleManager<typeof narrow>;
 
 describe('modulator.ModuleManager strictness', () => {
   it('lets a module without events be subscribed to under no name', () => {
-    const app = new ModuleManager({
-      'demo:Silent': Silent,
-      'demo:Tags': Tags,
-    });
+    const app = ModuleManager.from([Silent, Tags]);
     // Never called: only the compiler reads it.
     const typeOnly = () => {
       // @ts-expect-error: Silent declares no events
@@ -551,8 +523,8 @@ describe('modulator.ModuleManager strictness', () => {
     asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
 
-  it('reaches other modules once `_app` is narrowed', () => {
-    const app: NarrowApp = new ModuleManager(narrow);
+  it('reaches the modules a module lists', () => {
+    const app = ModuleManager.from([Reader, Tags, Posts]);
     const seen: string[] = [];
     app.on('demo:Tags:added', (tag) => seen.push(tag));
     app.getModule('demo:Reader').read();
@@ -560,10 +532,7 @@ describe('modulator.ModuleManager strictness', () => {
   });
 
   it('refuses all but a bare event name and publishes nothing', async () => {
-    const app = new ModuleManager({
-      'demo:Forger': Forger,
-      'demo:Posts': Posts,
-    });
+    const app = ModuleManager.from([Forger, Posts]);
     const heard: unknown[] = [];
     const forger = app.getModule('demo:Forger');
     // deno-lint-ignore no-explicit-any
@@ -589,36 +558,139 @@ describe('modulator.ModuleManager strictness', () => {
     asserts.assertEquals(heard, []);
   });
 
-  it('emits under the name it built the module under', () => {
-    const app = new ModuleManager({
-      'demo:Renamed': Renamed,
-      'demo:Posts': Posts,
-    });
+  it('emits under the name it registered the class under', () => {
+    const app = ModuleManager.from([Renamed, Posts]);
     const module = app.getModule('demo:Renamed');
     const heard: string[] = [];
     app.on('demo:Renamed:added', () => heard.push('own'));
     // deno-lint-ignore no-explicit-any
     const loose: ModuleManager<any> = app;
     loose.on('demo:Posts:added', () => heard.push('posts'));
-    module.called = 'demo:Posts';
-    module.add();
+    const writable = Renamed as { module: string };
+    writable.module = 'demo:Posts';
+    try {
+      module.add();
+    } finally {
+      writable.module = 'demo:Renamed';
+    }
     asserts.assertEquals(heard, ['own']);
   });
 
   it('refuses an emit from a constructor or an unbuilt module', () => {
-    const app = new ModuleManager({ 'demo:Early': Early });
+    const app = ModuleManager.from([Early]);
     const heard: unknown[] = [];
     app.on('demo:Early:added', () => heard.push('early'));
     asserts.assertEquals(
       code(() => app.getModule('demo:Early')),
       ['MODULE_NOT_BUILT', 'demo:Early'],
     );
-    const own = new ModuleManager({ 'demo:Renamed': Renamed });
+    const own = ModuleManager.from([Renamed]);
     own.on('demo:Renamed:added', () => heard.push('by hand'));
     asserts.assertEquals(
       code(() => new Renamed(own).add()),
       ['MODULE_NOT_BUILT', 'demo:Renamed'],
     );
     asserts.assertEquals(heard, []);
+  });
+});
+
+/** The names a manager registered, in the order it took them. */
+const names = (app: object): string[] => [
+  ...(app as { __modules: Map<string, unknown> }).__modules.keys(),
+];
+
+abstract class Unnamed extends BaseModule {}
+
+/** Has the static, but is not a module. */
+class NotModule {
+  public static readonly module = 'test:NotModule';
+}
+
+/** Inherits `demo:Quota`. */
+class StrictQuota extends Quota {
+  public override allows(): boolean {
+    return false;
+  }
+}
+
+describe('modulator.ModuleManager.from', () => {
+  it('takes only the module classes of a barrel', () => {
+    const app = ModuleManager.from({
+      Notes,
+      Quota,
+      Unnamed,
+      NotModule,
+      BaseModule,
+      LIMIT: 3,
+      nothing: null,
+      default: 'demo:Default',
+    });
+    asserts.assertEquals(names(app), ['demo:Notes', 'demo:Quota']);
+    // Never called: only the compiler reads it.
+    const typeOnly = () => {
+      const count: number = app.getModule('demo:Notes').count();
+      // @ts-expect-error: not a module
+      app.getModule('test:NotModule');
+      return count;
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+
+  it('reads a barrel of files with a sub-barrel and an aliased export', () => {
+    const app = ModuleManager.from(fixtures);
+    asserts.assertEquals(names(app).sort(), [
+      'fixture:Alpha',
+      'fixture:sub:Beta',
+    ]);
+    asserts.assertStrictEquals(
+      app.getModule('fixture:sub:Beta').namespace,
+      'fixture:sub',
+    );
+    // Never called: only the compiler reads it.
+    const typeOnly = () => {
+      // @ts-expect-error: the export's name is not the module's
+      app.getModule('Renamed');
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+
+  it('counts a class exported twice once', () => {
+    const app = ModuleManager.from({ Quota, Again: Quota });
+    asserts.assertEquals(names(app), ['demo:Quota']);
+  });
+
+  it('refuses two classes with one name, a subclass included', () => {
+    class Copy extends BaseModule {
+      public static readonly module = 'demo:Quota';
+    }
+    for (
+      const action of [
+        () => ModuleManager.from([Quota, Copy]),
+        () => ModuleManager.from({ Quota, Copy }),
+        () => ModuleManager.from([Quota, StrictQuota]),
+      ]
+    ) {
+      asserts.assertEquals(code(action), [
+        'DUPLICATE_MODULE_NAME',
+        'demo:Quota',
+      ]);
+    }
+  });
+
+  it('registers a subclass alone under the name it inherits', () => {
+    const app = ModuleManager.from([StrictQuota]);
+    asserts.assertFalse(app.getModule('demo:Quota').allows());
+    asserts.assertInstanceOf(app.getModule('demo:Quota'), StrictQuota);
+  });
+
+  it('refuses what a list cannot hold at compile time', () => {
+    // Never called: only the compiler reads it.
+    const typeOnly = () => {
+      // @ts-expect-error: not a module class
+      ModuleManager.from([Quota, NotModule]);
+      // @ts-expect-error: created only by `from`
+      new ModuleManager([Quota]);
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
 });

@@ -1,5 +1,5 @@
 import { ModuleError } from '@tundralibs/modulator';
-import { app } from './modules.ts';
+import { app } from './app.ts';
 
 app.on('demo:Notes:added', (id, text) => console.log('added', id, text));
 app.on('demo:Notes:removed', (id) => console.log('removed', id));
@@ -23,7 +23,7 @@ notes.remove('1');
 attempt(() => notes.read('1'));
 attempt(() => notes.add('3', 'x'.repeat(41)));
 
-// A name that arrives as data is checked before use.
+// A name that arrives as data can be checked.
 const wanted: string = 'demo:Quota';
 if (app.hasModule(wanted)) console.log('has', wanted);
 attempt(() => app.call('demo:Notes', 'toString' as 'count'));

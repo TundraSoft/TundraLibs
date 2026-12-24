@@ -8,26 +8,16 @@ import type { EventCallback } from '@tundralibs/utils';
 import { EMITTER } from './emitter.ts';
 import type { ModuleManager } from './ModuleManager.ts';
 
-/**
- * A manager that knows no module names, so an app's own manager is assignable
- * to it. `hasModule` is a plain `boolean`, and `on`, `once` and `off` are left
- * out: they return `this`, whose `hasModule` type predicate would not be.
- */
-type UnnamedManager =
-  & Pick<
-    ModuleManager<Record<never, never>>,
-    'getModule' | 'call' | typeof EMITTER
-  >
-  & { hasModule(name: string): boolean };
-
 /** `never` for an event name with a colon: the event is the last segment. */
 type EventName<K> = K extends `${string}:${string}` ? never : K;
 
 /**
- * A module with an id and typed events. It emits under short names, and the
+ * A module with an id and typed events. It declares its id once, on the class:
+ * `public static readonly module = 'demo:Notes'`. Keep it `readonly`, or the
+ * name widens to `string`. The part after the last colon is the module name and
+ * the part before it the namespace. It emits under short names, and the
  * {@link ModuleManager} that built it emits them as `name:event`; subscribe
- * with its `on`. Declare `name` as a literal, e.g.
- * `readonly name = 'demo:Notes'`, or the full names widen to `string`.
+ * with its `on`.
  *
  * @typeParam E - Map of event names to callback signatures. Without it the
  *   module can emit nothing. A name with a colon cannot be emitted.
@@ -35,7 +25,7 @@ type EventName<K> = K extends `${string}:${string}` ? never : K;
  * @example
  * ```ts
  * class Notes extends BaseModule<{ added: (id: string) => void }> {
- *   public readonly name = 'demo:Notes';
+ *   public static readonly module = 'demo:Notes';
  *
  *   public add(id: string): void {
  *     this._emit('added', id);
@@ -54,17 +44,10 @@ export abstract class BaseModule<
 
   /**
    * The manager that built this module, to reach other modules. Its type knows
-   * no module names until the app narrows it in its own base class:
-   * `declare protected readonly _app: App;`.
+   * no module names until the module lists those it calls, with type-only
+   * imports: `declare protected readonly _app: ModuleManager<typeof Quota>;`.
    */
-  protected readonly _app: UnnamedManager;
-
-  /**
-   * The module's full identity, e.g. `demo:Notes`, and its key in the
-   * {@link ModuleManager}. The part after the last colon is the module name and
-   * the part before it the namespace. The manager refuses an empty part.
-   */
-  public abstract readonly name: string;
+  protected readonly _app: ModuleManager<never>;
 
   /**
    * @param app - The manager that builds the module.
@@ -72,6 +55,11 @@ export abstract class BaseModule<
   // deno-lint-ignore no-explicit-any
   public constructor(app: ModuleManager<any>) {
     this._app = app;
+  }
+
+  /** The class's `static module`, e.g. `demo:Notes`. */
+  public get name(): string {
+    return (this.constructor as unknown as { readonly module: string }).module;
   }
 
   /** `name` before its last colon; `undefined` when it has none. */
