@@ -31,6 +31,9 @@ const print = (...args: unknown[]): void => {
 /** The largest delay `setTimeout` takes; a larger one fires at once. */
 const MAX_DELAY = 2_147_483_647;
 
+/** What an emit with nothing to wait for returns. */
+const RESOLVED: Promise<void> = Promise.resolve();
+
 /** An entry of the running table, while the package can still change it. */
 type Running = { -readonly [K in keyof RunningEvent]: RunningEvent[K] };
 
@@ -141,9 +144,11 @@ export class Emitter {
   ): Promise<void> {
     const [owner, name] = this.__resolve(module, event);
     this.tap?.(name, args);
+    const calls = this.__calls(owner, name, event as string, args);
+    if (calls.length === 0) return RESOLVED;
     const entry: Running = { event: name, since: Date.now(), pending: 0 };
     const settled: PromiseLike<void>[] = [];
-    for (const call of this.__calls(owner, name, event as string, args)) {
+    for (const call of calls) {
       // A listener's promise, or the one of the handler told of its error.
       let work: PromiseLike<unknown> | undefined;
       try {
@@ -162,6 +167,7 @@ export class Emitter {
       this.__running.add(entry);
       settled.push(work.then(() => this.__settle(entry)));
     }
+    if (settled.length === 0) return RESOLVED;
     return Promise.all(settled).then(() => {});
   }
 

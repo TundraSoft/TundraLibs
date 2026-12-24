@@ -618,6 +618,12 @@ describe('modulator.ModuleManager strictness', () => {
     asserts.assertEquals(heard, []);
   });
 
+  it('refuses a bad event name with nothing subscribed', () => {
+    const forger = ModuleManager.from([Forger]).getModule('demo:Forger');
+    const error = asserts.assertThrows(() => forger.raw('a:b'), ModuleError);
+    asserts.assertStrictEquals(error.code, 'INVALID_EVENT_NAME');
+  });
+
   it('emits under the name it registered the class under', () => {
     const app = ModuleManager.from([Renamed, Posts]);
     const module = app.getModule('demo:Renamed');
