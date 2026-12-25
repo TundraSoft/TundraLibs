@@ -105,6 +105,10 @@ cron.start();
   name. A generated client changes its method names unless each route sets
   `openapi.operationId`: `Users_find` keeps the old one. `openapi.module.name`
   is the tag only where no `tags` are set; a route's own `tags` used to add to it.
+- **A group's root route has no trailing slash.** `app.group('/orgs')` with
+  `.get('/')` is the route `/orgs`; a module with that prefix and `@GET('/')`
+  was `/orgs/`. The path in the API document and the name `invalidateCache`
+  takes change with it.
 - **A handler that takes the context and returns something that is not a
   reply**, such as a bare string, is a 500 `RAPID_RESPONSE_INVALID`. It used
   to be an empty 204 on a plain route.
