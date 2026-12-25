@@ -36,16 +36,15 @@ the [endpoints guide](./Rapid-Endpoints.md); this guide is about the document
 and its page.)
 
 Every registered HTTP route becomes an operation. A plain `app.get()` route
-contributes its path, method and path parameters; a decorated module route
-adds what its declarations say — `summary`, `description`, `tags`,
-`operationId`, `security`, the request body from `payload(Schema)`, one
+contributes its path, method and path parameters; its `openapi` option
+adds `summary`, `description`, `tags`,
+`operationId`, `security`, and the rest comes from its declarations: the request body from `payload(Schema)`, one
 query parameter per key of `query(Schema)` and the response shape from
-`response` (see [Modules](./Rapid-Modules.md), "OpenAPI
-from the declarations"). Every operation references one shared `RapidError`
+`response` (see [Routes](./Rapid-Routes.md#what-the-api-document-says)). Every operation references one shared `RapidError`
 component for its `400`/`401`/`403`/`404`/`500` responses, so the error
 envelope is documented once.
 
-**Collections declare themselves.** `@GET(path, { paging: true })` says
+**Collections declare themselves.** `openapi: { paging: true }` says
 the route answers with a collection. It is a documentation marker and
 changes no behaviour:
 
@@ -88,16 +87,14 @@ the key warns in DEVELOPMENT — the document promises headers that will
 not arrive — but does not throw, since the marker describes the body's
 shape rather than guaranteeing a window.
 
-**`operationId` when one method serves several paths.** A list of prefixes
-or a list of paths mounts one method at more than one route, and the spec
-requires `operationId` to be unique across the document. Those operations
-are suffixed with a slug of their path — `Users_list_users`,
-`Users_list_orgCode_users` — while a method serving a single route keeps
-the plain `Module_method` form. The suffix is derived from the path rather
-than a counter, so reordering the list never renames an operation and a
-generated SDK stays stable. An explicit `operationId` is suffixed the same
-way; it is the base, not the final id. See
-[Modules](./Rapid-Modules.md), "Prefixes, namespaces, versions".
+**`operationId` when one route serves several paths.** A list of prefixes or
+paths registers one handler at more than one path, and the spec requires
+`operationId` to be unique across the document. An explicit one is then
+suffixed with a slug of each path — `listUsers_users`,
+`listUsers_orgCode_users` — and used as it is on a route with one path. The
+suffix comes from the path rather than a counter, so reordering the list
+never renames an operation and a generated SDK stays stable. See
+[Routes](./Rapid-Routes.md#several-paths-prefixes-and-groups).
 
 ```ts
 import { Application } from '@tundralibs/rapid';
@@ -195,8 +192,8 @@ declared. `bearerAuth` (HTTP bearer) is added when a route names it in
 `security`; an entry of the same name overrides it (to add `bearerFormat`,
 say). A document with no scheme left has no `securitySchemes` block.
 
-A route names the schemes that protect it — `security: ['bearerAuth']` on a
-decorated route or in `app.route()`'s `openapi` option; `security: []` marks
+A route names the schemes that protect it — `security: ['bearerAuth']` in its
+`openapi` option; `security: []` marks
 an operation deliberately public. There is no automatic link between an
 `authorize()` middleware and the document: the guard is behaviour, the
 requirement is documentation, and keeping them separate is what lets a

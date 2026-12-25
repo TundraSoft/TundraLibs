@@ -1456,8 +1456,12 @@ export const PACKAGE_DOCS: readonly (readonly [file: string, title: string])[] =
       'Context & application object — what ctx carries per transport, input, output, services, every app.* member',
     ],
     [
-      'docs/Rapid-Modules.md',
-      'Modules — decorators, binders, RapidModule, events, invoke, lifecycle, app.modules()',
+      'docs/Rapid-Routes.md',
+      'Routes — registering, options, path lists, groups, binders, socket commands',
+    ],
+    [
+      'docs/Rapid-Migration.md',
+      'Migration — moving off the removed module system, decorators and jobs',
     ],
     [
       'docs/Rapid-Testing.md',

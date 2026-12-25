@@ -84,7 +84,6 @@ const app = await Application.initialize({
 | `shutdownSignals` | list of signal names                | `[]`           | `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGBREAK`      | a listed signal calls `stop()` on a started app; bound by `start()`, released by `stop()`; nothing on Workers or in the browser  |
 | `headers`         | group                               | see below      |                                                |                                                                                                                                  |
 | `server`          | group                               | see below      |                                                |                                                                                                                                  |
-| `jobs`            | group                               | see below      |                                                |                                                                                                                                  |
 | `uploads`         | group                               | see below      |                                                |                                                                                                                                  |
 | `logger`          | group                               | see below      |                                                |                                                                                                                                  |
 | `tracer`          | group                               | absent         |                                                |                                                                                                                                  |
@@ -140,14 +139,13 @@ The id generator is `Application.requestIdGenerator` (a shared
 so it never appears in a scrape, and its recorders are one boolean check.
 With `metrics: false` no meter exists and nothing is checked at all. Every
 counter ends in `_total`; durations are millisecond histograms; labels are
-the route or command pattern, an error code, a job or channel name — never
+the route or command pattern, an error code, a channel name — never
 a raw path, message or id.
 
 | Family       | Series                                                                                                                                                                                                                                                      |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `requests`   | `rapid_requests_total{transport,action,status}`, `rapid_request_duration_ms{transport,action}` (same clock as `x-response-time` and the access line), `rapid_requests_in_flight{transport}`, `rapid_errors_total{transport,action}` (5xx)                   |
 | `errors`     | `rapid_error_codes_total{code,transport}` — every disclosed `RAPID_*` code                                                                                                                                                                                  |
-| `jobs`       | `rapid_job_runs_total{job,outcome}` (`ok`, `failed`, `skipped`, `overlap`), `rapid_job_duration_ms{job}`, `rapid_job_drift_ms{job}`                                                                                                                         |
 | `sockets`    | `rapid_socket_upgrades_total{result}`, `rapid_channel_subscriptions_total{channel,event}` (`subscribed`, `unsubscribed`, `refused`), `rapid_channel_publishes_total{channel}`                                                                               |
 | `middleware` | `rapid_middleware_events_total{middleware,event,action}` — `rateLimit rejected`, `idempotency replayed/in_flight/mismatch/released`, `session loaded/missed/saved/touched/regenerated/destroyed`, `csrf rejected`, `timeout fired`, `compress gzip/deflate` |
 | `bodies`     | `rapid_request_bytes_total{transport}` (bytes actually read), `rapid_uploads_total`                                                                                                                                                                         |
@@ -242,19 +240,6 @@ All four must be positive integers.
 comes off). `default` applies to requests that carry no version — it is not
 a fallback for an unrecognised one.
 
-## `jobs`
-
-| Key        | Type           | Default                 | Read by                                                                             |
-| ---------- | -------------- | ----------------------- | ----------------------------------------------------------------------------------- |
-| `enabled`  | `boolean`      | `true`                  | `start()` — whether this replica runs the cron scheduler. `triggerJob()` ignores it |
-| `timezone` | IANA zone name | the server's local zone | the scheduler — the zone schedules are read in. Validated at boot                   |
-
-There is no leader election: every replica with `jobs.enabled` runs every
-job. Schedules are evaluated once per minute, in `jobs.timezone` unless
-the job names its own (`app.job(…, { timezone })`,
-`@JOB(…, { timezone })`); a still-running job's next tick is skipped,
-never queued.
-
 ## `uploads`
 
 | Key                 | Type              | Default                              | Validated                                | Read by                                                                         |
@@ -284,19 +269,18 @@ which rapid owns, plus `access`.
 
 ### `logger.access`
 
-One line per HTTP request, socket frame and job firing, written after the
+One line per HTTP request and socket frame, written after the
 response is finalised (so it reports the status actually sent).
 
 | Key       | Type               | Default | Validated                                  | Meaning                                                                                   |
 | --------- | ------------------ | ------- | ------------------------------------------ | ----------------------------------------------------------------------------------------- |
 | `enabled` | `boolean`          | `true`  | —                                          | the access line only — error disclosure logging (5xx at `error`, 4xx at `debug`) stays on |
-| `skip`    | list of paths      | `[]`    | each starts with `/`; `'/x/*'` is a prefix | routed HTTP paths never logged; sockets and jobs are never skipped                        |
+| `skip`    | list of paths      | `[]`    | each starts with `/`; `'/x/*'` is a prefix | routed HTTP paths never logged; sockets are never skipped                                 |
 | `slow`    | number **seconds** | none    | positive, fractions allowed                | past it the line is a `warn` carrying `slow: true`                                        |
 | `client`  | `boolean`          | `false` | —                                          | add `remoteAddress`, `userAgent`, `referer` — personal data, so opt in                    |
 
 Line: `GET /users 200 12ms` with fields `type`, `action`, `status`, `ms`,
-`code` (when the chain threw), `matched` and `surface` (HTTP), `drift`
-(jobs), and `requestId` from the ambient scope. Levels: 5xx → `error`, 4xx →
+`code` (when the chain threw), `matched` and `surface` (HTTP), and `requestId` from the ambient scope. Levels: 5xx → `error`, 4xx →
 `warn` (an unmatched 404 stays `info`), else `info`.
 
 ## `tracer`
@@ -337,10 +321,10 @@ Full behaviour in [UI](./Rapid-UI.md).
 ## Reading configuration back
 
 - `app.option('server')` / `app.mode` / `app.port` — the resolved options.
-- `app.config` (also `ctx.config`, a module's `this.config`) — every other
+- `app.config` (also `ctx.config`) — every other
   config set: `config.get('database.pool.max')`, set name lowercased; or,
   for a programmatic app, the inline `config` record, set names as given.
-- The `config('set.key')` binder injects a value into a decorated method.
+- The `config('set.key')` binder hands a value to a bound handler.
 - `Application.yaml` is the application set; keep secrets in `.env` and
   reference them as `${VAR}`.
 

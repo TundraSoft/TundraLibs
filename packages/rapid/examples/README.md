@@ -1,7 +1,7 @@
 # Examples
 
-Runnable apps, each built to show one part of rapid in the shape a real
-project takes. Each is also an API — the same routes answer JSON to
+Four runnable apps, each built to show one part of rapid in the shape a real
+project takes. Every one is also an API — the same routes answer JSON to
 `curl` and HTML to a browser. Run them from the repo root; each file's header
 comment lists the curl calls and what to try on the page.
 

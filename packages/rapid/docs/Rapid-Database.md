@@ -1,6 +1,6 @@
 # Database access & connection pooling — best practices
 
-How to share a database connection pool across a rAPId app (modules **and**
+How to share a database connection pool across a rAPId app (handlers **and**
 middleware), with **or without** Norm, and how to stay safe under concurrency
 and pool limits.
 
@@ -13,7 +13,7 @@ and pool limits.
 ## TL;DR
 
 - **One engine = one pool. Create it ONCE, `stock` it (doctor), `inject` it
-  everywhere.** Never make a pool per request or per module.
+  everywhere.** Never make a pool per request or per file.
 - **Reads / normal ops → per-query checkout** (the default): `acquire → run →
   release`, a millisecond hold. A small pool serves huge request concurrency.
 - **Atomic writes → a transaction callback**, which pins **one** connection for
@@ -83,26 +83,22 @@ import { Doctor, label } from '@tundralibs/doctor';
 import { db } from './db.ts';
 
 export const DB = label<typeof db>('DB');
-export const registerDb = () => Doctor.stock(DB, db); // call BEFORE app.modules()
+export const registerDb = () => Doctor.stock(DB, db); // call at boot
 ```
 
 ```ts ignore
-// boot: order matters — inject() fires during module construction
-await registerDb();
-app.modules(Modules); // now every inject(DB) resolves to the one shared db
+registerDb();
+posts(app); // every inject(DB) in a handler resolves to the one shared db
 ```
 
 ### 3. Use per-query by default (best for concurrency)
 
 ```ts ignore
-class PostsModule extends BlogModule {
-  private readonly db = inject(DB); // shared instance → shared pool
-
-  // each call is a short acquire → query → release
-  list() {
-    return this.db.repo('Posts').find({ '@published': true });
-  }
-}
+// each call is a short acquire → query → release
+app.get('/posts', async () => {
+  const { data } = await inject(DB).repo('Posts').find({ '@published': true });
+  return { content: data };
+});
 ```
 
 ### 4. Transactions — only for atomic units, and keep them tight
@@ -146,7 +142,7 @@ export const engine = new PostgresEngine('app', {
 ```ts ignore
 import { Doctor, label } from '@tundralibs/doctor';
 export const DB = label<typeof engine>('DB');
-Doctor.stock(DB, engine); // before app.modules()
+Doctor.stock(DB, engine); // at boot
 // ...anywhere: const engine = inject(DB);
 ```
 
@@ -178,10 +174,10 @@ await engine.transaction(async (tx) => {
 
 ---
 
-## Sharing across modules AND middleware
+## Sharing across handlers AND middleware
 
-`inject(DB)` works anywhere in a request, not just module fields — rAPId pins
-the app's doctor container into the request's ambient scope, so it resolves even
+`inject(DB)` works anywhere in a request — rAPId pins the
+app's doctor container into the request's ambient scope, so it resolves even
 after an `await`. So auth/middleware hit the **same** pool:
 
 ```ts ignore
@@ -221,7 +217,7 @@ connection, `max` concurrent transactions saturate the pool. So:
 
 - No `await` on non-DB work inside a transaction (HTTP, sleeps, locks, other
   services). Do slow work **before** `begin`.
-- Scope to the smallest unit; never span a whole request or module chain.
+- Scope to the smallest unit; never span a whole request.
 - The engine's tx-timeout auto-rollback is a safety net, not a plan.
 
 **Never pin a connection for a whole request.** "Request-scoped connection" (one
@@ -249,7 +245,7 @@ check. rAPId does not own the pool: `await norm.disconnect()` (or
 
 | Do                                                       | Don't                                          |
 | -------------------------------------------------------- | ---------------------------------------------- |
-| One engine/Norm, `stock` once, `inject` everywhere       | A pool per request/module                      |
+| One engine/Norm, `stock` once, `inject` everywhere       | A pool per request                             |
 | Per-query (`execute` / `repo.*`) for reads/simple writes | Pin one connection for a whole request         |
 | `transaction(fn)` for atomic units, kept tight           | `await` external I/O inside a transaction      |
 | `max ≈ DB max / replicas`, short `acquireTimeoutSeconds` | `max` = concurrent-request count; `acquire: 0` |
