@@ -2444,6 +2444,30 @@ describe('rapid.Application.onStop', () => {
       asserts.assertStringIncludes(refused.message, 'create a new Application');
     }
   });
+
+  it('a hook that throws rejects stop() with a RapidError, and the app is stopped all the same — listening or fetch-only', async () => {
+    for (const listens of [true, false]) {
+      const app = await Application.initialize({
+        name: 'on-stop-throws',
+        server: { port: 0, hostname: '127.0.0.1', requireResponse: false },
+        logger: { handlers: [] },
+      });
+      const boom = new Error('boom');
+      app.onStop(() => {
+        throw boom;
+      });
+      app.get('/', () => ({ content: 'x' }));
+      if (listens) await app.start();
+      else await (await app.fetch(new Request('http://app/'))).text();
+      const error = await asserts.assertRejects(() => app.stop(), RapidError);
+      asserts.assertStrictEquals(error.cause, boom);
+      asserts.assertThrows(
+        () => app.fetch(new Request('http://app/')),
+        RapidError,
+        'fetch() after stop()',
+      );
+    }
+  });
 });
 
 // ==========================================================================

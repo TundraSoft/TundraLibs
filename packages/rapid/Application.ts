@@ -2553,8 +2553,13 @@ export class Application<S extends RapidContextState = RapidContextState>
       if (this.__ownedUploadPath !== undefined) {
         await remove(this.__ownedUploadPath).catch(() => {});
       }
-      await this.__runStopHooks(); // served through fetch(), never listened
-      this.__stopped = true;
+      try {
+        await this.__runStopHooks(); // served through fetch(), never listened
+      } catch (error) {
+        throw RapidError.from(error);
+      } finally {
+        this.__stopped = true;
+      }
       return this;
     }
     // The graceful-drain window handed to the HTTP transport; the nuclear
