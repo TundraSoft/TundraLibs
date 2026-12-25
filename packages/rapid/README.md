@@ -331,6 +331,10 @@ app.post('/orgs/:code:/people', async (ctx) => {
 });
 ```
 
+`invalidateCache()` takes the method and the path as registered. A name no
+route with `cache` has is a throw in DEVELOPMENT, one warning per name in
+PRODUCTION.
+
 The key is route · version · surface · every path param, extended (never
 replaced) by the `key` binders — `query()`, `paging()`, `header()`,
 `cookie()`, `auth()`, `config()`. The lookup runs **after** `access`, so a

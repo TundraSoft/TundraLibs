@@ -300,6 +300,8 @@ export class Application<S extends RapidContextState = RapidContextState>
   private __accessSummarised = false;
   /** The cache store (see {@link cache}); `undefined` until bound. */
   private __cache?: RapidCacheStore;
+  /** The names {@link invalidateCache} already warned about. */
+  private readonly __unknownCached = new Set<string>();
   /** The pub/sub adapter (see {@link pubsub}); `undefined` until bound. */
   private __pubsub?: PubSubAdapter;
   /** Set by {@link websocket}: the socket is served by a server the app does not own. */
@@ -951,7 +953,12 @@ export class Application<S extends RapidContextState = RapidContextState>
    * version, params and key values it was stored under. What a write handler calls after it
    * changed what a cached read answers.
    *
-   * @throws {RapidError} RAPID_CACHE_UNBOUND when no store is bound.
+   * `action` is the route as registered, `:params:` and all. A name no
+   * route with `cache` has is a mistake: refused in DEVELOPMENT, one
+   * warning per name in PRODUCTION.
+   *
+   * @throws {RapidError} RAPID_CACHE_UNBOUND when no store is bound;
+   *   RAPID_CONFIG in DEVELOPMENT when no cached route is called `action`.
    */
   public async invalidateCache(action: string): Promise<void> {
     if (this.__cache === undefined) {
@@ -960,6 +967,21 @@ export class Application<S extends RapidContextState = RapidContextState>
           'invalidateCache() needs a cache store — call app.cache(store)',
         details: { action },
       });
+    }
+    if (
+      !this.__routes.some((r) =>
+        r.cache !== undefined && `${r.method} ${r.path}` === action
+      )
+    ) {
+      const message =
+        `invalidateCache('${action}'): no route with cache has that name — use the method and the path as registered, e.g. 'GET /orgs/:code:'`;
+      if (this.mode === 'DEVELOPMENT') {
+        throw new RapidError('RAPID_CONFIG', { message, details: { action } });
+      }
+      if (!this.__unknownCached.has(action)) {
+        this.__unknownCached.add(action);
+        this.log.warn(message, { action });
+      }
     }
     await this.__cache.invalidate({ prefix: cachePrefix(action) });
   }

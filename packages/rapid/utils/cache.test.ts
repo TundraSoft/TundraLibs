@@ -424,6 +424,34 @@ describe('rapid.cache: the declaration and the store', () => {
     );
   });
 
+  it('invalidateCache() with a name no cached route has: refused in DEVELOPMENT, one warning per name in PRODUCTION', async () => {
+    const routes = (app: Application) =>
+      app.get('/x/:id:', { cache: { seconds: 60 } }, () => ({ content: {} }))
+        .get('/plain', () => ({ content: {} }));
+    const dev = await boot('DEVELOPMENT');
+    routes(dev);
+    for (const name of ['GET /x/7', 'GET /plain', '/x/:id:']) {
+      const error = await asserts.assertRejects(
+        () => dev.invalidateCache(name),
+        RapidError,
+        `'${name}'`,
+      );
+      asserts.assertEquals(error.code, 'RAPID_CONFIG');
+    }
+    await dev.invalidateCache('GET /x/:id:');
+
+    const prod = await boot('PRODUCTION');
+    routes(prod);
+    const warned: unknown[] = [];
+    prod.log.warn = (_message: string, context?: Record<string, unknown>) => {
+      warned.push(context?.action);
+    };
+    for (
+      const name of ['GET /x/7', 'GET /x/7', 'GET /plain', 'GET /x/:id:']
+    ) await prod.invalidateCache(name);
+    asserts.assertEquals(warned, ['GET /x/7', 'GET /plain']);
+  });
+
   it('the audit and OpenAPI show the cache policy', async () => {
     const app = await boot();
     app.get(
