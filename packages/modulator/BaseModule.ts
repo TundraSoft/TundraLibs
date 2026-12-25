@@ -28,7 +28,8 @@ type Payload<D> = undefined extends D ? [data?: D] : [data: D];
  * A module that emits lists its events in `static events`: each name with a
  * line of text about it. The manager reads the table when it registers the
  * class, and an event that is not in it can be neither emitted nor subscribed
- * to. Annotated `Record<keyof E, string>`, it has to match `E`.
+ * to. Annotated `Record<keyof E, string>`, it has to match `E`. At run time
+ * names are matched ignoring case and reported as declared here.
  *
  * @typeParam E - Map of event names to payload types, `void` for an event
  *   without one. Without the map the module can emit nothing. `*` and a name

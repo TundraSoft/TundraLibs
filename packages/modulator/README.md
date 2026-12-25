@@ -79,10 +79,31 @@ misses an event or has one too many.
   events type without a table; the first emit does, or the first subscription
   to one of its events.
 - The manager reads the table once, when it registers the class, without
-  building the module. A key that is empty, has a colon or is `*` is refused
-  then, with `INVALID_EVENT_NAME`.
+  building the module. It then refuses a key that is empty, has a colon or is
+  `*` with `INVALID_EVENT_NAME`.
 - A subclass inherits the table. One with a table of its own lists every event,
   its parent's too.
+
+### Names in any case
+
+At run time the names of modules and events are matched ignoring case, wherever
+one is given: `hasModule`, `getModule`, `call`, `on`, `once`, `off`, `_emit`,
+`_emitSync` and the `emit` of a test harness. What comes back is the name as
+declared, in `module.name`, in an event's `name` and in errors; only a name that
+matches nothing is reported as it was given. Two classes, or two events of one
+table, whose names differ only in case are refused when registering. Method
+names are matched exactly.
+
+This helps only a name held as a plain `string`, on a loosely typed manager. The
+compiler compares names as they are written, so typed code has to use the
+declared one.
+
+```ts
+import type { ModuleClass, ModuleManager } from '@tundralibs/modulator';
+declare const loose: ModuleManager<ModuleClass>;
+const wanted: string = 'DEMO:NOTES'; // from a URL, a queue or a file
+if (loose.hasModule(wanted)) console.log(loose.getModule(wanted).name); // demo:Notes
+```
 
 ### What a listener gets
 
@@ -212,11 +233,12 @@ belongs in them. `call` reaches public methods only, so give a private method it
 | Code                    | When                                             |
 | ----------------------- | ------------------------------------------------ |
 | `INVALID_MODULE_NAME`   | a name has an empty part, such as `a::b`         |
-| `DUPLICATE_MODULE_NAME` | two classes have the same name                   |
+| `DUPLICATE_MODULE_NAME` | two classes have the same name, ignoring case    |
 | `MODULE_NOT_FOUND`      | no module under the name                         |
 | `MODULE_BUILD_CYCLE`    | constructors ask for each other                  |
 | `METHOD_NOT_FOUND`      | `call` got something that is not a public method |
 | `INVALID_EVENT_NAME`    | something no event can be named, such as `a:b`   |
+| `DUPLICATE_EVENT_NAME`  | two events of a table differ only in case        |
 | `EVENT_NOT_FOUND`       | the event is not in the module's `static events` |
 | `MODULE_NOT_BUILT`      | an emit from a constructor, or a hand-built one  |
 

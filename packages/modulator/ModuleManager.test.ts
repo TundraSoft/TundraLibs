@@ -679,9 +679,10 @@ describe('modulator.ModuleManager strictness', () => {
 });
 
 /** The names a manager registered, in the order it took them. */
-const names = (app: object): string[] => [
-  ...(app as { __modules: Map<string, unknown> }).__modules.keys(),
-];
+const names = (app: object): string[] => {
+  const { __modules } = app as { __modules: Map<string, { name: string }> };
+  return [...new Set(__modules.values())].map(({ name }) => name);
+};
 
 abstract class Unnamed extends BaseModule {}
 
@@ -1311,6 +1312,139 @@ describe('modulator.ModuleManager event table', () => {
       // @ts-expect-error: a table holds text
       ModuleManager.from([Untexted]);
       return [Missing, Extra];
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+});
+
+describe('modulator.ModuleManager names in any case', () => {
+  it('finds, builds once and calls a module, exact methods only', () => {
+    const app = manager();
+    const loose: ModuleManager<ModuleClass> = app;
+    built = 0;
+    for (const name of ['DEMO:NOTES', 'demo:notes', 'dEmO:nOtEs']) {
+      asserts.assert(loose.hasModule(name));
+      asserts.assertStrictEquals(loose.call(name, 'count'), 0);
+      asserts.assertStrictEquals(
+        loose.getModule(name),
+        app.getModule('demo:Notes'),
+      );
+      asserts.assertStrictEquals(loose.getModule(name).name, 'demo:Notes');
+      asserts.assertEquals(
+        code(() => loose.call(name, 'COUNT')),
+        ['METHOD_NOT_FOUND', 'demo:Notes'],
+      );
+    }
+    asserts.assertStrictEquals(built, 1);
+    asserts.assertFalse(loose.hasModule('DEMO:NOPE'));
+  });
+
+  it('subscribes, unsubscribes and reports the declared name', async () => {
+    const app = ModuleManager.from([Cart]);
+    const loose: ModuleManager<ModuleClass> = app;
+    const cart = app.getModule('demo:Cart');
+    const heard: string[] = [];
+    const one = ({ name }: ModuleEvent) => heard.push(`one ${name}`);
+    const all = ({ name }: ModuleEvent) => heard.push(`all ${name}`);
+    const once = ({ name }: ModuleEvent) => heard.push(`once ${name}`);
+    loose.on('DEMO:CART:ADDED', one).on('Demo:cart:*', all)
+      .once('demo:Cart:ADDED', once);
+    // The same listener under the same event, so it is added once.
+    loose.on('demo:Cart:added', one);
+    cart.add('1');
+    asserts.assertEquals(heard.splice(0), [
+      'one demo:Cart:added',
+      'once demo:Cart:added',
+      'all demo:Cart:added',
+    ]);
+    loose.once('demo:cart:added', once).off('DEMO:cart:Added', [one, once])
+      .off('DEMO:CART:*', all);
+    cart.add('2');
+    asserts.assertEquals(heard, []);
+
+    const slow = gate();
+    const failed: string[] = [];
+    app.onListenerError((event) => failed.push(event));
+    loose.on('DEMO:CART:ADDED', () => slow.promise);
+    cart.add('3');
+    asserts.assertEquals(table(app), [['demo:Cart:added', 1]]);
+    slow.fail(new Error('boom'));
+    await app.idle();
+    asserts.assertEquals(failed, ['demo:Cart:added']);
+  });
+
+  it('emits an event under its declared name', async () => {
+    const app = ModuleManager.from([Lamp]);
+    const heard: string[] = [];
+    app.on('demo:Lamp:on', ({ name }) => heard.push(name));
+    await app.getModule('demo:Lamp').raw('ON');
+    await app.getModule('demo:Lamp').rawAndWait('On');
+    asserts.assertEquals(heard, ['demo:Lamp:on', 'demo:Lamp:on']);
+  });
+
+  it('reports the declared name of the module in errors', () => {
+    class Ring extends Loose {
+      public static readonly module = 'demo:Ring';
+      public readonly other = this._app.getModule('DEMO:RING');
+    }
+    const app: ModuleManager<ModuleClass> = ModuleManager.from([Cart, Ring]);
+    for (
+      const [action, expected] of [
+        [() => app.on('DEMO:CART:gone', () => {}), 'EVENT_NOT_FOUND'],
+        [() => app.on('DEMO:CART:', () => {}), 'INVALID_EVENT_NAME'],
+      ] as const
+    ) {
+      asserts.assertEquals(code(action), [expected, 'demo:Cart']);
+    }
+    asserts.assertEquals(
+      code(() => app.getModule('Demo:ring')),
+      ['MODULE_BUILD_CYCLE', 'demo:Ring'],
+    );
+  });
+
+  it('refuses two classes whose names differ only in case', () => {
+    class Upper extends BaseModule {
+      public static readonly module = 'demo:Links';
+    }
+    class Lower extends BaseModule {
+      public static readonly module = 'demo:links';
+    }
+    asserts.assertEquals(
+      code(() => ModuleManager.from([Upper, Lower])),
+      ['DUPLICATE_MODULE_NAME', 'demo:links'],
+    );
+    asserts.assertEquals(
+      code(() => ModuleManager.from({ Lower, Upper })),
+      ['DUPLICATE_MODULE_NAME', 'demo:Links'],
+    );
+    asserts.assertEquals(names(ModuleManager.from({ Upper, Again: Upper })), [
+      'demo:Links',
+    ]);
+  });
+
+  it('refuses two events of a table that differ only in case', () => {
+    class Twice extends BaseModule {
+      public static readonly module = 'demo:Twice';
+      public static readonly events = { Added: '', ADDED: '' };
+    }
+    const error = asserts.assertThrows(
+      () => ModuleManager.from([Twice]),
+      ModuleError,
+    );
+    asserts.assertEquals(missing(error), [
+      'DUPLICATE_EVENT_NAME',
+      'demo:Twice',
+      'ADDED',
+    ]);
+  });
+
+  it('still takes only the declared name where names are typed', () => {
+    // Never called: only the compiler reads it.
+    const typeOnly = (app: ModuleManager<typeof Cart>) => {
+      // @ts-expect-error: not as declared
+      app.getModule('demo:cart');
+      // @ts-expect-error: not as declared
+      app.on('demo:Cart:Added', () => {});
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
   });

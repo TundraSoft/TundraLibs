@@ -163,6 +163,12 @@ describe('modulator.testing.harness emit', () => {
     asserts.assertEquals(seen, [boom]);
   });
 
+  it('takes a name in any case and records the declared one', async () => {
+    const h: Harness<ModuleClass> = harness([Notes]);
+    await h.emit('DEMO:NOTES:ADDED', { id: '1', text: '' });
+    asserts.assertEquals(recorded(h), [added('1', '')]);
+  });
+
   it('refuses a name no module can emit', () => {
     const h: Harness<ModuleClass> = harness([Notes]);
     for (

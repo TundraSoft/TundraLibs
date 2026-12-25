@@ -16,10 +16,22 @@ export type Listener = (event: ModuleEvent) => unknown;
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   typeof (value as { then?: unknown } | null | undefined)?.then === 'function';
 
+/**
+ * The value under `key`, or under its lowercase form when there is none. `map`
+ * holds each of its names twice: as declared and in lowercase.
+ */
+export const find = <V>(
+  map: ReadonlyMap<string, V>,
+  key: unknown,
+): V | undefined =>
+  map.get(key as string) ??
+    (typeof key === 'string' ? map.get(key.toLowerCase()) : undefined);
+
 /** What a manager knows of a module it registered. */
 export type Owner = {
+  /** As declared. */
   readonly name: string;
-  /** Each event of the class's table to its full name. */
+  /** Each event of the class's table to its full name; read with `find`. */
   readonly events: ReadonlyMap<string, string>;
 };
 
@@ -263,7 +275,7 @@ export class Emitter {
   private __resolve(module: object, event: unknown): [string, string] {
     const owner = this.__owners.get(module);
     if (owner === undefined) throw notBuilt(module);
-    const name = owner.events.get(event as string);
+    const name = find(owner.events, event);
     if (name === undefined) {
       throw new ModuleError(
         isEventName(event) ? 'EVENT_NOT_FOUND' : 'INVALID_EVENT_NAME',

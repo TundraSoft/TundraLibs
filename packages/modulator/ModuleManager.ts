@@ -9,6 +9,7 @@ import { BaseModule } from './BaseModule.ts';
 import {
   addEmitter,
   emitterOf,
+  find,
   isEventName,
   type Listener,
   type Owner,
@@ -60,7 +61,12 @@ const register = (type: Concrete, name: string): Registered => {
     if (!isEventName(event)) {
       throw new ModuleError('INVALID_EVENT_NAME', { module: name, event });
     }
-    events.set(event, `${name}:${event}`);
+    const lower = event.toLowerCase();
+    if (events.has(lower)) {
+      throw new ModuleError('DUPLICATE_EVENT_NAME', { module: name, event });
+    }
+    const full = `${name}:${event}`;
+    events.set(event, full).set(lower, full);
   }
   return { name, events, type };
 };
@@ -90,6 +96,11 @@ const methodOf = (module: BaseModule, name: unknown): Fn | undefined => {
  * An app's modules by name, created with {@link ModuleManager.from}. Each is
  * built on first use, with the manager as its constructor argument, and that
  * instance is kept as long as the manager.
+ *
+ * Names of modules and events are matched ignoring case and always reported as
+ * declared. The compiler compares them as written, so this helps only a name
+ * known as a `string`, on a loosely typed manager. Method names are matched
+ * exactly.
  *
  * The manager also emits what its modules `_emit`, under `name:event`, with the
  * name it registered the class under; only its own listeners hear it, first
@@ -126,9 +137,10 @@ export class ModuleManager<C extends ModuleClass> {
    *
    * @param classes - The module classes.
    * @throws {@link ModuleError} `INVALID_MODULE_NAME` for a name with an empty
-   *   part between colons, `DUPLICATE_MODULE_NAME` for two classes with one
-   *   name, and `INVALID_EVENT_NAME` for a key of a `static events` that is
-   *   empty, has a colon or is `*`.
+   *   part between colons, `DUPLICATE_MODULE_NAME` for two classes whose
+   *   names are equal ignoring case, `INVALID_EVENT_NAME` for a key of a
+   *   `static events` that is empty, has a colon or is `*`, and
+   *   `DUPLICATE_EVENT_NAME` for two keys that differ only in case.
    */
   public static from<C extends ModuleClass>(
     classes: readonly C[],
@@ -145,6 +157,7 @@ export class ModuleManager<C extends ModuleClass> {
     return new ModuleManager(source);
   }
 
+  /** Read with `find`. */
   private readonly __modules = new Map<string, Registered>();
   private readonly __built = new Map<string, BaseModule>();
   private readonly __building = new Set<string>();
@@ -159,18 +172,21 @@ export class ModuleManager<C extends ModuleClass> {
         throw new ModuleError('INVALID_MODULE_NAME', { module: name });
       }
       // One class exported twice is one module.
-      const known = this.__modules.get(name);
+      const lower = name.toLowerCase();
+      const known = this.__modules.get(lower);
       if (known?.type === found) continue;
       if (known !== undefined) {
         throw new ModuleError('DUPLICATE_MODULE_NAME', { module: name });
       }
-      this.__modules.set(name, register(found, name));
+      const entry = register(found, name);
+      this.__modules.set(name, entry).set(lower, entry);
     }
   }
 
   /**
    * Adds a listener, or each listener of an array, for `name:event`. The module
-   * need not be built yet, and subscribing does not build it.
+   * need not be built yet, and subscribing does not build it. The listener is
+   * kept under the declared name, so any casing reaches the same listeners.
    *
    * A listener gets one {@link ModuleEvent}, the same frozen object as every
    * other listener of that emit. For `name:*` it hears every event of that
@@ -188,8 +204,7 @@ export class ModuleManager<C extends ModuleClass> {
     callback: ListenerOf<C, K>,
   ): this {
     this.__checkListener('on', event, callback);
-    this.__checkEvent(event);
-    emitterOf(this).on(event, callback as Listener);
+    emitterOf(this).on(this.__declared(event), callback as Listener);
     return this;
   }
 
@@ -204,8 +219,7 @@ export class ModuleManager<C extends ModuleClass> {
     callback: ListenerOf<C, K>,
   ): this {
     this.__checkListener('once', event, callback);
-    this.__checkEvent(event);
-    emitterOf(this).once(event, callback as Listener);
+    emitterOf(this).once(this.__declared(event), callback as Listener);
     return this;
   }
 
@@ -221,8 +235,7 @@ export class ModuleManager<C extends ModuleClass> {
     callback: ListenerOf<C, K>,
   ): this {
     this.__checkListener('off', event, callback);
-    this.__checkEvent(event);
-    emitterOf(this).off(event, callback as Listener);
+    emitterOf(this).off(this.__declared(event), callback as Listener);
     return this;
   }
 
@@ -258,9 +271,9 @@ export class ModuleManager<C extends ModuleClass> {
     return emitterOf(this).idle(limit);
   }
 
-  /** Whether a module is registered under `name`. */
+  /** Whether a module is registered under `name`, ignoring case. */
   public hasModule(name: string): boolean {
-    return this.__modules.has(name);
+    return find(this.__modules, name) !== undefined;
   }
 
   /**
@@ -271,12 +284,7 @@ export class ModuleManager<C extends ModuleClass> {
    *   and `MODULE_BUILD_CYCLE` when it is asked for while being built.
    */
   public getModule<N extends ModuleName<C>>(name: N): Instance<C, N> {
-    let module = this.__built.get(name);
-    if (module === undefined) {
-      module = this.__build(name);
-      this.__built.set(name, module);
-    }
-    return module as Instance<C, N>;
+    return (this.__built.get(name) ?? this.__build(name)) as Instance<C, N>;
   }
 
   /**
@@ -302,7 +310,8 @@ export class ModuleManager<C extends ModuleClass> {
     const module = this.getModule(name) as BaseModule;
     const found = methodOf(module, method);
     if (found === undefined) {
-      throw new ModuleError('METHOD_NOT_FOUND', { module: name, method });
+      const declared = find(this.__modules, name)!.name;
+      throw new ModuleError('METHOD_NOT_FOUND', { module: declared, method });
     }
     return found.apply(module, args);
   }
@@ -320,42 +329,51 @@ export class ModuleManager<C extends ModuleClass> {
     }
   }
 
-  /** Refuses a name no registered module emits under. */
-  private __checkEvent(event: string): void {
+  /** `event` as declared; refuses a name no registered module emits under. */
+  private __declared(event: string): string {
     const colon = typeof event === 'string' ? event.lastIndexOf(':') : -1;
     const module = colon === -1 ? '' : event.slice(0, colon);
+    const owner = find(this.__modules, module);
     if (colon === -1 || colon === event.length - 1) {
       throw new ModuleError('INVALID_EVENT_NAME', {
-        module,
+        module: owner?.name ?? module,
         event: String(event),
       });
     }
-    const owner = this.__modules.get(module);
     if (owner === undefined) {
       throw new ModuleError('MODULE_NOT_FOUND', { module });
     }
     const bare = event.slice(colon + 1);
-    if (bare !== '*' && !owner.events.has(bare)) {
-      throw new ModuleError('EVENT_NOT_FOUND', { module, event: bare });
+    if (bare === '*') return `${owner.name}:*`;
+    const declared = find(owner.events, bare);
+    if (declared === undefined) {
+      throw new ModuleError('EVENT_NOT_FOUND', {
+        module: owner.name,
+        event: bare,
+      });
     }
+    return declared;
   }
 
-  /** A new instance of the module under `name`, able to emit. */
+  /** The module under `name` in any casing, built if it is not yet. */
   private __build(name: string): BaseModule {
-    const owner = this.__modules.get(name);
+    const owner = find(this.__modules, name);
     if (owner === undefined) {
       throw new ModuleError('MODULE_NOT_FOUND', { module: name });
     }
-    if (this.__building.has(name)) {
-      throw new ModuleError('MODULE_BUILD_CYCLE', { module: name });
+    const built = this.__built.get(owner.name);
+    if (built !== undefined) return built;
+    if (this.__building.has(owner.name)) {
+      throw new ModuleError('MODULE_BUILD_CYCLE', { module: owner.name });
     }
-    this.__building.add(name);
+    this.__building.add(owner.name);
     try {
       const module = new owner.type(this);
       emitterOf(this).register(module, owner);
+      this.__built.set(owner.name, module);
       return module;
     } finally {
-      this.__building.delete(name);
+      this.__building.delete(owner.name);
     }
   }
 }
