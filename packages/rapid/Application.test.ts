@@ -2642,9 +2642,8 @@ describe('rapid.Application bound handlers', () => {
       asserts.assertEquals(p['/users/{id}']!.get!.security, [{
         bearerAuth: [],
       }]); // the group's
-      // `post('/')` under prefix `/users` registers the joined `/users/` —
-      // the document shows the path as registered.
-      const create = p['/users/']!.post!;
+      // `post('/')` under prefix `/users` is the prefix itself.
+      const create = p['/users']!.post!;
       // Route-level `[]` overrides the group's → public.
       asserts.assertEquals(create.security, []);
       asserts.assertEquals(

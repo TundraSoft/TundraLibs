@@ -104,8 +104,11 @@ app.group(['', '/:orgCode:'], { access: 'Users:READ' })
   none of the paths is `RAPID_CONFIG`.
 - An explicit `operationId` gets a suffix per path, because the document needs
   each to be unique: `findUser_users_id` and `findUser_orgCode_users_id`.
-- An empty list, a repeated path, or a prefix that is neither empty nor starts
-  with `/` is `RAPID_CONFIG`.
+- In a group, `/` and an empty path are the prefix itself:
+  `app.group('/orgs').get('/', …)` is `GET /orgs`, the name
+  `invalidateCache()` and `compose` find it by.
+- An empty list, a repeated path, or a prefix or path that is neither empty nor
+  starts with `/` is `RAPID_CONFIG`.
 
 A group shares `version`, `access`, `layout`, `apiOnly`, `uiOnly` and
 `openapi`. The route's own value wins; `openapi.tags` add up, and `layout`

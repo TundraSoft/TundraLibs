@@ -215,7 +215,7 @@ describe('rapid.cli routes', () => {
         'VERB  PATH         VERSION  SURFACE  ACCESS',
         'GET   /plain       -        both     public',
         'GET   /page        -        ui       Posts:READ',
-        'POST  /stock/      v2       api      public',
+        'POST  /stock       v2       api      public',
         'POST  /stock/:id:  v2       api      public',
       ]);
       const json: string[] = [];

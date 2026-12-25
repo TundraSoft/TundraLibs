@@ -1584,8 +1584,8 @@ export class Application<S extends RapidContextState = RapidContextState>
    *
    * A route's own option wins over the group's; `openapi.tags` add up, and
    * `layout` reaches only the routes with a template. A LIST of prefixes
-   * registers every route under each. The group's middleware runs before a
-   * route's own.
+   * registers every route under each; the path `/` is the prefix itself. The
+   * group's middleware runs before a route's own.
    *
    * @throws {RapidError} RAPID_CONFIG when a prefix is neither empty nor
    *   starts with `/`, the list is empty, or a middleware is not a function.

@@ -86,7 +86,8 @@ export function splitChain<O extends object>(
 
 /**
  * One path or a list of them, checked: not empty, no repeats, each starting
- * with `/` once its prefix is joined on. Every prefix takes every path.
+ * with `/`, or empty under a prefix. Every prefix takes every path; `/` and an
+ * empty path are the prefix itself.
  *
  * @throws {RapidError} RAPID_CONFIG naming the offending path or prefix.
  */
@@ -109,10 +110,20 @@ export function joinPaths(
     refuse(`${where}: prefix '${bad}' must be empty or start with '/'`);
   }
   const paths = list('path', path);
+  const loose = paths.find((p) => p !== '' && !p.startsWith('/'));
+  if (loose !== undefined) {
+    const under = prefixes.find((p) => p !== '');
+    refuse(
+      `${where}: route path '${loose}' must start with '/'` +
+        (under === undefined ? '' : ` to join the prefix '${under}'`),
+    );
+  }
   // A doubled separator would be recorded, and documented, as a URL the
   // router never matches.
   const joined = prefixes.flatMap((p) =>
-    paths.map((own) => (p + own).replace(/\/{2,}/g, '/'))
+    paths.map((own) =>
+      (p !== '' && own === '/' ? p : p + own).replace(/\/{2,}/g, '/')
+    )
   );
   if (joined.some((p) => !p.startsWith('/'))) {
     refuse(`${where}: route path must start with '/'`);

@@ -165,6 +165,33 @@ describe('group()', () => {
     asserts.assertEquals((await client(app).get('/v1/users')).status, 200);
   });
 
+  it("records its own path for '/' and for an empty path", async () => {
+    const app = await boot();
+    app.group('/orgs').get('/', ok).post('', ok);
+    app.group('').get('/', ok);
+    app.group('/').put('/', ok);
+    asserts.assertEquals(app.routes.map((r) => r.path), [
+      '/orgs',
+      '/orgs',
+      '/',
+      '/',
+    ]);
+    const http = client(app);
+    asserts.assertEquals((await http.get('/orgs')).status, 200);
+    asserts.assertEquals((await http.get('/orgs/')).status, 200);
+    refused(() => app.group('/x').get(['', '/'], ok), "'/x' is listed twice");
+  });
+
+  it('refuses a path without its slash, naming the prefix', async () => {
+    const app = await boot();
+    refused(
+      () => app.group(['', '/admin']).get('users', ok),
+      "route path 'users' must start with '/' to join the prefix '/admin'",
+    );
+    refused(() => app.group('').get('', ok), "must start with '/'");
+    asserts.assertEquals(app.routes, []);
+  });
+
   it('refuses a bad prefix and a middleware nobody called', async () => {
     const app = await boot();
     refused(() => app.group('admin'), "prefix 'admin'");
