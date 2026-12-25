@@ -5,7 +5,7 @@ import { BaseModule } from './BaseModule.ts';
 import { ModuleError } from './errors/mod.ts';
 import * as fixtures from './fixtures/barrel/mod.ts';
 import { ModuleManager } from './ModuleManager.ts';
-import { harness, stub } from './testing/mod.ts';
+import { type Harness, harness, stub } from './testing/mod.ts';
 import type {
   EventsOf,
   ModuleClass,
@@ -1317,6 +1317,20 @@ describe('modulator.ModuleManager event table', () => {
   });
 });
 
+/** Declares its event with a capital, and emits what it is given. */
+class Links extends BaseModule<{ Created: void }> {
+  public static readonly module = 'demo:Links';
+  public static readonly events = { Created: '' };
+
+  public raw(event: string): Promise<void> {
+    return this._emit(event as 'Created');
+  }
+
+  public rawAndWait(event: string): Promise<this> {
+    return this._emitSync(event as 'Created');
+  }
+}
+
 describe('modulator.ModuleManager names in any case', () => {
   it('finds, builds once and calls a module, exact methods only', () => {
     const app = manager();
@@ -1380,6 +1394,61 @@ describe('modulator.ModuleManager names in any case', () => {
     await app.getModule('demo:Lamp').raw('ON');
     await app.getModule('demo:Lamp').rawAndWait('On');
     asserts.assertEquals(heard, ['demo:Lamp:on', 'demo:Lamp:on']);
+  });
+
+  it('hears an event declared with capitals under any casing', () => {
+    const app = ModuleManager.from([Links]);
+    const loose: ModuleManager<ModuleClass> = app;
+    const heard: string[] = [];
+    for (const event of ['created', 'CREATED', 'Created']) {
+      loose.on(`demo:Links:${event}`, ({ name }) => heard.push(name));
+    }
+    app.getModule('demo:Links').raw('Created');
+    asserts.assertEquals(heard, Array(3).fill('demo:Links:Created'));
+  });
+
+  it('removes a listener of such an event under another casing', () => {
+    const app = ModuleManager.from([Links]);
+    const loose: ModuleManager<ModuleClass> = app;
+    const heard: string[] = [];
+    const gone = () => heard.push('gone');
+    const goneOnce = () => heard.push('gone once');
+    loose.on('demo:Links:CREATED', gone).once('demo:Links:Created', goneOnce)
+      .on('demo:Links:Created', () => heard.push('kept'));
+    loose.off('demo:Links:created', [gone, goneOnce]);
+    app.getModule('demo:Links').raw('Created');
+    asserts.assertEquals(heard, ['kept']);
+  });
+
+  it('emits such an event under any casing as declared', async () => {
+    const h: Harness<ModuleClass> = harness([Links]);
+    const links = h.app.getModule('demo:Links') as Links;
+    const heard: string[] = [];
+    h.app.on('demo:Links:Created', ({ name }) => heard.push(name));
+    await links.raw('created');
+    await links.rawAndWait('CREATED');
+    await h.emit('demo:Links:cREATED');
+    const expected = Array(3).fill('demo:Links:Created');
+    asserts.assertEquals(heard, expected);
+    asserts.assertEquals(h.events.map(({ name }) => name), expected);
+  });
+
+  it('refuses an event that matches none in any casing', () => {
+    const app = ModuleManager.from([Links]);
+    const loose: ModuleManager<ModuleClass> = app;
+    for (const event of ['Creatd', 'creatd', 'CREATED2']) {
+      for (
+        const action of [
+          () => loose.on(`demo:Links:${event}`, () => {}),
+          () => app.getModule('demo:Links').raw(event),
+        ]
+      ) {
+        asserts.assertEquals(
+          missing(asserts.assertThrows(action, ModuleError)),
+          ['EVENT_NOT_FOUND', 'demo:Links', event],
+        );
+      }
+    }
   });
 
   it('reports the declared name of the module in errors', () => {
