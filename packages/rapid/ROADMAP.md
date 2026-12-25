@@ -53,9 +53,6 @@ updated **2026-12-26**.
 The route `cache` option, `app.cache(store)` and `app.invalidateCache(action)`
 shipped in a different shape from the middleware pinned on 2026-09-08.
 
-- **Coalesce concurrent misses** — 50 concurrent cold requests for one
-  entry run the handler 50 times (measured 2026-11-15); one should run it
-  and the rest wait for its result, per replica.
 - Parts of the pinned design the shipped cache does not have, none
   decided: purge by tag and a whole-cache reset (today a write names each
   action it invalidates), an `age` and a hit/miss header on a cached
@@ -70,10 +67,6 @@ From the 2026-11-15 review; none designed yet.
   `@tundralibs/cacher` adapter for each by hand. The in-memory defaults
   are per replica. Ship ready-made adapters, including an invalidation by
   prefix that does not clear the whole store.
-- **Signal handling** — `stop()` drains, but nothing binds SIGTERM or
-  SIGINT, and the scaffolded `main.ts` does not either, so a generated
-  app drops in-flight requests on every deploy. An opt-in on `start()`,
-  and the scaffold using it.
 - **Secret rotation** — `secret` is one string, so replacing it
   invalidates every session, CSRF token and signed cookie at once. Accept
   previous secrets for verification.
@@ -87,7 +80,7 @@ From the 2026-11-15 review; none designed yet.
   a TTY. Regions each back onto an existing getter (banner + bind line;
   registered totals; an HTTP-metrics KPI grid from `app.metrics`/`socketMetrics`
   with a status-class bar; a rolling request
-  stream via a small finalize-tap ring buffer; a module-scoped log tail).
+  stream via a small finalize-tap ring buffer; a log tail).
   Layout capped ~120 cols and centred; four behaviours gated on `isatty`
   (DEV+TTY on by default, PROD+TTY `--console`, no-TTY plain, `--no-console`
   forces plain); it **tees** (handlers still get the full stream). Reads

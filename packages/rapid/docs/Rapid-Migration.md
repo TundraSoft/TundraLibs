@@ -71,24 +71,26 @@ cron.start();
 
 ## What replaces what
 
-| Removed                                                                              | Use                                                                                                   |
-| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `@GET`, `@POST`, `@PUT`, `@PATCH`, `@DELETE`                                         | `app.get()` and its siblings, with the same options; middleware goes between them and the handler     |
-| `summary`, `description`, `tags`, `operationId`, `security`, `paging` on a decorator | the same keys under `openapi`                                                                         |
-| `@SOCKET`                                                                            | `app.socket(command, { bind, access }, ...middleware, handler)`; write the namespace into the command |
-| `@Module({ prefix, version, layout, middleware, tags, … })`                          | `app.group(prefix, { version, layout, openapi }, ...middleware)`                                      |
-| `@Module({ namespace, description })`, for the API document                          | `openapi: { module: { name, namespace, description } }` on the group; `name` is the default tag       |
-| `app.module()`, `app.modules()`, `app.moduleRuntime`, `initModules`                  | call the function that registers the routes                                                           |
-| `RapidModule`, `emit`, `@On`, `event()`                                              | a plain class; call the function that reacts, or an event emitter the app owns                        |
-| `invoke()`, `@Action`, `@Use`                                                        | a plain function call; it checks no `access`, so check it yourself where it matters                   |
-| `init()` / `dispose()`                                                               | code before `app.start()`, and `app.onStop(hook)`                                                     |
-| `@JOB`, `app.job()`, `app.triggerJob()`, `app.jobs`, `jobMetrics`                    | a scheduler the app owns: [A scheduled job](#a-scheduled-job)                                         |
-| the `jobs:` config group, `server.metrics.jobs`                                      | delete them: an unknown key stops the boot in DEVELOPMENT                                             |
-| `ctx.type === 'JOB'`, `ctx.detach()`, `onlyJOB`, `guardJOB`                          | delete them                                                                                           |
-| `harness()`, `allowAll`                                                              | `client(app)` for routes; the class itself for business code                                          |
-| `@tundralibs/rapid/decorators` for the binders                                       | `@tundralibs/rapid/binders`                                                                           |
-| `@tundralibs/rapid/modules`                                                          | nothing                                                                                               |
-| the `rapid modules` command, `modules/mod.ts`, `rapid-modules.agent.md`              | delete the generated files; `rapid upgrade` refreshes the rest of the guide                           |
+| Removed                                                                              | Use                                                                                                               |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `@GET`, `@POST`, `@PUT`, `@PATCH`, `@DELETE`                                         | `app.get()` and its siblings, with the same options; middleware goes between them and the handler                 |
+| `summary`, `description`, `tags`, `operationId`, `security`, `paging` on a decorator | the same keys under `openapi`                                                                                     |
+| `@SOCKET`                                                                            | `app.socket(command, { bind, access }, ...middleware, handler)`; write the namespace into the command             |
+| `@Module({ prefix, version, layout, middleware, tags, … })`                          | `app.group(prefix, { version, layout, openapi }, ...middleware)`                                                  |
+| `@Module({ namespace, description })`, for the API document                          | `openapi: { module: { name, namespace, description } }` on the group; `name` is the default tag                   |
+| `app.module()`, `app.modules()`, `app.moduleRuntime`, `initModules`                  | call the function that registers the routes                                                                       |
+| `RapidModule`, `emit`, `@On`, `event()`                                              | a plain class; call the function that reacts, or an event emitter the app owns                                    |
+| `invoke()`, `@Action`, `@Use`                                                        | a plain function call; it checks no `access`, so check it yourself where it matters                               |
+| `reply(status, content)` and the `Reply` type                                        | a plain `{ status, content }`                                                                                     |
+| `RapidAccessContext`, the `ctx` of an auth binding's `authorize`                     | `RapidContext`                                                                                                    |
+| `init()` / `dispose()`                                                               | code before `app.start()`, and `app.onStop(hook)`                                                                 |
+| `@JOB`, `app.job()`, `app.triggerJob()`, `app.jobs`, `jobMetrics`                    | a scheduler the app owns: [A scheduled job](#a-scheduled-job)                                                     |
+| the `jobs:` config group, `server.metrics.jobs`                                      | delete them: `server.metrics.jobs` stops the boot; `jobs:` stops it in DEVELOPMENT and is a warning in PRODUCTION |
+| `ctx.type === 'JOB'`, `ctx.detach()`, `onlyJOB`, `guardJOB`                          | delete them                                                                                                       |
+| `harness()`, `allowAll`                                                              | `client(app)` for routes; the class itself for business code                                                      |
+| `@tundralibs/rapid/decorators` for the binders                                       | `@tundralibs/rapid/binders`                                                                                       |
+| `@tundralibs/rapid/modules`                                                          | nothing                                                                                                           |
+| the `rapid modules` command, `modules/mod.ts`, `rapid-modules.agent.md`              | delete the generated files; `rapid upgrade` refreshes the rest of the guide                                       |
 
 ## What behaves differently
 

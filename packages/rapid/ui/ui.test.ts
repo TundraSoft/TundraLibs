@@ -1,5 +1,5 @@
 /**
- * @fileoverview Tests for `app.ui()` — layout resolution (route → module
+ * @fileoverview Tests for `app.ui()` — layout resolution (route → group
  * → app), the app-wide `prefer`, the view projection's safe-by-
  * construction default, the served runtime, `errorTemplate`, and the
  * runtime source's pinned invariants (no DOM runner in CI — the string
