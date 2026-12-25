@@ -6,6 +6,9 @@ type QuotaEvents = { refused: { count: number } };
 
 export class Quota extends AppModule<QuotaEvents> {
   public static readonly module = 'demo:Quota';
+  public static readonly events: Record<keyof QuotaEvents, string> = {
+    refused: 'There was no room for another note',
+  };
   declare protected readonly _app: ModuleManager<typeof Notes>;
 
   /** Whether there is room for one more note. */

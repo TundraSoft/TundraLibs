@@ -25,14 +25,23 @@ type Payload<D> = undefined extends D ? [data?: D] : [data: D];
  * {@link ModuleManager} that built it emits them as `name:event`; subscribe
  * with its `on`.
  *
+ * A module that emits lists its events in `static events`: each name with a
+ * line of text about it. The manager reads the table when it registers the
+ * class, and an event that is not in it can be neither emitted nor subscribed
+ * to. Annotated `Record<keyof E, string>`, it has to match `E`.
+ *
  * @typeParam E - Map of event names to payload types, `void` for an event
  *   without one. Without the map the module can emit nothing. `*` and a name
  *   with a colon cannot be emitted.
  *
  * @example
  * ```ts
- * class Notes extends BaseModule<{ added: { id: string } }> {
+ * type NotesEvents = { added: { id: string } };
+ * class Notes extends BaseModule<NotesEvents> {
  *   public static readonly module = 'demo:Notes';
+ *   public static readonly events: Record<keyof NotesEvents, string> = {
+ *     added: 'A note was added',
+ *   };
  *
  *   public add(id: string): void {
  *     this._emit('added', { id });
@@ -90,7 +99,8 @@ export abstract class BaseModule<E extends object = Record<never, never>> {
    *   {@link ModuleManager.onListenerError} handler told of an error, has
    *   settled. It never rejects, so it need not be awaited.
    * @throws {@link ModuleError} `INVALID_EVENT_NAME` for an event that is `*`
-   *   or not a non-empty string without a colon, and `MODULE_NOT_BUILT` from a
+   *   or not a non-empty string without a colon, `EVENT_NOT_FOUND` for one that
+   *   is not in the class's `static events`, and `MODULE_NOT_BUILT` from a
    *   module in its constructor or one no manager built.
    */
   protected _emit<K extends keyof E & string>(

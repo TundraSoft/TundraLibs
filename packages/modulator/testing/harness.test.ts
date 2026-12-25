@@ -8,6 +8,7 @@ import { type Harness, harness, stub } from './mod.ts';
 
 class Quota extends BaseModule<{ refused: number }> {
   public static readonly module = 'demo:Quota';
+  public static readonly events = { refused: '' };
 
   public allows(_count: number): boolean {
     this._emit('refused', _count);
@@ -21,6 +22,7 @@ class Quota extends BaseModule<{ refused: number }> {
 
 class Notes extends BaseModule<{ added: { id: string; text: string } }> {
   public static readonly module = 'demo:Notes';
+  public static readonly events = { added: '' };
   declare protected readonly _app: ModuleManager<typeof Quota>;
 
   public add(id: string, text: string): boolean {
@@ -128,12 +130,13 @@ describe('modulator.testing.harness emit', () => {
     asserts.assertEquals(heard, ['demo:Notes:added', '1', 'bread']);
   });
 
-  it('has a stand-in emit under its name', async () => {
-    const h = harness([roomy()]);
+  it('has a stand-in emit an event it was given, under its name', async () => {
+    const h = harness([stub<typeof Quota>('demo:Quota', {}, ['refused'])]);
     const heard: number[] = [];
     h.app.on('demo:Quota:refused', ({ data }) => heard.push(data));
     await h.emit('demo:Quota:refused', 3);
     asserts.assertEquals(heard, [3]);
+    asserts.assertEquals(recorded(h), [['demo:Quota:refused', 3]]);
   });
 
   it('goes through an _emit the module overrides', async () => {
@@ -168,6 +171,7 @@ describe('modulator.testing.harness emit', () => {
         ['demo:Notes:*', 'INVALID_EVENT_NAME'],
         ['demo:Notes:', 'INVALID_EVENT_NAME'],
         ['demo:Nope:added', 'MODULE_NOT_FOUND'],
+        ['demo:Notes:gone', 'EVENT_NOT_FOUND'],
       ] as const
     ) {
       const error = asserts.assertThrows(() => h.emit(name), ModuleError);
@@ -221,6 +225,19 @@ describe('modulator.testing.stub', () => {
     );
   });
 
+  it('has no event it was not given', () => {
+    const h = harness([roomy()]);
+    for (
+      const action of [
+        () => h.app.on('demo:Quota:refused', () => {}),
+        () => h.emit('demo:Quota:refused', 1),
+      ]
+    ) {
+      const error = asserts.assertThrows(action, ModuleError);
+      asserts.assertStrictEquals(error.code, 'EVENT_NOT_FOUND');
+    }
+  });
+
   it('is a duplicate beside the class it stands in for', () => {
     const error = asserts.assertThrows(
       () => harness([Quota, roomy()]),
@@ -243,6 +260,10 @@ describe('modulator.testing.stub', () => {
       stub<typeof Quota>('demo:Quota', { allows: (_count: string) => true });
       // @ts-expect-error: wrong return type
       stub<typeof Quota>('demo:Quota', { allows: () => 'yes' });
+      // @ts-expect-error: not an event of Quota
+      stub<typeof Quota>('demo:Quota', {}, ['refusd']);
+      // @ts-expect-error: `*` is not an event
+      stub<typeof Quota>('demo:Quota', {}, ['*']);
       // @ts-expect-error: no class given
       stub('demo:Quota', {});
       // @ts-expect-error: not in this harness

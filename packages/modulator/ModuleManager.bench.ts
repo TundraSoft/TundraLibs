@@ -30,6 +30,7 @@ let heard = 0;
 
 class A extends BaseModule<{ tick: Payload }> {
   public static readonly module = 'ns:A';
+  public static readonly events = { tick: '' };
 
   public method(x: number): number {
     return x + 1;

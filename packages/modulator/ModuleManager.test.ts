@@ -317,6 +317,7 @@ class Posts extends BaseModule<
   { added: { id: string; size: number }; 'a:b': void }
 > {
   public static readonly module = 'demo:Posts';
+  public static readonly events = { added: '' };
 
   public add(id: string, size: number): void {
     this._emit('added', { id, size });
@@ -344,6 +345,7 @@ class Posts extends BaseModule<
 
 class Tags extends BaseModule<{ added: string }> {
   public static readonly module = 'demo:Tags';
+  public static readonly events = { added: '' };
 
   public add(tag: string): void {
     this._emit('added', tag);
@@ -357,6 +359,7 @@ abstract class EventedModule<
 
 class Invoices extends EventedModule<{ paid: number }> {
   public static readonly module = 'brevily:billing:Invoices';
+  public static readonly events = { paid: '' };
 
   public pay(amount: number): void {
     this._emit('paid', amount);
@@ -365,6 +368,7 @@ class Invoices extends EventedModule<{ paid: number }> {
 
 class Bare extends BaseModule<{ added: void }> {
   public static readonly module = 'Bare';
+  public static readonly events = { added: '' };
 
   public add(): void {
     this._emit('added');
@@ -522,6 +526,7 @@ describe('modulator.ModuleManager events', () => {
 /** Emits what it is given, past the types. */
 class Forger extends BaseModule<{ added: void }> {
   public static readonly module = 'demo:Forger';
+  public static readonly events = { added: '' };
 
   public raw(event: unknown): void {
     this._emit(event as 'added');
@@ -535,6 +540,7 @@ class Forger extends BaseModule<{ added: void }> {
 /** Its static is changed by a test. */
 class Renamed extends BaseModule<{ added: void }> {
   public static readonly module = 'demo:Renamed';
+  public static readonly events = { added: '' };
 
   public add(): void {
     this._emit('added');
@@ -543,6 +549,7 @@ class Renamed extends BaseModule<{ added: void }> {
 
 class Early extends BaseModule<{ added: void }> {
   public static readonly module = 'demo:Early';
+  public static readonly events = { added: '' };
 
   public constructor(app: ConstructorParameters<typeof BaseModule>[0]) {
     super(app);
@@ -612,9 +619,7 @@ describe('modulator.ModuleManager strictness', () => {
     const forger = app.getModule('demo:Forger');
     // deno-lint-ignore no-explicit-any
     const loose: ModuleManager<any> = app;
-    for (const full of ['demo:Posts:added', 'demo:Forger:123']) {
-      loose.on(full, () => heard.push(full));
-    }
+    loose.on('demo:Posts:added', () => heard.push('posts'));
     loose.on('demo:Forger:*', ({ name }: ModuleEvent) => heard.push(name));
     for (
       const event of ['Other:added', ':added', '', '*', 123, undefined, null]
@@ -865,6 +870,7 @@ class Cart extends BaseModule<
   { added: { id: string }; cleared: number }
 > {
   public static readonly module = 'demo:Cart';
+  public static readonly events = { added: '', cleared: '' };
 
   public add(id: string): void {
     this._emit('added', { id });
@@ -1009,7 +1015,6 @@ describe('modulator.ModuleManager subscribing', () => {
           `${method} ${name}`,
         );
       }
-      app[method]('demo:Notes:anything', listener);
       app[method]('demo:Notes:*', listener);
     }
     asserts.assertStrictEquals(built, 0);
@@ -1061,6 +1066,7 @@ const clocked = async (now: number, action: () => unknown): Promise<number> => {
 /** An event without a payload, and one whose payload may be left out. */
 class Bell extends BaseModule<{ rung: void; muted: number | undefined }> {
   public static readonly module = 'demo:Bell';
+  public static readonly events = { rung: '', muted: '' };
 
   public ring(): Promise<this> {
     this._emit('rung');
@@ -1133,6 +1139,180 @@ describe('modulator.ModuleManager event object', () => {
       ['demo:Bell:muted', 5],
       ['demo:Bell:rung', undefined],
     ]);
+  });
+});
+
+type LampEvents = { on: void; off: { by: string } };
+
+class Lamp extends BaseModule<LampEvents> {
+  public static readonly module = 'demo:Lamp';
+  public static readonly events: Record<keyof LampEvents, string> = {
+    on: 'It was switched on',
+    off: 'It was switched off',
+  };
+
+  public raw(event: string): Promise<void> {
+    return this._emit(event as 'on');
+  }
+
+  public rawAndWait(event: string): Promise<this> {
+    return this._emitSync(event as 'on');
+  }
+}
+
+/** Declares an event, but has no table. */
+class Tableless extends BaseModule<{ added: void }> {
+  public static readonly module = 'demo:Tableless';
+
+  public add(): void {
+    this._emit('added');
+  }
+
+  public addAndWait(): Promise<this> {
+    return this._emitSync('added');
+  }
+}
+
+const missing = (error: ModuleError) => [
+  error.code,
+  error.module,
+  error.context.event,
+];
+
+describe('modulator.ModuleManager event table', () => {
+  it('refuses to subscribe to an event that is not in it', () => {
+    const app = ModuleManager.from([Lamp, Tableless]);
+    const loose: ModuleManager<ModuleClass> = app;
+    for (const method of ['on', 'once', 'off'] as const) {
+      for (
+        const [module, event] of [
+          ['demo:Lamp', 'onn'],
+          ['demo:Lamp', 'toString'],
+          ['demo:Tableless', 'added'],
+        ] as const
+      ) {
+        const error = asserts.assertThrows(
+          () => loose[method](`${module}:${event}`, () => {}),
+          ModuleError,
+          `Module "${module}" has no event "${event}"`,
+        );
+        asserts.assertEquals(missing(error), [
+          'EVENT_NOT_FOUND',
+          module,
+          event,
+        ]);
+      }
+      loose[method]('demo:Lamp:off', () => {});
+      loose[method]('demo:Lamp:*', () => {});
+      loose[method]('demo:Tableless:*', () => {});
+    }
+  });
+
+  it('refuses to emit an event that is not in it, heard or not', async () => {
+    for (const listen of [false, true]) {
+      const app = ModuleManager.from([Lamp, Tableless]);
+      const heard: string[] = [];
+      if (listen) {
+        app.on('demo:Lamp:*', ({ name }) => heard.push(name))
+          .on('demo:Tableless:*', ({ name }) => heard.push(name));
+      }
+      const lamp = app.getModule('demo:Lamp');
+      const tableless = app.getModule('demo:Tableless');
+      asserts.assertEquals(
+        missing(asserts.assertThrows(() => lamp.raw('onn'), ModuleError)),
+        ['EVENT_NOT_FOUND', 'demo:Lamp', 'onn'],
+      );
+      asserts.assertEquals(
+        missing(
+          await asserts.assertRejects(
+            () => lamp.rawAndWait('onn'),
+            ModuleError,
+          ),
+        ),
+        ['EVENT_NOT_FOUND', 'demo:Lamp', 'onn'],
+      );
+      asserts.assertEquals(
+        missing(asserts.assertThrows(() => tableless.add(), ModuleError)),
+        ['EVENT_NOT_FOUND', 'demo:Tableless', 'added'],
+      );
+      asserts.assertEquals(
+        missing(
+          await asserts.assertRejects(
+            () => tableless.addAndWait(),
+            ModuleError,
+          ),
+        ),
+        ['EVENT_NOT_FOUND', 'demo:Tableless', 'added'],
+      );
+      asserts.assertEquals(heard, []);
+      await lamp.raw('on');
+      asserts.assertEquals(heard, listen ? ['demo:Lamp:on'] : []);
+    }
+  });
+
+  it('refuses a key that no event can be named', () => {
+    for (const key of ['', '*', 'a:b', ':']) {
+      class Bad extends BaseModule {
+        public static readonly module = 'demo:Bad';
+        public static readonly events = { fine: '', [key]: '' };
+      }
+      const error = asserts.assertThrows(
+        () => ModuleManager.from([Bad]),
+        ModuleError,
+      );
+      asserts.assertEquals(missing(error), [
+        'INVALID_EVENT_NAME',
+        'demo:Bad',
+        key,
+      ]);
+    }
+  });
+
+  it('is read once, when the class is registered, and is inherited', () => {
+    class Lantern extends Lamp {}
+    const app = ModuleManager.from([Lantern]);
+    const table = Lamp.events as Record<string, string>;
+    table.late = '';
+    try {
+      const loose: ModuleManager<ModuleClass> = app;
+      asserts.assertEquals(
+        code(() => loose.on('demo:Lamp:late', () => {})),
+        ['EVENT_NOT_FOUND', 'demo:Lamp'],
+      );
+      loose.on('demo:Lamp:on', () => {});
+    } finally {
+      delete table.late;
+    }
+  });
+
+  it('has to match the events of the class at compile time', () => {
+    // Never called: only the compiler reads it.
+    const typeOnly = () => {
+      class Missing extends BaseModule<LampEvents> {
+        public static readonly module = 'demo:Missing';
+        // @ts-expect-error: `off` is missing
+        public static readonly events: Record<keyof LampEvents, string> = {
+          on: '',
+        };
+      }
+      class Extra extends BaseModule<LampEvents> {
+        public static readonly module = 'demo:Extra';
+        public static readonly events: Record<keyof LampEvents, string> = {
+          on: '',
+          off: '',
+          // @ts-expect-error: not an event
+          dim: '',
+        };
+      }
+      class Untexted extends BaseModule<LampEvents> {
+        public static readonly module = 'demo:Untexted';
+        public static readonly events = { on: 1, off: 2 };
+      }
+      // @ts-expect-error: a table holds text
+      ModuleManager.from([Untexted]);
+      return [Missing, Extra];
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
 });
 
@@ -1357,6 +1537,7 @@ type PostEvents = { sent: number };
 
 class Mail extends BaseModule<MailEvents> {
   public static readonly module = 'demo:Mail';
+  public static readonly events = { sent: '' };
 
   public send(to: string): void {
     this._emit('sent', { to });
@@ -1369,6 +1550,7 @@ class Mail extends BaseModule<MailEvents> {
 
 class Post extends EventedModule<PostEvents> {
   public static readonly module = 'demo:Post';
+  public static readonly events = { sent: '' };
 
   public send(): void {
     this._emit('sent', 1);
@@ -1529,6 +1711,7 @@ type Big = {
 
 class Archive extends BaseModule<{ added: Date }> {
   public static readonly module = 'demo:Tags:Archive';
+  public static readonly events = { added: '' };
 
   public add(at: Date): void {
     this._emit('added', at);
@@ -1603,6 +1786,7 @@ describe('modulator.ModuleManager events at scale', () => {
 /** Gives a test what `_emit` returns. */
 class Orders extends BaseModule<{ placed: string }> {
   public static readonly module = 'demo:Orders';
+  public static readonly events = { placed: '' };
 
   public place(id: string): Promise<void> {
     return this._emit('placed', id);

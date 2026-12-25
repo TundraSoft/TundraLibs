@@ -6,7 +6,7 @@ class and error class.
 | File                  | Shows                                                |
 | --------------------- | ---------------------------------------------------- |
 | `modules/mod.ts`      | the barrel: what it exports is registered            |
-| `modules/Notes.ts`    | a module with typed events that calls `Quota`        |
+| `modules/Notes.ts`    | a module with a table of events that calls `Quota`   |
 | `modules/Quota.ts`    | a module that lists and calls `Notes` back           |
 | `app.ts`              | the manager, from the barrel                         |
 | `services.ts`         | the shared items: typed names and registrations      |

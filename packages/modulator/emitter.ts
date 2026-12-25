@@ -16,6 +16,18 @@ export type Listener = (event: ModuleEvent) => unknown;
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   typeof (value as { then?: unknown } | null | undefined)?.then === 'function';
 
+/** What a manager knows of a module it registered. */
+export type Owner = {
+  readonly name: string;
+  /** Each event of the class's table to its full name. */
+  readonly events: ReadonlyMap<string, string>;
+};
+
+/** Whether an event can be named `value`. */
+export const isEventName = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '' && value !== '*' &&
+  !value.includes(':');
+
 const notBuilt = (module: object): ModuleError =>
   new ModuleError('MODULE_NOT_BUILT', {
     module: String((module as { name?: unknown }).name),
@@ -52,7 +64,7 @@ export class Emitter {
   /** The application's listener-error handler. */
   public onError?: (event: string, error: unknown) => void;
 
-  private readonly __names = new WeakMap<object, string>();
+  private readonly __owners = new WeakMap<object, Owner>();
   private readonly __listeners = new Map<string, Set<Listener>>();
   /** Per event, each `once` listener and what stands for it in the set. */
   private readonly __once = new Map<string, Map<Listener, Listener>>();
@@ -60,9 +72,9 @@ export class Emitter {
   /** The `idle` calls to resolve when the table empties. */
   private readonly __waiting = new Set<() => void>();
 
-  /** Lets `module` emit as `name`. */
-  public register(module: object, name: string): void {
-    this.__names.set(module, name);
+  /** Lets `module` emit the events of `owner`. */
+  public register(module: object, owner: Owner): void {
+    this.__owners.set(module, owner);
   }
 
   public on(event: string, callback: Listener | Listener[]): void {
@@ -249,18 +261,19 @@ export class Emitter {
 
   /** The module's registered name, and the full name of its `event`. */
   private __resolve(module: object, event: unknown): [string, string] {
-    const name = this.__names.get(module);
-    if (name === undefined) throw notBuilt(module);
-    if (
-      typeof event !== 'string' || event === '' || event === '*' ||
-      event.includes(':')
-    ) {
-      throw new ModuleError('INVALID_EVENT_NAME', {
-        module: name,
-        event: typeof event === 'string' ? event : `<${typeof event}>`,
-      });
+    const owner = this.__owners.get(module);
+    if (owner === undefined) throw notBuilt(module);
+    const name = owner.events.get(event as string);
+    if (name === undefined) {
+      throw new ModuleError(
+        isEventName(event) ? 'EVENT_NOT_FOUND' : 'INVALID_EVENT_NAME',
+        {
+          module: owner.name,
+          event: typeof event === 'string' ? event : `<${typeof event}>`,
+        },
+      );
     }
-    return [name, `${name}:${event}`];
+    return [owner.name, name];
   }
 }
 

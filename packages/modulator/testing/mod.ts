@@ -16,6 +16,7 @@
  * }
  * class Notes extends BaseModule<{ added: { id: string } }> {
  *   public static readonly module = 'demo:Notes';
+ *   public static readonly events = { added: 'A note was added' };
  *   declare protected readonly _app: ModuleManager<typeof Quota>;
  *   public add(id: string): void {
  *     if (!this._app.getModule('demo:Quota').allows()) return;
@@ -37,4 +38,9 @@
 
 export { harness } from './harness.ts';
 export { stub } from './stub.ts';
-export type { Harness, StubClass, StubMethods } from './types/mod.ts';
+export type {
+  Harness,
+  StubClass,
+  StubEvent,
+  StubMethods,
+} from './types/mod.ts';

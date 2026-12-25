@@ -6,7 +6,13 @@
  */
 
 import { BaseModule } from './BaseModule.ts';
-import { addEmitter, emitterOf, type Listener } from './emitter.ts';
+import {
+  addEmitter,
+  emitterOf,
+  isEventName,
+  type Listener,
+  type Owner,
+} from './emitter.ts';
 import { ModuleError } from './errors/mod.ts';
 import type {
   EventsOf,
@@ -40,6 +46,24 @@ type Method<C extends ModuleClass, N extends ModuleName<C>, K> =
 type ListenerOf<C extends ModuleClass, K extends keyof EventsOf<C>> =
   | EventsOf<C>[K]
   | EventsOf<C>[K][];
+
+/** A registered class, which `from` was given as one that can be built. */
+type Concrete =
+  & Pick<ModuleClass, 'events'>
+  & (new (app: unknown) => BaseModule);
+type Registered = Owner & { readonly type: Concrete };
+
+/** The entry of a class named `name`, with its table as it is now. */
+const register = (type: Concrete, name: string): Registered => {
+  const events = new Map<string, string>();
+  for (const event of Object.keys(type.events ?? {})) {
+    if (!isEventName(event)) {
+      throw new ModuleError('INVALID_EVENT_NAME', { module: name, event });
+    }
+    events.set(event, `${name}:${event}`);
+  }
+  return { name, events, type };
+};
 
 /**
  * The public method `name` of a module: the first property of that name on the
@@ -80,6 +104,7 @@ const methodOf = (module: BaseModule, name: unknown): Fn | undefined => {
  * ```ts
  * class Notes extends BaseModule<{ added: { id: string } }> {
  *   public static readonly module = 'demo:Notes';
+ *   public static readonly events = { added: 'A note was added' };
  *
  *   public add(id: string): void {
  *     this._emit('added', { id });
@@ -101,8 +126,9 @@ export class ModuleManager<C extends ModuleClass> {
    *
    * @param classes - The module classes.
    * @throws {@link ModuleError} `INVALID_MODULE_NAME` for a name with an empty
-   *   part between colons, and `DUPLICATE_MODULE_NAME` for two classes with
-   *   one name.
+   *   part between colons, `DUPLICATE_MODULE_NAME` for two classes with one
+   *   name, and `INVALID_EVENT_NAME` for a key of a `static events` that is
+   *   empty, has a colon or is `*`.
    */
   public static from<C extends ModuleClass>(
     classes: readonly C[],
@@ -119,7 +145,7 @@ export class ModuleManager<C extends ModuleClass> {
     return new ModuleManager(source);
   }
 
-  private readonly __modules = new Map<string, ModuleClass>();
+  private readonly __modules = new Map<string, Registered>();
   private readonly __built = new Map<string, BaseModule>();
   private readonly __building = new Set<string>();
 
@@ -133,10 +159,12 @@ export class ModuleManager<C extends ModuleClass> {
         throw new ModuleError('INVALID_MODULE_NAME', { module: name });
       }
       // One class exported twice is one module.
-      if ((this.__modules.get(name) ?? found) !== found) {
+      const known = this.__modules.get(name);
+      if (known?.type === found) continue;
+      if (known !== undefined) {
         throw new ModuleError('DUPLICATE_MODULE_NAME', { module: name });
       }
-      this.__modules.set(name, found as ModuleClass);
+      this.__modules.set(name, register(found, name));
     }
   }
 
@@ -151,8 +179,9 @@ export class ModuleManager<C extends ModuleClass> {
    * @throws {TypeError} For a listener, or one of an array, that is not a
    *   function. Nothing of that call is then added.
    * @throws {@link ModuleError} `INVALID_EVENT_NAME` for a name without a colon
-   *   or ending in one, and `MODULE_NOT_FOUND` when the part before the last
-   *   colon is not a registered name.
+   *   or ending in one, `MODULE_NOT_FOUND` when the part before the last colon
+   *   is not a registered name, and `EVENT_NOT_FOUND` when the part after it is
+   *   neither in that module's `static events` nor `*`.
    */
   public on<K extends keyof EventsOf<C> & string>(
     event: K,
@@ -291,7 +320,7 @@ export class ModuleManager<C extends ModuleClass> {
     }
   }
 
-  /** Refuses a name no registered module could emit under. */
+  /** Refuses a name no registered module emits under. */
   private __checkEvent(event: string): void {
     const colon = typeof event === 'string' ? event.lastIndexOf(':') : -1;
     const module = colon === -1 ? '' : event.slice(0, colon);
@@ -301,17 +330,20 @@ export class ModuleManager<C extends ModuleClass> {
         event: String(event),
       });
     }
-    if (!this.__modules.has(module)) {
+    const owner = this.__modules.get(module);
+    if (owner === undefined) {
       throw new ModuleError('MODULE_NOT_FOUND', { module });
+    }
+    const bare = event.slice(colon + 1);
+    if (bare !== '*' && !owner.events.has(bare)) {
+      throw new ModuleError('EVENT_NOT_FOUND', { module, event: bare });
     }
   }
 
   /** A new instance of the module under `name`, able to emit. */
   private __build(name: string): BaseModule {
-    const Module = this.__modules.get(name) as
-      | (new (app: ModuleManager<C>) => BaseModule)
-      | undefined;
-    if (Module === undefined) {
+    const owner = this.__modules.get(name);
+    if (owner === undefined) {
       throw new ModuleError('MODULE_NOT_FOUND', { module: name });
     }
     if (this.__building.has(name)) {
@@ -319,8 +351,8 @@ export class ModuleManager<C extends ModuleClass> {
     }
     this.__building.add(name);
     try {
-      const module = new Module(this);
-      emitterOf(this).register(module, name);
+      const module = new owner.type(this);
+      emitterOf(this).register(module, owner);
       return module;
     } finally {
       this.__building.delete(name);

@@ -27,12 +27,12 @@ npx jsr add @tundralibs/modulator
 
 A module declares its name once, as `static module`, and
 `ModuleManager.from` registers its class. Its type argument maps each event to
-the type of its payload, `void` for none. It raises them with `_emit` or
-`_emitSync`, passing only the event's own name, without a colon, and the
-payload. The manager adds the module's name, so a module cannot emit as another.
-Subscribe on the manager, before or after the
-build. `name` reads the static; `namespace` and `moduleName` split it at its
-last colon.
+the type of its payload, `void` for none, and `static events` lists the same
+names, each with a line of text. It raises them with `_emit` or `_emitSync`,
+passing only the event's own name, without a colon, and the payload. The manager
+adds the module's name, so a module cannot emit as another. Subscribe on the
+manager, before or after the build. `name` reads the static; `namespace` and
+`moduleName` split it at its last colon.
 
 ```ts
 import { BaseModule, ModuleManager } from '@tundralibs/modulator';
@@ -40,6 +40,10 @@ import { BaseModule, ModuleManager } from '@tundralibs/modulator';
 type NotesEvents = { added: { id: string; text: string }; cleared: void };
 class Notes extends BaseModule<NotesEvents> {
   public static readonly module = 'demo:Notes';
+  public static readonly events: Record<keyof NotesEvents, string> = {
+    added: 'A note was added',
+    cleared: 'Every note was removed',
+  };
 
   public add(id: string, text: string): void {
     this._emit('added', { id, text });
@@ -55,13 +59,30 @@ app.on('demo:Notes:added', ({ data }) => console.log(data.id, data.text));
 app.getModule('demo:Notes').add('1', 'bread');
 ```
 
-`on`, `once` and `off` check names and payloads against the registered
-classes, and throw at run time for a name with no module or event part, or a
-module that is not registered; `off` needs the listener. A module with no events
-type can emit nothing, so your own base class passes it on:
-`AppModule<E extends object = Record<never, never>> extends BaseModule<E>`. The events
-type may be a `type` or an `interface`. Keep `static module` `readonly`: one
-class without it turns off name checking for its whole manager.
+`on`, `once` and `off` check names and payloads against the registered classes;
+`off` needs the listener. A module with no events type can emit nothing, so your
+own base class passes it on:
+`AppModule<E extends object = Record<never, never>> extends BaseModule<E>`. The
+events type may be a `type` or an `interface`. Keep `static module` `readonly`:
+one class without it turns off name checking for its whole manager.
+
+### The table of events
+
+The types are gone at run time, so `static events` is what the manager checks an
+event name against. With the annotation above, the compiler refuses a table that
+misses an event or has one too many.
+
+- Subscribing to an event that is not in the module's table throws
+  `EVENT_NOT_FOUND`, and so does emitting one, even with no listener.
+  `name:*` is accepted for every registered module.
+- A module without a table can emit nothing. The compiler does not notice an
+  events type without a table; the first emit does, or the first subscription
+  to one of its events.
+- The manager reads the table once, when it registers the class, without
+  building the module. A key that is empty, has a colon or is `*` is refused
+  then, with `INVALID_EVENT_NAME`.
+- A subclass inherits the table. One with a table of its own lists every event,
+  its parent's too.
 
 ### What a listener gets
 
@@ -87,6 +108,7 @@ import { BaseModule, ModuleManager } from '@tundralibs/modulator';
 
 class Cart extends BaseModule<{ added: { id: string }; cleared: number }> {
   public static readonly module = 'demo:Cart';
+  public static readonly events = { added: 'Item added', cleared: 'Emptied' };
 }
 
 ModuleManager.from([Cart]).on('demo:Cart:*', ({ name, data }) => {
@@ -107,6 +129,7 @@ import { BaseModule } from '@tundralibs/modulator';
 
 class Orders extends BaseModule<{ placed: { id: string } }> {
   public static readonly module = 'demo:Orders';
+  public static readonly events = { placed: 'An order was placed' };
 
   public async place(id: string): Promise<void> {
     await this._emit('placed', { id }); // every listener has settled
@@ -193,7 +216,8 @@ belongs in them. `call` reaches public methods only, so give a private method it
 | `MODULE_NOT_FOUND`      | no module under the name                         |
 | `MODULE_BUILD_CYCLE`    | constructors ask for each other                  |
 | `METHOD_NOT_FOUND`      | `call` got something that is not a public method |
-| `INVALID_EVENT_NAME`    | a bad event name is emitted or subscribed to     |
+| `INVALID_EVENT_NAME`    | something no event can be named, such as `a:b`   |
+| `EVENT_NOT_FOUND`       | the event is not in the module's `static events` |
 | `MODULE_NOT_BUILT`      | an emit from a constructor, or a hand-built one  |
 
 ## Calling another module
@@ -274,7 +298,9 @@ class Notes extends AppModule {
 
 `harness(classes)` from `@tundralibs/modulator/testing` gives a new manager,
 `app`, and the `events` its modules emit, as the objects listeners get.
-`stub<typeof Quota>` stands in for a module.
+`stub<typeof Quota>('demo:Quota', { allows: () => true }, ['refused'])` stands in
+for a module: its name, the methods the test needs, and the events the test emits
+or subscribes to. An event left out throws `EVENT_NOT_FOUND`.
 `await h.emit('demo:Notes:added', { id: '1', text: 'bread' })` has the module emit, to test its
 subscribers, and waits for them. Await `h.app.idle()` before asserting on async
 listeners of anything else. To replace a

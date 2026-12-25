@@ -11,6 +11,10 @@ type NotesEvents = {
 
 export class Notes extends AppModule<NotesEvents> {
   public static readonly module = 'demo:Notes';
+  public static readonly events: Record<keyof NotesEvents, string> = {
+    added: 'A note was added',
+    removed: 'A note was removed',
+  };
   declare protected readonly _app: ModuleManager<typeof Quota>;
 
   public add(id: string, text: string): void {

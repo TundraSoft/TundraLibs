@@ -21,7 +21,8 @@ export type Harness<C extends ModuleClass> = {
    * recorded in `events` and the promise is the one `_emit` returns.
    *
    * @throws {@link ModuleError} `INVALID_EVENT_NAME` for a name without a colon
-   *   or whose last part no module can emit, such as `*`, and what
+   *   or whose last part no module can emit, such as `*`, `EVENT_NOT_FOUND`
+   *   for an event that module does not list, and what
    *   {@link ModuleManager.getModule} throws.
    */
   emit<K extends Exclude<keyof EventsOf<C> & string, `${string}:*`>>(

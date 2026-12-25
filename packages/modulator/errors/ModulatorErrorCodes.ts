@@ -22,8 +22,10 @@ export const ModulatorErrorCodes: {
   readonly MODULE_BUILD_CYCLE: string;
   /** `ModuleManager.call` was given something that is not a public method. */
   readonly METHOD_NOT_FOUND: string;
-  /** An event name that cannot be emitted or subscribed to. */
+  /** Something no event can be named, emitted, subscribed to or in a table. */
   readonly INVALID_EVENT_NAME: string;
+  /** An event that is not in the module's `static events`. */
+  readonly EVENT_NOT_FOUND: string;
   /** A module emitted before its manager had built it, or has no manager. */
   readonly MODULE_NOT_BUILT: string;
 } = {
@@ -34,6 +36,7 @@ export const ModulatorErrorCodes: {
   MODULE_BUILD_CYCLE: 'Module "${module}" was asked for while being built',
   METHOD_NOT_FOUND: 'Module "${module}" has no public method "${method}"',
   INVALID_EVENT_NAME: '"${event}" is not a valid event name',
+  EVENT_NOT_FOUND: 'Module "${module}" has no event "${event}"',
   MODULE_NOT_BUILT:
     'Module "${module}" can emit only once its manager has built it',
 };
