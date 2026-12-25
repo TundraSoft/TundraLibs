@@ -5,8 +5,8 @@ import { AppModule } from '../AppModule.ts';
 import type { Quota } from './Quota.ts';
 
 type NotesEvents = {
-  added: (id: string, text: string) => void;
-  removed: (id: string) => void;
+  added: { id: string; text: string };
+  removed: { id: string };
 };
 
 export class Notes extends AppModule<NotesEvents> {
@@ -26,7 +26,7 @@ export class Notes extends AppModule<NotesEvents> {
     }
     this._db.notes.set(id, text);
     this._log(`stored note ${id}`);
-    this._emit('added', id, text);
+    this._emit('added', { id, text });
   }
 
   public count(): number {
@@ -41,7 +41,7 @@ export class Notes extends AppModule<NotesEvents> {
 
   public remove(id: string): void {
     if (!this._db.notes.delete(id)) throw this.__notFound(id);
-    this._emit('removed', id);
+    this._emit('removed', { id });
   }
 
   private __notFound(id: string): ApplicationError {

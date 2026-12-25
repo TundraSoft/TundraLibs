@@ -24,8 +24,8 @@ describe('modulator notes example', () => {
       ApplicationError,
     );
     asserts.assertStrictEquals(error.code, 'NOTE_LIMIT_REACHED');
-    asserts.assertEquals(h.events, [
-      { name: 'demo:Notes:added', args: ['1', 'bread'] },
+    asserts.assertEquals(h.events.map(({ name, data }) => [name, data]), [
+      ['demo:Notes:added', { id: '1', text: 'bread' }],
     ]);
   });
 });

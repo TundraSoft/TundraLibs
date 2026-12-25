@@ -2,7 +2,7 @@ import type { ModuleManager } from '@tundralibs/modulator';
 import { AppModule } from '../AppModule.ts';
 import type { Notes } from './Notes.ts';
 
-type QuotaEvents = { refused: (count: number) => void };
+type QuotaEvents = { refused: { count: number } };
 
 export class Quota extends AppModule<QuotaEvents> {
   public static readonly module = 'demo:Quota';
@@ -12,7 +12,7 @@ export class Quota extends AppModule<QuotaEvents> {
   public allows(): boolean {
     const count: number = this._app.getModule('demo:Notes').count();
     if (count < this._config.get<number>('notes.maxCount')) return true;
-    this._emit('refused', count);
+    this._emit('refused', { count });
     return false;
   }
 }

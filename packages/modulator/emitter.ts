@@ -6,9 +6,11 @@
  * @module
  */
 
-import type { EventCallback } from '@tundralibs/utils';
 import { ModuleError } from './errors/mod.ts';
-import type { RunningEvent } from './types/mod.ts';
+import type { ModuleEvent, RunningEvent } from './types/mod.ts';
+
+/** A listener as it is stored. */
+export type Listener = (event: ModuleEvent) => unknown;
 
 /** Whether `value` is to be awaited, a `Promise` or not. */
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
@@ -45,18 +47,15 @@ type Running = { -readonly [K in keyof RunningEvent]: RunningEvent[K] };
  */
 export class Emitter {
   /** Sees each event before its listeners do; set by the test harness. */
-  public tap?: (name: string, args: unknown[]) => void;
+  public tap?: (event: ModuleEvent) => void;
 
   /** The application's listener-error handler. */
   public onError?: (event: string, error: unknown) => void;
 
   private readonly __names = new WeakMap<object, string>();
-  private readonly __listeners = new Map<string, Set<EventCallback>>();
+  private readonly __listeners = new Map<string, Set<Listener>>();
   /** Per event, each `once` listener and what stands for it in the set. */
-  private readonly __once = new Map<
-    string,
-    Map<EventCallback, EventCallback>
-  >();
+  private readonly __once = new Map<string, Map<Listener, Listener>>();
   private readonly __running = new Set<Running>();
   /** The `idle` calls to resolve when the table empties. */
   private readonly __waiting = new Set<() => void>();
@@ -66,7 +65,7 @@ export class Emitter {
     this.__names.set(module, name);
   }
 
-  public on(event: string, callback: EventCallback | EventCallback[]): void {
+  public on(event: string, callback: Listener | Listener[]): void {
     if (Array.isArray(callback)) {
       for (const each of callback) this.on(event, each);
       return;
@@ -78,7 +77,7 @@ export class Emitter {
     listeners.add(callback);
   }
 
-  public once(event: string, callback: EventCallback | EventCallback[]): void {
+  public once(event: string, callback: Listener | Listener[]): void {
     if (Array.isArray(callback)) {
       for (const each of callback) this.once(event, each);
       return;
@@ -89,7 +88,7 @@ export class Emitter {
     }
     if (wrappers.has(callback)) return;
     let fired = false;
-    const wrapper: EventCallback = (...args) => {
+    const wrapper: Listener = (heard) => {
       // An emit already under way may hold this wrapper after it has run, or
       // after it was removed: only the first of those skips it.
       if (fired) return;
@@ -97,14 +96,14 @@ export class Emitter {
       // A later `once` of the same callback keeps its own registration.
       if (wrappers.get(callback) === wrapper) wrappers.delete(callback);
       this.__listeners.get(event)?.delete(wrapper);
-      return callback(...args);
+      return callback(heard);
     };
     wrappers.set(callback, wrapper);
     this.on(event, wrapper);
   }
 
   /** Removes the `once` registration of `callback` if it has one. */
-  public off(event: string, callback: EventCallback | EventCallback[]): void {
+  public off(event: string, callback: Listener | Listener[]): void {
     if (Array.isArray(callback)) {
       for (const each of callback) this.off(event, each);
       return;
@@ -140,19 +139,19 @@ export class Emitter {
   public publish(
     module: object,
     event: unknown,
-    args: unknown[],
+    data: unknown,
   ): Promise<void> {
     const [owner, name] = this.__resolve(module, event);
-    this.tap?.(name, args);
-    const calls = this.__calls(owner, name, event as string, args);
-    if (calls.length === 0) return RESOLVED;
-    const entry: Running = { event: name, since: Date.now(), pending: 0 };
+    const start = this.__start(owner, name, data);
+    if (start === undefined) return RESOLVED;
+    const [heard, listeners] = start;
+    const entry: Running = { event: name, since: heard.timestamp, pending: 0 };
     const settled: PromiseLike<void>[] = [];
-    for (const call of calls) {
+    for (const listener of listeners) {
       // A listener's promise, or the one of the handler told of its error.
       let work: PromiseLike<unknown> | undefined;
       try {
-        const out = call();
+        const out = listener(heard);
         if (isThenable(out)) {
           work = Promise.resolve(out).then(
             undefined,
@@ -174,21 +173,21 @@ export class Emitter {
   public async publishSync(
     module: object,
     event: unknown,
-    args: unknown[],
+    data: unknown,
   ): Promise<void> {
     const [owner, name] = this.__resolve(module, event);
-    this.tap?.(name, args);
-    const calls = this.__calls(owner, name, event as string, args);
-    if (calls.length === 0) return;
+    const start = this.__start(owner, name, data);
+    if (start === undefined) return;
+    const [heard, listeners] = start;
     const entry: Running = {
       event: name,
-      since: Date.now(),
-      pending: calls.length,
+      since: heard.timestamp,
+      pending: listeners.length,
     };
     this.__running.add(entry);
     try {
-      for (const call of calls) {
-        await call();
+      for (const listener of listeners) {
+        await listener(heard);
         entry.pending--;
       }
     } finally {
@@ -197,22 +196,23 @@ export class Emitter {
   }
 
   /**
-   * One call per listener of `name`, then of `owner:*`, copied now so a
-   * listener added or removed during the emit does not change it.
+   * The event object of one emit and its listeners: those of `name`, then those
+   * of `owner:*`, copied now so a listener added or removed during the emit does
+   * not change it. `undefined` when nobody would see the event.
    */
-  private __calls(
+  private __start(
     owner: string,
     name: string,
-    event: string,
-    args: unknown[],
-  ): (() => unknown)[] {
-    const heard = { event, args };
-    return [
-      ...[...this.__listeners.get(name) ?? []].map((to) => () => to(...args)),
-      ...[...this.__listeners.get(`${owner}:*`) ?? []].map((to) => () =>
-        to(heard)
-      ),
+    data: unknown,
+  ): [ModuleEvent, Listener[]] | undefined {
+    const listeners = [
+      ...this.__listeners.get(name) ?? [],
+      ...this.__listeners.get(`${owner}:*`) ?? [],
     ];
+    if (listeners.length === 0 && this.tap === undefined) return undefined;
+    const heard = Object.freeze({ name, data, timestamp: Date.now() });
+    this.tap?.(heard);
+    return [heard, listeners];
   }
 
   private __settle(entry: Running): void {

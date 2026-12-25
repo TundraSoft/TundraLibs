@@ -4,7 +4,6 @@
  * @module
  */
 
-import type { EventCallback } from '@tundralibs/utils';
 import { emitterOf } from './emitter.ts';
 import type { ModuleManager } from './ModuleManager.ts';
 
@@ -13,6 +12,9 @@ import type { ModuleManager } from './ModuleManager.ts';
  * and for `*`, which subscribers use for every event of a module.
  */
 type EventName<K> = K extends `${string}:${string}` | '*' ? never : K;
+
+/** What follows the event name: nothing is needed for a payload of `void`. */
+type Payload<D> = undefined extends D ? [data?: D] : [data: D];
 
 /**
  * A module with an id and typed events. It declares its id once, on the class:
@@ -23,23 +25,22 @@ type EventName<K> = K extends `${string}:${string}` | '*' ? never : K;
  * {@link ModuleManager} that built it emits them as `name:event`; subscribe
  * with its `on`.
  *
- * @typeParam E - Map of event names to callback signatures. Without it the
- *   module can emit nothing. `*` and a name with a colon cannot be emitted.
+ * @typeParam E - Map of event names to payload types, `void` for an event
+ *   without one. Without the map the module can emit nothing. `*` and a name
+ *   with a colon cannot be emitted.
  *
  * @example
  * ```ts
- * class Notes extends BaseModule<{ added: (id: string) => void }> {
+ * class Notes extends BaseModule<{ added: { id: string } }> {
  *   public static readonly module = 'demo:Notes';
  *
  *   public add(id: string): void {
- *     this._emit('added', id);
+ *     this._emit('added', { id });
  *   }
  * }
  * ```
  */
-export abstract class BaseModule<
-  E extends { [K in keyof E]: EventCallback } = Record<never, never>,
-> {
+export abstract class BaseModule<E extends object = Record<never, never>> {
   /**
    * Type only: carries `E`, from which {@link ModuleManager} types its events.
    * It never holds a value.
@@ -81,9 +82,10 @@ export abstract class BaseModule<
 
   /**
    * Has the manager emit `event` as `name:event`, starting every listener at
-   * once. A listener that throws or rejects is reported and does not reach the
-   * module.
+   * once with the same {@link ModuleEvent}. A listener that throws or rejects is
+   * reported and does not reach the module.
    *
+   * @param data - The event's payload; left out when its type takes `undefined`.
    * @returns A promise that resolves when every listener, and an async
    *   {@link ModuleManager.onListenerError} handler told of an error, has
    *   settled. It never rejects, so it need not be awaited.
@@ -93,9 +95,9 @@ export abstract class BaseModule<
    */
   protected _emit<K extends keyof E & string>(
     event: EventName<K>,
-    ...args: Parameters<E[K]>
+    ...data: Payload<E[K]>
   ): Promise<void> {
-    return emitterOf(this._app, this).publish(this, event, args);
+    return emitterOf(this._app, this).publish(this, event, data[0]);
   }
 
   /**
@@ -107,9 +109,9 @@ export abstract class BaseModule<
    */
   protected async _emitSync<K extends keyof E & string>(
     event: EventName<K>,
-    ...args: Parameters<E[K]>
+    ...data: Payload<E[K]>
   ): Promise<this> {
-    await emitterOf(this._app, this).publishSync(this, event, args);
+    await emitterOf(this._app, this).publishSync(this, event, data[0]);
     return this;
   }
 }

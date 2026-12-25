@@ -1,9 +1,9 @@
 import { ModuleError } from '@tundralibs/modulator';
 import { app } from './app.ts';
 
-app.on('demo:Notes:added', (id, text) => console.log('added', id, text));
-app.on('demo:Notes:removed', (id) => console.log('removed', id));
-app.on('demo:Quota:refused', (count) => console.log('quota full at', count));
+app.on('demo:Notes:added', ({ data }) => console.log('added', data.id, data.text));
+app.on('demo:Notes:removed', ({ data }) => console.log('removed', data.id));
+app.on('demo:Quota:refused', ({ data }) => console.log('quota full at', data.count));
 
 function attempt(action: () => unknown): void {
   try {

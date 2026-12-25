@@ -26,56 +26,72 @@ npx jsr add @tundralibs/modulator
 ## Usage
 
 A module declares its name once, as `static module`, and
-`ModuleManager.from` registers its class. It raises the events of its type
-argument with `_emit` or `_emitSync`, passing only the event's own name, without
-a colon. The manager adds the module's name, so a
-module cannot emit as another. Subscribe on the manager, before or after the
+`ModuleManager.from` registers its class. Its type argument maps each event to
+the type of its payload, `void` for none. It raises them with `_emit` or
+`_emitSync`, passing only the event's own name, without a colon, and the
+payload. The manager adds the module's name, so a module cannot emit as another.
+Subscribe on the manager, before or after the
 build. `name` reads the static; `namespace` and `moduleName` split it at its
 last colon.
 
 ```ts
 import { BaseModule, ModuleManager } from '@tundralibs/modulator';
 
-type NotesEvents = { added: (id: string, text: string) => void };
+type NotesEvents = { added: { id: string; text: string }; cleared: void };
 class Notes extends BaseModule<NotesEvents> {
   public static readonly module = 'demo:Notes';
 
   public add(id: string, text: string): void {
-    this._emit('added', id, text);
+    this._emit('added', { id, text });
+  }
+
+  public clear(): void {
+    this._emit('cleared');
   }
 }
 
 const app = ModuleManager.from([Notes]);
-app.on('demo:Notes:added', (id, text) => console.log(id, text));
+app.on('demo:Notes:added', ({ data }) => console.log(data.id, data.text));
 app.getModule('demo:Notes').add('1', 'bread');
 ```
 
-`on`, `once` and `off` check names and arguments against the registered
+`on`, `once` and `off` check names and payloads against the registered
 classes, and throw at run time for a name with no module or event part, or a
 module that is not registered; `off` needs the listener. A module with no events
-type can emit nothing, so your own base class passes it on: `AppModule<E extends { [K in keyof
-E]: EventCallback } = Record<never, never>> extends BaseModule<E>`. The events
+type can emit nothing, so your own base class passes it on:
+`AppModule<E extends object = Record<never, never>> extends BaseModule<E>`. The events
 type may be a `type` or an `interface`. Keep `static module` `readonly`: one
 class without it turns off name checking for its whole manager.
+
+### What a listener gets
+
+Every listener gets one object, a `ModuleEvent`:
+
+| Key         | Holds                                             |
+| ----------- | ------------------------------------------------- |
+| `name`      | the full name, such as `demo:Notes:added`         |
+| `data`      | the payload; `undefined` for an event without one |
+| `timestamp` | `Date.now()` at the emit, in milliseconds         |
+
+All listeners of one emit get the same object, and it is frozen. The freeze is
+shallow: `data` is what the module passed, so a listener that changes it changes
+it for the others and for the module.
 
 ### Every event of a module
 
 A `name:*` listener hears every event of that one module, after the exact
-listeners. It gets one object, `{ event, args }`: the event's own name and its
-arguments. Checking `event` narrows `args`. `*` is not an event name.
+listeners. Checking `name` narrows `data`. `*` is not an event name.
 
 ```ts
 import { BaseModule, ModuleManager } from '@tundralibs/modulator';
 
-class Cart extends BaseModule<
-  { added: (id: string) => void; cleared: (count: number) => void }
-> {
+class Cart extends BaseModule<{ added: { id: string }; cleared: number }> {
   public static readonly module = 'demo:Cart';
 }
 
-ModuleManager.from([Cart]).on('demo:Cart:*', ({ event, args }) => {
-  if (event === 'added') console.log(args[0].toUpperCase());
-  else console.log(args[0].toFixed());
+ModuleManager.from([Cart]).on('demo:Cart:*', ({ name, data }) => {
+  if (name === 'demo:Cart:added') console.log(data.id.toUpperCase());
+  else console.log(data.toFixed());
 });
 ```
 
@@ -89,11 +105,11 @@ error into the module.
 ```ts
 import { BaseModule } from '@tundralibs/modulator';
 
-class Orders extends BaseModule<{ placed: (id: string) => void }> {
+class Orders extends BaseModule<{ placed: { id: string } }> {
   public static readonly module = 'demo:Orders';
 
   public async place(id: string): Promise<void> {
-    await this._emit('placed', id); // every listener has settled
+    await this._emit('placed', { id }); // every listener has settled
   }
 }
 ```
@@ -257,8 +273,9 @@ class Notes extends AppModule {
 ## Testing
 
 `harness(classes)` from `@tundralibs/modulator/testing` gives a new manager,
-`app`, and the `events` its modules emit. `stub<typeof Quota>` stands in for a
-module. `await h.emit('demo:Notes:added', '1')` has the module emit, to test its
+`app`, and the `events` its modules emit, as the objects listeners get.
+`stub<typeof Quota>` stands in for a module.
+`await h.emit('demo:Notes:added', { id: '1', text: 'bread' })` has the module emit, to test its
 subscribers, and waits for them. Await `h.app.idle()` before asserting on async
 listeners of anything else. To replace a
 shared item, stock it in a child container for the test.

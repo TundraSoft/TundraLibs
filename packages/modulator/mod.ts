@@ -11,11 +11,11 @@ export { BaseModule } from './BaseModule.ts';
 export { ModulatorErrorCodes, ModuleError } from './errors/mod.ts';
 export { ModuleManager } from './ModuleManager.ts';
 export type {
-  EventCallback,
   EventsOf,
   MethodName,
   ModuleClass,
   ModuleErrorCodes,
   ModuleErrorMeta,
+  ModuleEvent,
   RunningEvent,
 } from './types/mod.ts';

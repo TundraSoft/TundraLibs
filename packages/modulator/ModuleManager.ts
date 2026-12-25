@@ -5,9 +5,8 @@
  * @module
  */
 
-import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
-import { addEmitter, emitterOf } from './emitter.ts';
+import { addEmitter, emitterOf, type Listener } from './emitter.ts';
 import { ModuleError } from './errors/mod.ts';
 import type {
   EventsOf,
@@ -38,7 +37,7 @@ type Method<C extends ModuleClass, N extends ModuleName<C>, K> =
   IsLoose<C, N> extends true ? (...args: unknown[]) => unknown
     : K extends keyof Instance<C, N> ? Extract<Instance<C, N>[K], Fn>
     : never;
-type Listener<C extends ModuleClass, K extends keyof EventsOf<C>> =
+type ListenerOf<C extends ModuleClass, K extends keyof EventsOf<C>> =
   | EventsOf<C>[K]
   | EventsOf<C>[K][];
 
@@ -79,16 +78,16 @@ const methodOf = (module: BaseModule, name: unknown): Fn | undefined => {
  *
  * @example
  * ```ts
- * class Notes extends BaseModule<{ added: (id: string) => void }> {
+ * class Notes extends BaseModule<{ added: { id: string } }> {
  *   public static readonly module = 'demo:Notes';
  *
  *   public add(id: string): void {
- *     this._emit('added', id);
+ *     this._emit('added', { id });
  *   }
  * }
  * const app = ModuleManager.from([Notes]); // builds nothing
- * app.on('demo:Notes:added', (id) => console.log(id));
- * app.on('demo:Notes:*', ({ event, args }) => console.log(event, ...args));
+ * app.on('demo:Notes:added', ({ data }) => console.log(data.id));
+ * app.on('demo:Notes:*', ({ name, data }) => console.log(name, data));
  * app.getModule('demo:Notes').add('1'); // builds Notes
  * app.call('demo:Notes', 'add', '2');
  * ```
@@ -145,9 +144,9 @@ export class ModuleManager<C extends ModuleClass> {
    * Adds a listener, or each listener of an array, for `name:event`. The module
    * need not be built yet, and subscribing does not build it.
    *
-   * For `name:*` the listener hears every event of that module: it gets one
-   * object, `{ event, args }`, with the bare event name and the event's
-   * arguments.
+   * A listener gets one {@link ModuleEvent}, the same frozen object as every
+   * other listener of that emit. For `name:*` it hears every event of that
+   * module; checking `name` narrows `data`.
    *
    * @throws {TypeError} For a listener, or one of an array, that is not a
    *   function. Nothing of that call is then added.
@@ -157,11 +156,11 @@ export class ModuleManager<C extends ModuleClass> {
    */
   public on<K extends keyof EventsOf<C> & string>(
     event: K,
-    callback: Listener<C, K>,
+    callback: ListenerOf<C, K>,
   ): this {
     this.__checkListener('on', event, callback);
     this.__checkEvent(event);
-    emitterOf(this).on(event, callback as EventCallback);
+    emitterOf(this).on(event, callback as Listener);
     return this;
   }
 
@@ -173,11 +172,11 @@ export class ModuleManager<C extends ModuleClass> {
    */
   public once<K extends keyof EventsOf<C> & string>(
     event: K,
-    callback: Listener<C, K>,
+    callback: ListenerOf<C, K>,
   ): this {
     this.__checkListener('once', event, callback);
     this.__checkEvent(event);
-    emitterOf(this).once(event, callback as EventCallback);
+    emitterOf(this).once(event, callback as Listener);
     return this;
   }
 
@@ -190,11 +189,11 @@ export class ModuleManager<C extends ModuleClass> {
    */
   public off<K extends keyof EventsOf<C> & string>(
     event: K,
-    callback: Listener<C, K>,
+    callback: ListenerOf<C, K>,
   ): this {
     this.__checkListener('off', event, callback);
     this.__checkEvent(event);
-    emitterOf(this).off(event, callback as EventCallback);
+    emitterOf(this).off(event, callback as Listener);
     return this;
   }
 

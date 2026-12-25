@@ -1,5 +1,5 @@
-import type { EventCallback } from '@tundralibs/utils';
 import type { ModuleClass } from './ModuleClass.ts';
+import type { ModuleEvent } from './ModuleEvent.ts';
 
 /** The events in `E` a module can emit. */
 type Emitted<E> = {
@@ -28,17 +28,25 @@ type Split<K, Before extends string = ''> = K extends
   : [`${Before}${Head}`, Tail]
   : never;
 
-/** One event of `E`: its bare name and what it was emitted with. */
-type Heard<E> = {
-  [K in keyof E]: {
-    readonly event: K;
-    readonly args: E[K] extends EventCallback ? Parameters<E[K]> : never;
-  };
-}[keyof E];
+/** Any one event of the module `N`, whose events are `E`. */
+type AnyOf<N extends string, E> = {
+  [K in keyof E & string]-?: ModuleEvent<`${N}:${K}`, E[K]>;
+}[keyof E & string];
 
-/** The listener of `event`, of `*` for a catch-all, in the events `E`. */
-type Listener<E, Event> = Event extends '*' ? (heard: Heard<E>) => unknown
-  : Event extends keyof E ? Extract<E[Event], EventCallback>
+/** The listener of `Event`, of `*` for a catch-all, of the module `N`. */
+type Listener<N extends string, E, Event> = Event extends '*'
+  ? (event: AnyOf<N, E>) => unknown
+  : Event extends keyof E & string
+    ? (event: ModuleEvent<`${N}:${Event}`, E[Event]>) => unknown
+  : never;
+
+/**
+ * `L` itself. It tells the compiler that `L` is a listener while `C` is still
+ * a type parameter, without which a manager of a generic `C` could not be held
+ * as a `ModuleManager<ModuleClass>`.
+ */
+// deno-lint-ignore no-explicit-any
+type AsListener<L> = L extends infer F extends (event: any) => unknown ? F
   : never;
 
 /**
@@ -47,12 +55,12 @@ type Listener<E, Event> = Event extends '*' ? (heard: Heard<E>) => unknown
  * `static module`.
  */
 export type EventsOf<C extends ModuleClass> = string extends C['module']
-  ? Record<string, EventCallback>
+  ? Record<string, (event: ModuleEvent) => unknown>
   // A listener is looked up from its name, one at a time. Intersecting the event
   // maps of all classes instead fails with TS2590 in a larger application.
   : {
     [K in Names<ByModule<C>>]: Split<K> extends
-      [infer M extends keyof ByModule<C>, infer Event]
-      ? Listener<ByModule<C>[M], Event>
+      [infer M extends keyof ByModule<C> & string, infer Event]
+      ? AsListener<Listener<M, ByModule<C>[M], Event>>
       : never;
   };

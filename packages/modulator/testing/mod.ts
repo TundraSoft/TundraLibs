@@ -14,11 +14,12 @@
  *     return false;
  *   }
  * }
- * class Notes extends BaseModule<{ added: (id: string) => void }> {
+ * class Notes extends BaseModule<{ added: { id: string } }> {
  *   public static readonly module = 'demo:Notes';
  *   declare protected readonly _app: ModuleManager<typeof Quota>;
  *   public add(id: string): void {
- *     if (this._app.getModule('demo:Quota').allows()) this._emit('added', id);
+ *     if (!this._app.getModule('demo:Quota').allows()) return;
+ *     this._emit('added', { id });
  *   }
  * }
  *
@@ -27,8 +28,8 @@
  *   stub<typeof Quota>('demo:Quota', { allows: () => true }),
  * ]);
  * h.app.getModule('demo:Notes').add('1');
- * h.events; // [{ name: 'demo:Notes:added', args: ['1'] }]
- * await h.emit('demo:Notes:added', '2'); // as if Notes had emitted it
+ * h.events; // [{ name: 'demo:Notes:added', data: { id: '1' }, timestamp }]
+ * await h.emit('demo:Notes:added', { id: '2' }); // as if Notes had emitted it
  * ```
  *
  * @module
@@ -36,9 +37,4 @@
 
 export { harness } from './harness.ts';
 export { stub } from './stub.ts';
-export type {
-  Harness,
-  HarnessEvent,
-  StubClass,
-  StubMethods,
-} from './types/mod.ts';
+export type { Harness, StubClass, StubMethods } from './types/mod.ts';

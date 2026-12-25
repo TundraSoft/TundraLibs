@@ -1,13 +1,17 @@
 import * as asserts from '@std/asserts';
 import { onUnhandledRejection } from '@tundralibs/compat/runtime';
 import { describe, it } from '@tundralibs/compat/test';
-import type { EventCallback } from '@tundralibs/utils';
 import { BaseModule } from './BaseModule.ts';
 import { ModuleError } from './errors/mod.ts';
 import * as fixtures from './fixtures/barrel/mod.ts';
 import { ModuleManager } from './ModuleManager.ts';
 import { harness, stub } from './testing/mod.ts';
-import type { EventsOf, ModuleClass, RunningEvent } from './types/mod.ts';
+import type {
+  EventsOf,
+  ModuleClass,
+  ModuleEvent,
+  RunningEvent,
+} from './types/mod.ts';
 
 let built = 0;
 
@@ -310,29 +314,35 @@ describe('modulator.ModuleManager loosely typed', () => {
 });
 
 class Posts extends BaseModule<
-  { added: (id: string, size: number) => void; 'a:b': () => void }
+  { added: { id: string; size: number }; 'a:b': void }
 > {
   public static readonly module = 'demo:Posts';
 
   public add(id: string, size: number): void {
-    this._emit('added', id, size);
+    this._emit('added', { id, size });
   }
 
   public addAndWait(id: string): Promise<this> {
-    return this._emitSync('added', id, 0);
+    return this._emitSync('added', { id, size: 0 });
   }
 
   public typos(): void {
     // @ts-expect-error: not an event of Posts
-    this._emit('addded', '1', 1);
-    // @ts-expect-error: wrong argument
-    this._emit('added', 1, 1);
+    this._emit('addded', { id: '1', size: 1 });
+    // @ts-expect-error: wrong payload
+    this._emit('added', { id: 1, size: 1 });
+    // @ts-expect-error: missing payload
+    this._emit('added');
+    // @ts-expect-error: wrong payload
+    this._emitSync('added', { id: 1, size: 1 });
+    // @ts-expect-error: missing payload
+    this._emitSync('added');
     // @ts-expect-error: an event name with a colon
     this._emit('a:b');
   }
 }
 
-class Tags extends BaseModule<{ added: (tag: string) => void }> {
+class Tags extends BaseModule<{ added: string }> {
   public static readonly module = 'demo:Tags';
 
   public add(tag: string): void {
@@ -342,10 +352,10 @@ class Tags extends BaseModule<{ added: (tag: string) => void }> {
 
 /** An app's own base class between `BaseModule` and its modules. */
 abstract class EventedModule<
-  E extends Record<string, EventCallback> = Record<never, never>,
+  E extends object = Record<never, never>,
 > extends BaseModule<E> {}
 
-class Invoices extends EventedModule<{ paid: (amount: number) => void }> {
+class Invoices extends EventedModule<{ paid: number }> {
   public static readonly module = 'brevily:billing:Invoices';
 
   public pay(amount: number): void {
@@ -353,7 +363,7 @@ class Invoices extends EventedModule<{ paid: (amount: number) => void }> {
   }
 }
 
-class Bare extends BaseModule<{ added: () => void }> {
+class Bare extends BaseModule<{ added: void }> {
   public static readonly module = 'Bare';
 
   public add(): void {
@@ -367,7 +377,10 @@ describe('modulator.ModuleManager events', () => {
   it('delivers the first event to a listener added before the build', () => {
     const app = eventful();
     const seen: [string, number][] = [];
-    app.on('demo:Posts:added', (id, size) => seen.push([id, size]));
+    app.on(
+      'demo:Posts:added',
+      ({ data }) => seen.push([data.id, data.size]),
+    );
     app.getModule('demo:Posts').add('1', 5);
     asserts.assertEquals(seen, [['1', 5]]);
   });
@@ -375,8 +388,8 @@ describe('modulator.ModuleManager events', () => {
   it('keeps the events of two managers apart', () => {
     const [a, b] = [eventful(), eventful()];
     const heard: string[] = [];
-    a.on('demo:Tags:added', (tag) => heard.push(`a ${tag}`));
-    b.on('demo:Tags:added', (tag) => heard.push(`b ${tag}`));
+    a.on('demo:Tags:added', ({ data }) => heard.push(`a ${data}`));
+    b.on('demo:Tags:added', ({ data }) => heard.push(`b ${data}`));
     a.getModule('demo:Tags').add('x');
     asserts.assertEquals(heard, ['a x']);
   });
@@ -384,7 +397,7 @@ describe('modulator.ModuleManager events', () => {
   it('keeps the same short name of two modules apart', () => {
     const app = eventful();
     const tags: string[] = [];
-    app.once('demo:Tags:added', (tag) => tags.push(tag));
+    app.once('demo:Tags:added', ({ data }) => tags.push(data));
     app.getModule('demo:Posts').add('post', 1);
     app.getModule('demo:Tags').add('tag');
     app.getModule('demo:Tags').add('again');
@@ -394,7 +407,7 @@ describe('modulator.ModuleManager events', () => {
   it('emits a deep namespace and no namespace under the whole name', () => {
     const app = eventful();
     const seen: unknown[] = [];
-    app.on('brevily:billing:Invoices:paid', (amount) => seen.push(amount))
+    app.on('brevily:billing:Invoices:paid', ({ data }) => seen.push(data))
       .on('Bare:added', () => seen.push('bare'));
     app.getModule('brevily:billing:Invoices').pay(3);
     app.getModule('Bare').add();
@@ -403,10 +416,11 @@ describe('modulator.ModuleManager events', () => {
 
   it('removes only the listener given to off', () => {
     const app = eventful();
+    type Added = ModuleEvent<string, { id: string }>;
     const seen: string[] = [];
-    const a = (id: string) => seen.push(`a${id}`);
-    const b = (id: string) => seen.push(`b${id}`);
-    const c = (id: string) => seen.push(`c${id}`);
+    const a = ({ data }: Added) => seen.push(`a${data.id}`);
+    const b = ({ data }: Added) => seen.push(`b${data.id}`);
+    const c = ({ data }: Added) => seen.push(`c${data.id}`);
     app.on('demo:Posts:added', [a, b]).once('demo:Posts:added', c);
     app.off('demo:Posts:added', b).off('demo:Posts:added', c);
     asserts.assertThrows(
@@ -462,7 +476,7 @@ describe('modulator.ModuleManager events', () => {
     // deno-lint-ignore no-explicit-any
     const loose: ModuleManager<any> = app;
     const seen: unknown[] = [];
-    loose.on('demo:Tags:added', (tag: unknown) => seen.push(tag));
+    loose.on('demo:Tags:added', ({ data }: ModuleEvent) => seen.push(data));
     app.getModule('demo:Tags').add('x');
     asserts.assertEquals(seen, ['x']);
   });
@@ -486,12 +500,14 @@ describe('modulator.ModuleManager events', () => {
       app.on('demo:Posts:addded', () => {});
       // @ts-expect-error: a colon event is not emitted
       app.on('demo:Posts:a:b', () => {});
-      // @ts-expect-error: wrong listener argument
-      app.on('demo:Posts:added', (_id: number) => {});
-      // @ts-expect-error: wrong listener argument
-      app.once('demo:Tags:added', (_tag: number) => {});
-      // @ts-expect-error: wrong listener argument
-      app.off('brevily:billing:Invoices:paid', (_amount: string) => {});
+      // @ts-expect-error: wrong payload
+      app.on('demo:Posts:added', ({ data }: { data: number }) => data);
+      // @ts-expect-error: wrong payload
+      app.once('demo:Tags:added', ({ data }: { data: number }) => data);
+      // @ts-expect-error: wrong payload
+      app.off('brevily:billing:Invoices:paid', (_: { data: string }) => {});
+      // @ts-expect-error: wrong name
+      app.on('demo:Tags:added', (_: { name: 'demo:Posts:added' }) => {});
       // @ts-expect-error: no listener, on a chained call
       app.on('Bare:added', () => {}).off('Bare:added');
       // @ts-expect-error: a module of another manager
@@ -504,7 +520,7 @@ describe('modulator.ModuleManager events', () => {
 });
 
 /** Emits what it is given, past the types. */
-class Forger extends BaseModule<{ added: () => void }> {
+class Forger extends BaseModule<{ added: void }> {
   public static readonly module = 'demo:Forger';
 
   public raw(event: unknown): void {
@@ -517,7 +533,7 @@ class Forger extends BaseModule<{ added: () => void }> {
 }
 
 /** Its static is changed by a test. */
-class Renamed extends BaseModule<{ added: () => void }> {
+class Renamed extends BaseModule<{ added: void }> {
   public static readonly module = 'demo:Renamed';
 
   public add(): void {
@@ -525,7 +541,7 @@ class Renamed extends BaseModule<{ added: () => void }> {
   }
 }
 
-class Early extends BaseModule<{ added: () => void }> {
+class Early extends BaseModule<{ added: void }> {
   public static readonly module = 'demo:Early';
 
   public constructor(app: ConstructorParameters<typeof BaseModule>[0]) {
@@ -585,7 +601,7 @@ describe('modulator.ModuleManager strictness', () => {
   it('reaches the modules a module lists', () => {
     const app = ModuleManager.from([Reader, Tags, Posts]);
     const seen: string[] = [];
-    app.on('demo:Tags:added', (tag) => seen.push(tag));
+    app.on('demo:Tags:added', ({ data }) => seen.push(data));
     app.getModule('demo:Reader').read();
     asserts.assertEquals(seen, ['x', 'y']);
   });
@@ -599,10 +615,7 @@ describe('modulator.ModuleManager strictness', () => {
     for (const full of ['demo:Posts:added', 'demo:Forger:123']) {
       loose.on(full, () => heard.push(full));
     }
-    loose.on(
-      'demo:Forger:*',
-      ({ event }: { event: string }) => heard.push(event),
-    );
+    loose.on('demo:Forger:*', ({ name }: ModuleEvent) => heard.push(name));
     for (
       const event of ['Other:added', ':added', '', '*', 123, undefined, null]
     ) {
@@ -849,12 +862,12 @@ describe('modulator.ModuleManager.onListenerError', () => {
 
 /** Two events of different shapes. */
 class Cart extends BaseModule<
-  { added: (id: string) => void; cleared: (count: number) => void }
+  { added: { id: string }; cleared: number }
 > {
   public static readonly module = 'demo:Cart';
 
   public add(id: string): void {
-    this._emit('added', id);
+    this._emit('added', { id });
   }
 
   public clear(): Promise<this> {
@@ -873,7 +886,7 @@ describe('modulator.ModuleManager catch-all', () => {
   it('hears every event of one module, after the exact listeners', async () => {
     const app = ModuleManager.from([Cart, Tags]);
     const heard: unknown[] = [];
-    app.on('demo:Cart:*', (all) => heard.push(all))
+    app.on('demo:Cart:*', ({ name, data }) => heard.push([name, data]))
       .on('demo:Cart:added', () => heard.push('exact'))
       .on('demo:Cart:cleared', () => heard.push('exact'));
     app.getModule('demo:Cart').add('1');
@@ -881,17 +894,17 @@ describe('modulator.ModuleManager catch-all', () => {
     app.getModule('demo:Tags').add('x');
     asserts.assertEquals(heard, [
       'exact',
-      { event: 'added', args: ['1'] },
+      ['demo:Cart:added', { id: '1' }],
       'exact',
-      { event: 'cleared', args: [2] },
+      ['demo:Cart:cleared', 2],
     ]);
   });
 
   it('works with once and off', () => {
     const app = ModuleManager.from([Cart]);
     const heard: string[] = [];
-    const kept = ({ event }: { event: string }) => heard.push(`on ${event}`);
-    const first = ({ event }: { event: string }) => heard.push(`once ${event}`);
+    const kept = ({ name }: ModuleEvent) => heard.push(`on ${name}`);
+    const first = ({ name }: ModuleEvent) => heard.push(`once ${name}`);
     const never = () => heard.push('never');
     // deno-lint-ignore no-explicit-any
     const loose: ModuleManager<any> = app;
@@ -901,7 +914,11 @@ describe('modulator.ModuleManager catch-all', () => {
     app.getModule('demo:Cart').add('2');
     loose.off('demo:Cart:*', kept);
     app.getModule('demo:Cart').add('3');
-    asserts.assertEquals(heard, ['on added', 'once added', 'on added']);
+    asserts.assertEquals(heard, [
+      'on demo:Cart:added',
+      'once demo:Cart:added',
+      'on demo:Cart:added',
+    ]);
   });
 
   it('is awaited in turn under _emitSync and passes on its error', async () => {
@@ -924,26 +941,26 @@ describe('modulator.ModuleManager catch-all', () => {
     const app = ModuleManager.from([Cart, Silent]);
     // Never called: only the compiler reads it.
     const typeOnly = () => {
-      app.on('demo:Cart:*', ({ event, args }) => {
-        if (event === 'added') {
-          const id: string = args[0];
-          // @ts-expect-error: `added` carries a string
-          const count: number = args[0];
+      app.on('demo:Cart:*', (event) => {
+        if (event.name === 'demo:Cart:added') {
+          const id: string = event.data.id;
+          // @ts-expect-error: `added` carries an object
+          const count: number = event.data;
           return [id, count];
         }
-        const count: number = args[0];
+        const count: number = event.data;
         // @ts-expect-error: `cleared` carries a number
-        const id: string = args[0];
+        const id: string = event.data.id;
         return [count, id];
       });
-      app.once('demo:Cart:*', ({ event }) => {
+      app.once('demo:Cart:*', ({ name }) => {
         // @ts-expect-error: not an event of Cart
-        if (event === 'removed') return 0;
-        return event;
+        if (name === 'demo:Cart:removed') return 0;
+        return name;
       });
       app.on('demo:Cart:*', () => {}).off('demo:Cart:*', async (heard) => {
-        const event: 'added' | 'cleared' = heard.event;
-        await event;
+        const name: 'demo:Cart:added' | 'demo:Cart:cleared' = heard.name;
+        await name;
       });
       // @ts-expect-error: Silent declares no events
       app.on('demo:Silent:*', () => {});
@@ -1027,6 +1044,97 @@ const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** The entries without their time. */
 const table = (app: { running(): readonly RunningEvent[] }) =>
   app.running().map(({ event, pending }) => [event, pending]);
+
+/** Runs `action` with a clock that counts its reads and starts at `now`. */
+const clocked = async (now: number, action: () => unknown): Promise<number> => {
+  const original = Date.now;
+  let reads = 0;
+  Date.now = () => now + reads++;
+  try {
+    await action();
+  } finally {
+    Date.now = original;
+  }
+  return reads;
+};
+
+/** An event without a payload, and one whose payload may be left out. */
+class Bell extends BaseModule<{ rung: void; muted: number | undefined }> {
+  public static readonly module = 'demo:Bell';
+
+  public ring(): Promise<this> {
+    this._emit('rung');
+    this._emit('muted');
+    this._emit('muted', 5);
+    // @ts-expect-error: `rung` has no payload
+    if (this.name === '') this._emit('rung', 1);
+    return this._emitSync('rung');
+  }
+}
+
+describe('modulator.ModuleManager event object', () => {
+  it('gives every listener of an emit one frozen object, read once', async () => {
+    for (const method of ['add', 'clear'] as const) {
+      const app = ModuleManager.from([Cart]);
+      const heard: ModuleEvent[] = [];
+      const listener = (event: ModuleEvent) => {
+        heard.push(event);
+      };
+      const loose: ModuleManager<ModuleClass> = app;
+      for (const name of ['demo:Cart:added', 'demo:Cart:cleared']) {
+        loose.on(name, listener).once(name, listener);
+      }
+      loose.on('demo:Cart:*', listener).once('demo:Cart:*', listener);
+      const reads = await clocked(
+        1_000,
+        () => app.getModule('demo:Cart')[method]('1'),
+      );
+      asserts.assertStrictEquals(reads, 1);
+      asserts.assertStrictEquals(heard.length, 4);
+      asserts.assertEquals(
+        heard[0],
+        method === 'add'
+          ? { name: 'demo:Cart:added', data: { id: '1' }, timestamp: 1_000 }
+          : { name: 'demo:Cart:cleared', data: 2, timestamp: 1_000 },
+      );
+      asserts.assertStrictEquals(new Set(heard).size, 1);
+      asserts.assert(Object.isFrozen(heard[0]));
+    }
+  });
+
+  it('passes the payload itself, not frozen', () => {
+    const app = ModuleManager.from([Cart]);
+    app.on('demo:Cart:added', ({ data }) => data.id += '!');
+    let last = '';
+    app.on('demo:Cart:*', ({ data }) => last = (data as { id: string }).id);
+    app.getModule('demo:Cart').add('1');
+    asserts.assertStrictEquals(last, '1!');
+  });
+
+  it('reads no clock when nobody listens', async () => {
+    const app = ModuleManager.from([Cart, Tags]);
+    app.on('demo:Tags:*', () => {});
+    const cart = app.getModule('demo:Cart');
+    const reads = await clocked(0, async () => {
+      cart.add('1');
+      await cart.clear();
+    });
+    asserts.assertStrictEquals(reads, 0);
+  });
+
+  it('emits without a payload when its type takes undefined', async () => {
+    const app = ModuleManager.from([Bell]);
+    const heard: unknown[] = [];
+    app.on('demo:Bell:*', ({ name, data }) => heard.push([name, data]));
+    await app.getModule('demo:Bell').ring();
+    asserts.assertEquals(heard, [
+      ['demo:Bell:rung', undefined],
+      ['demo:Bell:muted', undefined],
+      ['demo:Bell:muted', 5],
+      ['demo:Bell:rung', undefined],
+    ]);
+  });
+});
 
 describe('modulator.ModuleManager running and idle', () => {
   it('is idle at once with nothing running', async () => {
@@ -1242,20 +1350,20 @@ const thenable = (wait: PromiseLike<unknown>, error?: Error) => ({
 });
 
 interface MailEvents {
-  sent: (to: string) => void;
+  sent: { to: string };
 }
 
-type PostEvents = { sent: (count: number) => void };
+type PostEvents = { sent: number };
 
 class Mail extends BaseModule<MailEvents> {
   public static readonly module = 'demo:Mail';
 
   public send(to: string): void {
-    this._emit('sent', to);
-    // @ts-expect-error: wrong argument
-    if (to === '') this._emit('sent', 1);
+    this._emit('sent', { to });
+    // @ts-expect-error: wrong payload
+    if (to === '') this._emit('sent', { to: 1 });
     // @ts-expect-error: not an event
-    if (to === '') this._emit('lost', to);
+    if (to === '') this._emit('lost', { to });
   }
 }
 
@@ -1380,29 +1488,26 @@ describe('modulator.ModuleManager review findings', () => {
   it('takes events typed as an interface or a type', () => {
     const app = ModuleManager.from([Mail, Post]);
     const seen: unknown[] = [];
-    app.on('demo:Mail:sent', (to) => seen.push(to.toUpperCase()))
-      .on('demo:Post:sent', (count) => seen.push(count.toFixed()))
-      .on('demo:Mail:*', ({ event, args }) => seen.push(event, args[0]));
+    app.on('demo:Mail:sent', ({ data }) => seen.push(data.to.toUpperCase()))
+      .on('demo:Post:sent', ({ data }) => seen.push(data.toFixed()))
+      .on('demo:Mail:*', ({ name, data }) => seen.push(name, data.to));
     app.getModule('demo:Mail').send('a');
     app.getModule('demo:Post').send();
-    asserts.assertEquals(seen, ['A', 'sent', 'a', '1']);
+    asserts.assertEquals(seen, ['A', 'demo:Mail:sent', 'a', '1']);
     // Never called: only the compiler reads it.
     const typeOnly = () => {
-      // @ts-expect-error: wrong listener argument
-      app.on('demo:Mail:sent', (_to: number) => {});
+      // @ts-expect-error: wrong payload
+      app.on('demo:Mail:sent', (_: { data: number }) => {});
       // @ts-expect-error: not an event
       app.on('demo:Mail:lost', () => {});
-      app.on('demo:Mail:*', ({ args }) => {
+      app.on('demo:Mail:*', ({ data }) => {
         // @ts-expect-error: a string
-        const count: number = args[0];
+        const count: number = data.to;
         return count;
       });
       harness([
         stub<typeof Mail>('demo:Mail', { send: (to) => to.toUpperCase() }),
-      ]).app.on('demo:Mail:sent', (to: string) => to);
-      // @ts-expect-error: not a listener signature
-      abstract class Bad extends BaseModule<{ sent: string }> {}
-      return Bad;
+      ]).app.on('demo:Mail:sent', ({ data }) => data.to.toUpperCase());
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
@@ -1416,13 +1521,13 @@ type Big = {
     & (abstract new (
       // deno-lint-ignore no-explicit-any
       app: any,
-    ) => BaseModule<{ [K in `e${I}${Digit}`]: (id: string, of: K) => void }> & {
+    ) => BaseModule<{ [K in `e${I}${Digit}`]: { id: string; of: K } }> & {
       run(count: number): I;
     })
     & { readonly module: `big:ns:M${I}` };
 }[`${Digit}${Digit}`];
 
-class Archive extends BaseModule<{ added: (at: Date) => void }> {
+class Archive extends BaseModule<{ added: Date }> {
   public static readonly module = 'demo:Tags:Archive';
 
   public add(at: Date): void {
@@ -1434,18 +1539,19 @@ describe('modulator.ModuleManager events at scale', () => {
   it('types the events of an application with 1,000 of them', () => {
     // Never called: only the compiler reads it.
     const typeOnly = (app: ModuleManager<Big>) => {
-      app.on('big:ns:M42:e427', (id, of) => {
-        const [text, name]: [string, 'e427'] = [id, of];
-        return text + name;
-      }).once('big:ns:M07:e070', [(id) => id.toUpperCase()])
+      app.on('big:ns:M42:e427', ({ name, data }) => {
+        const full: 'big:ns:M42:e427' = name;
+        const [text, of]: [string, 'e427'] = [data.id, data.of];
+        return full + text + of;
+      }).once('big:ns:M07:e070', [({ data }) => data.id.toUpperCase()])
         .off('big:ns:M99:e999', () => {})
-        .on('big:ns:M42:*', ({ event, args }) => {
-          if (event !== 'e427') return;
-          const name: 'e427' = args[1];
-          return name;
+        .on('big:ns:M42:*', ({ name, data }) => {
+          if (name !== 'big:ns:M42:e427') return;
+          const of: 'e427' = data.of;
+          return of;
         });
-      // @ts-expect-error: wrong listener argument
-      app.on('big:ns:M42:e427', (id: number) => id);
+      // @ts-expect-error: wrong payload
+      app.on('big:ns:M42:e427', ({ data }: { data: number }) => data);
       // @ts-expect-error: an event of another module
       app.on('big:ns:M42:e437', () => {});
       // @ts-expect-error: not a module
@@ -1462,9 +1568,9 @@ describe('modulator.ModuleManager events at scale', () => {
   it('tells a module from one whose name starts with its name', () => {
     const app = ModuleManager.from([Tags, Archive]);
     const seen: unknown[] = [];
-    app.on('demo:Tags:added', (tag) => seen.push(tag.toUpperCase()))
-      .on('demo:Tags:Archive:added', (at) => seen.push(at.getTime()))
-      .on('demo:Tags:*', ({ args }) => seen.push(args[0].toUpperCase()));
+    app.on('demo:Tags:added', ({ data }) => seen.push(data.toUpperCase()))
+      .on('demo:Tags:Archive:added', ({ data }) => seen.push(data.getTime()))
+      .on('demo:Tags:*', ({ data }) => seen.push(data.toUpperCase()));
     app.getModule('demo:Tags').add('x');
     app.getModule('demo:Tags:Archive').add(new Date(5));
     asserts.assertEquals(seen, ['X', 'X', 5]);
@@ -1488,14 +1594,14 @@ describe('modulator.ModuleManager events at scale', () => {
       const loose: ModuleManager<ModuleClass> = app;
       loose.getModule(name).namespace?.toUpperCase();
       loose.on(name, (first) => first).once(name, [() => {}])
-        .off('demo:Tags:*', ({ event }) => event);
+        .off('demo:Tags:*', ({ name }) => name);
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
 });
 
 /** Gives a test what `_emit` returns. */
-class Orders extends BaseModule<{ placed: (id: string) => void }> {
+class Orders extends BaseModule<{ placed: string }> {
   public static readonly module = 'demo:Orders';
 
   public place(id: string): Promise<void> {
@@ -1551,7 +1657,10 @@ describe('modulator.BaseModule._emit awaited', () => {
   it('waits for the listeners of its own emit only', async () => {
     const app = ModuleManager.from([Orders]);
     const slow = gate();
-    app.on('demo:Orders:placed', (id) => id === '1' ? slow.promise : undefined);
+    app.on(
+      'demo:Orders:placed',
+      ({ data }) => data === '1' ? slow.promise : undefined,
+    );
     const orders = app.getModule('demo:Orders');
     const first = orders.place('1');
     await orders.place('2');

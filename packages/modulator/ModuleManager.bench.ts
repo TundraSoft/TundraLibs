@@ -14,15 +14,21 @@
  */
 
 import { bench } from '@tundralibs/compat/bench';
-import { BaseModule, type ModuleClass, ModuleManager } from './mod.ts';
+import {
+  BaseModule,
+  type ModuleClass,
+  type ModuleEvent,
+  ModuleManager,
+} from './mod.ts';
 
 type Payload = { readonly n: number };
+type Tick = ModuleEvent<string, Payload>;
 const PAYLOAD: Payload = Object.freeze({ n: 1 });
 
 /** Written by every listener, so their work cannot be removed. */
 let heard = 0;
 
-class A extends BaseModule<{ tick: (payload: Payload) => void }> {
+class A extends BaseModule<{ tick: Payload }> {
   public static readonly module = 'ns:A';
 
   public method(x: number): number {
@@ -88,11 +94,11 @@ bench(
   async () => await app.call('ns:A', 'method', x++),
 );
 
-const sync = () => (payload: Payload): void => {
-  heard += payload.n;
+const sync = () => ({ data }: Tick): void => {
+  heard += data.n;
 };
-const later = () => (payload: Payload): Promise<void> => {
-  heard += payload.n;
+const later = () => ({ data }: Tick): Promise<void> => {
+  heard += data.n;
   return Promise.resolve();
 };
 
@@ -109,8 +115,7 @@ for (const catchAll of [false, true]) {
     const own = ModuleManager.from([A]);
     for (let i = 0; i < count; i++) own.on('ns:A:tick', make());
     if (catchAll) {
-      const listener = make();
-      own.on('ns:A:*', ({ args }) => listener(args[0]));
+      own.on('ns:A:*', make());
     }
     const module = own.getModule('ns:A');
     const shape = catchAll ? `${label} + catch-all` : label;
