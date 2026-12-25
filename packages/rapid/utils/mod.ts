@@ -63,11 +63,6 @@ export {
   extractBind,
 } from './bindings.ts';
 export {
-  hasDecorations,
-  type ModuleMountTarget,
-  mountModule,
-} from './mountModule.ts';
-export {
   assertAccess,
   assertMiddlewareList,
   joinPaths,
@@ -147,7 +142,6 @@ export {
   type OpenApiSecuritySchemes,
   type OpenApiServer,
 } from './buildOpenApi.ts';
-export { pinHidden } from './hiddenSlot.ts';
 export { pickEncoding } from './pickEncoding.ts';
 export { assertRedirectTarget } from './redirectTarget.ts';
 export { isSocketOriginAllowed } from './socketOrigin.ts';

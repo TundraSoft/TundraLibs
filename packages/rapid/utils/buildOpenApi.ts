@@ -2,11 +2,10 @@
  * @fileoverview `buildOpenApi` — assemble an OpenAPI 3.0.3 document from
  * the app's registered routes and their attached metadata. Pure and
  * cacheable (the `openapi()` endpoint caches per version); never runs on
- * the request path. Decorated routes contribute summary/description,
- * tags (the owning module's name by default), an operation id, security
- * requirements, the request-body schema (`payload(Schema)`) and the
- * response schema (`response: Schema`); function routes contribute a bare
- * path. Every route references one shared error-envelope component.
+ * the request path. A route contributes its path, what its `openapi` option
+ * says (summary, description, tags, operation id, security), the
+ * request-body schema (`payload(Schema)`) and the response schema
+ * (`response: Schema`). Every route references one shared error-envelope component.
  *
  * @module
  */
@@ -277,7 +276,7 @@ export function buildOpenApi(
   const paths: Record<string, Record<string, unknown>> = {};
   // Top-level aggregates, in first-seen route order.
   const allTags = new Set<string>(); // every operation tag → the tags[] catalog
-  const tagDocs = new Map<string, string>(); // a module's name tag → its description
+  const tagDocs = new Map<string, string>(); // `openapi.module.name` → its description
   const groups = new Map<string, Set<string>>(); // namespace → its operation tags
   const versions = new Set<string>();
   let bearer = false;
@@ -394,17 +393,14 @@ export function buildOpenApi(
         ? { type: 'array', items: { type: 'object' } }
         : { type: 'object' });
 
-    // Aggregate the ACTUAL operation tags (module default + route extras), not
-    // just the module name — so every tag reaches the top-level catalog and a
-    // namespace group. Redoc/Scalar HIDE any tag absent from both once
-    // `x-tagGroups` exists, which is why keying by name alone dropped custom
-    // `@Module({tags})` / `@GET({tags})`.
+    // Every operation tag, so each reaches the top-level catalog and a
+    // namespace group: Redoc/Scalar HIDE any tag absent from both once
+    // `x-tagGroups` exists.
     const opTags = meta?.tags ?? [];
     for (const t of opTags) allTags.add(t);
     if (meta?.module !== undefined) {
       const { name, namespace, description } = meta.module;
-      // A module's description annotates its NAME tag, when that tag is in use
-      // (a module that opted out of the name tag via `tags: []` has none).
+      // The description annotates the tag of that NAME, when it is in use.
       if (
         description !== undefined && name !== undefined && opTags.includes(name)
       ) {
@@ -527,7 +523,7 @@ export function buildOpenApi(
   }
 
   // Redoc/Scalar hide any tag that is not in SOME group once `x-tagGroups`
-  // exists, so module tags without a namespace get a trailing catch-all.
+  // exists, so tags without a namespace get a trailing catch-all.
   const tagGroups = [...groups].map(([name, tags]) => ({
     name,
     tags: [...tags],

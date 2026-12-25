@@ -5,7 +5,7 @@
  * `await getSession(ctx)`), and the save/rolling-refresh phase runs only
  * for touched sessions. A request that never reads the session — an
  * asset, `/healthz`, a session-free API route — costs ZERO store
- * round-trips and zero HMAC work. HTTP-only (a no-op on SOCKET/JOB).
+ * round-trips and zero HMAC work. HTTP-only (a no-op on SOCKET).
  * The id is signed with `@tundralibs/crypt` HMAC, so a tampered cookie
  * is rejected. Two expiries: a rolling idle TTL and a hard absolute cap
  * — the idle window slides on requests that ACCESS the session, so real
@@ -162,7 +162,7 @@ type WithSession = {
 
 /**
  * The session for the current request — `await` it — or `undefined` when
- * {@link session} is not installed (or the invoke is not HTTP). The first
+ * {@link session} is not installed (or the invocation is not HTTP). The first
  * call verifies the cookie and loads the record (memoized per request);
  * a request that never calls this never touches the hooks. Stored on the
  * per-request context instance — never `ctx.state` (which is shared

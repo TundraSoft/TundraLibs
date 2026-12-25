@@ -1,5 +1,5 @@
-// Minimal rAPId server for benchmarking — plain function API (no
-// decorators/modules, no middleware) to measure the framework's own
+// Minimal rAPId server for benchmarking — plain routes (no
+// middleware) to measure the framework's own
 // baseline overhead, not example-app logic. Runs identically under
 // `deno run` and `node --import tsx` (same file, no changes) — the
 // cross-runtime story is itself part of what's being measured.

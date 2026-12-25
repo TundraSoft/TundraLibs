@@ -10,7 +10,11 @@ import { Application } from '../Application.ts';
 import { param } from '../binders/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import { client } from '../testing/mod.ts';
-import type { RapidHTTPMiddleware, RapidLayoutData } from '../types/mod.ts';
+import type {
+  RapidHTTPMiddleware,
+  RapidLayoutData,
+  RapidMiddleware,
+} from '../types/mod.ts';
 import { html, template } from '../ui/mod.ts';
 
 const boot = () =>
@@ -154,11 +158,73 @@ describe('group()', () => {
     asserts.assertEquals(app.routes[0]!.access, 'staff');
   });
 
+  it('joins a prefix that ends in a slash', async () => {
+    const app = await boot();
+    app.group('/v1/').get('/users', ok);
+    asserts.assertEquals(app.routes[0]!.path, '/v1/users');
+    asserts.assertEquals((await client(app).get('/v1/users')).status, 200);
+  });
+
   it('refuses a bad prefix and a middleware nobody called', async () => {
     const app = await boot();
     refused(() => app.group('admin'), "prefix 'admin'");
     refused(() => app.group([]), 'prefix list is empty');
     refused(() => app.group('/a', {} as never, 'x' as never), 'middleware[0]');
+  });
+});
+
+describe('the middleware of a group', () => {
+  it('runs inside the app chain and before the route, and a guard short-circuits', async () => {
+    const app = await boot();
+    const order: string[] = [];
+    const tag = (label: string): RapidMiddleware => (_ctx, next) => {
+      order.push(label);
+      return next();
+    };
+    const handler = () => {
+      order.push('handler');
+      return { content: 'ok' };
+    };
+    app.use(tag('app'));
+    app.group('/admin', tag('group'))
+      .get('/a', tag('route'), handler)
+      .get('/deny', (ctx) => {
+        order.push('deny');
+        ctx.response = { status: 403, content: { denied: true } };
+        return Promise.resolve();
+      }, handler)
+      .get('/plain', handler);
+    const http = client(app);
+    const run = async (path: string) => {
+      order.length = 0;
+      const { status } = await http.get(path);
+      return [status, ...order];
+    };
+    asserts.assertEquals(await run('/admin/a'), [
+      200,
+      'app',
+      'group',
+      'route',
+      'handler',
+    ]);
+    asserts.assertEquals(await run('/admin/deny'), [
+      403,
+      'app',
+      'group',
+      'deny',
+    ]);
+    asserts.assertEquals(await run('/admin/plain'), [
+      200,
+      'app',
+      'group',
+      'handler',
+    ]);
+    // The entries carry the chains: the boot checks and tooling read them.
+    asserts.assertEquals(app.routes.map((r) => r.middlewares.length), [
+      2,
+      2,
+      1,
+    ]);
   });
 });
 

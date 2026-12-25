@@ -136,11 +136,11 @@ describe('rapid.cli access audit', () => {
     const text = formatAccessReport([
       { kind: 'HTTP', action: 'GET /open' },
       { kind: 'HTTP', action: 'GET /read', access: 'Posts:READ' },
-      { kind: 'JOB', action: 'nightly', access: 'system' },
+      { kind: 'SOCKET', action: 'chat', access: 'system' },
     ]);
     asserts.assertStringIncludes(text, 'HTTP    GET /open  public');
     asserts.assertStringIncludes(text, 'HTTP    GET /read  Posts:READ');
-    asserts.assertStringIncludes(text, 'JOB     nightly    system');
+    asserts.assertStringIncludes(text, 'SOCKET  chat       system');
     asserts.assertStringIncludes(
       text,
       '3 actions: 1 public (no access declared), 2 declared',
@@ -350,7 +350,6 @@ describe('rapid.cli init scaffold', () => {
         'server.paging': server.paging as Record<string, unknown>,
         'server.query': server.query as Record<string, unknown>,
         'server.versioning': server.versioning as Record<string, unknown>,
-        jobs: app.option('jobs') as Record<string, unknown>,
         uploads: app.option('uploads') as Record<string, unknown>,
         headers: app.option('headers') as Record<string, unknown>,
         'logger.access': {
@@ -533,7 +532,7 @@ describe('rapid.cli init scaffold', () => {
       ...missing(
         'subpath',
         Object.keys(manifest.exports)
-          .filter((k) => !['.', './decorators', './modules'].includes(k))
+          .filter((k) => k !== '.')
           .map((k) => `@tundralibs/rapid/${k.slice(2)}`),
       ),
       // every middleware factory / helper the barrel exports, in the catalog

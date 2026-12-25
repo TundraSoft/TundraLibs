@@ -8,7 +8,6 @@ import type { Signal } from '@tundralibs/compat/runtime';
 import type { SloggerOptions } from '@tundralibs/slogger';
 import type { SpanExporter, TracerOptions } from '@tundralibs/tracer';
 import type { RapidApplicationExporterConfig } from './ExporterConfig.ts';
-import type { RapidApplicationJobsOptions } from './JobsOptions.ts';
 import type { RapidAccessLogOptions } from './AccessLogOptions.ts';
 import type { RapidApplicationHeaderOptions } from './HeaderOptions.ts';
 import type { RapidApplicationServerOptions } from './ServerOptions.ts';
@@ -98,17 +97,13 @@ export type RapidApplicationOptions = {
   /** Upload handling configuration. */
   uploads?: RapidApplicationUploadOptions;
 
-  /** Scheduled-job execution configuration. */
-  jobs?: RapidApplicationJobsOptions;
-
   /**
    * Logging — ALWAYS on (a framework that cannot log its own boot
    * errors is broken). rAPId supplies `appName` (= {@link name}) and
    * OWNS `contextProvider` (correlation is the framework's job — not
    * overridable). Every field is optional; the constructor defaults a
    * console handler and mode-appropriate level. Custom logging SYSTEMS
-   * integrate as handlers (slogger is a fan-out) — the module-facing
-   * API stays uniform.
+   * integrate as handlers (slogger is a fan-out).
    */
   logger?: Partial<Omit<SloggerOptions, 'appName' | 'contextProvider'>> & {
     /**

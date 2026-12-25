@@ -18,7 +18,7 @@ import type { RapidLayoutData } from './LayoutData.ts';
 export type RapidRouteOptions = {
   /** Radrouter version slot — a dimension separate from `path`. */
   version?: string;
-  /** OpenAPI metadata (normally supplied by the decorator mount). */
+  /** What the generated API document says about this route. */
   openapi?: RapidRouteOpenApi;
   /**
    * What this route answers with: a schema for a JSON reply, or a reply
@@ -49,21 +49,18 @@ export type RapidRouteOptions = {
   /**
    * HTML template for this route — a bare `RapidTemplate` or the object
    * form with `layout`/`title`/`prefer` (see {@link RapidRouteTemplate}).
-   * HTTP routes only (this options object never reaches `socket()`/
-   * `job()`; the decorator variants for those transports have no
-   * template key).
    */
   template?: RapidTemplate<unknown> | RapidRouteTemplate;
   /**
    * Page layout for this route — sugar for the object form's `layout`;
    * the object form wins when both are given. `false` opts this route
-   * out of the module tier entirely (straight into the core).
+   * out of the app's layout too (straight into the core).
    */
   layout?: RapidTemplate<RapidLayoutData> | false;
   /**
    * Who may call this route, in the app's auth binding's grammar — rapid
-   * passes the string as written to the binding's `authorize`, on the HTTP
-   * request and on every other path to the same method. Absent: public,
+   * passes the string as written to the binding's `authorize`, on a
+   * request and when the route is a composed page's part. Absent: public,
    * no check runs. A declared `access` with no `app.auth()` binding fails
    * the boot (RAPID_AUTH_UNBOUND).
    */
@@ -86,11 +83,4 @@ export type RapidRouteOptions = {
    * its route's cache. See {@link RapidRouteCache}.
    */
   cache?: RapidRouteCache;
-  /**
-   * The action identity behind this route (`namespace:Module:method`),
-   * what the cache keys by so a composed part and a direct visit share
-   * one entry. Set by the module mount.
-   * @internal
-   */
-  source?: string;
 };

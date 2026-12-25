@@ -86,7 +86,7 @@ server:
   trustProxy: false # false | true | <reverse-proxy hop count> — ctx.remoteAddress, rateLimit() keys, x-forwarded-host
   maxBodySize: 1048576 # bytes, non-file bodies (0 disables) — ctx.payload / ctx.rawPayload (413 past it)
   metrics: false # app.meter + the metrics() endpoint; true = every family on, or pick families:
-  # metrics: { requests: true, errors: true, jobs: true, sockets: true, middleware: true, bodies: true, ui: true }
+  # metrics: { requests: true, errors: true, sockets: true, middleware: true, bodies: true, ui: true }
   autoHead: true # a HEAD route for every GET
   methodNotAllowed: false # 405 + Allow instead of 404 on a wrong method
   ignoreTrailingSlash: true # /users and /users/ are the same route
@@ -120,10 +120,6 @@ server:
 # identifier: x-api-version # per mode: header name (default x-api-version) | accept vendor token | path regex (default '^/(v[0-9]+)(?=/|$)') — leave unset for the mode's default
 # default: v1 # the version a request without one resolves to (rapid has no default)
 
-jobs:
-  enabled: true # run scheduled (@JOB / app.job) jobs on this replica — every enabled replica runs every job
-# timezone: Asia/Kolkata # IANA zone schedules are read in (default: the server's local zone); a job may name its own
-
 uploads: # multipart file parts (ctx.payload / ctx.files)
   # path: ./uploads # default: a temp dir created at boot, removed at stop()
   maxSize: 10485760 # bytes per file (413 past it)
@@ -131,7 +127,7 @@ uploads: # multipart file parts (ctx.payload / ctx.files)
   allowedExtensions: [] # FAIL-SAFE: nothing accepted until listed, e.g. [.png, .pdf] (415 otherwise)
 
 logger: # @tundralibs/slogger options behind app.log / this.log (appName is the app name)
-  access: # one access line per request / socket frame / job firing, level by outcome
+  access: # one access line per request / socket frame, level by outcome
     enabled: true # the access line only — error disclosure logging stays on
     skip: [
       /healthz,
@@ -1431,7 +1427,7 @@ export const MIDDLEWARE_CATALOG: readonly (readonly [
     'the @tundralibs/pact adapter (subpath ./middlewares/pact): the app.auth() binding, a per-route guard, the session handlers',
   ],
   [
-    'onlyHTTP / onlySOCKET / onlyJOB · guardHTTP / guardSOCKET / guardJOB · onlyApi / onlyUi',
+    'onlyHTTP / onlySOCKET · guardHTTP / guardSOCKET · onlyApi / onlyUi',
     'scope helpers: skip, fail-closed reject, or HTTP-surface gate',
   ],
   [

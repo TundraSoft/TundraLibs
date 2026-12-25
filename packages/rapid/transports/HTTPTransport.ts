@@ -484,7 +484,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
           outcome = ctx.respond();
           if (outcome.paging !== undefined) window = ctx.args.paging;
         } catch (error) {
-          // Parity with HTTP __finalize and JOB __run: an early
+          // Parity with HTTP __finalize: an early
           // respond() (a middleware breaking the contract) becomes a
           // uniform disclosure envelope, never a raw throw into rpc.
           const err = RapidError.from(error);
@@ -1193,7 +1193,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     // parse may have written temp files before the finalize-time
     // failure, and skipping the sweep here leaks them per request
     // (cleanup drains its file list, so reaching both paths is safe).
-    if (ctx.hasPendingCleanup) ctx.detach(ctx.cleanup());
+    if (ctx.hasPendingCleanup) ctx.cleanup().catch(() => {});
     const headers = ctx.responseHeaders;
     headers.set('content-type', 'application/json');
     headers.delete('content-length');
@@ -1234,12 +1234,12 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     // Cleanup (settle a still-in-flight body parse, unlink upload temp files)
     // runs AFTER the response — and must NOT delay it, as the client gains
     // nothing from waiting on `unlink()`s. Nothing to clean → return
-    // synchronously; otherwise DETACH it (fire-and-forget; `detach` absorbs
-    // the rejection, and `cleanup()` logs its own per-file failures) so the
+    // synchronously; otherwise do not wait for it (`cleanup()` logs its own
+    // per-file failures) so the
     // response flushes immediately. Upload temp files live only on
     // Deno/Bun/Node, where a background task settles fine, and `app.stop()`
     // removes the owned upload dir regardless.
-    if (ctx.hasPendingCleanup) ctx.detach(ctx.cleanup());
+    if (ctx.hasPendingCleanup) ctx.cleanup().catch(() => {});
     return response;
   }
 }

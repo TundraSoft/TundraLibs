@@ -822,7 +822,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    * ignored, so a middleware assigns it instead
    * (`ctx.response = ctx.redirect('/login')`). Equivalent to returning
    * `{ content: '', redirect: { url, permanent } }` — the reply key is the
-   * transport-blind form a module method can use without `ctx`. The
+   * form a bound handler can use without `ctx`. The
    * target is NOT made surface-relative — wrap it in {@link href} to
    * keep an api-prefix request on its prefix.
    *
@@ -1005,7 +1005,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
     }
     if (response.status !== undefined) this._status = response.status;
     // The reply `redirect` key wins over `status`: 302 (or 301 when
-    // permanent) + a `location` header. Interpreted ONLY here — JOB/SOCKET
+    // permanent) + a `location` header. Interpreted ONLY here — SOCKET
     // never see it, so it can't become a 3xx there.
     if (response.redirect !== undefined) {
       const r = response.redirect;

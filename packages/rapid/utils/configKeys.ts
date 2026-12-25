@@ -49,7 +49,6 @@ const KEYS = group<RapidApplicationOptions>({
     metrics: group<Exclude<Server['metrics'], boolean | undefined>>({
       requests: null,
       errors: null,
-      jobs: null,
       sockets: null,
       middleware: null,
       bodies: null,
@@ -115,10 +114,6 @@ const KEYS = group<RapidApplicationOptions>({
     maxSize: null,
     maxFiles: null,
     allowedExtensions: null,
-  }),
-  jobs: group<NonNullable<RapidApplicationOptions['jobs']>>({
-    enabled: null,
-    timezone: null,
   }),
   // slogger's and tracer's own options: theirs to validate.
   logger: null,

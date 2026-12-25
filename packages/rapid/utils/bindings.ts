@@ -155,7 +155,7 @@ function screenUnknownKeys(
  *   `{ content }` object, or `content` is not string/plain-object/
  *   `Uint8Array`.
  */
-export function assertReply(
+function assertReply(
   reply: unknown,
   label: string,
 ): RapidContextResponse {

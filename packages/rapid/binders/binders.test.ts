@@ -20,7 +20,7 @@ import {
   surface,
 } from './binders.ts';
 
-describe('rapid.decorators.binders', () => {
+describe('rapid.binders', () => {
   it('factories produce pure descriptors (source/name/validate)', () => {
     asserts.assertEquals(param('id'), {
       source: 'param',
@@ -131,7 +131,7 @@ describe('rapid.decorators.binders', () => {
       calls++;
       return Number(value);
     });
-    asserts.assertEquals(calls, 0); // decoration time runs NOTHING
+    asserts.assertEquals(calls, 0); // creating a binder runs NOTHING
     asserts.assertEquals(binder.validate!('42'), 42);
     asserts.assertEquals(calls, 1);
   });

@@ -7,7 +7,6 @@ import { RapidError } from '../errors/mod.ts';
 import { isThenable } from '../utils/isThenable.ts';
 import { representError } from '../ui/represent.ts';
 import type { HTTPContext } from '../context/HTTPContext.ts';
-import type { JOBContext } from '../context/JOBContext.ts';
 import { type Meter, meterAction } from '../utils/Meter.ts';
 import { attachContainer } from '../utils/requestContainer.ts';
 import type {
@@ -30,9 +29,9 @@ const REPLACED_BODY_HEADERS = [
  * The invariant slice of every invocation, whatever the trigger. The
  * scratch-repo audit's D5 finding is the reason this is BASE-owned:
  * its predecessor implemented the cycle four times with four different
- * semantics (HTTP validated, cron didn't). Here it exists once.
+ * semantics. Here it exists once.
  *
- * Transports own their trigger machinery (listener, scheduler) and
+ * Transports own their trigger machinery (listener, socket) and
  * their context construction; the cycle they run it through is shared.
  */
 export abstract class Transport<
@@ -56,7 +55,7 @@ export abstract class Transport<
    *
    * `chain` is a PRE-COMPOSED onion (`compose(middlewares)`), not the
    * raw middleware array — composing allocates a fresh runner closure
-   * per call, and the middleware LIST for a given route/command/job
+   * per call, and the middleware LIST for a given route/command
    * never changes between invocations, so every transport composes
    * once (at registration) and passes the same runner every time.
    *
@@ -68,9 +67,9 @@ export abstract class Transport<
    * `ambient.run()` around it after `_invoke` returns (HTTP used to;
    * the two scopes always carried the identical, already-immutable
    * `requestId`/`action`, so nesting inside one call is free of any
-   * behavior change). Callers that don't need this (JOB, SOCKET —
-   * their post-invoke logging isn't ambient-correlated today, and
-   * this doesn't change that) simply omit it.
+   * behavior change). A caller that doesn't need this (SOCKET — its
+   * post-invoke logging isn't ambient-correlated today, and this
+   * doesn't change that) simply omits it.
    */
   /**
    * The invocation cycle, bracketed by metrics when `server.metrics` is
@@ -145,8 +144,8 @@ export abstract class Transport<
    * attacker-controlled (see `HTTPContext.matched`) and would mint a fresh
    * metric time-series per distinct 404 URL (a memory-exhaustion vector).
    * Collapse it to `<METHOD> <unmatched>` so metric cardinality stays
-   * bounded by real routes. SOCKET/JOB actions are already bounded (command
-   * / job names), so they pass through unchanged.
+   * bounded by real routes. SOCKET actions are already bounded (command
+   * names), so they pass through unchanged.
    */
   private __identity(ctx: Context<S, unknown>): string {
     return meterAction(
@@ -205,8 +204,6 @@ export abstract class Transport<
         line['userAgent'] = http.headers.get('user-agent');
         line['referer'] = http.headers.get('referer');
       }
-    } else if (ctx.type === 'JOB') {
-      line['drift'] = (ctx as unknown as JOBContext<S>).drift;
     }
     if (slow) line['slow'] = true;
     // The message is the whole story on a plain console (`GET /users 200

@@ -29,7 +29,7 @@ export type RapidRouteEntry<S extends RapidContextState = RapidContextState> = {
    * unversioned.
    */
   version?: string;
-  /** OpenAPI metadata (decorated routes only); read by the assembler. */
+  /** OpenAPI metadata, with the route's binders and response; read by the assembler. */
   openapi?: RapidRouteOpenApi;
   /** Normalized template config; presence makes the route representable. */
   template?: RapidRouteTemplate;
@@ -47,6 +47,4 @@ export type RapidRouteEntry<S extends RapidContextState = RapidContextState> = {
   compose?: RapidComposeOptions;
   /** The reply cache this route declares (GET only). */
   cache?: RapidRouteCache;
-  /** The action identity (`namespace:Module:method`) a module mount recorded; the cache keys by it. */
-  source?: string;
 };

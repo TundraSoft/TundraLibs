@@ -20,6 +20,7 @@ import {
 } from '@tundralibs/pact';
 import { contentDigest } from '@tundralibs/pact/middleware';
 import { Application } from '../Application.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 import { SOCKETContext } from '../context/SOCKETContext.ts';
 import { RapidError } from '../errors/mod.ts';
 import { html, template } from '../ui/html.ts';
@@ -600,28 +601,36 @@ describe('rapid.middlewares.pactAuth()', () => {
     void secret;
   });
 
-  it('a job is anonymous to the binding (no client) and a guard on it fails CLOSED', async () => {
+  it('a socket upgrade without credentials is anonymous, and a guard on it fails CLOSED', async () => {
     const pact = await makePact();
     const { binding, authorize } = pactAuth(pact);
-    const open = await Application.initialize({
-      name: 'pact-jobs-open',
-      server: { enabled: false },
-      logger: { handlers: [] },
+    const make = async (name: string) => {
+      const app = await Application.initialize({
+        name,
+        server: { port: 0 },
+        logger: { handlers: [] },
+      });
+      app.auth(binding);
+      return app;
+    };
+    const open = await make('pact-socket-open');
+    open.socket('j', () => ({ content: 'ran' }));
+    asserts.assertEquals(await withSocket(open, (call) => call('j')), {
+      ok: true,
+      content: 'ran',
     });
-    open.auth(binding);
-    open.job('j', '0 6 * * *', () => ({ content: 'ran' }));
-    asserts.assertEquals((await open.triggerJob('j')).status, 200);
-    const guarded = await Application.initialize({
-      name: 'pact-jobs-guarded',
-      server: { enabled: false },
-      logger: { handlers: [] },
-    });
-    guarded.auth(binding);
+    const guarded = await make('pact-socket-guarded');
+    let ran = false;
     guarded.use(authorize('Admin', 'READ'));
-    guarded.job('j', '0 6 * * *', () => ({ content: 'ran' }));
-    const outcome = await guarded.triggerJob('j');
-    asserts.assertEquals(outcome.status, 401);
-    asserts.assertEquals(outcome.handlerRan, false);
+    guarded.socket('j', () => {
+      ran = true;
+      return { content: 'ran' };
+    });
+    asserts.assertEquals(await withSocket(guarded, (call) => call('j')), {
+      ok: false,
+      code: 'RAPID_UNAUTHENTICATED',
+    });
+    asserts.assertEquals(ran, false);
   });
 
   it('login() / me() / logout(): one cookie name, one 401 for every failure, a minimal principal, idempotent logout', async () => {

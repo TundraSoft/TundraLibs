@@ -1,11 +1,12 @@
 /**
  * @fileoverview rateLimit — budgets, headers, keying (custom + the
- * job exemption), window expiry, and factory validation.
+ * socket budgets), window expiry, and factory validation.
  * @module
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 import { RapidError } from '../errors/mod.ts';
 import { rateLimit } from './rateLimit.ts';
 import { memoryRateLimitHooks, type RateLimitHooks } from './rateLimit.ts';
@@ -128,16 +129,20 @@ describe('rapid.middlewares.rateLimit', () => {
     }
   });
 
-  it('jobs are exempt by default — schedulers never rate limit', async () => {
+  it('a socket connection has one budget across its commands', async () => {
     const app = await Application.initialize({
-      name: 'rlj',
-      server: { enabled: false },
+      name: 'rls',
+      server: { port: 0 },
+      logger: { handlers: [] },
     });
-    app.use(rateLimit({ max: 1 }));
-    app.job('j', '0 6 * * *', () => ({ content: 'ran' }));
-    for (let i = 0; i < 4; i++) {
-      asserts.assertEquals((await app.triggerJob('j')).status, 200);
-    }
+    app.use(rateLimit({ max: 2 }));
+    app.socket('a', () => ({ content: 'ran' }));
+    app.socket('b', () => ({ content: 'ran' }));
+    await withSocket(app, async (call) => {
+      asserts.assertEquals((await call('a')).ok, true);
+      asserts.assertEquals((await call('b')).ok, true);
+      asserts.assertEquals((await call('a')).code, 'RAPID_RATE_LIMITED');
+    });
   });
 
   it('memoryRateLimitHooks: increment counts within the window and starts over once it passes (seconds)', async () => {

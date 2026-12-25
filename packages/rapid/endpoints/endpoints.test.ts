@@ -672,7 +672,7 @@ describe('rapid.endpoints.docs', () => {
     await api.stop();
   });
 
-  it('renders inside the app core/layout (no doctype of its own); layout: false skips the module tier', async () => {
+  it('renders inside the app core/layout (no doctype of its own); layout: false skips the page layout', async () => {
     const Core = template<{ body: unknown; title?: string }>(
       (d) => html`<core title="${d.title ?? ''}">${d.body}</core>`,
       'Core',

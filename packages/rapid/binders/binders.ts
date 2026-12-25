@@ -1,14 +1,12 @@
 /**
- * @fileoverview The binder factories — `bind:` entries for the route/
- * command/job decorators. Each factory returns a pure
- * {@link RapidBinder} DESCRIPTOR (source + optional validator); the
- * generic parameter it carries is what types the decorated method's
- * corresponding PARAMETER, so the bind tuple and the method signature
- * are checked against each other at the `@` site. Extraction and
- * validation execute at mount time (module tier), never here.
+ * @fileoverview The binder factories — the `bind:` entries of a route or a
+ * socket command. Each factory returns a pure {@link RapidBinder} DESCRIPTOR
+ * (source + optional validator); the generic parameter it carries is what
+ * types the handler's corresponding PARAMETER, so the bind tuple and the
+ * handler are checked against each other where the route is registered.
+ * Extraction and validation run per invocation, never here.
  *
- * These descriptors are also the raw material for generated OpenAPI
- * documentation later — declare intent, not mechanics.
+ * The generated OpenAPI document reads the same descriptors.
  *
  * @module
  */
@@ -60,11 +58,11 @@ const keysOf = (schema: RapidSchema): ReadonlySet<string> | undefined => {
 
 /**
  * Bind one invocation param (`ctx.args.params[name]`): a route param
- * on HTTP, a frame-payload key on SOCKET, a job-args key on JOB.
+ * on HTTP, a frame-payload key on SOCKET.
  * Without a validator the parameter is PINNED to `string` (the HTTP
  * route case) — the overload split is deliberate: it stops contextual
  * inference from silently flexing an unvalidated binder to whatever
- * type the method parameter claims. Pass a guardian schema (or any
+ * type the handler parameter claims. Pass a guardian schema (or any
  * function) to coerce/narrow.
  *
  * @throws {RapidError} RAPID_VALIDATION_FAILED (400) at invocation when
@@ -100,7 +98,7 @@ export function param(
 
 /**
  * Bind the invocation payload (`await ctx.payload` — parsed HTTP body,
- * raw socket frame value; jobs have none). Without a validator the
+ * raw socket frame value). Without a validator the
  * parameter is PINNED to `unknown` — a typed payload parameter must
  * earn its type through a validator; the binder never just asserts
  * it.
@@ -127,9 +125,8 @@ export function payload<T>(schema: RapidSchema<T>): RapidBinder<T>;
  * With a schema OBJECT and `parse: { api, ui }`: the schema parses the body
  * only on a surface marked `true`; a surface marked `false` gets the raw
  * body, so a page form can bind it for `formState()` while the API keeps
- * its 400. The method receives a {@link RapidSurfacePayload} — check
- * `surface` to narrow `body`. A socket frame or a job counts as `api`;
- * `invoke()` runs no binders, so its caller passes the tagged value. The
+ * its 400. The handler receives a {@link RapidSurfacePayload} — check
+ * `surface` to narrow `body`. A socket frame counts as `api`. The
  * request body still documents as the schema, and `unknown` (as below)
  * applies first.
  *
@@ -304,8 +301,7 @@ export function paging(): RapidBinder<RapidContextPaging> {
 }
 
 /**
- * Bind one request header (HTTP; `null` when absent — off-HTTP
- * semantics are settled in the modules round). Without a validator
+ * Bind one request header (on SOCKET, of the upgrade request; `null` when absent). Without a validator
  * the parameter is PINNED to `string | null`.
  */
 export function header(name: string): RapidBinder<string | null>;
@@ -359,7 +355,7 @@ export function auth(
 /**
  * Bind the request session (`await getSession(ctx)` — this binder is what
  * LOADS the lazy session; `undefined` when the {@link session} middleware
- * is not installed or off-HTTP). Read/write it in the method without
+ * is not installed or off-HTTP). Read/write it in the handler without
  * touching `ctx`.
  */
 export function session(): RapidBinder<RapidSession | undefined> {
@@ -370,8 +366,7 @@ export function session(): RapidBinder<RapidSession | undefined> {
  * Bind the socket connection envelope (`ctx.connection` — upgrade
  * identity). SOCKET-only.
  *
- * @throws {RapidError} RAPID_CONFIG at MOUNT when used on a method that
- *   is not a `@SOCKET` command.
+ * @throws {RapidError} RAPID_CONFIG at registration when used on a route.
  */
 export function connection(): RapidBinder<SOCKETConnection> {
   return { source: 'connection' };
@@ -399,7 +394,7 @@ export function state(
 
 /**
  * Bind the surface the request came on (`ctx.surface`: `'api'` under the
- * api surface, else `'ui'`); `undefined` off-HTTP. For a method that
+ * api surface, else `'ui'`); `undefined` off-HTTP. For a handler that
  * answers the API differently from its page.
  */
 export function surface(): RapidBinder<RapidContextSurface | undefined> {

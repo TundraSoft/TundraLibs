@@ -1,8 +1,8 @@
 /**
  * @fileoverview `Context` — the transport-neutral base of every per-invocation
- * context: correlation id, state, auth, the response slot, detached-work
- * tracking and the `respond()` point of no return. `HTTPContext`,
- * `SOCKETContext` and `JOBContext` add what their transport has.
+ * context: correlation id, state, auth, the response slot, and the
+ * `respond()` point of no return. `HTTPContext` and `SOCKETContext` add what
+ * their transport has.
  * @module
  */
 import type { StatusCode } from '@tundralibs/compat/http';
@@ -10,9 +10,7 @@ import type { Meter } from '../utils/Meter.ts';
 import type { Slogger } from '@tundralibs/slogger';
 import type { Application } from '../Application.ts';
 import { RapidError } from '../errors/mod.ts';
-import { isStreamBody } from '../utils/streams.ts';
 import type {
-  RapidApplicationJobMetrics,
   RapidContextArgs,
   RapidContextResponse,
   RapidContextState,
@@ -35,7 +33,7 @@ export const CTX_READ = Object.freeze({
 });
 
 export type ContextInit = {
-  /** Uniform invocation identity (route / job / command). */
+  /** Uniform invocation identity (route / command). */
   action: string;
   /** Pre-validated correlation id; minted (ulid) when absent. */
   requestId?: string;
@@ -94,14 +92,14 @@ export abstract class Context<
    */
   public readonly requestId: string;
   /**
-   * Uniform invocation identity — the route pattern, job name, or
+   * Uniform invocation identity — the route pattern or the
    * command. Generic consumers (logging, tracing, error context) read
    * this without switching on {@link type}; per-type fields stay as the
    * richer aliases. On unmatched HTTP requests this is the RAW pathname
    * — attacker-controlled; treat accordingly in log pipelines.
    */
   public readonly action: string;
-  /** The transport discriminator (`'HTTP' | 'SOCKET' | 'JOB'`) — each subtype fixes it. */
+  /** The transport discriminator (`'HTTP' | 'SOCKET'`) — each subtype fixes it. */
   public abstract readonly type: RapidContextType;
   /**
    * The uniform invocation arguments — one shape on every transport
@@ -115,8 +113,6 @@ export abstract class Context<
    *   the frame payload is not an object — first access only.
    */
   public abstract get args(): Readonly<RapidContextArgs>;
-  /** Abandoned-but-running work — see {@link detach}. Allocated lazily. */
-  private __detached?: Promise<unknown>[];
   /** The interpreted outcome status — subtypes narrow it per transport. */
   protected _status: StatusCode = 200;
   /** The universal part of the response — what every transport emits. */
@@ -159,8 +155,7 @@ export abstract class Context<
    *
    * ON THE BASE CONTEXT BY DESIGN: fan-out is cross-transport. An HTTP
    * handler publishing to socket subscribers (a POST that broadcasts a new
-   * comment) is the canonical pattern, and a cron JOB pushing an update is
-   * equally valid — so `publish` is available on every transport, unlike the
+   * comment) is the canonical pattern — so `publish` is available on every transport, unlike the
    * HTTP-server counters, which moved off the base (read `ctx.app.metrics`).
    */
   public publish(channel: string, data: unknown): Promise<void> {
@@ -197,7 +192,7 @@ export abstract class Context<
    * anonymous — a set-once, read-only bag the app's `auth()` binding
    * fills from its `authenticate` answer. The caller type-casts on use
    * (`ctx.auth as MyUser`). Distinct from `ctx.state`: never shared across
-   * invocations, and it rides the module `invoke` seed.
+   * invocations.
    */
   public get auth(): Record<string, unknown> | undefined {
     this._reads |= CTX_READ.AUTH;
@@ -334,11 +329,6 @@ export abstract class Context<
     return this.app.meter;
   }
 
-  /** Live cron scheduler statistics — see {@link Application.jobMetrics}. */
-  public get jobMetrics(): RapidApplicationJobMetrics | undefined {
-    return this.app.jobMetrics;
-  }
-
   /**
    * The application's loaded configuration — every config set beside
    * `Application` (`configs/Auth.yaml` → `ctx.config.get('auth.…')`), so
@@ -355,49 +345,12 @@ export abstract class Context<
    * The invocation payload — the RESERVED lazy body channel, uniform
    * via await: HTTP overrides with a cached parse PROMISE, SOCKET with
    * the frame's decoded value (synchronous), and here at the base it is
-   * `undefined` (JOB inherits this). `await ctx.payload` behaves
-   * identically on all three — awaiting a non-promise passes it
+   * `undefined`. `await ctx.payload` behaves
+   * identically on both — awaiting a non-promise passes it
    * through — so one shared middleware needs no type ladder.
    */
   public get payload(): unknown {
     return undefined;
-  }
-
-  /**
-   * Register work this invocation ABANDONED but that is still running
-   * — a `timeout()` that won its race, or any fire-and-forget a
-   * middleware starts. JavaScript cannot cancel a promise, so the
-   * honest thing is to track it rather than pretend it stopped.
-   *
-   * Transports that own a CONCURRENCY SLOT consume this: the job
-   * transport awaits registered work after reporting the outcome, so
-   * cronus's overlap guard is not released while the previous run is
-   * still in flight (otherwise every tick would launch another copy of
-   * a wedged job). HTTP has no slot and ignores it — the response has
-   * already been sent.
-   *
-   * @param work - The abandoned promise. Its REJECTION is absorbed
-   *   here (the invocation already reported an outcome), so callers
-   *   need no separate unhandled-rejection guard.
-   */
-  public detach(work: Promise<unknown>): void {
-    // Absorb the rejection NOW, not just in settleDetached() — that only
-    // runs for the JOB slot-hold (scheduled firings), so on HTTP / SOCKET /
-    // triggerJob a rejected detached promise would otherwise be an
-    // unhandled rejection (process-fatal on Node/Deno), breaking the
-    // "callers need no guard" contract above. allSettled still awaits it.
-    work.catch(() => {});
-    (this.__detached ??= []).push(work);
-  }
-
-  /**
-   * Await every promise handed to {@link detach}. NEVER rejects and
-   * never throws — abandoned work has no outcome left to report.
-   * Resolves immediately when nothing was detached.
-   */
-  public async settleDetached(): Promise<void> {
-    if (this.__detached === undefined || this.__detached.length === 0) return;
-    await Promise.allSettled(this.__detached);
   }
 
   /**
@@ -439,9 +392,9 @@ export abstract class Context<
   }
 
   /**
-   * The reply's result-set window, kept beside the content so an
-   * envelope transport can carry it too — HTTP turns it into headers,
-   * which SOCKET and JOB do not have.
+   * The reply's result-set window, kept beside the content so a
+   * socket frame can carry it too — HTTP turns it into headers,
+   * which SOCKET does not have.
    */
   protected _paging: RapidContextResponse['paging'];
 
@@ -465,52 +418,8 @@ export abstract class Context<
   }
 
   /**
-   * The shared `response` SETTER for the non-HTTP envelope transports (JOB,
-   * SOCKET): both consume `status` as the outcome and reject a 3xx (no
-   * redirects) and a stream body (HTTP-only), differing only in the wording.
-   * `subject` is the noun ('a background job' / 'a socket frame') and `debug`
-   * the per-transport identity ({ job } / { command }).
-   *
-   * @throws {RapidError} RAPID_RESPONSE_INVALID on a 3xx status, a stream
-   *   body, or after {@link respond}.
-   */
-  protected _setEnvelopeResponse(
-    response: RapidContextResponse | null,
-    subject: string,
-    debug: Record<string, unknown>,
-  ): void {
-    if (
-      response?.status !== undefined &&
-      response.status >= 300 && response.status < 400
-    ) {
-      throw new RapidError('RAPID_RESPONSE_INVALID', {
-        message: `A 3xx status has no meaning on ${subject}`,
-        debug: { ...debug, status: response.status },
-      });
-    }
-    if (response !== null && isStreamBody(response.content)) {
-      throw new RapidError('RAPID_RESPONSE_INVALID', {
-        message: `A stream body has no meaning on ${subject} (HTTP-only)`,
-        debug,
-      });
-    }
-    this._setBaseResponse(response);
-    this._status = response === null ? 200 : (response.status ?? this._status);
-  }
-
-  /** The shared `response` GETTER for the envelope transports — `content` + outcome `status`. */
-  protected _envelopeResponse(): Readonly<RapidContextResponse> | null {
-    return this._content === null ? null : {
-      content: this._content,
-      status: this._status,
-      ...(this._paging === undefined ? {} : { paging: this._paging }),
-    };
-  }
-
-  /**
    * Materialize the response for this context's transport: a `Response`
-   * object for HTTP, a `{ status, content }` frame for SOCKET, and the
-   * `{ status, content }` job outcome for JOB.
+   * object for HTTP, a `{ status, content }` frame for SOCKET.
    *
    * Materializing is the point of no return — and the BASE owns it
    * (template method): the freeze happens here, unconditionally, before
