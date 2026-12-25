@@ -1,5 +1,5 @@
 /**
- * @fileoverview The CLI — the modules generator (static-parse), the init
+ * @fileoverview The CLI — `sdk`, `access` and `routes` over an entry module, the init
  * scaffold, and health end-to-end. upgrade's network bump isn't exercised
  * here (its regex is covered indirectly).
  * @module
@@ -17,18 +17,14 @@ import {
   writeTextFile,
 } from '@tundralibs/compat/file';
 import { Application } from '../Application.ts';
-import * as decoratorsBarrel from '../decorators/mod.ts';
+import * as bindersBarrel from '../binders/mod.ts';
 import * as endpointsBarrel from '../endpoints/mod.ts';
 import { RAPID_ERROR_CODES } from '../errors/mod.ts';
 import * as middlewaresBarrel from '../middlewares/mod.ts';
-import {
-  exportedClasses,
-  generateBarrel,
-  modulesCommand,
-} from './commands/modules.ts';
 import { healthCommand } from './commands/health.ts';
 import { initCommand } from './commands/init.ts';
 import { accessCommand, formatAccessReport } from './commands/access.ts';
+import { routesCommand } from './commands/routes.ts';
 import { sdkCommand } from './commands/sdk.ts';
 import { run as cli } from './mod.ts';
 
@@ -194,47 +190,45 @@ describe('rapid.cli access audit', () => {
   });
 });
 
-describe('rapid.cli modules generator', () => {
-  it('exportedClasses picks concrete classes and skips abstract bases', () => {
-    const src = [
-      'export abstract class Base extends RapidModule {}',
-      'export class Users extends Base {}',
-      'class Hidden {}',
-      'export class Posts extends Base {}',
-    ].join('\n');
-    asserts.assertEquals(exportedClasses(src), ['Users', 'Posts']);
-  });
-
-  it('generateBarrel emits sorted re-exports, skipping the base, tests and mod.ts', async () => {
-    const dir = await makeTempDir({ prefix: 'rapid-cli-' });
+describe('rapid.cli routes', () => {
+  it('lists each route with its version, surface and access', async () => {
+    const dir = await makeTempDir({ prefix: 'rapid-cli-routes-' });
+    const at = (path: string) => new URL(path, import.meta.url).href;
+    const entry = `${dir}/entry.mts`;
+    await writeTextFile(
+      entry,
+      [
+        `import { Application } from '${at('../Application.ts')}';`,
+        `export const app = await Application.initialize({ name: 'cli-routes', server: { api: { prefix: '/api' } }, logger: { handlers: [] } });`,
+        `app.get('/plain', () => ({ content: '' }));`,
+        `app.get('/page', { uiOnly: true, access: 'Posts:READ' }, () => ({ content: '' }));`,
+        `app.group('/stock', { version: 'v2', apiOnly: true }).post(['/', '/:id:'], () => ({ content: '' }));`,
+      ].join('\n'),
+    );
     try {
-      await writeTextFile(
-        `${dir}/AppModule.ts`,
-        'export abstract class AppModule {}',
-      );
-      await writeTextFile(`${dir}/Posts.ts`, 'export class Posts {}');
-      await writeTextFile(`${dir}/Users.ts`, 'export class Users {}');
-      await writeTextFile(`${dir}/Users.test.ts`, 'export class Nope {}');
-      const barrel = await generateBarrel(dir);
+      const lines: string[] = [];
       asserts.assertEquals(
-        barrel.slice(barrel.indexOf('// rapid:start')),
-        [
-          '// rapid:start',
-          `export { Posts } from './Posts.ts';`,
-          `export { Users } from './Users.ts';`,
-          '// rapid:end',
-          '',
-        ].join('\n'),
-      );
-      // write, then --check is clean; mutate → --check fails
-      asserts.assertEquals(await modulesCommand(dir, {}, quiet), 0);
-      asserts.assertEquals(
-        await modulesCommand(dir, { check: true }, quiet),
+        await routesCommand(entry, {}, (line) => void lines.push(line)),
         0,
       );
-      await writeTextFile(`${dir}/New.ts`, 'export class New {}');
+      asserts.assertEquals(lines.join('\n').split('\n'), [
+        'VERB  PATH         VERSION  SURFACE  ACCESS',
+        'GET   /plain       -        both     public',
+        'GET   /page        -        ui       Posts:READ',
+        'POST  /stock/      v2       api      public',
+        'POST  /stock/:id:  v2       api      public',
+      ]);
+      const json: string[] = [];
+      await routesCommand(entry, { json: true }, (l) => void json.push(l));
+      asserts.assertEquals(JSON.parse(json[0]!)[1], {
+        verb: 'GET',
+        path: '/page',
+        surface: 'ui',
+        access: 'Posts:READ',
+      });
+      asserts.assertEquals(await cli({ _: ['routes'] }), 1);
       asserts.assertEquals(
-        await modulesCommand(dir, { check: true }, quiet),
+        await routesCommand(`${dir}/missing.ts`, {}, quiet),
         1,
       );
     } finally {
@@ -246,7 +240,7 @@ describe('rapid.cli modules generator', () => {
 describe('rapid.cli init scaffold', () => {
   it('scaffold() always emits both manifests, and --norm adds Norm.yaml/db.ts + declares deps in both', () => {
     const full = scaffold(
-      { name: 'demo', module: true, norm: true },
+      { name: 'demo', norm: true },
       '1.2.3',
       { norm: '2.0.0', utils: '3.0.0' },
     );
@@ -257,7 +251,6 @@ describe('rapid.cli init scaffold', () => {
         'configs/Norm.yaml',
         'deno.json',
         'package.json',
-        'modules/Greeter.ts',
         'models/mod.ts',
         'db.ts',
       ]
@@ -268,7 +261,6 @@ describe('rapid.cli init scaffold', () => {
       full['package.json']!,
       'tundralibs__rapid@^1.2.3',
     );
-    asserts.assertStringIncludes(full['main.ts']!, 'app.modules');
     // deno.json: norm + utils + the sqlite import-map entry the Deno
     // backend needs to resolve `$sqlite_deno` — all pinned to the
     // resolved versions, not a made-up floor.
@@ -303,12 +295,11 @@ describe('rapid.cli init scaffold', () => {
     asserts.assert(!full['db.ts']!.includes('postgres'));
 
     const minimal = scaffold(
-      { name: 'bare', module: false, norm: false },
+      { name: 'bare', norm: false },
       '1.0.0',
     );
     asserts.assert('deno.json' in minimal);
     asserts.assert('package.json' in minimal, 'package.json is always written');
-    asserts.assert(!('modules/Greeter.ts' in minimal));
     asserts.assert(!('configs/Norm.yaml' in minimal));
     asserts.assert(!('db.ts' in minimal));
     asserts.assertStringIncludes(minimal['deno.json']!, 'deno check main.ts');
@@ -326,7 +317,7 @@ describe('rapid.cli init scaffold', () => {
     const base = await makeTempDir({ prefix: 'rapid-yaml-' });
     try {
       const yaml = scaffold(
-        { name: 'cfgapp', module: false, norm: false },
+        { name: 'cfgapp', norm: false },
         '1.0.0',
       )['configs/Application.yaml']!;
       await makeDir(`${base}/configs`, { recursive: true });
@@ -396,9 +387,9 @@ describe('rapid.cli init scaffold', () => {
     }
   });
 
-  it('scaffold() always emits AGENTS.md + rapid.agent.md/rapid-pact.agent.md + two pointers, module/ui/norm-aware', () => {
+  it('scaffold() always emits AGENTS.md + rapid.agent.md/rapid-pact.agent.md + two pointers, ui/norm-aware', () => {
     const f = scaffold(
-      { name: 'aiapp', module: true, norm: true, ui: true },
+      { name: 'aiapp', norm: true, ui: true },
       '1.0.0',
       { norm: null, utils: null },
     );
@@ -408,7 +399,6 @@ describe('rapid.cli init scaffold', () => {
         'CLAUDE.md',
         '.github/copilot-instructions.md',
         'rapid.agent.md',
-        'rapid-modules.agent.md',
         'rapid-ui.agent.md',
         'rapid-pact.agent.md',
         'norm.agent.md',
@@ -432,7 +422,6 @@ describe('rapid.cli init scaffold', () => {
         'AGENTS.md',
         'rapid.agent.md',
         'rapid-pact.agent.md',
-        'rapid-modules.agent.md',
         'rapid-ui.agent.md',
         'norm.agent.md',
       ]
@@ -442,14 +431,8 @@ describe('rapid.cli init scaffold', () => {
     // Agents that only read AGENTS.md get the never-hand-roll checklist.
     asserts.assertStringIncludes(agents, 'never hand-roll');
     asserts.assertStringIncludes(agents, '# aiapp');
-    asserts.assertStringIncludes(agents, '## Modules');
-    asserts.assertStringIncludes(agents, 'modules/Greeter.ts');
     // AGENTS.md points at every applicable guide instead of embedding them.
     asserts.assertStringIncludes(agents, '[rapid.agent.md](./rapid.agent.md)');
-    asserts.assertStringIncludes(
-      agents,
-      '[rapid-modules.agent.md](./rapid-modules.agent.md)',
-    );
     asserts.assertStringIncludes(
       agents,
       '[rapid-ui.agent.md](./rapid-ui.agent.md)',
@@ -493,12 +476,11 @@ describe('rapid.cli init scaffold', () => {
       'shapes must lead with the job, not the bare package name',
     );
 
-    // No --ui / no --norm → no matching guide file, link or import. The
-    // decorators guide is unconditional: `app.module(new X())` uses it
-    // without the module system.
-    const plain = scaffold({ name: 'p', module: false, norm: false }, '1.0.0');
-    asserts.assert(!plain['AGENTS.md']!.includes('## Modules'));
-    asserts.assert('rapid-modules.agent.md' in plain);
+    // No --ui / no --norm → no matching guide file, link or import.
+    const plain = scaffold(
+      { name: 'p', norm: false },
+      '1.0.0',
+    );
     asserts.assert(!('rapid-ui.agent.md' in plain));
     asserts.assert(!('norm.agent.md' in plain));
     asserts.assert(!plain['AGENTS.md']!.includes('norm.agent.md'));
@@ -513,7 +495,7 @@ describe('rapid.cli init scaffold', () => {
       'https://jsr.io/@tundralibs/rapid/1.0.0/docs/Rapid-Errors.md',
     );
     const offline = scaffold(
-      { name: 'o', module: false, norm: false },
+      { name: 'o', norm: false },
       null,
     )['rapid.agent.md']!;
     asserts.assertStringIncludes(
@@ -523,14 +505,13 @@ describe('rapid.cli init scaffold', () => {
     asserts.assertStringIncludes(offline, 'node_modules/@tundralibs/rapid/');
   });
 
-  it('rapid.agent.md + rapid-modules/-ui/-pact.agent.md drift guard: the guides name every public surface the package exports', async () => {
+  it('rapid.agent.md + rapid-ui/-pact.agent.md drift guard: the guides name every public surface the package exports', async () => {
     const f = scaffold(
-      { name: 'guide', module: true, norm: false, ui: true },
+      { name: 'guide', norm: false, ui: true },
       '9.9.9',
     );
     const combined = [
       'rapid.agent.md',
-      'rapid-modules.agent.md',
       'rapid-ui.agent.md',
       'rapid-pact.agent.md',
     ].map((k) => f[k]!).join('\n');
@@ -552,15 +533,15 @@ describe('rapid.cli init scaffold', () => {
       ...missing(
         'subpath',
         Object.keys(manifest.exports)
-          .filter((k) => k !== '.')
+          .filter((k) => !['.', './decorators', './modules'].includes(k))
           .map((k) => `@tundralibs/rapid/${k.slice(2)}`),
       ),
       // every middleware factory / helper the barrel exports, in the catalog
       ...functions(middlewaresBarrel)
         .filter((n) => !catalogText.includes(n))
         .map((n) => `middleware catalog: ${n}`),
-      // every decorator and binder
-      ...missing('decorator/binder', functions(decoratorsBarrel)),
+      // every binder
+      ...missing('binder', functions(bindersBarrel)),
       // every endpoint
       ...missing('endpoint', functions(endpointsBarrel).map((n) => `${n}(`)),
       // every error code (the table is generated from the registry)
@@ -576,7 +557,6 @@ describe('rapid.cli init scaffold', () => {
       ...missing('config group', [
         'headers',
         'server.',
-        'jobs.enabled',
         'uploads',
         'logger.access',
         'tracer',
@@ -585,7 +565,8 @@ describe('rapid.cli init scaffold', () => {
       ...missing('CLI command', [
         'init [name]',
         'upgrade',
-        'modules [dir]',
+        'routes <entry.ts>',
+        'access <entry.ts>',
         'health [url]',
       ]),
     ];
@@ -600,7 +581,6 @@ describe('rapid.cli init scaffold', () => {
     const f = scaffold(
       {
         name: 'shop',
-        module: true,
         norm: false,
         ui: true,
         vendorCss: 'pico.min.css',
@@ -615,8 +595,6 @@ describe('rapid.cli init scaffold', () => {
         'views/components.ts',
         'views/mod.ts',
         'public/site.css',
-        'modules/Home.ts',
-        'modules/Home.views.ts',
       ]
     ) {
       asserts.assert(file in f, `missing ${file}`);
@@ -642,19 +620,16 @@ describe('rapid.cli init scaffold', () => {
     // The route's head and bodyEnd reach the document.
     asserts.assertStringIncludes(f['views/core.ts']!, '">${d.head}`,');
     asserts.assertStringIncludes(f['views/core.ts']!, 'bodyEnd: d.bodyEnd,');
-    // The barrel exports both modules.
-    asserts.assertStringIncludes(f['modules/mod.ts']!, 'export { Home }');
-    // The home module is a templated page route.
-    asserts.assertStringIncludes(f['modules/Home.ts']!, "prefer: 'html'");
+    // The home page is a templated route.
+    asserts.assertStringIncludes(f['main.ts']!, 'template: { render: HomePage');
   });
 
-  it('scaffold() --ui without modules swaps the JSON sample for a templated page', () => {
+  it('scaffold() --ui swaps the JSON sample for a templated page', () => {
     const f = scaffold(
-      { name: 'shop', module: false, norm: false, ui: true },
+      { name: 'shop', norm: false, ui: true },
       '1.0.0',
     );
     asserts.assertStringIncludes(f['main.ts']!, 'template: { render: HomePage');
-    asserts.assertEquals('modules/Home.ts' in f, false);
     // No vendor css requested -> no vendor link in the core.
     asserts.assertEquals(
       f['views/core.ts']!.includes('/public/vendor/'),
@@ -666,14 +641,13 @@ describe('rapid.cli init scaffold', () => {
     const base = await makeTempDir({ prefix: 'rapid-init-' });
     try {
       const code = await initCommand(
-        { _: ['sample'], module: true, norm: false, yes: true },
+        { _: ['sample'], norm: false, yes: true },
         base,
         pinned,
         quiet,
       );
       asserts.assertEquals(code, 0);
       asserts.assert(await pathExists(`${base}/sample/main.ts`));
-      asserts.assert(await pathExists(`${base}/sample/modules/Greeter.ts`));
       asserts.assertStringIncludes(
         await readTextFile(`${base}/sample/configs/Application.yaml`),
         'name: sample',
@@ -766,7 +740,7 @@ describe('rapid.cli health', () => {
 describe('rapid.cli init scaffold — installable and type-correct', () => {
   const base = (over: Partial<Parameters<typeof scaffold>[0]>) =>
     scaffold(
-      { name: 'demo', module: true, norm: true, ...over },
+      { name: 'demo', norm: true, ...over },
       '1.2.3',
     );
 
@@ -805,7 +779,7 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
   });
 
   it('an unknown rapid version pins nothing (= latest) instead of a made-up floor', () => {
-    const f = scaffold({ name: 'demo', module: false, norm: false }, null);
+    const f = scaffold({ name: 'demo', norm: false }, null);
     asserts.assertStringIncludes(
       f['deno.json']!,
       '"@tundralibs/rapid": "jsr:@tundralibs/rapid"',
@@ -818,7 +792,7 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
 
   it({
     name:
-      'a generated --module --norm project passes `deno check` and `deno lint` against the workspace',
+      'a generated --norm project, with and without --ui, passes `deno check` and `deno lint` against the workspace',
     bun: false,
     node: false,
     fn: async () => {
@@ -833,16 +807,17 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
         prefix: '.rapid-scaffold-check-',
       });
       try {
-        const files = base({});
-        for (const [path, body] of Object.entries(files)) {
-          const slash = path.lastIndexOf('/');
-          if (slash > 0) {
-            await makeDir(`${dir}/${path.slice(0, slash)}`, {
-              recursive: true,
-            });
+        const write = async (files: Record<string, string>) => {
+          for (const [path, body] of Object.entries(files)) {
+            const slash = path.lastIndexOf('/');
+            if (slash > 0) {
+              await makeDir(`${dir}/${path.slice(0, slash)}`, {
+                recursive: true,
+              });
+            }
+            await writeTextFile(`${dir}/${path}`, body);
           }
-          await writeTextFile(`${dir}/${path}`, body);
-        }
+        };
         const run = async (...args: string[]) => {
           const out = await new Deno.Command(Deno.execPath(), {
             args: [...args, '--config', `${root}deno.json`],
@@ -856,10 +831,18 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
               new TextDecoder().decode(out.stdout),
           };
         };
-        const check = await run('check', 'main.ts', 'db.ts');
-        asserts.assertEquals(check.code, 0, check.text);
-        const lint = await run('lint', 'main.ts', 'db.ts', 'modules', 'models');
-        asserts.assertEquals(lint.code, 0, lint.text);
+        for (const ui of [false, true]) {
+          await write(base({ ui }));
+          const check = await run('check', 'main.ts', 'db.ts');
+          asserts.assertEquals(check.code, 0, check.text);
+          const lint = await run(
+            'lint',
+            'main.ts',
+            'db.ts',
+            'models',
+          );
+          asserts.assertEquals(lint.code, 0, lint.text);
+        }
       } finally {
         await removeDir(dir, { recursive: true });
       }
@@ -868,7 +851,7 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
 
   it({
     name:
-      'a generated project works with `rapid access` and `rapid sdk` as scaffolded, and importing its main.ts starts no server',
+      'a generated project works with `rapid access`, `rapid routes` and `rapid sdk` as scaffolded, and importing its main.ts starts no server',
     // The scaffold imports `@tundralibs/rapid`, which only Deno resolves
     // to the workspace package from a file's own location.
     bun: false,
@@ -881,7 +864,7 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
       });
       try {
         const files = scaffold(
-          { name: 'entry', module: false, norm: false },
+          { name: 'entry', norm: false },
           '1.0.0',
         );
         for (const [path, body] of Object.entries(files)) {
@@ -897,6 +880,12 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
         const log = (line: string) => void lines.push(line);
         asserts.assertEquals(await accessCommand(`${dir}/main.ts`, {}, log), 0);
         asserts.assertStringIncludes(lines.join('\n'), 'GET /healthz');
+        lines.length = 0;
+        asserts.assertEquals(await routesCommand(`${dir}/main.ts`, {}, log), 0);
+        asserts.assertMatch(
+          lines.join('\n'),
+          /GET +\/healthz +both +public/,
+        );
         asserts.assertEquals(
           await sdkCommand(`${dir}/main.ts`, { out: `${dir}/sdk` }, quiet),
           0,
@@ -918,7 +907,7 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
     try {
       for (const name of ["it's", 'a"b', 'x: y', '-lead', 'sp ace']) {
         const code = await initCommand(
-          { _: [name], module: false, norm: false, yes: true },
+          { _: [name], norm: false, yes: true },
           tmp,
           undefined,
           quiet,
@@ -927,7 +916,7 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
         asserts.assertEquals(await pathExists(`${tmp}/${name}`), false, name);
       }
       const ok = await initCommand(
-        { _: ['my-app.v2'], module: false, norm: false, yes: true },
+        { _: ['my-app.v2'], norm: false, yes: true },
         tmp,
         undefined,
         quiet,
@@ -937,162 +926,4 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
       await removeDir(tmp, { recursive: true });
     }
   });
-});
-
-describe('rapid.cli modules generator — duplicate class names', () => {
-  it('two files exporting one class name fail loudly, naming both, instead of emitting a barrel that cannot compile', async () => {
-    const dir = await makeTempDir({ prefix: 'rapid-barrel-dup-' });
-    try {
-      await writeTextFile(`${dir}/A.ts`, 'export class Users {}\n');
-      await writeTextFile(`${dir}/B.ts`, 'export class Users {}\n');
-      await asserts.assertRejects(
-        () => generateBarrel(dir),
-        Error,
-        "'Users' is exported by both A.ts and B.ts",
-      );
-      asserts.assertEquals(await modulesCommand(dir, {}, quiet), 1);
-      asserts.assertEquals(await pathExists(`${dir}/mod.ts`), false);
-    } finally {
-      await removeDir(dir, { recursive: true });
-    }
-  });
-});
-
-describe('rapid.cli modules generator — overwrite guard', () => {
-  it('refuses to overwrite a mod.ts without markers unless --force; a marked one is regenerated freely', async () => {
-    const dir = await makeTempDir({ prefix: 'rapid-barrel-guard-' });
-    try {
-      await writeTextFile(`${dir}/A.ts`, 'export class Users {}\n');
-      const handWritten = 'export const notABarrel = 1;\n';
-      await writeTextFile(`${dir}/mod.ts`, handWritten);
-      asserts.assertEquals(await modulesCommand(dir, {}, quiet), 1);
-      asserts.assertEquals(await readTextFile(`${dir}/mod.ts`), handWritten);
-      asserts.assertEquals(
-        await modulesCommand(dir, { force: true }, quiet),
-        0,
-      );
-      const generated = await readTextFile(`${dir}/mod.ts`);
-      asserts.assertStringIncludes(
-        generated,
-        "export { Users } from './A.ts';",
-      );
-      await writeTextFile(`${dir}/B.ts`, 'export class Orders {}\n');
-      asserts.assertEquals(await modulesCommand(dir, {}, quiet), 0); // marked → no --force needed
-      asserts.assertStringIncludes(
-        await readTextFile(`${dir}/mod.ts`),
-        "export { Orders } from './B.ts';",
-      );
-    } finally {
-      await removeDir(dir, { recursive: true });
-    }
-  });
-});
-
-describe('rapid.cli modules generator — rapid:start / rapid:end markers', () => {
-  it('rewrites only the marked region: lines outside survive and --check ignores them', async () => {
-    const dir = await makeTempDir({ prefix: 'rapid-barrel-markers-' });
-    try {
-      await writeTextFile(`${dir}/A.ts`, 'export class Users {}\n');
-      const above = "// mine\nexport { helper } from './lib/helper.ts';\n";
-      const below = "export type { Shape } from './types.ts';\n";
-      await writeTextFile(
-        `${dir}/mod.ts`,
-        `${above}// rapid:start\nexport { Gone } from './Gone.ts';\n// rapid:end\n${below}`,
-      );
-      asserts.assertEquals(
-        await modulesCommand(dir, { check: true }, quiet),
-        1, // the region still names Gone
-      );
-      asserts.assertEquals(await modulesCommand(dir, {}, quiet), 0);
-      asserts.assertEquals(
-        await readTextFile(`${dir}/mod.ts`),
-        `${above}// rapid:start\nexport { Users } from './A.ts';\n// rapid:end\n${below}`,
-      );
-      // A hand edit outside the markers is not staleness.
-      await writeTextFile(
-        `${dir}/mod.ts`,
-        `// rapid:start\nexport { Users } from './A.ts';\n// rapid:end\nexport const extra = 1;\n`,
-      );
-      asserts.assertEquals(
-        await modulesCommand(dir, { check: true }, quiet),
-        0,
-      );
-    } finally {
-      await removeDir(dir, { recursive: true });
-    }
-  });
-
-  it('replaces a pre-marker generated barrel once, listing each line it drops', async () => {
-    const dir = await makeTempDir({ prefix: 'rapid-barrel-legacy-' });
-    try {
-      await writeTextFile(`${dir}/A.ts`, 'export class Users {}\n');
-      await writeTextFile(
-        `${dir}/mod.ts`,
-        '// Generated by `rapid modules` — do not edit by hand.\n' +
-          "export { Users } from './A.ts';\n" +
-          "export { helper } from './lib/helper.ts';\n",
-      );
-      asserts.assertEquals(
-        await modulesCommand(dir, { check: true }, quiet),
-        1, // no markers yet → stale
-      );
-      const logged: string[] = [];
-      asserts.assertEquals(
-        await modulesCommand(dir, {}, (line) => logged.push(line)),
-        0,
-      );
-      const warning = logged.find((line) => line.startsWith('⚠')) ?? '';
-      asserts.assertStringIncludes(warning, 'dropped 1 line(s)');
-      asserts.assertStringIncludes(
-        warning,
-        "export { helper } from './lib/helper.ts';",
-      );
-      asserts.assertEquals(warning.includes('./A.ts'), false); // regenerated, not dropped
-      asserts.assertEquals(
-        await readTextFile(`${dir}/mod.ts`),
-        await generateBarrel(dir),
-      );
-    } finally {
-      await removeDir(dir, { recursive: true });
-    }
-  });
-
-  it('refuses unpaired markers instead of guessing where the region ends', async () => {
-    const dir = await makeTempDir({ prefix: 'rapid-barrel-unpaired-' });
-    try {
-      await writeTextFile(`${dir}/A.ts`, 'export class Users {}\n');
-      const unpaired = '// rapid:start\nexport const mine = 1;\n';
-      await writeTextFile(`${dir}/mod.ts`, unpaired);
-      asserts.assertEquals(await modulesCommand(dir, {}, quiet), 1);
-      asserts.assertEquals(await readTextFile(`${dir}/mod.ts`), unpaired);
-    } finally {
-      await removeDir(dir, { recursive: true });
-    }
-  });
-
-  for (const ui of [false, true]) {
-    it(`a freshly scaffolded modules barrel is already up to date (ui: ${ui})`, async () => {
-      const dir = await makeTempDir({ prefix: 'rapid-barrel-scaffold-' });
-      try {
-        const files = scaffold(
-          { name: 'demo', module: true, norm: false, ui },
-          '1.2.3',
-        );
-        for (const [rel, content] of Object.entries(files)) {
-          if (/^modules\/[^/]+\.ts$/.test(rel)) {
-            await writeTextFile(
-              `${dir}/${rel.slice('modules/'.length)}`,
-              content,
-            );
-          }
-        }
-        asserts.assertEquals(
-          await modulesCommand(dir, { check: true }, quiet),
-          0,
-        );
-      } finally {
-        await removeDir(dir, { recursive: true });
-      }
-    });
-  }
 });

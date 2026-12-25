@@ -118,7 +118,6 @@ export async function initCommand(
     def: boolean,
   ): Promise<boolean> => asBool(args[key]) ?? (yes ? def : await ask(q, def));
 
-  const module = await pick('module', 'Include the module system?', true);
   const norm = await pick('norm', 'Include a database (norm)?', false);
   const ui = await pick(
     'ui',
@@ -146,7 +145,6 @@ export async function initCommand(
   const files = scaffold(
     {
       name,
-      module,
       norm,
       ui,
       ...(vendor.css !== undefined ? { vendorCss: vendor.css.file } : {}),

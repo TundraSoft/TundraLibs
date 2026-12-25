@@ -55,14 +55,12 @@ export async function upgradeCommand(dir = '.'): Promise<number> {
 
   // No answers object here — detect which optional layers this project has
   // from what init already wrote for them.
-  const [hasModules, hasUi, hasNorm, rapidVersion] = await Promise.all([
-    pathExists(`${dir}/modules/mod.ts`),
+  const [hasUi, hasNorm, rapidVersion] = await Promise.all([
     pathExists(`${dir}/views/mod.ts`),
     pathExists(`${dir}/configs/Norm.yaml`),
     latestVersion('rapid'),
   ]);
   const { files, reference, claude } = agentDocs(rapidVersion, {
-    module: hasModules,
     ui: hasUi,
     norm: hasNorm,
   });
