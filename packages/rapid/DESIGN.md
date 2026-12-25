@@ -149,7 +149,7 @@ optional layer). Middleware handles what core won't.
   would resolve to another origin is refused on both the navigation and the
   swap path.
   _Rejected for the same need_: mount-time prefixes,
-  per-replica module selection, a `host` constraint in radrouter (each splits
+  per-replica route selection, a `host` constraint in radrouter (each splits
   the app by declaration against the one-route-two-faces thesis), a `strict`
   ui mode, `Vary: Host`, auto-generated OpenAPI `servers`, a ui-origin for
   cross-surface redirects, group-level `prefer`.
@@ -442,9 +442,8 @@ section-level error templates.
 - **Every value validated at boot**, with the offending key in the error.
   Durations in seconds, sizes in bytes, header names as RFC 9110 tokens,
   origins serialized.
-- `${VAR}` placeholders resolve from `.env`; an unset placeholder stays
-  literal text (so a commented `secret: ${APP_SECRET}` is the safe default in
-  the scaffold).
+- `${VAR}` placeholders resolve from `.env`; an unset placeholder fails the
+  boot (so the scaffold ships `secret: ${APP_SECRET}` commented out).
 - `mode` defaults to PRODUCTION: the safe posture is the default.
 - The scaffold's `Application.yaml` annotates every key with what reads it
   and is drift-guarded by a test against the framework's own defaults;
@@ -491,7 +490,7 @@ Collected here so they are not re-proposed:
 - A generic `Store<V>` seam for stateful middleware (hooks instead).
 - `Accept`-driven representation for templated routes; group-level
   `prefer`; a `strict` ui mode; mount-time prefixes;
-  per-replica module selection; `Vary: Host`.
+  per-replica route selection; `Vary: Host`.
 - Registering pact on the app; doctor-label resolution at import time;
   per-scheme auth middlewares; caching principals in rapid.
 - A template language; `.html` template files; curated CSS-framework API;

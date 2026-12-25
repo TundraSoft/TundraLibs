@@ -55,7 +55,7 @@ const APPLICATION_YAML =
 # optional; the values below ARE rapid's defaults unless a comment says
 # otherwise. Each comment says which part of rapid reads the key. Durations
 # are SECONDS, sizes are BYTES. \`\${VAR}\` placeholders are filled from .env
-# at load; an UNSET placeholder is left as literal text — never commit secrets.
+# at load; an UNSET placeholder FAILS the boot — never commit secrets.
 # Reference: docs/Rapid-Configuration.md in the @tundralibs/rapid package.
 name: {{name}}
 # DEVELOPMENT | PRODUCTION — error disclosure and the default log level
@@ -126,7 +126,7 @@ uploads: # multipart file parts (ctx.payload / ctx.files)
   maxFiles: 20 # file parts per request
   allowedExtensions: [] # FAIL-SAFE: nothing accepted until listed, e.g. [.png, .pdf] (415 otherwise)
 
-logger: # @tundralibs/slogger options behind app.log / this.log (appName is the app name)
+logger: # @tundralibs/slogger options behind app.log (appName is the app name)
   access: # one access line per request / socket frame, level by outcome
     enabled: true # the access line only — error disclosure logging stays on
     skip: [
@@ -402,7 +402,7 @@ helpers) and \`@tundralibs/rapid/cli\`.
   directory, so \`configs/Application.yaml\` supplies the options and every other
   config file in that directory stays readable via \`app.config\` / \`ctx.config\`
   (set name = lowercased file name, keys case-sensitive). On Cloudflare Workers
-  \`worker.ts\` passes the options inline instead. Never construct
+  a Worker entry you write yourself passes the options inline instead. Never construct
   \`new Application()\`; register everything before \`app.start()\` (or the first
   \`app.fetch()\`).
 - **Only rapid's own options go in \`configs/Application.yaml\`.** A key that is
@@ -507,8 +507,9 @@ helpers) and \`@tundralibs/rapid/cli\`.
   binding (\`RAPID_AUTH_UNBOUND\`). \`authenticate\` throwing a 4xx RapidError
   is a refusal (answered as thrown); any other throw marks \`ctx.authFailed\`:
   a guarded action is 503, an unguarded one serves anonymous.
-  \`app.accessReport()\` / \`rapid access <entry>\` / \`rapid routes <entry>\`
-  list every action and its string — the audit that keeps "public" a decision.
+  \`app.accessReport()\` / \`rapid access <entry>\` list every action and its
+  string — the audit that keeps "public" a decision; \`rapid routes <entry>\`
+  lists the routes only.
 - **Route cache:** \`app.cache(store)\` binds ONE \`{ read, write, invalidate }\`
   store (\`memoryStore()\` for one process, \`@tundralibs/cacher\` shared); a GET
   route declares \`cache: { seconds, key?: [query(), paging(), header(),
