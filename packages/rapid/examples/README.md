@@ -1,29 +1,29 @@
 # Examples
 
-Four runnable apps, each built to show one part of rapid in the shape a real
-project takes. Every one is also an API — the same routes answer JSON to
+Runnable apps, each built to show one part of rapid in the shape a real
+project takes. Each is also an API — the same routes answer JSON to
 `curl` and HTML to a browser. Run them from the repo root; each file's header
 comment lists the curl calls and what to try on the page.
 
 | Example                | Port | Shows                                                                                                                                                        | Run                                                  |
 | ---------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
-| [blog](./blog)         | 8001 | The full stack: decorated modules in files, `@tundralibs/norm` + SQLite, DI via `@tundralibs/doctor`, events, a cron job, a socket module, pact auth, endpoints, the API reference at `/docs` | `deno run -A packages/rapid/examples/blog/main.ts`      |
-| [kanban](./kanban)     | 8004 | The UI layer end to end: four swappable regions, forms as 200-state, `withQuery` filters, View Transitions, the live channel across windows, a bot job       | `deno run -A packages/rapid/examples/kanban/main.ts`    |
-| [dashboard](./dashboard) | 8002 | Multi-region dynamic updates in one file: `rapid.swap()` + `rapid.refresh()`, period filters that survive refreshes                                        | `deno run -A packages/rapid/examples/dashboard/main.ts` |
+| [blog](./blog)         | 8001 | The full stack: routes in files, `@tundralibs/norm` + SQLite, a versioned route, a socket command, a live channel, pact auth, endpoints, the API reference at `/docs` | `deno run -A packages/rapid/examples/blog/main.ts`      |
+| [kanban](./kanban)     | 8004 | The UI layer end to end: four swappable regions, forms as 200-state, `withQuery` filters, View Transitions, the live channel across windows, a bot teammate  | `deno run -A packages/rapid/examples/kanban/main.ts`    |
+| [dashboard](./dashboard) | 8002 | A composed page and multi-region updates in one file: `compose`, `rapid.swap()` + `rapid.refresh()`, period filters that survive refreshes                                        | `deno run -A packages/rapid/examples/dashboard/main.ts` |
 | [htmx](./htmx)         | 8003 | Bring-your-own client: the same server model driven by htmx (`swapHeader`, `swapUnless`, `HX-Redirect`, `hx-swap-oob`, polling)                             | `deno run -A packages/rapid/examples/htmx/main.ts`      |
 
 ## Where to start
 
-1. **blog** if you are building an API or a modular app. Read `main.ts`
-   (boot order: open the database → mount endpoints → `app.modules()`),
-   then `modules/Posts.ts` (routes + a job + events), `auth.ts` (a pact
-   instance with two demo accounts, `pactAuth(pact)` →
+1. **blog** if you are building an API. Read `main.ts` (boot order: open the
+   database → mount endpoints → register the posts), then `posts.ts` (one
+   group of routes and a socket command), `store.ts` (what they call),
+   `auth.ts` (a pact instance with two demo accounts, `pactAuth(pact)` →
    `binding`/`authorize`, `/login` over `pact.login()`) and
    `schemas.ts` (guardian schemas bound with `payload(Schema)`). The
    `configs/` directory is the config-driven `Application.initialize`
    shape — compare it with the annotated file `rapid init` writes.
-2. **kanban** if you are building pages. `modules/views.ts` is the
-   three-tier template set (regions → page → layout), `modules/Board.ts` one
+2. **kanban** if you are building pages. `views.ts` is the
+   three-tier template set (regions → page → layout), `board.ts` one
    route per region, `public/app.js` the client wiring off `rapid:swapped`
    and the `'board'` channel.
 3. **dashboard** for the smallest complete UI app, and **htmx** to see

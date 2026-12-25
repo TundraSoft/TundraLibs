@@ -25,8 +25,8 @@ import {
   withQuery,
 } from '@tundralibs/rapid/ui';
 import type { RapidFormError } from '@tundralibs/rapid/types';
-import type { Activity, Lane, Task } from '../types.ts';
-import { LANES } from '../types.ts';
+import type { Activity, Lane, Task } from './types.ts';
+import { LANES } from './types.ts';
 
 /** The board payload — the `/board` fragment's (and JSON's) shape. */
 export type BoardData = {
@@ -215,7 +215,7 @@ export const BoardCore = template<{ body: Html; title?: string }>(
 );
 
 /**
- * The board CHROME — the module's tier-2 layout (`@Module({ layout })`):
+ * The board CHROME — the group's tier-2 layout (`app.group(…, { layout })`):
  * masthead + LIVE badge + the print link. The print route opts out of
  * this tier entirely (`layout: false`).
  */

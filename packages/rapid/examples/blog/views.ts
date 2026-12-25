@@ -22,7 +22,7 @@ import {
   withQuery,
 } from '@tundralibs/rapid/ui';
 import type { RapidContextPaging, RapidView } from '@tundralibs/rapid/types';
-import type { Comment, Post } from '../types.ts';
+import type { Comment, Post } from './types.ts';
 
 const CATEGORY_LABELS: Record<string, string> = {
   psychology: 'Money psychology & behaviour',
@@ -90,7 +90,7 @@ export const PostDetailView = template<Post>((post) =>
  * The library — level chips + guide cards + the reader pane, rooted at
  * `#library` so a chip's `data-swap="outer"` replaces the WHOLE region
  * (no nesting; the runtime fires `rapid:swapped` on the replacement).
- * Serves BOTH registrations of `Posts.list()`: API-first `GET /posts`
+ * Serves BOTH list routes: API-first `GET /posts`
  * and the page `GET /posts/ui`.
  */
 export const PostListView = template<{
@@ -185,7 +185,7 @@ export const BlogCore = template<
   }), 'BlogCore');
 
 /**
- * PUBLIC chrome — the Posts module's tier-2 layout (`@Module({ layout })`):
+ * PUBLIC chrome — the posts group's tier-2 layout (`app.group(…, { layout })`):
  * the library hero + the projection-fed menu. An anonymous visitor sees
  * the public items; a signed-in author's menu gains Admin — same
  * template, different data.
@@ -234,7 +234,7 @@ export const AdminSummaryView = template<
 
 /**
  * The 404 page — `ui.errorTemplates[404]`. Renders inside the CORE
- * (module tier skipped), so it keeps the site's document and css.
+ * (page layout skipped), so it keeps the site's document and css.
  */
 export const NotFoundView = template<Record<string, unknown>>((e) =>
   html`<div class="notfound">

@@ -1,8 +1,8 @@
 /**
- * Domain types the modules and repositories speak in — deliberately
- * DECOUPLED from the persistence rows (see `models/`). A repository maps
+ * Domain types the store and the routes speak in — deliberately
+ * DECOUPLED from the persistence rows (see `models/`). The store maps
  * a stored row (tags as JSON text, `createdAt` as a `Date`) to/from these
- * clean shapes, so a module never sees a storage detail.
+ * clean shapes, so a route never sees a storage detail.
  *
  * @module
  */
