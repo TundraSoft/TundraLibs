@@ -368,3 +368,30 @@ describe('rapid.access: ctx.memo', () => {
     });
   });
 });
+
+describe("rapid.access: the guard runs before a route's own middleware", () => {
+  it('a refused caller never reaches it, on the route or on a part made of it', async () => {
+    const app = await Application.initialize({ name: 'acc-order', ...QUIET });
+    app.auth(binding);
+    const ran: string[] = [];
+    app.get('/posts', { access: 'Posts:READ' }, async (ctx, next) => {
+      ran.push(ctx.url);
+      await next();
+    }, () => ({ content: ['a'] }));
+    app.get('/page', { compose: { posts: '/posts' } }, () => ({ content: {} }));
+    const slot = async (headers: Record<string, string> = {}) => {
+      const { parts } = await (await get(app, '/page', headers)).json() as {
+        parts: Record<string, { status: number }>;
+      };
+      return parts['posts']!.status;
+    };
+    asserts.assertEquals((await get(app, '/posts')).status, 401);
+    asserts.assertEquals(ran, [], 'route');
+    asserts.assertEquals(await slot(), 401);
+    asserts.assertEquals(ran, [], 'part');
+    // An allowed caller does reach it, both ways.
+    await get(app, '/posts', { 'x-user': 'member' });
+    asserts.assertEquals(await slot({ 'x-user': 'member' }), 200);
+    asserts.assertEquals(ran, ['http://app/posts', 'http://app/page']);
+  });
+});

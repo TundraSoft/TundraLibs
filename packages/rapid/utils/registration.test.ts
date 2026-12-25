@@ -16,6 +16,7 @@ import type {
   RapidMiddleware,
 } from '../types/mod.ts';
 import { html, template } from '../ui/mod.ts';
+import { buildOpenApi } from './buildOpenApi.ts';
 
 const boot = () =>
   Application.initialize({
@@ -267,5 +268,69 @@ describe('a chain with something that is not a function', () => {
       "socket 'x' middleware[0]",
     );
     refused(() => app.get('/x', { version: 'v1' } as never), 'handler');
+  });
+});
+
+describe('access and middleware on several paths', () => {
+  /** An app whose callers hold nothing, and a middleware that notes its path. */
+  const guarded = async () => {
+    const app = await boot();
+    app.auth({ authenticate: () => undefined, authorize: () => false });
+    const seen: string[] = [];
+    const note: RapidHTTPMiddleware = async (ctx, next) => {
+      seen.push(ctx.path);
+      await next();
+    };
+    return { app, seen, note, http: client(app) };
+  };
+
+  it('guards every path of a list, and every prefix of a group', async () => {
+    const { app, http } = await guarded();
+    app.get(['/a', '/b', '/c'], { access: 'staff' }, ok);
+    app.group(['/x', '/y', '/z'], { access: 'staff' }).get('/own', ok);
+    for (const path of ['/a', '/b', '/c', '/x/own', '/y/own', '/z/own']) {
+      asserts.assertEquals((await http.get(path)).status, 401, path);
+    }
+  });
+
+  it('runs the middleware on every path of a list, and under every prefix of a group', async () => {
+    const { app, seen, note, http } = await guarded();
+    app.get(['/a', '/b', '/c'], note, ok);
+    app.group(['/x', '/y', '/z'], note).get('/own', ok);
+    const paths = ['/a', '/b', '/c', '/x/own', '/y/own', '/z/own'];
+    for (const path of paths) {
+      asserts.assertEquals((await http.get(path)).status, 200, path);
+    }
+    asserts.assertEquals(seen, paths);
+  });
+});
+
+describe('the options of a registration', () => {
+  it('a blank access is refused on a route and on a socket command', async () => {
+    const app = await boot();
+    for (const access of ['', '  ']) {
+      refused(() => app.get('/x', { access }, ok), 'GET /x access must be');
+      refused(
+        () => app.socket('x', { access }, ok),
+        "socket 'x' access must be",
+      );
+    }
+    asserts.assertEquals([app.routes, app.socketCommands], [[], []]);
+  });
+
+  it('response wins over openapi.response in the document', async () => {
+    const app = await boot();
+    app.post('/x', {
+      response: { status: 201, body: 'text' },
+      openapi: { response: { status: 202, body: 'text' } },
+    }, () => ({ status: 201, content: 'made' }));
+    const doc = buildOpenApi(app.routes, {}) as {
+      paths: Record<string, Record<string, { responses: object }>>;
+    };
+    const documented = Object.keys(doc.paths['/x']!['post']!.responses);
+    asserts.assertEquals(
+      [documented.includes('201'), documented.includes('202')],
+      [true, false],
+    );
   });
 });
