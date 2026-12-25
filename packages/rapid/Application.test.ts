@@ -3410,3 +3410,113 @@ describe('rapid.Application — apiOnly routes (audit)', () => {
     await app.stop();
   });
 });
+
+// ==========================================================================
+// onStop() on a started app, when a hook or a request is not done yet
+// ==========================================================================
+describe('rapid.Application.onStop — on a started app', () => {
+  const make = async () => {
+    const app = await Application.initialize({
+      name: 'on-stop-started',
+      server: { port: 0, hostname: '127.0.0.1' },
+      logger: { handlers: [] },
+    });
+    return { app, closed: [] as string[] };
+  };
+
+  it('stop() waits for an async hook, and the next hook waits too', async () => {
+    const { app, closed } = await make();
+    app.onStop(() => void closed.push('database'));
+    app.onStop(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      closed.push('queue');
+    });
+    await app.start();
+    await app.stop();
+    asserts.assertEquals(closed, ['queue', 'database']);
+  });
+
+  it('a failing hook does not keep the others from running, and stop() rejects with it', async () => {
+    const failing: [string, () => void | Promise<void>][] = [
+      ['thrown', () => {
+        throw new Error('queue is stuck');
+      }],
+      ['rejected', () => Promise.reject(new Error('queue is stuck'))],
+    ];
+    for (const [how, hook] of failing) {
+      const { app, closed } = await make();
+      app.onStop(() => void closed.push('database'));
+      app.onStop(hook);
+      app.onStop(() => void closed.push('mailer'));
+      await app.start();
+      const error = await asserts.assertRejects(() => app.stop(), RapidError);
+      asserts.assertEquals(
+        (error.cause as Error | undefined)?.message,
+        'queue is stuck',
+        how,
+      );
+      asserts.assertEquals(closed, ['mailer', 'database'], how);
+      asserts.assertEquals(app.running, false, how);
+    }
+  });
+
+  it('the hooks run after the requests in flight are answered', async () => {
+    const { app, closed: events } = await make();
+    let entered!: () => void;
+    const inHandler = new Promise<void>((resolve) => entered = resolve);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => release = resolve);
+    app.get('/slow', async () => {
+      entered();
+      await gate;
+      events.push('answered');
+      return { content: 'done' };
+    });
+    app.onStop(() => void events.push('closed'));
+    await app.start();
+    const inflight = fetch(`http://127.0.0.1:${app.port}/slow`);
+    await inHandler;
+    const stopping = app.stop();
+    setTimeout(release, 5); // well after a hook that did not wait has run
+    asserts.assertEquals(await (await inflight).text(), 'done');
+    await stopping;
+    asserts.assertEquals(events, ['answered', 'closed']);
+  });
+});
+
+// ==========================================================================
+// stateMode SHARE — middleware that is not app-wide
+// ==========================================================================
+describe("rapid.Application stateMode: 'SHARE' below app.use()", () => {
+  const registrations: [string, (app: Application) => void][] = [
+    [
+      'a route',
+      (app) => app.get('/x', stateWriter('k'), () => ({ content: '' })),
+    ],
+    [
+      'a socket command',
+      (app) => app.socket('x', stateWriter('k'), () => ({ content: '' })),
+    ],
+  ];
+  for (const [where, register] of registrations) {
+    it(`a state-writing middleware on ${where} fails the boot`, async () => {
+      const app = await Application.initialize({
+        name: 'share-scoped',
+        server: { port: 0, hostname: '127.0.0.1' },
+        logger: { handlers: [] },
+        stateMode: 'SHARE',
+      });
+      register(app);
+      try {
+        const error = await asserts.assertRejects(
+          () => app.start(),
+          RapidError,
+          "stateMode: 'SHARE'",
+        );
+        asserts.assertEquals(error.code, 'RAPID_CONFIG');
+      } finally {
+        await app.stop();
+      }
+    });
+  }
+});

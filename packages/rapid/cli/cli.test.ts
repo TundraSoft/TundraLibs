@@ -926,3 +926,25 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
     }
   });
 });
+
+describe('rapid.cli routes — an entry that cannot be loaded', () => {
+  it('prints why', async () => {
+    const dir = await makeTempDir({ prefix: 'rapid-cli-routes-bad-' });
+    const entry = `${dir}/entry.mts`;
+    await writeTextFile(entry, 'export const other = 1;\n');
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (line: string) => void errors.push(line);
+    try {
+      asserts.assertEquals(await routesCommand(entry, {}, quiet), 1);
+    } finally {
+      console.error = original;
+      await removeDir(dir, { recursive: true });
+    }
+    asserts.assertEquals(errors.length, 1);
+    asserts.assertStringIncludes(
+      errors[0]!,
+      `${entry} must export the Application`,
+    );
+  });
+});
