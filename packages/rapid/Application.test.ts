@@ -2369,6 +2369,55 @@ describe('rapid.Application', () => {
         `stop() resolved too early (${elapsed}ms); it did not drain`,
       );
     });
+
+    it('gives the stop hooks a hard-exit window of their own after a drain that used all of its', async () => {
+      const app = await Application.initialize({
+        name: 'hook-window',
+        server: { port: 0, hostname: '127.0.0.1' },
+        logger: { handlers: [] },
+        shutdownTimeout: 1,
+      });
+      app.get('/ticks', (ctx) =>
+        ctx.sse((async function* () {
+          while (true) {
+            yield { data: 1 };
+            await sleep(50);
+          }
+        })()));
+      // The hard exit is the one timer of 1.1 × shutdownTimeout: count it
+      // instead of letting it end the test process.
+      let exits = 0;
+      const seen: number[] = [];
+      app.onStop(async () => {
+        await sleep(300);
+        seen.push(exits);
+        await sleep(1000);
+        seen.push(exits); // a wedged hook still meets it
+      });
+      await app.start();
+      const client = new AbortController();
+      const res = await fetch(`http://127.0.0.1:${app.port}/ticks`, {
+        signal: client.signal,
+      });
+      const read = res.text().catch(() => {}); // an open stream: no drain
+      const real = globalThis.setTimeout;
+      globalThis.setTimeout =
+        ((fn: () => void, ms?: number) =>
+          real(ms === 1100 ? () => exits++ : fn, ms)) as typeof setTimeout;
+      const t0 = Date.now();
+      try {
+        await app.stop();
+      } finally {
+        globalThis.setTimeout = real;
+        client.abort();
+        await read;
+      }
+      asserts.assert(
+        Date.now() - t0 >= 2200,
+        'the drain did not use its window',
+      );
+      asserts.assertEquals(seen, [0, 1]);
+    });
   });
 }
 

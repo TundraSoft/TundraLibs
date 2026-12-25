@@ -844,10 +844,11 @@ A signing feature used without a configured `secret` fails loudly with
 (seconds, an integer from 1 to 30; default `25`) is the drain window: in-flight
 requests get up to that long to finish, then whatever is left is force-closed —
 WebSockets don't drain, so they are held to the deadline and then dropped. The
-`app.onStop(hook)` hooks run after the drain, last registered first. A
-process-exit backstop fires a little past the window (`shutdownTimeout × 1.1`,
-unref'd) only if teardown itself wedges. A second `stop()` during the drain
-(two signal handlers) joins the first.
+`app.onStop(hook)` hooks run after the drain, last registered first, and share
+a full `shutdownTimeout` of their own, so a stop can take twice the window. A
+process-exit backstop (`shutdownTimeout × 1.1`, unref'd) is armed for the drain
+and again when the hooks begin; it fires only if one of them wedges. A second
+`stop()` during the drain (two signal handlers) joins the first.
 
 ```ts
 import { Application } from '@tundralibs/rapid';

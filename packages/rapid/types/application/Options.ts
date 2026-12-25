@@ -59,7 +59,8 @@ export type RapidApplicationOptions = {
   /**
    * Graceful-shutdown drain window in SECONDS (an integer, 1–30): in-flight
    * requests get this long to finish on `stop()`, then the rest are
-   * force-closed and a process-exit backstop fires at 1.1× the window.
+   * force-closed. The `onStop` hooks then share a window of the same
+   * length. A process-exit backstop fires at 1.1× either window.
    * Default sits under Cloud Run's 30 s SIGTERM grace window.
    * @default 25
    */

@@ -2502,11 +2502,12 @@ export class Application<S extends RapidContextState = RapidContextState>
   /**
    * Stop the server. `shutdownTimeout` is the graceful-drain window:
    * the HTTP server drains in-flight requests for up to that long, then
-   * force-closes the rest (see {@link HTTPTransport.stop}). A nuclear
-   * process-exit backstop fires a little later — `shutdownTimeout` plus a
-   * 10% grace, unref'd so it cannot hold the loop open — to guarantee exit
-   * if the drain's own force-close or an {@link onStop} hook itself
-   * wedges. Memoised: a second `stop()` arriving during the
+   * force-closes the rest (see {@link HTTPTransport.stop}). The
+   * {@link onStop} hooks then have a `shutdownTimeout` of their own, shared
+   * by all of them. A nuclear process-exit backstop is armed for each of the
+   * two — `shutdownTimeout` plus a 10% grace, unref'd so it cannot hold the
+   * loop open — to guarantee exit if the drain's own force-close or a hook
+   * itself wedges. Memoised: a second `stop()` arriving during the
    * drain (SIGTERM and SIGINT both bound to it, a supervisor calling twice)
    * joins the in-progress teardown instead of removing the uploads dir and
    * running the hooks under the requests still draining.
@@ -2563,14 +2564,17 @@ export class Application<S extends RapidContextState = RapidContextState>
       return this;
     }
     // The graceful-drain window handed to the HTTP transport; the nuclear
-    // exit is armed a 10% grace beyond it so the drain's force-close and the
-    // stop hooks settle first in the normal
-    // case, and the exit only fires when teardown is genuinely wedged.
+    // exit is armed a 10% grace beyond it so the drain's force-close settles
+    // first, and the exit only fires when teardown is genuinely wedged.
     const drainMs = this.option('shutdownTimeout')! * 1000; // configured in seconds
     // Nuclear exit via compat (never a raw runtime global — golden rule);
     // unref'd so it can't itself keep the process alive when teardown wins.
-    const timer = setTimeout(() => exit(1), Math.ceil(drainMs * 1.1));
-    unrefTimer(timer);
+    const armExit = () => {
+      const armed = setTimeout(() => exit(1), Math.ceil(drainMs * 1.1));
+      unrefTimer(armed);
+      return armed;
+    };
+    let timer = armExit();
     try {
       const http = this.__http;
       this.__http = undefined;
@@ -2591,6 +2595,10 @@ export class Application<S extends RapidContextState = RapidContextState>
         await remove(this.__ownedUploadPath).catch(() => {});
       }
       // The hooks go LAST: in-flight requests may still use what they close.
+      // They get a window of their own — a drain that used all of its would
+      // otherwise have the exit cut them off.
+      clearTimeout(timer);
+      timer = armExit();
       try {
         await this.__runStopHooks();
       } catch (error) {
