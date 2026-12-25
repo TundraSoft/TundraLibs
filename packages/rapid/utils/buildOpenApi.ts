@@ -396,7 +396,10 @@ export function buildOpenApi(
     // Every operation tag, so each reaches the top-level catalog and a
     // namespace group: Redoc/Scalar HIDE any tag absent from both once
     // `x-tagGroups` exists.
-    const opTags = meta?.tags ?? [];
+    // `openapi.module.name` is the tag of a route that says nothing about
+    // tags; `tags: []` opts out.
+    const opTags = meta?.tags ??
+      (meta?.module?.name === undefined ? [] : [meta.module.name]);
     for (const t of opTags) allTags.add(t);
     if (meta?.module !== undefined) {
       const { name, namespace, description } = meta.module;
@@ -422,9 +425,7 @@ export function buildOpenApi(
       ...(meta?.operationId !== undefined
         ? { operationId: meta.operationId }
         : {}),
-      ...(meta?.tags !== undefined && meta.tags.length > 0
-        ? { tags: [...meta.tags] }
-        : {}),
+      ...(opTags.length > 0 ? { tags: [...opTags] } : {}),
       ...(route.version !== undefined ? { 'x-version': route.version } : {}),
       // The declared `access` string, as written — what the auth binding
       // judges; a reviewer sees it beside the operation.

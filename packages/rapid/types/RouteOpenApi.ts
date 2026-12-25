@@ -31,8 +31,9 @@ export type RapidRouteOpenApi = {
    */
   security?: readonly string[];
   /**
-   * What the route belongs to, usually set on a group: `description` goes to
-   * the document's top-level tag called `name`, and a `namespace` gathers the
+   * What the route belongs to, usually set on a group: `name` is the route's
+   * tag when neither it nor its group sets `tags`, `description` goes to the
+   * document's top-level tag called `name`, and a `namespace` gathers the
    * tags of its routes in `x-tagGroups`.
    */
   module?: { name?: string; namespace?: string; description?: string };

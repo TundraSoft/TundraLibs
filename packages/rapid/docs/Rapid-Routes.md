@@ -260,7 +260,9 @@ orders.get('/', {
 }, () => ({ content: [], paging: { total: 0 } }));
 ```
 
-`module` names the tag's description and, with a `namespace`, its tag group.
+`module` describes the tag called `name` and, with a `namespace`, puts its
+routes' tags in a tag group. Where neither the group nor the route sets `tags`,
+`name` is the route's one tag; `tags: []` opts out.
 A schema bound with `payload()`, `query()` or `param()` documents the input;
 `security: []` marks a route deliberately public. See
 [OpenAPI and the API reference](./Rapid-OpenAPI.md).

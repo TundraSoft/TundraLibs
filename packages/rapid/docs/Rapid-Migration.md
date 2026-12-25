@@ -77,7 +77,7 @@ cron.start();
 | `summary`, `description`, `tags`, `operationId`, `security`, `paging` on a decorator | the same keys under `openapi`                                                                         |
 | `@SOCKET`                                                                            | `app.socket(command, { bind, access }, ...middleware, handler)`; write the namespace into the command |
 | `@Module({ prefix, version, layout, middleware, tags, … })`                          | `app.group(prefix, { version, layout, openapi }, ...middleware)`                                      |
-| `@Module({ namespace, description })`, for the API document                          | `openapi: { module: { name, namespace, description } }` on the group                                  |
+| `@Module({ namespace, description })`, for the API document                          | `openapi: { module: { name, namespace, description } }` on the group; `name` is the default tag       |
 | `app.module()`, `app.modules()`, `app.moduleRuntime`, `initModules`                  | call the function that registers the routes                                                           |
 | `RapidModule`, `emit`, `@On`, `event()`                                              | a plain class; call the function that reacts, or an event emitter the app owns                        |
 | `invoke()`, `@Action`, `@Use`                                                        | a plain function call; it checks no `access`, so check it yourself where it matters                   |
@@ -101,7 +101,8 @@ cron.start();
   route, never `'ns:Module:method'`.
 - **Operation ids and tags are no longer derived** from a class and method
   name. A generated client changes its method names unless each route sets
-  `openapi.operationId`: `Users_find` keeps the old one.
+  `openapi.operationId`: `Users_find` keeps the old one. `openapi.module.name`
+  is the tag only where no `tags` are set; a route's own `tags` used to add to it.
 - **A handler that takes the context and returns something that is not a
   reply**, such as a bare string, is a 500 `RAPID_RESPONSE_INVALID`. It used
   to be an empty 204 on a plain route.
