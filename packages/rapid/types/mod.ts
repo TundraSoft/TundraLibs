@@ -38,6 +38,10 @@ export type { RapidComposeSlot } from './ComposeSlot.ts';
 export type { RapidUiComposeOptions } from './UiComposeOptions.ts';
 export type { RapidBinder, RapidBinderSource } from './Binder.ts';
 export type { RapidBinds } from './Binds.ts';
+export type { RapidBoundHandler } from './BoundHandler.ts';
+export type { RapidBoundReply } from './BoundReply.ts';
+export type { RapidBoundRouteOptions } from './BoundRouteOptions.ts';
+export type { RapidBoundSocketOptions } from './BoundSocketOptions.ts';
 export type { RapidDecoration } from './Decoration.ts';
 export type { RapidErrorHandler } from './ErrorHandler.ts';
 export type { RapidModuleMeta } from './ModuleMeta.ts';
@@ -76,9 +80,13 @@ export type {
   RapidRouteResponse,
   RapidRouteResponseKind,
 } from './RouteResponse.ts';
+export type { RapidRouteGroup } from './RouteGroup.ts';
+export type { RapidRouteGroupOptions } from './RouteGroupOptions.ts';
+export type { RapidRouteVerb } from './RouteVerb.ts';
 export type { RapidRouteOptions } from './RouteOptions.ts';
 export type { RapidRouteTemplate } from './RouteTemplate.ts';
 export type { RapidSchema } from './Schema.ts';
+export type { RapidSocketOptions } from './SocketOptions.ts';
 export type { RapidSocketEntry } from './SocketEntry.ts';
 export type { RapidTemplate } from './Template.ts';
 export type { RapidUiConfigOptions } from './UiConfigOptions.ts';

@@ -5,6 +5,7 @@
   "license": "MIT",
   "exports": {
     ".": "./mod.ts",
+    "./binders": "./binders/mod.ts",
     "./cli": "./cli/mod.ts",
     "./context": "./context/mod.ts",
     "./decorators": "./decorators/mod.ts",

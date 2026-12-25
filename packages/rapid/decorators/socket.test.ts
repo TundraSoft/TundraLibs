@@ -6,7 +6,7 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import type { RapidContextResponse } from '../types/mod.ts';
-import { param, payload } from './binders.ts';
+import { param, payload } from '../binders/mod.ts';
 import { decorationsOf } from './registry.ts';
 import { SOCKET } from './socket.ts';
 

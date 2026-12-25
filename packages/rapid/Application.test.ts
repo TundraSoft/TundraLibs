@@ -3015,7 +3015,7 @@ describe('rapid.Application', () => {
       asserts.assertThrows(
         () => app.module(new Bad()),
         RapidError,
-        'connection() only binds on @SOCKET',
+        'connection() binds only on a socket command',
       );
     });
 

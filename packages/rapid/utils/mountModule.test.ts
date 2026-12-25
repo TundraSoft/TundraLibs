@@ -31,7 +31,7 @@ import {
   type RapidModuleInvokeMiddleware,
   Use,
 } from '../modules/mod.ts';
-import { extractBind } from './mountModule.ts';
+import { extractBind } from './bindings.ts';
 
 const EVENTS = {};
 

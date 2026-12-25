@@ -23,7 +23,7 @@ export {
   session,
   state,
   surface,
-} from './binders.ts';
+} from '../binders/mod.ts';
 export { Action, type ActionDecoratorOptions } from './action.ts';
 export {
   DELETE,

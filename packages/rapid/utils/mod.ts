@@ -56,11 +56,25 @@ export {
   enforceAccess,
 } from './access.ts';
 export {
+  assertBindable,
+  assertBoundParams,
+  buildInvoker,
+  checkReturned,
   extractBind,
+} from './bindings.ts';
+export {
   hasDecorations,
   type ModuleMountTarget,
   mountModule,
 } from './mountModule.ts';
+export {
+  assertAccess,
+  assertMiddlewareList,
+  joinPaths,
+  mergeOptions,
+  pathSlug,
+  splitChain,
+} from './registration.ts';
 export {
   assertRouteCache,
   cached,

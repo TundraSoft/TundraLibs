@@ -443,7 +443,8 @@ cron jobs; websockets with pub/sub channels; DI (\`app.container\`,
 \`@tundralibs/rapid\` is the root (\`Application\`, \`RapidError\`, the middleware
 factories, decorators, binders, \`validated\`). The rest by concern:
 \`@tundralibs/rapid/context\` (\`HTTPContext\` / \`SOCKETContext\` / \`JOBContext\`
-and their init types), \`@tundralibs/rapid/decorators\` (decorators, binders and
+and their init types), \`@tundralibs/rapid/binders\` (\`param\`, \`payload\`, … for
+\`bind\`), \`@tundralibs/rapid/decorators\` (decorators, binders and
 the registry introspection tooling reads: \`decorationsOf\`, \`decoratedNamesOf\`,
 \`moduleMetaOf\`, \`accessOf\`, \`isActionOf\`, \`recordDecoration\`, \`recordModule\`),
 \`@tundralibs/rapid/middlewares\` (+ \`/pact\`), \`@tundralibs/rapid/modules\`

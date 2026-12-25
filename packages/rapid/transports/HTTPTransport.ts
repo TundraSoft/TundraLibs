@@ -17,12 +17,14 @@ import { asValidationError, RapidError } from '../errors/mod.ts';
 import { flashNotice, represent, verifyNoticeFlash } from '../ui/represent.ts';
 import {
   cached,
+  checkReturned,
   chosenParts,
   compose,
   type ComposePlan,
   extractBind,
   isSocketOriginAllowed,
   isSwap,
+  isThenable,
   mark,
   partsFragment,
   requestHostname,
@@ -463,7 +465,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
             // args validation throws inside the cycle (logged, error
             // envelope), even for handlers that never read args.
             void ctx.args;
-            const returned = await entry.handler(ctx);
+            const returned = checkReturned(await entry.handler(ctx), ctx);
             if (returned !== undefined && ctx.response === null) {
               ctx.response = returned;
             }
@@ -771,16 +773,12 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     const entry = route.entry;
     if (route.fast) {
       const returned = entry.handler(ctx);
-      if (
-        returned != null &&
-        typeof (returned as Promise<RapidContextResponse | void>).then ===
-          'function'
-      ) {
-        return (returned as Promise<RapidContextResponse | void>).then(
-          (value) => this.__applyFast(ctx, value),
+      if (isThenable(returned)) {
+        return returned.then((reply) =>
+          this.__applyFast(ctx, checkReturned(reply, ctx))
         );
       }
-      this.__applyFast(ctx, returned as RapidContextResponse | void);
+      this.__applyFast(ctx, checkReturned(returned, ctx));
       return;
     }
     // A notice flash the request carries is verified (an async HMAC)
@@ -811,31 +809,11 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     const returned = entry.cache !== undefined
       ? this.__cached(ctx, entry)
       : entry.handler(ctx);
-    const thenable = returned != null &&
-      typeof (returned as Promise<RapidContextResponse | void>).then ===
-        'function';
-    if (plan !== undefined) {
-      return thenable
-        ? (returned as Promise<RapidContextResponse | void>).then((reply) =>
-          this.__applyComposed(ctx, entry, plan, reply)
-        )
-        : this.__applyComposed(
-          ctx,
-          entry,
-          plan,
-          returned as RapidContextResponse | void,
-        );
-    }
-    if (thenable) {
-      return (returned as Promise<RapidContextResponse | void>).then((reply) =>
-        this.__applyReply(ctx, entry, reply)
-      );
-    }
-    return this.__applyReply(
-      ctx,
-      entry,
-      returned as RapidContextResponse | void,
-    );
+    const apply = (reply: RapidContextResponse | void) =>
+      plan !== undefined
+        ? this.__applyComposed(ctx, entry, plan, checkReturned(reply, ctx))
+        : this.__applyReply(ctx, entry, checkReturned(reply, ctx));
+    return isThenable(returned) ? returned.then(apply) : apply(returned);
   }
 
   /** Fast-path reply commit for PRODUCTION routes with no template/compose/cache. */
@@ -1123,7 +1101,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       },
       async () => {
         const before = new Map(ctx._outboundHeaders());
-        const reply = await entry.handler(ctx);
+        const reply = checkReturned(await entry.handler(ctx), ctx);
         set = ctx._outboundHeaders().filter(([name, value]) =>
           name !== 'set-cookie' && before.get(name) !== value
         );

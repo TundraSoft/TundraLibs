@@ -31,7 +31,7 @@ import type {
   RapidUiComposeOptions,
 } from '../types/mod.ts';
 import { cached, type CacheHost, storableReply } from './cache.ts';
-import { extractBind } from './mountModule.ts';
+import { extractBind } from './bindings.ts';
 import { normalizeRouteTemplate } from './routeTemplate.ts';
 
 /** The caps with every default filled in (see `RapidUiComposeOptions`). */

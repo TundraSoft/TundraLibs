@@ -30,8 +30,13 @@ import {
 } from '../decorators/registry.ts';
 import { _isAttached, RapidModule } from '../modules/RapidModule.ts';
 import { _seedRequestFrame } from '../modules/ModuleRuntime.ts';
-import { getSession } from '../middlewares/session.ts';
-import { isStreamBody } from './streams.ts';
+import {
+  assertBindable,
+  assertBoundParams,
+  assertReply,
+  extractBind,
+} from './bindings.ts';
+import { pathSlug } from './registration.ts';
 import type {
   RapidModuleMeta,
   RapidRouteOpenApi,
@@ -78,224 +83,6 @@ export type ModuleMountTarget<S extends RapidContextState> = {
   ): unknown;
 };
 
-/** A bound, callable class method — what the prototype walk collects. */
-type BoundMethod = (...args: unknown[]) => unknown;
-
-/**
- * Extract and validate ONE bind's value from `ctx`. `param`/`query`/
- * `paging` read `ctx.args` (already uniform across transports —
- * empty/default off their native transport, never an error). `payload`
- * awaits `ctx.payload` (the reserved lazy channel: HTTP's cached parse
- * promise, SOCKET's frame value, `undefined` on JOB — `await` treats
- * all three identically); with `parse` set it returns the body tagged
- * by surface, parsed only where that surface says so. `header` and
- * `connection` differ per
- * transport; `connection` is validated transport-exclusive at MOUNT
- * time (see `assertBindableOnKind`), so it only ever reaches this
- * function on a SOCKET context.
- */
-export async function extractBind<S extends RapidContextState>(
-  binder: RapidBinder,
-  ctx: RapidContext<S>,
-): Promise<unknown> {
-  let raw: unknown;
-  switch (binder.source) {
-    case 'param':
-      raw = ctx.args.params[binder.name!];
-      // A router param is always a string; a SOCKET frame / JOB args
-      // object may carry anything. Without a validator the binder is
-      // TYPED `string`, so anything else must be a 400 — not a `.trim()`
-      // TypeError, and never a `{ $gt: '' }` reaching a query filter.
-      if (
-        raw !== undefined && typeof raw !== 'string' &&
-        binder.validate === undefined
-      ) {
-        throw new RapidError('RAPID_VALIDATION_FAILED', {
-          message:
-            `param '${binder.name}' must be a string (got ${typeof raw}) — pass a validator to accept other shapes`,
-          details: { param: binder.name },
-        });
-      }
-      break;
-    case 'payload': {
-      raw = await ctx.payload;
-      const surface = ctx.type === 'HTTP' ? ctx.surface : undefined;
-      if (binder.unknownKeys !== undefined) {
-        raw = screenUnknownKeys(raw, binder.unknownKeys, surface);
-      }
-      if (binder.parse !== undefined) {
-        const on = surface ?? 'api';
-        return {
-          surface: on,
-          body: binder.parse[on] && binder.validate !== undefined
-            ? await binder.validate(raw)
-            : raw,
-        };
-      }
-      break;
-    }
-    case 'query':
-      raw = ctx.args.query;
-      break;
-    case 'paging':
-      raw = ctx.args.paging;
-      break;
-    case 'header':
-      raw = ctx.type === 'HTTP'
-        ? ctx.headers.get(binder.name!)
-        : ctx.type === 'SOCKET'
-        ? ctx.connection.headers.get(binder.name!)
-        : null; // JOB has no header source.
-      break;
-    case 'cookie':
-      raw = ctx.type === 'HTTP' ? (ctx.cookies[binder.name!] ?? null) : null; // cookies are HTTP-only.
-      break;
-    case 'auth':
-      raw = ctx.auth; // base-context bag; any transport, undefined until set.
-      break;
-    case 'session':
-      raw = ctx.type === 'HTTP' ? await getSession(ctx) : undefined; // HTTP-only.
-      break;
-    case 'connection':
-      raw = (ctx as Extract<RapidContext<S>, { type: 'SOCKET' }>).connection;
-      break;
-    case 'config':
-      // Any transport. An explicit `undefined` default turns a missing set
-      // or key into `undefined` instead of Config's throw — the validator
-      // (if any) decides whether absence is an error.
-      raw = ctx.app.config.get<unknown>(binder.name!, undefined);
-      break;
-    case 'state':
-      raw = (ctx.state as Record<string, unknown>)[binder.name!];
-      break;
-    case 'surface':
-      raw = ctx.type === 'HTTP' ? ctx.surface : undefined;
-      break;
-    case 'clientAddress':
-      raw = ctx.type === 'HTTP' ? ctx.remoteAddress : undefined;
-      break;
-  }
-  return binder.validate ? await binder.validate(raw) : raw;
-}
-
-/**
- * Apply a `payload(schema, { unknown })` policy to an object body: the
- * keys the schema does not declare are rejected (one field error each)
- * or dropped from a COPY — the parsed body is shared through
- * `ctx.payload`, so it is never mutated. Off-HTTP there is no surface,
- * and such a key is rejected. A non-object body passes through for the
- * schema to judge.
- *
- * @throws {RapidError} RAPID_VALIDATION_FAILED (400) for a key the
- *   policy rejects.
- */
-function screenUnknownKeys(
-  body: unknown,
-  policy: NonNullable<RapidBinder['unknownKeys']>,
-  surface: 'api' | 'ui' | undefined,
-): unknown {
-  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    return body;
-  }
-  const extra = Object.keys(body).filter((k) => !policy.known.has(k));
-  if (extra.length === 0) return body;
-  if ((surface === undefined ? 'reject' : policy[surface]) === 'reject') {
-    throw new RapidError('RAPID_VALIDATION_FAILED', {
-      message: `unknown payload key(s): ${extra.join(', ')}`,
-      details: {
-        fields: Object.fromEntries(extra.map((k) => [k, 'Unknown property'])),
-      },
-    });
-  }
-  const kept = { ...body } as Record<string, unknown>;
-  for (const k of extra) delete kept[k];
-  return kept;
-}
-
-/**
- * The runtime half of the {@link RapidModuleReply} contract — the
- * compile-time check at the `@` site is erased at runtime, and nothing
- * downstream re-checks shape (the `response` SETTER only reads
- * `.content`, it does not validate it exists or is well-formed). This
- * is that check: a plain, non-array object with a `content` of one of
- * the three legal shapes. `status`/`headers` are left to the
- * per-transport `response` setters, which already validate what they
- * care about (3xx rejection off-HTTP, header composition) — revalidating
- * here would just drift out of sync with them.
- *
- * @throws {RapidError} RAPID_RESPONSE_INVALID when `reply` is not a
- *   `{ content }` object, or `content` is not string/plain-object/
- *   `Uint8Array`.
- */
-function assertModuleReply(
-  reply: unknown,
-  label: string,
-): RapidContextResponse {
-  if (
-    reply === null || typeof reply !== 'object' || Array.isArray(reply)
-  ) {
-    throw new RapidError('RAPID_RESPONSE_INVALID', {
-      message: `${label} must return a { content } response — got ${
-        reply === null
-          ? 'null'
-          : Array.isArray(reply)
-          ? 'an array'
-          : typeof reply
-      }`,
-      details: { label },
-    });
-  }
-  if (!('content' in reply)) {
-    throw new RapidError('RAPID_RESPONSE_INVALID', {
-      message: `${label} response is missing "content"`,
-      details: { label },
-    });
-  }
-  const content = (reply as RapidContextResponse).content;
-  // An ARRAY is a first-class body: a collection route answers with the
-  // collection, and its result-set metadata rides the `paging` key
-  // instead of an envelope around the rows.
-  const validContent = typeof content === 'string' ||
-    content instanceof Uint8Array ||
-    isStreamBody(content) ||
-    (typeof content === 'object' && content !== null);
-  if (!validContent) {
-    throw new RapidError('RAPID_RESPONSE_INVALID', {
-      message:
-        `${label} response "content" must be a string, array, plain object, Uint8Array, or a stream`,
-      details: { label },
-    });
-  }
-  return reply as RapidContextResponse;
-}
-
-/**
- * Reject a bind source that cannot exist on `kind` — today only
- * `connection` (SOCKET-only by nature: `ctx.connection` is not a
- * member of `HTTPContext`/`JOBContext`). Checked ONCE per decoration
- * at mount time rather than per-invocation: a transport/bind mismatch
- * is a configuration mistake, not a runtime condition, so it fails at
- * the loudest possible moment instead of on first request.
- *
- * @throws {RapidError} RAPID_CONFIG when `binds` contains `connection`
- *   and `kind` is not `'SOCKET'`.
- */
-function assertBindableOnKind(
-  decoration: RapidDecoration,
-  label: string,
-): void {
-  const badBind = decoration.binds.find((b) =>
-    b.source === 'connection' && decoration.kind !== 'SOCKET'
-  );
-  if (badBind !== undefined) {
-    throw new RapidError('RAPID_CONFIG', {
-      message:
-        `${label}: connection() only binds on @SOCKET methods, not @${decoration.kind}`,
-      details: { label, kind: decoration.kind },
-    });
-  }
-}
-
 /** The owning module's OpenAPI identity, resolved once per mount. */
 type ModuleDoc = {
   name: string | undefined;
@@ -308,11 +95,17 @@ type ModuleDoc = {
   middleware: readonly RapidMiddleware[];
 };
 
-/** Build the per-transport closure `route`/`socket`/`job` receives. */
+/** A bound, callable class method. */
+type BoundMethod = (...args: unknown[]) => unknown;
+
+/**
+ * Build the per-transport closure `route`/`socket`/`job` receives.
+ * `instance` is `undefined` for a plain function (`app.get(path, { bind })`).
+ */
 function buildInvoker<S extends RapidContextState>(
   fn: BoundMethod,
   binds: readonly RapidBinder[],
-  instance: object,
+  instance: object | undefined,
   label: string,
 ): (ctx: RapidContext<S>) => Promise<RapidContextResponse> {
   // A RapidModule method may `this.invoke()` others: seed the ambient
@@ -338,7 +131,7 @@ function buildInvoker<S extends RapidContextState>(
   if (binds.length === 0) {
     return async (ctx: RapidContext<S>): Promise<RapidContextResponse> => {
       if (seeded) seed(ctx, []);
-      return assertModuleReply(await fn.apply(instance), label);
+      return assertReply(await fn.apply(instance), label);
     };
   }
   return async (ctx: RapidContext<S>): Promise<RapidContextResponse> => {
@@ -347,23 +140,8 @@ function buildInvoker<S extends RapidContextState>(
     );
     if (seeded) seed(ctx, args);
     const reply = await fn.apply(instance, args);
-    return assertModuleReply(reply, label);
+    return assertReply(reply, label);
   };
-}
-
-/**
- * A path reduced to an operationId-safe suffix: parameters unwrapped,
- * every other run of non-alphanumerics collapsed to `_`. `/users` →
- * `users`, `/:orgCode:/users` → `orgCode_users`, `/` → `root`. Derived
- * from the path rather than a counter so the id is stable when the list
- * is reordered.
- */
-function pathSlug(path: string): string {
-  const slug = path
-    .replace(/:([^:/]+):/g, '$1')
-    .replace(/[^A-Za-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
-  return slug === '' ? 'root' : slug;
 }
 
 /** Register one decoration's closure onto `target`, dispatched by kind. */
@@ -380,7 +158,7 @@ function registerDecoration<S extends RapidContextState>(
   disambiguate: boolean,
   multiVerb: boolean,
 ): void {
-  assertBindableOnKind(decoration, label);
+  if (decoration.kind !== 'SOCKET') assertBindable(decoration.binds, label);
   switch (decoration.kind) {
     case 'HTTP': {
       // Per-route version wins; falls back to the owning @Module's
@@ -436,12 +214,15 @@ function registerDecoration<S extends RapidContextState>(
       });
       // Every prefix × every path: one declaration, the whole cross
       // product. The invoker is built once and carries no path state.
-      for (const prefix of prefixes) {
-        for (const path of decoration.paths) {
-          // Collapse a doubled separator: a prefix ending in `/` routes
-          // fine (radrouter normalises) but the RECORDED path — app.routes,
-          // OpenAPI — would name a URL the server never serves.
-          const fullPath = (prefix + path).replace(/\/{2,}/g, '/');
+      // Collapse a doubled separator: a prefix ending in `/` routes
+      // fine (radrouter normalises) but the RECORDED path — app.routes,
+      // OpenAPI — would name a URL the server never serves.
+      const fullPaths = prefixes.map((prefix) =>
+        decoration.paths.map((path) => (prefix + path).replace(/\/{2,}/g, '/'))
+      );
+      assertBoundParams(decoration.binds, fullPaths.flat(), label);
+      for (const paths of fullPaths) {
+        for (const fullPath of paths) {
           target.route(
             decoration.method,
             fullPath,

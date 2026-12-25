@@ -37,7 +37,6 @@ import {
   setContainerProvider,
 } from '@tundralibs/doctor';
 import { RapidError } from './errors/mod.ts';
-import { assertAccess } from './decorators/registry.ts';
 import { assertTimezone } from './decorators/job.ts';
 import { middlewareUsesStateKey } from './middlewares/stateKeyGuard.ts';
 import { HTTPTransport } from './transports/HTTPTransport.ts';
@@ -48,9 +47,14 @@ import type { JOBTransport } from './transports/JOBTransport.ts';
 import {
   accessGuard,
   type ApiSurface,
+  assertAccess,
+  assertBindable,
+  assertBoundParams,
+  assertMiddlewareList,
   assertRouteCache,
   authPrelude,
   buildExporter,
+  buildInvoker,
   buildState,
   cachePrefix,
   COMPOSE_DEFAULTS,
@@ -62,12 +66,16 @@ import {
   hasDecorations,
   ifNoneMatch,
   isTemplate,
+  joinPaths,
+  mergeOptions,
   Meter,
   mountModule,
   normalizeApiSurface,
   normalizeRouteTemplate,
   normalizeStaticConfig,
+  pathSlug,
   planCompose,
+  splitChain,
   type StaticMount,
 } from './utils/mod.ts';
 import { unknownConfigKeys } from './utils/configKeys.ts';
@@ -95,6 +103,10 @@ import type {
   RapidApplicationOptions,
   RapidApplicationSocketData,
   RapidAuthBinding,
+  RapidBinder,
+  RapidBoundHandler,
+  RapidBoundRouteOptions,
+  RapidBoundSocketOptions,
   RapidCacheStore,
   RapidChannelOptions,
   RapidClusterSnapshot,
@@ -108,10 +120,13 @@ import type {
   RapidModuleInitResult,
   RapidModuleSources,
   RapidRouteEntry,
+  RapidRouteGroup,
+  RapidRouteGroupOptions,
   RapidRouteOptions,
   RapidSocketEntry,
   RapidSOCKETHandler,
   RapidSOCKETMiddleware,
+  RapidSocketOptions,
   RapidUiConfigOptions,
   RapidUiOptions,
   RapidUiTemplateOptions,
@@ -336,6 +351,7 @@ export class Application<S extends RapidContextState = RapidContextState>
   private readonly __container: DoctorContainer = Doctor.createContainer();
   /** The optional per-request error hook (see {@link onError}). */
   private __onError?: RapidErrorHandler<S>;
+  private readonly __stopHooks: (() => void | Promise<void>)[] = [];
   /** `server.static` normalized to ordered mounts (empty = none). */
   private __staticMounts: readonly StaticMount[] = [];
   /** `server.api`, normalised at construction; `undefined` = no api surface. */
@@ -1240,7 +1256,7 @@ export class Application<S extends RapidContextState = RapidContextState>
    * `server.socketPath`, sharing the HTTP listener): optional
    * command-scoped middleware, handler LAST — same grammar as
    * {@link route}. One invocation per inbound frame, through the same
-   * cycle as HTTP and jobs (universal chain first, then this chain).
+   * cycle as HTTP (universal chain first, then this chain).
    *
    * @throws {RapidError} RAPID_CONFIG on a duplicate or empty command,
    *   or when no handler was given.
@@ -1252,8 +1268,14 @@ export class Application<S extends RapidContextState = RapidContextState>
   /** With a leading options object — `{ access }` — before the chain. */
   public socket(
     command: string,
-    options: { access?: string },
+    options: RapidSocketOptions,
     ...chain: [...RapidSOCKETMiddleware[], RapidSOCKETHandler<S>]
+  ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public socket<A extends readonly unknown[]>(
+    command: string,
+    options: RapidBoundSocketOptions<A>,
+    ...chain: [...RapidSOCKETMiddleware[], RapidBoundHandler<NoInfer<A>>]
   ): this;
   public socket(command: string, ...args: unknown[]): this {
     this.__assertRegistrable('socket()', false);
@@ -1268,37 +1290,35 @@ export class Application<S extends RapidContextState = RapidContextState>
         message: 'socket command must be a non-empty string',
       });
     }
+    const label = `socket '${command}'`;
     if (this.__socketCommands.has(command)) {
       throw new RapidError('RAPID_CONFIG', {
         message: `socket command '${command}' is already registered`,
         details: { command },
       });
     }
-    const hasOptions = args.length > 0 && typeof args[0] === 'object' &&
-      args[0] !== null;
-    const opts = hasOptions ? (args[0] as { access?: string }) : {};
-    if (opts.access !== undefined) {
-      assertAccess(`socket '${command}'`, opts.access);
-    }
-    const chain = (hasOptions ? args.slice(1) : args) as [
-      ...RapidSOCKETMiddleware[],
-      RapidSOCKETHandler<S>,
-    ];
-    if (
-      chain.length === 0 || typeof chain[chain.length - 1] !== 'function'
-    ) {
-      throw new RapidError('RAPID_CONFIG', {
-        message: 'socket command needs a handler',
-        details: { command },
-      });
-    }
+    const { options: { access, bind } = {}, middlewares, handler } = splitChain<
+      RapidSocketOptions & { bind?: readonly RapidBinder[] }
+    >(label, args);
+    if (access !== undefined) assertAccess(label, access);
+    if (bind !== undefined) this.__assertBindList(label, bind);
     this.__socketCommands.set(command, {
       command,
-      middlewares: chain.slice(0, -1) as RapidSOCKETMiddleware[],
-      handler: chain[chain.length - 1] as RapidSOCKETHandler<S>,
-      ...(opts.access !== undefined ? { access: opts.access } : {}),
+      middlewares: middlewares as RapidSOCKETMiddleware[],
+      handler: bind === undefined
+        ? handler as RapidSOCKETHandler<S>
+        : buildInvoker<S>(handler, bind, label),
+      ...(access !== undefined ? { access } : {}),
     });
     return this;
+  }
+
+  /** `bind` is a list, whatever an untyped caller passed. */
+  private __assertBindList(label: string, bind: unknown): void {
+    if (Array.isArray(bind)) return;
+    throw new RapidError('RAPID_CONFIG', {
+      message: `${label}: bind must be an array of binders`,
+    });
   }
 
   /** The registered jobs (read-only view). */
@@ -1314,42 +1334,49 @@ export class Application<S extends RapidContextState = RapidContextState>
    * radrouter's own precise error, wrapped as RAPID_CONFIG; collisions
    * surface there too.
    *
-   * An optional leading `{version}` options object (distinguished from
-   * a middleware at the call site by shape — a middleware is always a
-   * function) sets the route's radrouter version slot, a dimension
-   * separate from `path` — mainly for the `@GET`/etc. decorators,
-   * which always call this form; the plain fluent API may use it too.
+   * A LIST of paths registers the same route at each; an
+   * `openapi.operationId` then gets the path as its suffix, since the
+   * document needs unique ids.
    *
-   * @throws {RapidError} RAPID_CONFIG when `path` does not start with
-   *   `/` or no handler was given.
+   * With `bind` in the options the handler receives the bound values as its
+   * arguments and must return its reply:
+   * `app.get('/x/:id:', { bind: [param('id')] }, (id) => ({ content: { id } }))`.
+   *
+   * @throws {RapidError} RAPID_CONFIG when a path does not start with
+   *   `/` or is listed twice, no handler was given, a middleware is not a
+   *   function, or a `param()` in `bind` names no parameter of any path.
    */
   public route(
     method: HTTPMethod,
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Implementation — see the overloads above. */
   public route(
     method: HTTPMethod,
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public route<A extends readonly unknown[]>(
+    method: HTTPMethod,
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   public route(
     method: HTTPMethod,
-    path: string,
+    path: string | readonly string[],
     ...args: unknown[]
   ): this {
     this.__assertRegistrable('route()');
-    if (typeof path !== 'string' || !path.startsWith('/')) {
-      throw new RapidError('RAPID_CONFIG', {
-        message: "route path must start with '/'",
-        details: { method, path },
-      });
-    }
-    const hasOptions = args.length > 0 && typeof args[0] === 'object' &&
-      args[0] !== null;
-    const opts = hasOptions ? (args[0] as RapidRouteOptions) : {};
+    const label = `${method} ${typeof path === 'string' ? path : path[0]}`;
+    const paths = joinPaths(label, '', path);
+    const { options, middlewares, handler } = splitChain<
+      RapidRouteOptions & { bind?: readonly RapidBinder[] }
+    >(label, args);
+    const opts = options ?? {};
     const version = opts.version;
     // Fail-fast: a wrong template import dies at registration, never at
     // first request.
@@ -1357,19 +1384,20 @@ export class Application<S extends RapidContextState = RapidContextState>
       ? normalizeRouteTemplate(
         opts.template,
         opts.layout,
-        `${method} ${path}`,
+        label,
       )
       : undefined;
     // A first-arg OBJECT that carries none of the option keys is a
     // mistake, not options — most likely a bare template where
     // `{ template }` was meant. Loud, not a silently untemplated route.
     if (
-      hasOptions && Object.keys(opts).length > 0 &&
+      Object.keys(opts).length > 0 &&
       opts.version === undefined && opts.openapi === undefined &&
       opts.template === undefined && opts.layout === undefined &&
       opts.apiOnly === undefined && opts.uiOnly === undefined &&
       opts.access === undefined && opts.compose === undefined &&
-      opts.cache === undefined && opts.response === undefined
+      opts.cache === undefined && opts.response === undefined &&
+      opts.bind === undefined
     ) {
       throw new RapidError('RAPID_CONFIG', {
         message:
@@ -1403,15 +1431,24 @@ export class Application<S extends RapidContextState = RapidContextState>
       });
     }
     if (opts.access !== undefined) {
-      assertAccess(`${method} ${path}`, opts.access);
+      assertAccess(label, opts.access);
     }
     // `response` beside the chain is the plain route's spelling of
     // `openapi.response`, and wins over it.
-    const openapi = opts.response !== undefined
-      ? { ...opts.openapi, response: opts.response }
+    const openapi = opts.response !== undefined || opts.bind !== undefined
+      ? {
+        ...opts.openapi,
+        ...(opts.response === undefined ? {} : { response: opts.response }),
+        ...(opts.bind === undefined ? {} : { binds: opts.bind }),
+      }
       : opts.openapi;
+    if (opts.bind !== undefined) {
+      this.__assertBindList(label, opts.bind);
+      assertBindable(opts.bind, label);
+      assertBoundParams(opts.bind, paths, label);
+    }
     if (openapi?.response !== undefined) {
-      assertRouteResponse(`${method} ${path}`, openapi.response);
+      assertRouteResponse(label, openapi.response);
     }
     if (opts.compose !== undefined) {
       // Shape only, here — the actions resolve against the mounted modules
@@ -1427,44 +1464,30 @@ export class Application<S extends RapidContextState = RapidContextState>
       if (malformed || method !== 'GET') {
         throw new RapidError('RAPID_CONFIG', {
           message: method !== 'GET'
-            ? `${method} ${path}: compose is for GET routes — a page is a read`
-            : `${method} ${path}: compose maps slot names to 'namespace:Module:method' strings or { action } objects`,
+            ? `${label}: compose is for GET routes — a page is a read`
+            : `${label}: compose maps slot names to 'namespace:Module:method' strings or { action } objects`,
           details: { method, path },
         });
       }
     }
     if (opts.cache !== undefined) {
-      // A decorated route's own binders are known here (openapi.binds):
+      // The route's own binders are known here (openapi.binds):
       // the key must cover every channel they read, or the first cached
       // caller's query/paging/identity would answer everyone after.
       assertRouteCache(
-        `${method} ${path}`,
+        label,
         method,
         opts.cache,
-        opts.openapi?.binds ?? [],
+        openapi?.binds ?? [],
       );
     }
-    const chain = (hasOptions ? args.slice(1) : args) as [
-      ...RapidHTTPMiddleware[],
-      RapidHTTPHandler<S>,
-    ];
-    if (
-      chain.length === 0 ||
-      typeof chain[chain.length - 1] !== 'function'
-    ) {
-      throw new RapidError('RAPID_CONFIG', {
-        message: 'route needs a handler (the last argument must be a function)',
-        details: { method, path },
-      });
-    }
-    const middlewares = chain.slice(0, -1) as RapidHTTPMiddleware[];
-    this.__routes.push({
+    const entry = {
       method,
-      path,
-      middlewares,
-      handler: chain[chain.length - 1] as RapidHTTPHandler<S>,
+      middlewares: middlewares as RapidHTTPMiddleware[],
+      handler: opts.bind === undefined
+        ? handler as RapidHTTPHandler<S>
+        : buildInvoker<S>(handler, opts.bind, label),
       ...(version !== undefined ? { version } : {}),
-      ...(openapi !== undefined ? { openapi } : {}),
       ...(template !== undefined ? { template } : {}),
       ...(opts.apiOnly === true ? { apiOnly: true } : {}),
       ...(opts.uiOnly === true ? { uiOnly: true } : {}),
@@ -1472,88 +1495,197 @@ export class Application<S extends RapidContextState = RapidContextState>
       ...(opts.compose !== undefined ? { compose: opts.compose } : {}),
       ...(opts.cache !== undefined ? { cache: opts.cache } : {}),
       ...(opts.source !== undefined ? { source: opts.source } : {}),
-    });
+    };
+    const operationId = paths.length > 1 ? openapi?.operationId : undefined;
+    for (const own of paths) {
+      this.__routes.push({
+        ...entry,
+        path: own,
+        ...(openapi === undefined ? {} : {
+          openapi: operationId === undefined ? openapi : {
+            ...openapi,
+            operationId: `${operationId}_${pathSlug(own)}`,
+          },
+        }),
+      });
+    }
     return this;
   }
 
   /** Register a `GET` route — `route('GET', path, ...chain)`. */
   public get(
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Register a `GET` route with {@link RapidRouteOptions} (version, template, OpenAPI). */
   public get(
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public get<A extends readonly unknown[]>(
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   /** Implementation — see the overloads above. */
-  public get(path: string, ...args: unknown[]): this {
+  public get(path: string | readonly string[], ...args: unknown[]): this {
     return this.__verb('GET', path, args);
   }
   /** Register a `POST` route — `route('POST', path, ...chain)`. */
   public post(
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Register a `POST` route with {@link RapidRouteOptions} (version, template, OpenAPI). */
   public post(
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public post<A extends readonly unknown[]>(
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   /** Implementation — see the overloads above. */
-  public post(path: string, ...args: unknown[]): this {
+  public post(path: string | readonly string[], ...args: unknown[]): this {
     return this.__verb('POST', path, args);
   }
   /** Register a `PUT` route — `route('PUT', path, ...chain)`. */
   public put(
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Register a `PUT` route with {@link RapidRouteOptions} (version, template, OpenAPI). */
   public put(
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public put<A extends readonly unknown[]>(
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   /** Implementation — see the overloads above. */
-  public put(path: string, ...args: unknown[]): this {
+  public put(path: string | readonly string[], ...args: unknown[]): this {
     return this.__verb('PUT', path, args);
   }
   /** Register a `PATCH` route — `route('PATCH', path, ...chain)`. */
   public patch(
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Register a `PATCH` route with {@link RapidRouteOptions} (version, template, OpenAPI). */
   public patch(
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public patch<A extends readonly unknown[]>(
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   /** Implementation — see the overloads above. */
-  public patch(path: string, ...args: unknown[]): this {
+  public patch(path: string | readonly string[], ...args: unknown[]): this {
     return this.__verb('PATCH', path, args);
   }
   /** Register a `DELETE` route — `route('DELETE', path, ...chain)`. */
   public delete(
-    path: string,
+    path: string | readonly string[],
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
   /** Register a `DELETE` route with {@link RapidRouteOptions} (version, template, OpenAPI). */
   public delete(
-    path: string,
+    path: string | readonly string[],
     options: RapidRouteOptions,
     ...chain: [...RapidHTTPMiddleware[], RapidHTTPHandler<S>]
   ): this;
+  /** With `bind`: the handler takes the bound values instead of the context. */
+  public delete<A extends readonly unknown[]>(
+    path: string | readonly string[],
+    options: RapidBoundRouteOptions<A>,
+    ...chain: [...RapidHTTPMiddleware[], RapidBoundHandler<NoInfer<A>>]
+  ): this;
   /** Implementation — see the overloads above. */
-  public delete(path: string, ...args: unknown[]): this {
+  public delete(path: string | readonly string[], ...args: unknown[]): this {
     return this.__verb('DELETE', path, args);
   }
 
+  /**
+   * Routes that share a prefix, options and middleware:
+   *
+   * ```ts ignore
+   * const admin = app.group('/admin', { access: 'admin' }, audit());
+   * admin.get('/users', listUsers).post('/users', addUser);
+   * ```
+   *
+   * A route's own option wins over the group's; `openapi.tags` add up, and
+   * `layout` reaches only the routes with a template. A LIST of prefixes
+   * registers every route under each. The group's middleware runs before a
+   * route's own.
+   *
+   * @throws {RapidError} RAPID_CONFIG when a prefix is neither empty nor
+   *   starts with `/`, the list is empty, or a middleware is not a function.
+   */
+  public group(
+    prefix: string | readonly string[],
+    ...middleware: RapidHTTPMiddleware[]
+  ): RapidRouteGroup<S>;
+  /** With the options every route of the group takes. */
+  public group(
+    prefix: string | readonly string[],
+    options: RapidRouteGroupOptions,
+    ...middleware: RapidHTTPMiddleware[]
+  ): RapidRouteGroup<S>;
+  /** Implementation — see the overloads above. */
+  public group(
+    prefix: string | readonly string[],
+    ...args: unknown[]
+  ): RapidRouteGroup<S> {
+    const label = `group '${prefix}'`;
+    joinPaths(label, prefix, '/');
+    const shared = typeof args[0] === 'object' && args[0] !== null
+      ? args.shift() as RapidRouteGroupOptions
+      : {};
+    assertMiddlewareList(label, args);
+    const verb =
+      (method: HTTPMethod) =>
+      (path: string | readonly string[], ...own: unknown[]) => {
+        const where = `${method} ${path}`;
+        const { options, middlewares, handler } = splitChain<
+          RapidRouteOptions
+        >(where, own);
+        this.__verb(method, joinPaths(where, prefix, path), [
+          mergeOptions(shared, options),
+          ...args,
+          ...middlewares,
+          handler,
+        ]);
+        return group;
+      };
+    const group: RapidRouteGroup<S> = {
+      get: verb('GET'),
+      post: verb('POST'),
+      put: verb('PUT'),
+      patch: verb('PATCH'),
+      delete: verb('DELETE'),
+    };
+    return group;
+  }
+
   /** Shared verb-helper body — `route()` shape-detects the options object. */
-  private __verb(method: HTTPMethod, path: string, args: unknown[]): this {
+  private __verb(
+    method: HTTPMethod,
+    path: string | readonly string[],
+    args: unknown[],
+  ): this {
     return this.route(
       method,
       path,
@@ -1700,13 +1832,22 @@ export class Application<S extends RapidContextState = RapidContextState>
     return this.__moduleRuntime;
   }
 
-  /** Dispose the module runtime (reverse mount order), once. */
+  /** Dispose the module runtime (reverse mount order), then run the {@link onStop} hooks; once. */
   private async __disposeModules(): Promise<void> {
     const runtime = this.__moduleRuntime;
-    if (runtime === undefined) return;
+    const hooks = this.__stopHooks.splice(0).reverse();
+    if (runtime === undefined && hooks.length === 0) return;
     this.__moduleRuntime = undefined;
     this.__modulesDisposed = true;
-    await runtime.dispose();
+    const failures: unknown[] = [];
+    for (const step of [() => runtime?.dispose(), ...hooks]) {
+      try {
+        await step();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0) throw failures[0];
   }
 
   /** `true` between a successful start() and stop(). */
@@ -1789,6 +1930,17 @@ export class Application<S extends RapidContextState = RapidContextState>
    */
   public onError(handler: RapidErrorHandler<S>): this {
     this.__onError = handler;
+    return this;
+  }
+
+  /**
+   * Run `hook` when the app stops: after every transport has drained, last
+   * registered first, awaited by {@link stop}. A hook that throws does not
+   * stop the others; `stop()` rejects with the first error. Like an app
+   * with modules, one that ran hooks cannot be started again.
+   */
+  public onStop(hook: () => void | Promise<void>): this {
+    this.__stopHooks.push(hook);
     return this;
   }
 
