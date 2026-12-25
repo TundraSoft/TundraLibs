@@ -349,18 +349,19 @@ try {
 
 ## Errors
 
-An app has one `ModuleError` subclass for all its modules. Name its codes in the
-type argument and set the message templates in `_codes`; a code the class does
-not have does not compile. `ModulatorErrorCodes` holds the package's own, the
-ones above and `UNKNOWN_ERROR`, which `_codes` can reword.
+An app has one `ModuleError` subclass for all its modules. Keep its codes in a
+plain variable, pass `keyof typeof` that variable as the type argument, and set
+`_codes` to it; a code the class does not have does not compile.
+`ModulatorErrorCodes` holds the package's own, the ones above and
+`UNKNOWN_ERROR`, which `_codes` can reword.
 
 ```ts
-import { ModuleError, type ModuleErrorCodes } from '@tundralibs/modulator';
-const ApplicationErrorCodes = {
+import { ModuleError } from '@tundralibs/modulator';
+const CODES = {
   NOTE_NOT_FOUND: 'No note with id ${id}',
-} as const satisfies ModuleErrorCodes;
-class ApplicationError extends ModuleError<keyof typeof ApplicationErrorCodes> {
-  protected static override readonly _codes = ApplicationErrorCodes;
+};
+class ApplicationError extends ModuleError<keyof typeof CODES> {
+  protected static override readonly _codes = CODES;
 }
 // Inside a module, pass `module: this.name`.
 throw new ApplicationError('NOTE_NOT_FOUND', { module: 'demo:Notes', id: '9' });

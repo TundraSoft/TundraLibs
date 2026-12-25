@@ -9,8 +9,9 @@ import type { ModuleErrorCodes, ModuleErrorMeta } from '../types/mod.ts';
 import { ModulatorErrorCodes } from './ModulatorErrorCodes.ts';
 
 /**
- * An error built from a code. Extend it, name your codes in the type argument
- * and set the table in `_codes`; {@link ModulatorErrorCodes} are always
+ * An error built from a code. Extend it: keep your codes in a plain variable,
+ * pass `keyof typeof` that variable as the type argument, and set `_codes` to
+ * it. {@link ModulatorErrorCodes} are always
  * included, and an entry of the same name in `_codes` replaces one. A subclass
  * of your subclass that sets `_codes` replaces that table, so spread the
  * parent's into it.
@@ -27,10 +28,11 @@ import { ModulatorErrorCodes } from './ModulatorErrorCodes.ts';
  *
  * @example
  * ```ts
- * class ApplicationError extends ModuleError<'NOTE_NOT_FOUND'> {
- *   protected static override readonly _codes = {
- *     NOTE_NOT_FOUND: 'No note with id ${id}',
- *   };
+ * const CODES = {
+ *   NOTE_NOT_FOUND: 'No note with id ${id}',
+ * };
+ * class ApplicationError extends ModuleError<keyof typeof CODES> {
+ *   protected static override readonly _codes = CODES;
  * }
  * const error = new ApplicationError('NOTE_NOT_FOUND', {
  *   module: 'demo:Notes',

@@ -19,10 +19,11 @@ function currentCaller(): Caller | undefined {
   return ambient.get()?.caller as Caller | undefined;
 }
 
-class ApplicationError extends ModuleError<'FORBIDDEN'> {
-  protected static override readonly _codes = {
-    FORBIDDEN: 'Needs ${need}',
-  };
+const CODES = {
+  FORBIDDEN: 'Needs ${need}',
+};
+class ApplicationError extends ModuleError<keyof typeof CODES> {
+  protected static override readonly _codes = CODES;
 }
 
 abstract class AppModule extends BaseModule {
