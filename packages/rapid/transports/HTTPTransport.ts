@@ -16,12 +16,11 @@ import type { SOCKETConnection } from '../context/mod.ts';
 import { asValidationError, RapidError } from '../errors/mod.ts';
 import { flashNotice, represent, verifyNoticeFlash } from '../ui/represent.ts';
 import {
-  cached,
   checkReturned,
   chosenParts,
   compose,
   type ComposePlan,
-  extractBind,
+  type ComposeRun,
   isSocketOriginAllowed,
   isSwap,
   isThenable,
@@ -31,11 +30,11 @@ import {
   resolveSurface,
   resolveVersion,
   runCompose,
+  runHandler,
   selectParts,
   serveStaticFile,
   socketOutcome,
   STATIC_SERVED,
-  storableReply,
   stripApiPrefix,
 } from '../utils/mod.ts';
 import { isStreamBody, toReadableStream } from '../utils/streams.ts';
@@ -806,9 +805,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     // A cached route runs its handler through the store — AFTER the
     // chain (so after `access`), BEFORE representation (data is what
     // is kept; each request still renders its own face).
-    const returned = entry.cache !== undefined
-      ? this.__cached(ctx, entry)
-      : entry.handler(ctx);
+    const returned = runHandler(ctx, this._app, entry);
     const apply = (reply: RapidContextResponse | void) =>
       plan !== undefined
         ? this.__applyComposed(ctx, entry, plan, checkReturned(reply, ctx))
@@ -1076,42 +1073,6 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     return true;
   }
 
-  /**
-   * The handler through the route cache (see `cached`): a 2xx data reply
-   * without cookies is what is stored — `status`, `content`, `paging`
-   * and its headers, those the handler set on the context included.
-   */
-  private __cached(
-    ctx: HTTPContext<S>,
-    entry: RapidRouteEntry<S>,
-  ): Promise<RapidContextResponse | void> {
-    let set: [string, string][] = [];
-    return cached<RapidContextResponse | void>(
-      ctx as unknown as HTTPContext<RapidContextState>,
-      this._app,
-      {
-        // The auto-HEAD sibling shares its GET's entries, so one
-        // invalidation drops both.
-        source: entry.source ?? `GET ${entry.path}`,
-        ...(entry.version !== undefined ? { version: entry.version } : {}),
-        cache: entry.cache!,
-        params: ctx.params,
-        bind: (binder) => extractBind(binder, ctx),
-        checkReads: true,
-      },
-      async () => {
-        const before = new Map(ctx._outboundHeaders());
-        const reply = checkReturned(await entry.handler(ctx), ctx);
-        set = ctx._outboundHeaders().filter(([name, value]) =>
-          name !== 'set-cookie' && before.get(name) !== value
-        );
-        return reply;
-      },
-      (reply) => storableReply(reply, set),
-      (stored) => stored as RapidContextResponse,
-    );
-  }
-
   /** Run a composed page's parts for this request (see `runCompose`). */
   private __compose(
     ctx: HTTPContext<S>,
@@ -1129,11 +1090,9 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       (select !== undefined || isSwap(ctx, ui) ||
         (entry.template.prefer ?? ui?.prefer ?? 'json') === 'html');
     return runCompose(ctx as unknown as HTTPContext<RapidContextState>, plan, {
-      // Present by construction: the plan resolved against it at boot.
-      runtime: this._app.moduleRuntime!,
       limits: this._app.composeLimits,
       mode: this._app.mode,
-      host: this._app,
+      app: this._app as unknown as ComposeRun['app'],
       asHtml,
       ...(select !== undefined ? { select } : {}),
       ...(chosen !== undefined ? { chosen } : {}),

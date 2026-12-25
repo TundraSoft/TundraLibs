@@ -120,6 +120,7 @@ export {
   resolveClientAddress,
   type ResolvedClientAddress,
 } from './resolveClientAddress.ts';
+export { runHandler } from './runHandler.ts';
 export { serializeResponse } from './serializeResponse.ts';
 export {
   frameSseEvent,

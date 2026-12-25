@@ -1451,21 +1451,21 @@ export class Application<S extends RapidContextState = RapidContextState>
       assertRouteResponse(label, openapi.response);
     }
     if (opts.compose !== undefined) {
-      // Shape only, here — the actions resolve against the mounted modules
-      // at boot (`__planCompose`), after every module is in.
+      // Shape only, here — the parts are found at boot (`__planCompose`),
+      // when every route is in.
       const compose = opts.compose as unknown;
       const malformed = compose === null || typeof compose !== 'object' ||
         Array.isArray(compose) ||
         Object.values(compose as Record<string, unknown>).some((part) =>
           typeof part !== 'string' &&
           (part === null || typeof part !== 'object' ||
-            typeof (part as { action?: unknown }).action !== 'string')
+            typeof (part as { route?: unknown }).route !== 'string')
         );
       if (malformed || method !== 'GET') {
         throw new RapidError('RAPID_CONFIG', {
           message: method !== 'GET'
             ? `${label}: compose is for GET routes — a page is a read`
-            : `${label}: compose maps slot names to 'namespace:Module:method' strings or { action } objects`,
+            : `${label}: compose maps slot names to route paths or { route } objects`,
           details: { method, path },
         });
       }
@@ -2364,8 +2364,8 @@ export class Application<S extends RapidContextState = RapidContextState>
   }
 
   /**
-   * Resolve every composed route's parts against the mounted modules —
-   * once, at boot, so an unknown action, a mutating target or an
+   * Find every composed page's parts among the routes —
+   * once, at boot, so an unknown route, a mutating one or an
    * unsatisfiable param is a boot failure, never a request-time surprise.
    */
   private __planCompose(): void {
@@ -2376,7 +2376,12 @@ export class Application<S extends RapidContextState = RapidContextState>
       }
       this.__composePlans.set(
         route,
-        planCompose(route, this.__moduleRuntime, limits),
+        planCompose(
+          route,
+          this.__routes,
+          limits,
+          this.option('server')?.versioning?.default,
+        ),
       );
     }
   }

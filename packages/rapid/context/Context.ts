@@ -175,6 +175,24 @@ export abstract class Context<
   private __memo?: Map<string, Promise<unknown>>;
 
   /**
+   * This invocation as another action sees it: the same state, identity,
+   * memo and marks, with a reply of its own. @internal
+   */
+  protected _fork(action: string): this {
+    void this.state;
+    this.__memo ??= new Map();
+    return Object.assign(Object.create(this), {
+      action,
+      _status: 200,
+      _content: null,
+      _paging: undefined,
+      _reads: 0,
+      __stateReads: undefined,
+      __stateView: undefined,
+    });
+  }
+
+  /**
    * The authenticated identity for this invocation, or `undefined` when
    * anonymous — a set-once, read-only bag the app's `auth()` binding
    * fills from its `authenticate` answer. The caller type-casts on use

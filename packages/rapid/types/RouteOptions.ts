@@ -69,11 +69,11 @@ export type RapidRouteOptions = {
    */
   access?: string;
   /**
-   * The parts this page is made of — other modules' resource actions,
-   * run in-process under this request (one authentication; each part
-   * judged by its own `access` for this caller) and attached to the
-   * reply as `content.parts[name]`. GET routes only; the target actions
-   * are resolved when the app boots. See {@link RapidComposeOptions}.
+   * The parts this page is made of — other GET routes, run in-process
+   * under this request (one authentication; each part judged by its own
+   * `access` for this caller) and attached to the reply as
+   * `content.parts[name]`. GET routes only; the parts are found when the
+   * app boots. See {@link RapidComposeOptions}.
    */
   compose?: RapidComposeOptions;
   /**

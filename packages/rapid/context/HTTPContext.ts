@@ -510,6 +510,29 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
   }
 
   /**
+   * This request as a composed page's part sees it: the part's own params,
+   * path and template, the page's query, headers, cookies and identity. What
+   * the part sets on its reply stays off the page's. @internal
+   */
+  public _part(init: {
+    action: string;
+    path: string;
+    params: Readonly<Record<string, string>>;
+    template: RapidRouteTemplate | undefined;
+  }): HTTPContext<S> {
+    return Object.assign(this._fork(init.action), {
+      path: init.path,
+      params: Object.freeze(init.params),
+      routeTemplate: init.template,
+      __args: undefined,
+      __named: undefined,
+      __rawHeaders: undefined,
+      __headersObj: undefined,
+      __replyCookies: undefined,
+    });
+  }
+
+  /**
    * The resolved client address (trustProxy hop count) — see
    * {@link resolveClientAddress} for the security rationale. Resolved
    * on first access of either this or {@link remoteAddrList}, both
