@@ -168,16 +168,27 @@ export abstract class Context<
   private __authFailed?: unknown;
   /** The per-invocation memo behind {@link memo}, allocated on first use. */
   private __memo?: Map<string, Promise<unknown>>;
+  /** In a fork: the memo of the invocation it came from, read after its own. */
+  private __outerMemo?: Map<string, Promise<unknown>>;
 
   /**
-   * This invocation as another action sees it: the same state, identity,
-   * memo and marks, with a reply of its own. @internal
+   * This invocation as another action sees it: the same identity and marks,
+   * a shallow copy of the state, a memo that falls back to this one, and a
+   * reply of its own. The copy keeps the prototype, which holds the app's
+   * keys under `stateMode: 'PROTOTYPE'`, and `__stateBase` stays this
+   * invocation's, so what its middleware set still counts as per request.
+   * @internal
    */
   protected _fork(action: string): this {
-    void this.state;
-    this.__memo ??= new Map();
+    const state = this.__loadState();
     return Object.assign(Object.create(this), {
       action,
+      __state: Object.create(
+        Object.getPrototypeOf(state),
+        Object.getOwnPropertyDescriptors(state),
+      ),
+      __memo: undefined,
+      __outerMemo: this.__memo ??= new Map(),
       _status: 200,
       _content: null,
       _paging: undefined,
@@ -299,11 +310,12 @@ export abstract class Context<
    * included — shares the one promise. A rejected load is forgotten so
    * the next caller retries. For values that are derived per request
    * and read in several places (a policy's resolved grants, a tenant's
-   * row); never shared across invocations.
+   * row); never shared across invocations. A part of a composed page
+   * reuses what the page memoised; what the part memoises stays in it.
    */
   public memo<T>(key: string, load: () => T | Promise<T>): Promise<T> {
     const memo = this.__memo ??= new Map();
-    const hit = memo.get(key);
+    const hit = memo.get(key) ?? this.__outerMemo?.get(key);
     if (hit !== undefined) return hit as Promise<T>;
     const pending = Promise.resolve().then(load);
     memo.set(key, pending);

@@ -15,6 +15,7 @@ import type {
   RapidApplicationOptions,
   RapidAuthBinding,
   RapidComposeSlot,
+  RapidHTTPMiddleware,
 } from '../types/mod.ts';
 import { html, template } from '../ui/html.ts';
 import { UI_RUNTIME } from '../ui/ui.ts';
@@ -530,6 +531,155 @@ describe('rapid.compose — part state', () => {
     await res.body?.cancel();
     asserts.assertEquals(loaders.length, 1);
     asserts.assertEquals([...loaders[0]!.reads].sort(), ['a', 'b']);
+  });
+
+  /** A page over one route twice, its middleware storing the org it is for. */
+  const twice = async (
+    options: Partial<RapidApplicationOptions> = {},
+    defaults: Record<string, unknown> = {},
+  ) => {
+    const app = await Application.initialize({
+      name: 'compose-own-state',
+      ...QUIET,
+      mode: 'PRODUCTION',
+      server: { requireResponse: false },
+      ...options,
+    }, defaults);
+    app.cache(memoryStore());
+    const load: RapidHTTPMiddleware = async (ctx, next) => {
+      ctx.state.org = ctx.params['code'];
+      await sleep(5); // the sibling writes its own meanwhile
+      if (ctx.state.org === 'shut') {
+        ctx.response = { status: 403, content: { message: 'no' } };
+        return;
+      }
+      await next();
+    };
+    const show = (ctx: { state: Record<string, unknown> }) => ({
+      content: { org: ctx.state.org, app: ctx.state.app },
+    });
+    app.get('/plain/:code:', load, show);
+    app.get(
+      '/cached/:code:',
+      { cache: { seconds: 60, key: [state('org')] } },
+      load,
+      show,
+    );
+    for (const kind of ['plain', 'cached']) {
+      const route = `/${kind}/:code:`;
+      app.get(`/page/${kind}/:l:/:r:`, {
+        compose: {
+          l: { route, params: { code: 'l' } },
+          r: { route, params: { code: 'r' } },
+        },
+      }, () => ({ content: {} }));
+    }
+    return app;
+  };
+  const partsOf = async (app: Application, path: string) =>
+    (await (await get(app, path)).json()).parts as Record<
+      string,
+      { status: number; content: unknown }
+    >;
+
+  for (const stateMode of ['CLONE', 'PROTOTYPE', 'SHARE'] as const) {
+    it(`${stateMode}: each part keeps the keys it sets, over the app's and the page's`, async () => {
+      const app = await twice({ stateMode }, { app: 'default' });
+      let after: unknown;
+      app.use(async (ctx, next) => {
+        ctx.state.org = 'page';
+        await next();
+        after = ctx.state.org;
+      });
+      asserts.assertEquals(await partsOf(app, '/page/plain/a/b'), {
+        l: { status: 200, content: { org: 'a', app: 'default' } },
+        r: { status: 200, content: { org: 'b', app: 'default' } },
+      });
+      asserts.assertEquals(after, 'page');
+    });
+  }
+
+  it('a middleware that judges on state refuses its own part, whatever a sibling stored', async () => {
+    const parts = await partsOf(await twice(), '/page/plain/shut/open');
+    asserts.assertEquals(parts['l'], {
+      status: 403,
+      content: { message: 'no' },
+    });
+    asserts.assertEquals(parts['r']!.status, 200);
+  });
+
+  it('a cached part is keyed on its own state, so a direct visit gets its own data', async () => {
+    const app = await twice();
+    const parts = await partsOf(app, '/page/cached/a/b');
+    asserts.assertEquals(parts['l']!.content, { org: 'a' });
+    for (const org of ['a', 'b']) {
+      asserts.assertEquals(
+        await (await get(app, `/cached/${org}`)).json(),
+        { org },
+      );
+    }
+  });
+
+  it('a cached part that reads a key the page or the part set, without keying it, is refused', async () => {
+    const app = await Application.initialize({
+      name: 'compose-unkeyed',
+      ...QUIET,
+      mode: 'DEVELOPMENT',
+      server: { requireResponse: false },
+    });
+    app.cache(memoryStore());
+    app.use((ctx, next) => {
+      ctx.state.page = 'p';
+      return next();
+    });
+    const set: RapidHTTPMiddleware = (ctx, next) => {
+      ctx.state.part = 'q';
+      return next();
+    };
+    for (const key of ['page', 'part']) {
+      app.get(`/${key}`, { cache: { seconds: 60 } }, set, (ctx) => ({
+        content: { value: ctx.state[key] },
+      }));
+    }
+    app.get('/both', { compose: { page: '/page', part: '/part' } }, () => ({
+      content: {},
+    }));
+    const parts = await partsOf(app, '/both');
+    for (const key of ['page', 'part']) {
+      asserts.assertEquals(parts[key]!.status, 500);
+      asserts.assertStringIncludes(
+        (parts[key]!.content as { message: string }).message,
+        `state('${key}')`,
+      );
+    }
+  });
+
+  it("a part reuses the page's memo; what it memoises itself no sibling sees", async () => {
+    const app = await twice();
+    let loads = 0;
+    app.use(async (ctx, next) => {
+      await ctx.memo('page', () => ++loads);
+      await next();
+    });
+    app.get('/memo/:code:', async (ctx) => ({
+      content: {
+        page: await ctx.memo('page', () => ++loads),
+        own: await ctx.memo('own', () => ctx.params['code']!),
+        again: await ctx.memo('own', () => 'reloaded'),
+      },
+    }));
+    const route = '/memo/:code:';
+    app.get('/page/memo/:l:/:r:', {
+      compose: {
+        l: { route, params: { code: 'l' } },
+        r: { route, params: { code: 'r' } },
+      },
+    }, () => ({ content: {} }));
+    asserts.assertEquals(await partsOf(app, '/page/memo/a/b'), {
+      l: { status: 200, content: { page: 1, own: 'a', again: 'a' } },
+      r: { status: 200, content: { page: 1, own: 'b', again: 'b' } },
+    });
+    asserts.assertEquals(loads, 1);
   });
 });
 

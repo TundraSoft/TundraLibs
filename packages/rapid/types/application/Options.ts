@@ -52,7 +52,8 @@ export type RapidApplicationOptions = {
    *   for large templates. Mutating a NESTED object still hits the
    *   shared template.
    * - 'SHARE': every invocation reads and writes THE template instance
-   *   (Oak's `alias`).
+   *   (Oak's `alias`). A part of a composed page still gets a shallow
+   *   copy of its own.
    */
   stateMode?: 'CLONE' | 'PROTOTYPE' | 'SHARE';
   /**

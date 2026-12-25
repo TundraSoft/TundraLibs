@@ -625,7 +625,9 @@ Parts share the page's request state. A part's binders read the page's
 stored: load the organisation, the plan or a per-request loader once in a
 middleware and every tile reuses it. The state a part runs under is a
 shallow copy, so a key a part adds stays in
-that part, while the objects behind the page's keys are shared.
+that part, while the objects behind the page's keys are shared. `ctx.memo`
+works the same way: a part reuses what the page memoised before it ran, and
+what a part memoises stays in that part.
 
 ```ts
 import { Application } from '@tundralibs/rapid';
