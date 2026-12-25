@@ -251,8 +251,8 @@ a fallback for an unrecognised one.
 
 A multipart request is read up to `max(server.maxBodySize, uploads.maxSize)`
 only when `allowedExtensions` is non-empty. On Cloudflare Workers and in the
-browser no directory exists and a file part fails with
-`RAPID_UPLOADS_UNAVAILABLE` (501); text-only forms still parse.
+browser no temp directory is created, so with `path` unset a file part fails
+with `RAPID_UPLOADS_UNAVAILABLE` (501); text-only forms still parse.
 
 ## `logger`
 
@@ -302,19 +302,20 @@ closed key set) and a **code half** (`core`, `layout`, `view`,
 `errorTemplate` / `errorTemplates`, `assets`) that only the factory's `ui`
 option can carry. A code key in YAML fails the boot with a message naming it.
 
-| Key              | Type                 | Default            | Validated                                                     | Read by                                                                                                          |
-| ---------------- | -------------------- | ------------------ | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `enabled`        | `boolean`            | `true`             | boolean                                                       | `false` = never emit HTML: pages 404, no runtime routes, every request is `api`                                  |
-| `prefer`         | `'json' \| 'html'`   | `'json'`           | either                                                        | the default representation of a templated route without a swap header                                            |
-| `runtimePath`    | path                 | `'/__rapid/ui.js'` | starts with `/`; must not collide with the live/history paths | where the swap runtime is served                                                                                 |
-| `live`           | `boolean`            | `false`            | boolean                                                       | serve `/__rapid/live.js` (the websocket push bridge); warned on the `fetch()`-only path                          |
-| `history`        | `boolean`            | `false`            | boolean                                                       | serve `/__rapid/history.js` (push-state navigation)                                                              |
-| `csrfCookie`     | cookie name          | `'csrf'`           | token                                                         | the cookie the runtime echoes as `x-csrf-token`; also marks identity-bearing replies as `cache-control: private` |
-| `swapHeader`     | header name          | `'rapid-swap'`     | token                                                         | a request carrying it gets the fragment                                                                          |
-| `swapUnless`     | list of header names | `[]`               | each a token                                                  | headers whose presence cancels the swap (htmx's `HX-Boosted`)                                                    |
-| `redirectHeader` | header name          | `'rapid-redirect'` | token                                                         | a swap reply's redirect target (`HX-Redirect` for htmx)                                                          |
-| `noticeHeader`   | header name          | `'rapid-notice'`   | token                                                         | a swap reply's `notice`, as ASCII-escaped JSON (`rapid:notice` in the runtime)                                   |
-| `noticeCookie`   | cookie name          | `'rapid-notice'`   | token                                                         | the signed one-shot cookie carrying a `notice` across a `redirect` to the next page's `view.notice`              |
+| Key              | Type                                    | Default                                          | Validated                                                     | Read by                                                                                                          |
+| ---------------- | --------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `enabled`        | `boolean`                               | `true`                                           | boolean                                                       | `false` = never emit HTML: pages 404, no runtime routes, every request is `api`                                  |
+| `prefer`         | `'json' \| 'html'`                      | `'json'`                                         | either                                                        | the default representation of a templated route without a swap header                                            |
+| `runtimePath`    | path                                    | `'/__rapid/ui.js'`                               | starts with `/`; must not collide with the live/history paths | where the swap runtime is served                                                                                 |
+| `live`           | `boolean`                               | `false`                                          | boolean                                                       | serve `/__rapid/live.js` (the websocket push bridge); warned on the `fetch()`-only path                          |
+| `history`        | `boolean`                               | `false`                                          | boolean                                                       | serve `/__rapid/history.js` (push-state navigation)                                                              |
+| `csrfCookie`     | cookie name                             | `'csrf'`                                         | token                                                         | the cookie the runtime echoes as `x-csrf-token`; also marks identity-bearing replies as `cache-control: private` |
+| `swapHeader`     | header name                             | `'rapid-swap'`                                   | token                                                         | a request carrying it gets the fragment                                                                          |
+| `swapUnless`     | list of header names                    | `[]`                                             | each a token                                                  | headers whose presence cancels the swap (htmx's `HX-Boosted`)                                                    |
+| `redirectHeader` | header name                             | `'rapid-redirect'`                               | token                                                         | a swap reply's redirect target (`HX-Redirect` for htmx)                                                          |
+| `noticeHeader`   | header name                             | `'rapid-notice'`                                 | token                                                         | a swap reply's `notice`, as ASCII-escaped JSON (`rapid:notice` in the runtime)                                   |
+| `compose`        | `{ maxParts?, concurrency?, timeout? }` | `maxParts` `5`, `concurrency` `4`, `timeout` `2` | positive integers; `timeout` seconds > 0; no other keys       | composed pages: parts per page, parts run at once, seconds per part                                              |
+| `noticeCookie`   | cookie name                             | `'rapid-notice'`                                 | token                                                         | the signed one-shot cookie carrying a `notice` across a `redirect` to the next page's `view.notice`              |
 
 Full behaviour in [UI](./Rapid-UI.md).
 

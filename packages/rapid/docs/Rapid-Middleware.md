@@ -91,8 +91,7 @@ app.get(
 | before etag    | `compress`              | `etag` must hash the identity body; `compress` then weakens the tag                         |
 | before session | `csrf`                  | reads the session cookie the inner `session()` issued on THIS response to re-bind its token |
 | after csrf     | `session`               | loads lazily; must be inside `csrf`                                                         |
-| after session  | `authenticate` (pact)   | may read the session cookie; sets `ctx.auth` for guards and `idempotency`'s `scope`         |
-| after auth     | `idempotency`           | needs the caller's identity for its key; must be outside the handler it protects            |
+| after session  | `idempotency`           | needs the caller's identity for its key; must be outside the handler it protects            |
 | per route      | `authorize(...)`        | route-level guards; liveness is the `health()` endpoint, an ordinary route                  |
 
 Scope helpers narrow any middleware to one transport or surface:

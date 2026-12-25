@@ -190,7 +190,7 @@ const pact = Pact.create({
     // …
   },
 });
-app.use(pactAuth(pact).authenticate);
+app.auth(pactAuth(pact).binding);
 ```
 
 ---

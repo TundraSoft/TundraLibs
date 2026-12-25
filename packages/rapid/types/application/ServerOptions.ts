@@ -22,9 +22,10 @@ import type { RapidApplicationQueryOptions } from './QueryOptions.ts';
  */
 export type RapidApplicationServerOptions = {
   /**
-   * Whether this replica runs the HTTP listener. Deployment-shaped:
-   * an API replica says true, a worker replica says false — same
-   * binary, different config file.
+   * Whether `start()` opens rapid's own HTTP listener. Set `false` to
+   * serve through your own compat `WebServer`, with `app.fetch()` and
+   * `app.websocket()` mounted on it: `websocket()` refuses while rapid's
+   * listener runs.
    * @default true
    */
   enabled?: boolean;

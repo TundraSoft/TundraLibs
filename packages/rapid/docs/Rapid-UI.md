@@ -857,8 +857,8 @@ shown again it reconnects, resubscribes and emits `{ connected: true }`.
 Broadcasts sent while paused are not replayed, so refetch on that event.
 
 **Known limit:** the bridge rides the rpc WebSocket, which mounts only
-in `app.start()`'s listening server — on ANY `fetch()`-only deployment
-(Cloudflare Workers included) there is no socket to dial, so
+in a listening server: `app.start()`'s, or your own with `app.websocket()`
+mounted. On a `fetch()`-only deployment without it (Cloudflare Workers included) there is no socket to dial, so
 `live: true` serves a script that can never connect, and the first
 `fetch()` logs a warning saying so. An SSE variant is on the roadmap;
 until then, live updates are a listening-server feature.

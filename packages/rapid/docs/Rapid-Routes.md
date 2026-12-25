@@ -230,7 +230,8 @@ app.socket(
 );
 ```
 
-An app with a socket command must listen: `app.fetch()` refuses it. Register
+An app with a socket command must listen, with `app.start()` or with
+`app.websocket()` on your own server: without either, `app.fetch()` refuses it. Register
 commands in their own function, apart from the routes, so a test can drive the
 routes with `client(app)`.
 

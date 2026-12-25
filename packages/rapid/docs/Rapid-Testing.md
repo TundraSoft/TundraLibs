@@ -86,7 +86,8 @@ plain http), the fragment / page / JSON
 matrix of a templated route (`swap: true` vs a plain request), and the api
 surface (`host: 'api.rapid.test'` or an `/api/...` path).
 
-An app with a socket command must listen, and `app.fetch()` refuses it.
+An app with a socket command must listen, and `app.fetch()` refuses it unless
+`app.websocket()` was mounted.
 Register commands in their own function and leave them out of a test that
 drives routes.
 
