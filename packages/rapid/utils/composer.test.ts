@@ -7,6 +7,7 @@
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
+import { inject, label } from '@tundralibs/doctor';
 import { Application } from '../Application.ts';
 import { auth, header, paging, param, payload, state } from '../binders/mod.ts';
 import { RapidError } from '../errors/mod.ts';
@@ -920,5 +921,202 @@ describe('rapid.compose — a part is its route', () => {
     app.get('/file', () => ({ content: new Uint8Array(3) }));
     app.get('/page', { compose: { file: '/file' } }, page);
     asserts.assertEquals((await json(app, '/page')).parts['file']!.status, 500);
+  });
+});
+
+describe('rapid.compose — a part that throws, in PRODUCTION', () => {
+  const start = async () => {
+    const app = await Application.initialize({
+      name: 'compose-throws',
+      ...QUIET,
+      mode: 'PRODUCTION',
+      server: { requireResponse: false },
+      ui: {
+        prefer: 'html',
+        // Shows everything the part's error carries.
+        errorTemplates: {
+          default: template<Record<string, unknown>>((e) =>
+            html`<pre>${
+              Object.keys(e).sort().join()
+            }|${e.message}|${e.requestId}</pre>`
+          ),
+        },
+      },
+    });
+    app.get('/tile', { template: STATS }, () => {
+      throw new Error('relation "tenants" does not exist');
+    });
+    app.get('/page', { template: DASH, compose: { stats: '/tile' } }, () => ({
+      content: { title: 'page' },
+    }));
+    app.get('/data', { compose: { stats: '/tile' } }, () => ({ content: {} }));
+    return app;
+  };
+
+  it('shows the generic message and the request id, and nothing internal', async () => {
+    const app = await start();
+    const data = await get(app, '/data');
+    asserts.assertEquals((await data.json()).parts.stats, {
+      status: 500,
+      content: {
+        code: 'RAPID_UNHANDLED',
+        message: 'Internal server error',
+        requestId: data.headers.get('x-request-id'),
+      },
+    });
+    const page = await get(app, '/page');
+    asserts.assertEquals(
+      await page.text().then((t) => t.match(/<pre>(.*?)<\/pre>/)?.[1]),
+      `code,message,mode,part,requestId,status|Internal server error|${
+        page.headers.get('x-request-id')
+      }`,
+    );
+  });
+
+  it('logs it as an error, with the message and the stack', async () => {
+    const app = await start();
+    const lines: [string, string, Record<string, unknown>][] = [];
+    for (const level of ['warn', 'error'] as const) {
+      (app.log as unknown as Record<string, unknown>)[level] = (
+        msg: string,
+        meta: Record<string, unknown> = {},
+      ) => lines.push([level, msg, meta]);
+    }
+    await get(app, '/data');
+    const about = lines.filter(([, msg]) => msg.includes("part 'stats'"));
+    asserts.assertEquals(about.map(([level]) => level), ['error']);
+    const [, , meta] = about[0]!;
+    asserts.assertEquals(meta['message'], 'relation "tenants" does not exist');
+    asserts.assertEquals(typeof meta['stack'], 'string');
+  });
+});
+
+describe('rapid.compose — what a part and its loader come out as', () => {
+  const start = (options: Partial<RapidApplicationOptions> = {}) =>
+    Application.initialize({
+      name: 'compose-parts',
+      ...QUIET,
+      mode: 'PRODUCTION',
+      ...options,
+      server: { requireResponse: false, ...options.server },
+    });
+  const page = () => ({ content: {} });
+  const parts = async (app: Application, path: string) =>
+    (await (await get(app, path)).json() as {
+      parts: Record<string, RapidComposeSlot>;
+    }).parts;
+
+  it('a part its own middleware refused is an error notice, not its template around the refusal', async () => {
+    const app = await start({ ui: { prefer: 'html' } });
+    app.get('/tile', { template: STATS }, (ctx) => {
+      ctx.response = { status: 429, content: { message: 'slow down' } };
+      return Promise.resolve();
+    }, () => ({ content: { code: 'a', total: 1 } }));
+    app.get('/page', { template: DASH, compose: { stats: '/tile' } }, page);
+    const body = await (await get(app, '/page')).text();
+    asserts.assertStringIncludes(body, 'data-part="stats" data-status="429"');
+    asserts.assertStringIncludes(body, 'class="rapid-error"');
+    asserts.assertStringIncludes(body, 'slow down');
+    asserts.assertEquals(body.includes('<b>'), false);
+  });
+
+  it("the loader URL keeps the page's query, without a retry marker", async () => {
+    const app = await boot();
+    for (const query of ['?tab=a&page=2', '?tab=a&retry=1&page=2']) {
+      asserts.assertStringIncludes(
+        await (await get(app, `/orgs/acme${query}`, 'admin')).text(),
+        'data-action="/orgs/acme?tab=a&amp;page=2&amp;parts=people"',
+      );
+    }
+  });
+
+  it('?parts= takes a list with spaces', async () => {
+    const app = await boot();
+    const res = await get(app, '/orgs/acme?parts=people,%20stats', 'admin');
+    asserts.assertEquals(res.status, 200);
+    const body = await res.text();
+    asserts.assertStringIncludes(body, 'data-part="people"');
+    asserts.assertStringIncludes(body, 'data-part="stats"');
+  });
+
+  it("a part missing in the page's version is found in versioning.default, before an unversioned one", async () => {
+    const app = await start({ server: { versioning: { default: 'v1' } } });
+    app.get('/tile', () => ({ content: { from: 'unversioned' } }))
+      .get('/tile', { version: 'v1' }, () => ({ content: { from: 'v1' } }))
+      .get('/page', { version: 'v2', compose: { tile: '/tile' } }, page);
+    const res = await app.fetch(
+      new Request('http://app/page', { headers: { 'x-api-version': 'v2' } }),
+    );
+    asserts.assertEquals((await res.json()).parts.tile.content, { from: 'v1' });
+  });
+
+  it('a page may have exactly maxParts parts', async () => {
+    const app = await start({ ui: { compose: { maxParts: 2 } } });
+    app.get('/tile', () => ({ content: { ok: true } }));
+    app.get('/page', { compose: { a: '/tile', b: '/tile' } }, page);
+    asserts.assertEquals(Object.keys(await parts(app, '/page')), ['a', 'b']);
+  });
+
+  it('the caps default to 5 parts, 4 at once, 2 seconds each', async () => {
+    asserts.assertEquals((await start()).composeLimits, {
+      maxParts: 5,
+      concurrency: 4,
+      timeout: 2,
+    });
+  });
+
+  it("a part's paging reaches its template", async () => {
+    const app = await start({ ui: { prefer: 'html' } });
+    const Pager = template((_, view) => html`<i>of ${view.paging?.total}</i>`);
+    app.get('/tile', { template: Pager }, () => ({
+      content: [],
+      paging: { total: 137 },
+    }));
+    app.get('/page', { template: DASH, compose: { stats: '/tile' } }, page);
+    asserts.assertStringIncludes(
+      await (await get(app, '/page')).text(),
+      '<i>of 137</i>',
+    );
+  });
+
+  it("inject() in a part resolves from the app's container", async () => {
+    const app = await start();
+    const WORD = label<{ word: string }>('ComposePartWord');
+    app.container.stock(WORD, { word: 'ours' });
+    app.get('/tile', async () => {
+      await Promise.resolve();
+      return { content: { word: inject(WORD).word } };
+    });
+    app.get('/page', { compose: { tile: '/tile' } }, page);
+    asserts.assertEquals((await parts(app, '/page'))['tile'], {
+      status: 200,
+      content: { word: 'ours' },
+    });
+  });
+
+  it('a part that answers a stream is refused', async () => {
+    const app = await start();
+    app.get('/tile', () => ({ content: new Blob(['rows']).stream() }));
+    app.get('/page', { compose: { tile: '/tile' } }, page);
+    const { status, content } = (await parts(app, '/page'))['tile']!;
+    asserts.assertEquals(
+      [status, (content as { code: string }).code],
+      [500, 'RAPID_RESPONSE_INVALID'],
+    );
+  });
+
+  it('a response set on the context wins over the returned reply, in a part as on a direct visit', async () => {
+    const app = await start();
+    app.get('/tile', (ctx) => {
+      ctx.response = { content: { from: 'context' } };
+      return { content: { from: 'return' } };
+    });
+    app.get('/page', { compose: { tile: '/tile' } }, page);
+    asserts.assertEquals(await (await get(app, '/tile')).json(), {
+      from: 'context',
+    });
+    asserts.assertEquals((await parts(app, '/page'))['tile']!.content, {
+      from: 'context',
+    });
   });
 });

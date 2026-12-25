@@ -732,3 +732,37 @@ describe('rapid.cache: what a stored reply may reach', () => {
     asserts.assertEquals(await ask('2'), { runs: 2 });
   });
 });
+
+describe('rapid.cache: what a hit does not replay', () => {
+  it('a set-cookie the handler appended goes to the first visitor only', async () => {
+    const app = await boot();
+    let runs = 0;
+    app.get('/x', { cache: { seconds: 60 } }, (ctx) => {
+      ctx.appendHeader('set-cookie', 'visit=first');
+      return { content: { runs: ++runs } };
+    });
+    const first = await get(app, '/x');
+    asserts.assertEquals(first.headers.getSetCookie(), ['visit=first']);
+    const second = await get(app, '/x');
+    asserts.assertEquals(second.headers.getSetCookie(), []);
+    asserts.assertEquals(await second.json(), { runs: 1 }); // it was a hit
+  });
+
+  it("a header the app's middleware set is each request's own", async () => {
+    const app = await boot();
+    let visits = 0;
+    app.use(async (ctx, next) => {
+      if (ctx.type === 'HTTP') ctx.setHeader('x-visit', String(++visits));
+      await next();
+    });
+    let runs = 0;
+    app.get('/x', { cache: { seconds: 60 } }, () => ({
+      content: { runs: ++runs },
+    }));
+    for (const visit of ['1', '2']) {
+      const reply = await get(app, '/x');
+      asserts.assertEquals(reply.headers.get('x-visit'), visit);
+      asserts.assertEquals(await reply.json(), { runs: 1 });
+    }
+  });
+});
