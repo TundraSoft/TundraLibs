@@ -1,2 +1,17 @@
-/** Metadata of a `ModuleError`: template values, and the name of the module concerned. */
-export type ModuleErrorMeta = { module: string } & Record<string, unknown>;
+/**
+ * Metadata of a `ModuleError`: the keys below, and any others as template
+ * values.
+ */
+export type ModuleErrorMeta = {
+  /** The name of the module concerned. */
+  module: string;
+  /**
+   * Replaces the code's text for this one error. It is used as written: a
+   * `${key}` in it is not filled in.
+   */
+  message?: string;
+  /** Field name to what is wrong with it. */
+  fields?: Readonly<Record<string, string>>;
+  /** Details for whoever fixes it, not for whoever caused it. */
+  debug?: unknown;
+} & Record<string, unknown>;

@@ -301,6 +301,31 @@ class ApplicationError extends ModuleError<keyof typeof ApplicationErrorCodes> {
 throw new ApplicationError('NOTE_NOT_FOUND', { module: 'demo:Notes', id: '9' });
 ```
 
+Three keys beside `module` have a meaning of their own; every other key is a
+template value.
+
+| Key       | Type                     | Effect                                            |
+| --------- | ------------------------ | ------------------------------------------------- |
+| `message` | `string`                 | replaces the code's text; `code` stays the same   |
+| `fields`  | `Record<string, string>` | field name to its problem, read as `error.fields` |
+| `debug`   | `unknown`                | details for the developer, read as `error.debug`  |
+
+A `message` is used as written: a `${...}` in it is not filled in, so text from
+outside cannot pull in `debug`. Modulator filters nothing out of an error.
+`fields` and `debug` are in `error.context` and in `toJSON()`, so the transport
+that sends an error to a caller decides what it shows.
+
+```ts
+import { ModuleError } from '@tundralibs/modulator';
+const error = new ModuleError('UNKNOWN_ERROR', {
+  module: 'demo:Notes',
+  message: 'The note was not saved',
+  fields: { title: 'Too long' },
+  debug: { table: 'notes' },
+});
+console.log(error.message, error.fields?.title); // The note was not saved Too long
+```
+
 ## License
 
 MIT

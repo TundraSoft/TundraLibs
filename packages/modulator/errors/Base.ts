@@ -19,6 +19,10 @@ import { ModulatorErrorCodes } from './ModulatorErrorCodes.ts';
  * module raised the error. Branch on `code`, not on the message. A placeholder
  * with no value in `meta` stays in the message as written.
  *
+ * `meta.message` replaces the code's text for one error and is used as written.
+ * Nothing is left out of an error: `fields` and `debug` are in `context` and so
+ * in `toJSON`, and whatever sends an error to a caller decides what it shows.
+ *
  * @typeParam C - The codes of the subclass's table.
  *
  * @example
@@ -47,10 +51,15 @@ export class ModuleError<C extends string = never>
   public readonly code: C | keyof typeof ModulatorErrorCodes;
   /** The module it is about, usually the one that raised it: `meta.module`. */
   public readonly module: string;
+  /** Field name to what is wrong with it: `meta.fields`. */
+  public readonly fields?: Readonly<Record<string, string>>;
+  /** Details for whoever fixes it: `meta.debug`. */
+  public readonly debug?: unknown;
 
   /**
    * Looks `code` up in the table of the class being constructed, then in
    * {@link ModulatorErrorCodes}, and fills the template from `meta`.
+   * A string `meta.message` is used in place of the template.
    *
    * @param code - A code of either table. Any other string becomes
    *   `UNKNOWN_ERROR`, with the string kept in `context.originalCode`.
@@ -68,12 +77,17 @@ export class ModuleError<C extends string = never>
     };
     const known = Object.hasOwn(table, code);
     super(
-      table[known ? code : 'UNKNOWN_ERROR']!,
+      // The override is a value of this template, so nothing in it is filled in.
+      typeof meta.message === 'string'
+        ? '${message}'
+        : table[known ? code : 'UNKNOWN_ERROR']!,
       known ? meta : { ...meta, originalCode: code },
       cause,
     );
     this.code = known ? code : 'UNKNOWN_ERROR';
     this.module = meta.module;
+    this.fields = meta.fields;
+    this.debug = meta.debug;
   }
 
   /** Adds `code` and `module` to {@link BaseError.toJSON}. */

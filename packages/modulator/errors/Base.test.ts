@@ -91,4 +91,50 @@ describe('modulator.ModuleError', () => {
       { code: 'NOT_FOUND', module: 'demo:Notes' },
     );
   });
+
+  it('uses a message from meta as written and keeps the code', () => {
+    const message = 'No ${module}, ${debug}, ${message} or ${id}';
+    const meta = { ...META, message, id: '9', debug: 'secret' };
+    const error = new ApplicationError('NOT_FOUND', meta);
+    asserts.assertStrictEquals(error.message, message);
+    asserts.assertStrictEquals(error.code, 'NOT_FOUND');
+    const json = error.toJSON();
+    asserts.assertStrictEquals(json.message, message);
+    asserts.assertStrictEquals(json.formattedMessage, message);
+  });
+
+  it('keeps the message of meta for a code in neither table', () => {
+    const error = new ModuleError(
+      // @ts-expect-error: not a code
+      'NOPE',
+      { ...META, message: 'Try later' },
+    );
+    asserts.assertStrictEquals(error.message, 'Try later');
+    asserts.assertStrictEquals(error.code, 'UNKNOWN_ERROR');
+  });
+
+  it('uses the text of the code when the message of meta is no string', () => {
+    // @ts-expect-error: a message is a string
+    const error = new ModuleError('UNKNOWN_ERROR', { ...META, message: 5 });
+    asserts.assertStrictEquals(error.message, 'Unknown error');
+  });
+
+  it('exposes fields and debug, and filters neither out of JSON', () => {
+    const fields = { title: 'Too long' };
+    const debug = { query: 'select 1' };
+    const error = new ApplicationError('NOT_FOUND', {
+      ...META,
+      fields,
+      debug,
+    });
+    const problem: string | undefined = error.fields?.title;
+    asserts.assertStrictEquals(problem, 'Too long');
+    asserts.assertStrictEquals(error.fields, fields);
+    asserts.assertStrictEquals(error.debug, debug);
+    const json = error.toJSON();
+    asserts.assertEquals(json.context, { ...META, fields, debug });
+    asserts.assertFalse('fields' in json || 'debug' in json);
+    // @ts-expect-error: a problem is a string
+    new ModuleError('UNKNOWN_ERROR', { ...META, fields: { title: 5 } });
+  });
 });
