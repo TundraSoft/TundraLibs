@@ -20,8 +20,9 @@ const app = await Application.initialize({
 
 // This demo talks http://app, so Secure is off. In production drop `secure`
 // (it defaults to true) and serve over HTTPS.
-app.use(session({ secure: false }));
+// csrf() goes outside session(), to re-bind its token to the session.
 app.use(csrf({ secure: false }));
+app.use(session({ secure: false }));
 
 // What each route answers with: checked in DEVELOPMENT, documented.
 const Cart = Guardian.array(Guardian.string());

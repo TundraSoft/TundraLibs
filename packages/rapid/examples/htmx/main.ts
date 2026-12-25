@@ -83,7 +83,7 @@ const PollView = template<{ tallies: [string, number][]; oob?: boolean }>(
     <ul>${
       data.tallies.map(([dish, count]) =>
         html`<li>
-        <button hx-post="/poll/vote/${dish}" hx-target="#results"
+        <button hx-post="/poll/vote/${encodeURIComponent(dish)}" hx-target="#results"
           hx-swap="outerHTML">+1</button>
         <span class="dish">${dish}</span>
         <span class="bar" style="--w:${

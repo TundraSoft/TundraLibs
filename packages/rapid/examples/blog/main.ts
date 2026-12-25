@@ -10,13 +10,13 @@
  *   posts.ts           the posts routes + the `comments.create` command
  *   views.ts           the blog's HTML templates (pure functions, ./ui)
  *   schemas.ts         guardian request schemas (validated() bridges 400s)
- *   auth.ts            the @tundralibs/pact instance + its auth binding/authorize
+ *   auth.ts            the @tundralibs/pact instance + its auth binding
  *   types.ts           domain types
  *   main.ts            boot: open db → mount endpoints + routes
  *
  * Beyond the posts it also mounts the `./endpoints` catalog —
  * `health`, `metrics` (metro-man), `openapi` (the assembled 3.0.3 doc),
- * — plus pact's binding (`app.auth`) and `authorize` guard on a
+ * — plus pact's binding (`app.auth`) and an `access` string on a
  * protected `/admin/summary` route. See the curl block below.
  *
  * Run (from the repo root):
@@ -47,7 +47,8 @@
  * curl -s -X PATCH localhost:8001/posts/$ID -H 'content-type: application/json' \
  *   -d '{"published":true}' | jq
  * curl -si -X DELETE localhost:8001/posts/$ID            # its comments cascade in SQLite
- * curl -si -X POST localhost:8001/posts -d '{"title":""}'   # 400 — guardian rejects it
+ * curl -si -X POST localhost:8001/posts -H 'content-type: application/json' \
+ *   -d '{"title":""}'                                      # 400 — guardian rejects it
  *
  * curl -s localhost:8001/posts/$ID/comments | jq         # nested resource path
  * curl -s -X POST localhost:8001/posts/$ID/comments -H 'content-type: application/json' \
@@ -90,7 +91,6 @@ import { docs, health, metrics, openapi } from '@tundralibs/rapid/endpoints';
 import type { PactAuthContext } from '@tundralibs/rapid/middlewares/pact';
 import { openBlogDatabase } from './db.ts';
 import {
-  authorize,
   binding,
   DEMO_ACCOUNTS,
   isAuthor,
@@ -154,7 +154,7 @@ const app = await Application.initialize({
 
 app.use(secureHeaders(), cors());
 // IDENTIFICATION, once per request, before any middleware (gating stays
-// per-route via authorize): a bearer token or API key on the headers, else
+// per-route via `access`): a bearer token or API key on the headers, else
 // the `session` cookie the /login route set — the cookie is what lets a
 // BROWSER be signed in, so the projection above can vary the nav per caller
 // on ordinary page loads. Anonymous requests flow through.
@@ -254,7 +254,7 @@ app.get('/logout', { response: 'redirect' }, async (ctx) => {
 
 // The ADMIN PAGE — the /admin/summary data as a page. Route-level
 // `layout: AdminChrome` swaps the tier-2 chrome (different nav, same
-// core document); authorize() gates it exactly like the API twin below.
+// core document); `access` gates it exactly like the API twin below.
 app.get(
   '/admin/ui',
   {
@@ -264,8 +264,8 @@ app.get(
       prefer: 'html',
       title: 'Admin — The Library',
     },
+    access: 'Admin:READ',
   },
-  authorize('Admin', 'READ'),
   async (ctx) => {
     const { count } = await database.norm.use(BlogSchema).repo('Posts').count();
     const you = ctx.auth as PactAuthContext;
@@ -275,14 +275,13 @@ app.get(
   },
 );
 // The API twin: a session (bearer or cookie) or the demo API key — the
-// bound pact binding accepted either; `authorize` is typed by the
-// blog's own catalog. grants are BigInt masks, so pick the fields JSON
+// bound pact binding accepted either, and judges `access` against
+// the blog's own catalog. grants are BigInt masks, so pick the fields JSON
 // can carry rather than serializing ctx.auth whole.
 const demoApiKey = await issueDemoApiKey();
 app.get(
   '/admin/summary',
-  { response: AdminSummary },
-  authorize('Admin', 'READ'),
+  { response: AdminSummary, access: 'Admin:READ' },
   async (ctx) => {
     const { count } = await database.norm.use(BlogSchema).repo('Posts').count();
     const { principal, via } = ctx.auth as PactAuthContext;
