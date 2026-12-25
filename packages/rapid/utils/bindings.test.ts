@@ -9,8 +9,20 @@ import { describe, it } from '@tundralibs/compat/test';
 import { Guardian } from '@tundralibs/guardian';
 import { Client } from '@tundralibs/rpc';
 import { Application } from '../Application.ts';
-import { connection, header, param, payload, query } from '../binders/mod.ts';
+import {
+  auth,
+  clientAddress,
+  connection,
+  cookie,
+  header,
+  paging,
+  param,
+  payload,
+  query,
+  state,
+} from '../binders/mod.ts';
 import { RapidError } from '../errors/mod.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 import { client } from '../testing/mod.ts';
 import type { RapidBinder, RapidSurfacePayload } from '../types/mod.ts';
 import { extractBind } from './bindings.ts';
@@ -435,5 +447,183 @@ describe('payload(Schema, { parse })', () => {
       RapidError,
       'takes { api, ui } of booleans',
     );
+  });
+});
+
+describe('a validator on a binder, through a route', () => {
+  /** A route per source, each binding it through `validate`. */
+  const bootWith = async (validate: (value: unknown) => unknown) => {
+    const app = await boot();
+    app.auth({
+      authenticate: () => ({ user: 'ann' }),
+      authorize: () => true,
+    });
+    app.use(async (ctx, next) => {
+      (ctx.state as Record<string, unknown>)['tenant'] = 'acme';
+      await next();
+    });
+    const ran: string[] = [];
+    const binders: Record<string, RapidBinder<unknown>> = {
+      header: header('x-trace', validate),
+      cookie: cookie('theme', validate),
+      auth: auth(validate),
+      state: state('tenant', validate),
+      query: query(validate),
+      payload: payload(validate),
+    };
+    for (const [source, binder] of Object.entries(binders)) {
+      app.post(`/${source}`, { bind: [binder] }, (value) => {
+        ran.push(source);
+        return { content: { value } };
+      });
+    }
+    const ask = (source: string) =>
+      client(app).post(`/${source}?q=1`, {
+        headers: { 'x-trace': 't-1', cookie: 'theme=dark' },
+        body: { n: 1 },
+      });
+    return { ask, ran };
+  };
+  const RAW: Record<string, unknown> = {
+    header: 't-1',
+    cookie: 'dark',
+    auth: { user: 'ann' },
+    state: 'acme',
+    query: { filters: { q: { $eq: '1' } }, sorting: [] },
+    payload: { n: 1 },
+  };
+
+  it('hands the handler what the validator made of the raw value', async () => {
+    const { ask } = await bootWith((value) => ({ checked: value }));
+    for (const [source, raw] of Object.entries(RAW)) {
+      const { status, body } = await ask(source);
+      asserts.assertEquals(
+        [status, body],
+        [200, { value: { checked: raw } }],
+        source,
+      );
+    }
+  });
+
+  it('answers 400 and does not run the handler when the validator refuses', async () => {
+    const { ask, ran } = await bootWith(() => {
+      throw new RapidError('RAPID_VALIDATION_FAILED');
+    });
+    for (const source of Object.keys(RAW)) {
+      asserts.assertEquals((await ask(source)).status, 400, source);
+    }
+    asserts.assertEquals(ran, []);
+  });
+});
+
+describe('payload(Schema, options) — an async schema and an array body', () => {
+  it('awaits an async schema under { parse }, its value and its refusal', async () => {
+    const app = await boot();
+    const Later = {
+      parse: async (value: unknown) => {
+        await Promise.resolve();
+        if ((value as { bad?: boolean }).bad) {
+          throw new RapidError('RAPID_VALIDATION_FAILED');
+        }
+        return { checked: true };
+      },
+    };
+    app.post(
+      '/x',
+      { bind: [payload(Later, { parse: { api: true, ui: true } })] },
+      ({ body }) => ({ content: { body } }),
+    );
+    const http = client(app);
+    asserts.assertEquals((await http.post('/x', { body: {} })).body, {
+      body: { checked: true },
+    });
+    asserts.assertEquals(
+      (await http.post('/x', { body: { bad: true } })).status,
+      400,
+    );
+  });
+
+  it('leaves an array body to the schema, whatever the unknown-keys policy', async () => {
+    const Note = Guardian.object({ title: Guardian.string().optional() });
+    for (const unknown of ['drop', 'reject'] as const) {
+      const app = await boot();
+      app.post('/x', { bind: [payload(Note, { unknown })] }, (note) => ({
+        content: { note },
+      }));
+      const { status, body } = await client(app).post<
+        { details?: { fields: Record<string, string> } }
+      >('/x', { body: ['a'] });
+      asserts.assertEquals(status, 400, unknown);
+      // The schema's own error on the body, not one per array index.
+      asserts.assertEquals(
+        Object.keys(body.details!.fields),
+        ['(root)'],
+        unknown,
+      );
+    }
+  });
+});
+
+describe('what a bound handler gets and may answer', () => {
+  it('clientAddress() is the address the host reports', async () => {
+    const app = await boot();
+    app.get('/x', { bind: [clientAddress()] }, (address) => ({
+      content: { address },
+    }));
+    const res = await app.fetch(new Request('http://app/x'), {
+      remoteAddress: '8.8.8.8',
+    });
+    asserts.assertEquals(await res.json(), { address: '8.8.8.8' });
+  });
+
+  it('content: null is a RAPID_RESPONSE_INVALID', async () => {
+    const app = await boot();
+    app.get('/x', { bind: [] }, (() => ({ content: null })) as never);
+    const { status, body } = await client(app).get<{ code: string }>('/x');
+    asserts.assertEquals([status, body.code], [500, 'RAPID_RESPONSE_INVALID']);
+  });
+
+  it('a socket command binds auth(), state() and paging()', async () => {
+    const app = await Application.initialize({
+      name: 'bound-socket-context',
+      logger: { handlers: [] },
+      server: { port: 0 },
+    });
+    app.auth({
+      authenticate: (ctx) => ({ via: ctx.type }),
+      authorize: () => true,
+    });
+    app.use(async (ctx, next) => {
+      (ctx.state as Record<string, unknown>)['tenant'] = 'acme';
+      await next();
+    });
+    app.socket(
+      'list',
+      { bind: [auth(), state('tenant'), paging()] },
+      (identity, tenant, { page, size }) => ({
+        content: { identity, tenant, page, size },
+      }),
+    );
+    await withSocket(app, async (call) => {
+      asserts.assertEquals(await call('list', { page: 3, limit: 5 }), {
+        ok: true,
+        content: {
+          identity: { via: 'SOCKET' },
+          tenant: 'acme',
+          page: 3,
+          size: 5,
+        },
+      });
+    });
+  });
+
+  it('is checked against the types where it is registered', async () => {
+    const app = await boot();
+    // @ts-expect-error -- a bound handler answers a reply, not a string
+    app.get('/a/:id:', { bind: [param('id')] }, (id) => id);
+    // @ts-expect-error -- `param` binds a string, in a group too
+    app.group('/g').get('/b/:id:', { bind: [param('id')] }, (id: number) => ({
+      content: { id },
+    }));
   });
 });

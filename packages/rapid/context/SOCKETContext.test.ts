@@ -11,6 +11,7 @@ import * as asserts from '@std/asserts';
 import { Application } from '../Application.ts';
 import { type SOCKETConnection, SOCKETContext } from './SOCKETContext.ts';
 import { RapidError } from '../errors/mod.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 
 const makeApp = () =>
   Application.initialize({
@@ -130,5 +131,28 @@ describe('rapid.context.SOCKETContext', () => {
       notice: { text: '', kind: 'loud' as 'info' },
     };
     asserts.assertEquals(ctx.respond(), { status: 200, content: 'x' });
+  });
+});
+
+describe('a socket reply rewritten by a middleware', () => {
+  it('keeps the failing status when only the body is replaced', async () => {
+    const app = await makeApp();
+    app.socket('save', async (ctx, next) => {
+      await next();
+      ctx.response = { content: { wrapped: ctx.response!.content } };
+    }, (ctx) => ({
+      status: ctx.args.params['ok'] === true ? 200 : 422,
+      content: 'body',
+    }));
+    await withSocket(app, async (call) => {
+      asserts.assertEquals(await call('save', { ok: false }), {
+        ok: false,
+        code: 'RAPID_VALIDATION_FAILED',
+      });
+      asserts.assertEquals(await call('save', { ok: true }), {
+        ok: true,
+        content: { wrapped: 'body' },
+      });
+    });
   });
 });

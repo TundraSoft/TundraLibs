@@ -1086,3 +1086,29 @@ describe('the `paging` reply key', () => {
     );
   });
 });
+
+describe('rapid HTTPTransport — a reply without content', () => {
+  it('is a 500 in DEVELOPMENT and on a templated route, never an empty 204', async () => {
+    const Row = template<{ id: number }>((d) => html`<b>${d.id}</b>`);
+    // An object without `content`, which the types refuse.
+    const row = (() => ({ id: 1 })) as never;
+    for (const mode of ['DEVELOPMENT', 'PRODUCTION'] as const) {
+      const app = await Application.initialize({
+        name: 'no-content',
+        mode,
+        server: { requireResponse: false },
+        logger: { handlers: [] },
+      });
+      app.get('/plain', row).get('/templated', { template: Row }, row);
+      for (const path of ['/plain', '/templated']) {
+        const res = await app.fetch(new Request(`http://app${path}`));
+        asserts.assertEquals(res.status, 500, `${mode} ${path}`);
+        asserts.assertEquals(
+          (await res.json()).code,
+          'RAPID_RESPONSE_INVALID',
+          `${mode} ${path}`,
+        );
+      }
+    }
+  });
+});
