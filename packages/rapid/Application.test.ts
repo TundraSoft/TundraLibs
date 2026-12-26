@@ -10,6 +10,7 @@
 
 import { onSignal } from '@tundralibs/compat/runtime';
 import * as asserts from '@std/asserts';
+import { type AddressInfo, createServer } from 'node:net';
 import { describe, it } from '@tundralibs/compat/test';
 import {
   makeTempDir,
@@ -218,18 +219,17 @@ describe('rapid.Application', () => {
     });
 
     it('a failed boot rejects every concurrent start(), runs no onStop hook, and a later start() works', async () => {
-      const holder = new WebServer('holder', {
-        mode: 'TCP',
-        port: 0,
-        hostname: '127.0.0.1',
-        handler: () => new Response('held'),
-      });
-      await holder.start();
+      // Not a compat WebServer: on Bun two of those share a port.
+      const holder = createServer();
+      await new Promise<void>((done) => holder.listen(0, '127.0.0.1', done));
+      const release = () =>
+        new Promise<void>((done) => holder.close(() => done()));
+      const port = (holder.address() as AddressInfo).port;
       let held = true;
       const app = await Application.initialize({
         name: 'start-busy',
         logger: { handlers: [] },
-        server: { port: holder.port!, hostname: '127.0.0.1' },
+        server: { port, hostname: '127.0.0.1' },
       });
       app.get('/', () => ({ content: 'x' }));
       let closed = 0;
@@ -245,13 +245,13 @@ describe('rapid.Application', () => {
         );
         asserts.assertEquals(app.running, false);
         asserts.assertEquals(closed, 0);
-        await holder.stop();
+        await release();
         held = false;
         await app.start();
         const res = await fetch(`http://127.0.0.1:${app.port}/`);
         asserts.assertEquals(await res.text(), 'x');
       } finally {
-        if (held) await holder.stop();
+        if (held) await release();
         await app.stop();
       }
       asserts.assertEquals(closed, 1);
