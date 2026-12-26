@@ -125,6 +125,9 @@ cron.start();
   answered with `RAPID_RESPONSE_INVALID`. The client used to wait out its timeout.
 - **A `rapid` CLI switch takes no value.** `rapid init --norm shop` names the
   project `shop`, and `--fail-on-undeclared=true` fails the audit.
+- **`rapid upgrade` runs only in a rapid project.** Where neither `deno.json`
+  nor `package.json` depends on `@tundralibs/rapid` it exits 1 and writes
+  nothing.
 
 ---
 

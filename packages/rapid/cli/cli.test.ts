@@ -1030,3 +1030,40 @@ describe('rapid.cli routes — an entry that cannot be loaded', () => {
     );
   });
 });
+
+describe('rapid.cli upgrade', () => {
+  it('refuses a folder that is not a rapid project and writes nothing', async () => {
+    const dir = await makeTempDir({ prefix: 'rapid-cli-upgrade-none-' });
+    await writeTextFile(`${dir}/deno.json`, '{ "imports": {} }\n');
+    try {
+      const run = await rapid('upgrade', '--dir', dir);
+      asserts.assertEquals(run.code, 1);
+      asserts.assertStringIncludes(run.err, 'not a rapid project');
+      const names: string[] = [];
+      for await (const entry of readDir(dir)) names.push(entry.name);
+      asserts.assertEquals(names, ['deno.json']);
+    } finally {
+      await removeDir(dir, { recursive: true });
+    }
+  });
+
+  it('writes the copilot pointer in a project that has no .github/', async () => {
+    const base = await makeTempDir({ prefix: 'rapid-cli-upgrade-' });
+    try {
+      await initCommand(
+        { _: ['shop'], yes: true },
+        base,
+        pinned,
+        quiet,
+      );
+      await removeDir(`${base}/shop/.github`, { recursive: true });
+      const run = await rapid('upgrade', '--dir', `${base}/shop`);
+      asserts.assertEquals(run.code, 0);
+      asserts.assert(
+        await pathExists(`${base}/shop/.github/copilot-instructions.md`),
+      );
+    } finally {
+      await removeDir(base, { recursive: true });
+    }
+  });
+});
