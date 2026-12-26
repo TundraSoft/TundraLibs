@@ -178,6 +178,10 @@ export abstract class Context<
   private __authFailed?: unknown;
   /** The per-invocation memo behind {@link memo}, allocated on first use. */
   private __memo?: Map<string, Promise<unknown>>;
+  /** While a cached handler runs: the memo promises it started itself. */
+  private __ownLoads?: Set<Promise<unknown>>;
+  /** Whether the cached handler took a memo value loaded before it ran. */
+  private __earlyMemo = false;
   /** In a fork: the memo of the invocation it came from, read after its own. */
   private __outerMemo?: Map<string, Promise<unknown>>;
 
@@ -205,6 +209,7 @@ export abstract class Context<
       _reads: 0,
       __stateReads: undefined,
       __stateView: undefined,
+      __ownLoads: undefined,
     });
   }
 
@@ -230,12 +235,15 @@ export abstract class Context<
 
   /**
    * Start counting reads afresh (before a cached handler runs) — the
-   * channels, and the `state` keys read through a recording view. @internal
+   * channels, the `state` keys read through a recording view, and the
+   * {@link memo} values that were there already. @internal
    */
   public _resetReads(): void {
     this._reads = 0;
     this.__stateReads = new Map();
     this.__stateView = undefined;
+    this.__ownLoads = new Set();
+    this.__earlyMemo = false;
   }
 
   /** The state bag as a view that notes in `reads` what is read through it. */
@@ -307,6 +315,16 @@ export abstract class Context<
   }
 
   /**
+   * Stop watching {@link memo} and say whether the handler took a value
+   * loaded before {@link _resetReads}: what that loader read is unknown.
+   * @internal
+   */
+  public _takeEarlyMemo(): boolean {
+    this.__ownLoads = undefined;
+    return this.__earlyMemo;
+  }
+
+  /**
    * Set the auth bag — once; the framework's own path (the `app.auth()`
    * binding's `authenticate` answer). There is no public setter: the
    * identity is the binding's answer alone, so nothing later in the chain
@@ -349,13 +367,19 @@ export abstract class Context<
    * and read in several places (a policy's resolved grants, a tenant's
    * row); never shared across invocations. A part of a composed page
    * reuses what the page memoised; what the part memoises stays in it.
+   * A cached route's reply is not stored when its handler takes a value
+   * that was memoised before the handler ran.
    */
   public memo<T>(key: string, load: () => T | Promise<T>): Promise<T> {
     const memo = this.__memo ??= new Map();
     const hit = memo.get(key) ?? this.__outerMemo?.get(key);
-    if (hit !== undefined) return hit as Promise<T>;
+    if (hit !== undefined) {
+      if (this.__ownLoads?.has(hit) === false) this.__earlyMemo = true;
+      return hit as Promise<T>;
+    }
     const pending = Promise.resolve().then(load);
     memo.set(key, pending);
+    this.__ownLoads?.add(pending);
     pending.catch(() => {
       if (memo.get(key) === pending) memo.delete(key);
     });

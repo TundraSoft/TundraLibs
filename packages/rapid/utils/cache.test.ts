@@ -916,3 +916,75 @@ describe('rapid.cache: state the reply was built from', () => {
     });
   });
 });
+
+describe('rapid.cache: what the handler took from ctx.memo()', () => {
+  const memoApp = async (mode: 'DEVELOPMENT' | 'PRODUCTION') => {
+    const app = await boot(mode);
+    const row = (ctx: HTTPContext) =>
+      ctx.memo('row', () => `row-of-${ctx.headers.get('x-user')}`);
+    app.get(`/early/${mode}`, { cache: { seconds: 60 } }, async (ctx, next) => {
+      if (ctx.type === 'HTTP') await row(ctx);
+      await next();
+    }, async (ctx) => ({ content: { row: await row(ctx) } }));
+    app.get('/late', { cache: { seconds: 60 } }, async (ctx) => ({
+      content: { row: await row(ctx) },
+    }));
+    app.get('/page', { compose: { early: `/early/${mode}` } }, async (ctx) => {
+      await row(ctx);
+      return { content: {} };
+    });
+    return app;
+  };
+
+  it('a value memoised before the handler ran keeps the reply out of the store, and one warning names the route', async () => {
+    for (const mode of ['DEVELOPMENT', 'PRODUCTION'] as const) {
+      const app = await memoApp(mode);
+      const warned: unknown[] = [];
+      app.log.warn = (message: string, context?: Record<string, unknown>) => {
+        if (message.includes('ctx.memo()')) warned.push(context?.action);
+      };
+      for (const user of ['alice', 'bob']) {
+        asserts.assertEquals(
+          await (await get(app, `/early/${mode}`, user)).json(),
+          { row: `row-of-${user}` },
+          mode,
+        );
+        asserts.assertEquals(
+          (await (await get(app, '/page', user)).json()).parts.early.content,
+          { row: `row-of-${user}` },
+          mode,
+        );
+      }
+      asserts.assertEquals(warned, [`GET /early/${mode}`]);
+    }
+  });
+
+  it('what a loader the handler started reads is checked against the key', async () => {
+    const dev = await memoApp('DEVELOPMENT');
+    asserts.assertStringIncludes(
+      (await (await get(dev, '/late', 'alice')).json()).message,
+      "header('x-user')",
+    );
+    const store = memoryStore();
+    let writes = 0;
+    const app = await boot('DEVELOPMENT', {
+      ...store,
+      write: (...args) => (writes++, store.write(...args)),
+    });
+    app.get(
+      '/keyed',
+      { cache: { seconds: 60, key: [header('x-user')] } },
+      async (ctx) => {
+        const load = () => ctx.memo('row', () => ctx.headers.get('x-user'));
+        await load();
+        return { content: { row: await load() } };
+      },
+    );
+    for (const user of ['alice', 'bob', 'alice']) {
+      asserts.assertEquals(await (await get(app, '/keyed', user)).json(), {
+        row: user,
+      });
+    }
+    asserts.assertEquals(writes, 2);
+  });
+});

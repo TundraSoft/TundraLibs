@@ -172,7 +172,7 @@ export const describeCache = (cache: RapidRouteCache): string =>
 /** Key prefix for every entry of one action — what `invalidate({ prefix })` takes. */
 export const cachePrefix = (source: string): string => `rapid:${source}:`;
 
-/** Routes whose uncovered reads were already reported — one warning per route per process. */
+/** What was already reported — one warning of a kind per route per process. */
 const warned = new Set<string>();
 
 /** The misses being filled right now, per store: key → what gets stored. */
@@ -291,6 +291,12 @@ export async function cached<T>(
     flights.delete(id);
   }
 
+  function warnOnce(about: string, message: string): void {
+    if (warned.has(about)) return;
+    warned.add(about);
+    host.log.warn(message, { action: spec.source });
+  }
+
   /** The stored reply, unless it was built from other state than this request's. */
   async function serve(stored: unknown): Promise<{ value: T } | undefined> {
     const { state, ...reply } = stored as Stored;
@@ -310,12 +316,14 @@ export async function cached<T>(
     ctx._resetReads();
     let value: T;
     let state: ReturnType<typeof ctx._takeStateReads>;
+    let earlyMemo: boolean;
     let named: { headers: string[]; cookies: string[] };
     try {
       value = await work();
     } finally {
       state = ctx._takeStateReads();
       named = ctx._takeNamedReads();
+      earlyMemo = ctx._takeEarlyMemo();
     }
     const projection = storable(value);
     if (projection === undefined) return { value };
@@ -356,10 +364,15 @@ export async function cached<T>(
           details: { action: spec.source, read },
         });
       }
-      if (!warned.has(spec.source)) {
-        warned.add(spec.source);
-        host.log.warn(message, { action: spec.source });
-      }
+      warnOnce(spec.source, message);
+      return { value };
+    }
+    // No binder can key it, so there is nothing to refuse the route for.
+    if (earlyMemo) {
+      warnOnce(
+        `${spec.source} memo`,
+        `${spec.source} is cached but its handler took a ctx.memo() value loaded before it ran — served uncached; load the value in the handler`,
+      );
       return { value };
     }
     const reads = [...state.reads].filter(([k]) =>

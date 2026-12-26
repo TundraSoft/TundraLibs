@@ -109,6 +109,8 @@ cron.start();
   request in which one of them differs runs the handler; it used to get the
   stored reply when the difference was written as `ctx.state.user.id = …` or
   by replacing `ctx.state`.
+- **A cached handler that takes a `ctx.memo()` value a middleware loaded** is
+  served uncached, with one warning per route. Load the value in the handler.
 - **Operation ids and tags are no longer derived** from a class and method
   name. A generated client changes its method names unless each route sets
   `openapi.operationId`: `Users_find` keeps the old one. `openapi.module.name`

@@ -356,9 +356,11 @@ shared, not per request, and needs no key. A stored reply still remembers, as
 a digest, the state values its handler read: a request in which any of them
 differs, a write inside a default value included, runs the handler instead of
 taking that reply. Each such lookup reads those values, so keep large data out
-of the state a cached route reads. A composed tile inherits its
-route's cache, keyed by the route, so the page and a direct visit share one
-entry. Requests that miss the same key at the same moment, in one process,
+of the state a cached route reads. A `ctx.memo()` value loaded before the
+handler ran, by a middleware or the page around a tile, keeps the reply out of
+the store, with one warning per route: load it in the handler. A composed tile
+inherits its route's cache, keyed by the route, so the page and a direct visit
+share one entry. Requests that miss the same key at the same moment, in one process,
 share one run of the handler; a reply that is not stored is shared with no
 one. `rapid access` lists every cached route's policy; OpenAPI carries
 `x-cache`. A store bound to nothing a route needs is fine; a route with

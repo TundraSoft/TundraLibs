@@ -627,7 +627,8 @@ middleware and every tile reuses it. The state a part runs under is a
 shallow copy, so a key a part adds stays in
 that part, while the objects behind the page's keys are shared. `ctx.memo`
 works the same way: a part reuses what the page memoised before it ran, and
-what a part memoises stays in that part.
+what a part memoises stays in that part. A part whose route has `cache` is not
+stored when it reuses one.
 
 ```ts
 import { Application } from '@tundralibs/rapid';
