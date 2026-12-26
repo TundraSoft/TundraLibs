@@ -200,6 +200,23 @@ if (import.meta.main) {
 }
 `;
 
+// One test of the app's own route. `node:assert` needs no dependency.
+const MAIN_TEST = `import assert from 'node:assert/strict';
+import { client, describe, it } from '@tundralibs/rapid/testing';
+import { app } from './main.ts';
+
+const NAME = '{{name}}';
+
+describe('app', () => {
+  it('answers on /', async () => {
+    const res = await client(app).get('/');
+    assert.equal(res.status, 200);
+    {{homeAssert}}
+    await app.stop();
+  });
+});
+`;
+
 // Same shape as `norm init`'s own db.ts/Norm.yaml (duplicated, not
 // imported — the two CLIs stay independent, same as latestVersion.ts
 // already being duplicated between them). Dialect-agnostic on purpose:
@@ -335,7 +352,7 @@ const PACKAGE_JSON = `{
     "start": "node --import tsx main.ts",
     "routes": "node --import tsx node_modules/@tundralibs/rapid/cli/mod.ts routes main.ts",
     "upgrade": "node --import tsx node_modules/@tundralibs/rapid/cli/mod.ts upgrade",
-    "test": "node --import tsx --test"
+    "test": "node --import tsx --test \\"**/*.test.ts\\""
   },
   "dependencies": {
     "@tundralibs/guardian": "npm:@jsr/tundralibs__guardian@^1",
@@ -1360,6 +1377,13 @@ export function scaffold(
     'package.json': put(PACKAGE_JSON),
     '.npmrc': '@jsr:registry=https://npm.jsr.io\n',
     'main.ts': put(MAIN_PLAIN),
+    'main.test.ts': render(MAIN_TEST, {
+      ...vars,
+      // With --ui the route is a page, so its answer is HTML.
+      homeAssert: answers.ui === true
+        ? 'assert.ok(res.text.includes(NAME));'
+        : 'assert.deepEqual(res.body, { app: NAME, ok: true });',
+    }),
   };
   if (answers.ui === true) {
     addUiFiles(files, vars, answers);

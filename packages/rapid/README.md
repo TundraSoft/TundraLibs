@@ -71,6 +71,8 @@ runs on Deno, Bun, or Node unmodified; there's no Docker or CI-workflow
 generation in this pass. The `deno.json` sets `"nodeModulesDir": "none"`:
 Deno resolves npm packages from its own cache and never writes
 `node_modules`, which stays with `npm install` or `bun install`.
+Every project gets `main.test.ts`, a test of its home route that the three
+runtimes' test commands run.
 `--ui` scaffolds the three-tier UI starter (core + layout + a templated page on
 `server.static`), and `--with bootstrap|pico` adds a self-hosted CSS
 framework under `public/vendor/`; `--yes` accepts every default

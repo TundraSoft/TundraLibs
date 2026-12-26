@@ -843,6 +843,33 @@ describe('rapid.cli health', () => {
   });
 });
 
+/** Every `init` flag alone, then all of them. */
+const SCAFFOLD_VARIANTS = [
+  { name: 'plain', norm: false },
+  { name: 'withnorm', norm: true },
+  { name: 'withui', norm: false, ui: true },
+  { name: 'withpico', norm: false, ui: true, vendorCss: 'pico.min.css' },
+  { name: 'everything', norm: true, ui: true, vendorCss: 'pico.min.css' },
+];
+
+/** Write a scaffold as `init` does, a stand-in for the download included. */
+async function writeScaffold(
+  dir: string,
+  files: Record<string, string>,
+  vendorCss?: string,
+): Promise<void> {
+  const all = vendorCss === undefined
+    ? files
+    : { ...files, [`public/vendor/${vendorCss}`]: 'a{color:red}' };
+  for (const [path, body] of Object.entries(all)) {
+    const slash = path.lastIndexOf('/');
+    if (slash > 0) {
+      await makeDir(`${dir}/${path.slice(0, slash)}`, { recursive: true });
+    }
+    await writeTextFile(`${dir}/${path}`, body);
+  }
+}
+
 describe('rapid.cli init scaffold — installable and type-correct', () => {
   const base = (over: Partial<Parameters<typeof scaffold>[0]>) =>
     scaffold(
@@ -1004,6 +1031,49 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
         await app.stop();
       } finally {
         await removeDir(dir, { recursive: true });
+      }
+    },
+  });
+
+  it({
+    name: 'every generated variant has a test that `deno test` passes',
+    // The scaffold imports `@tundralibs/rapid`, which only Deno resolves
+    // to the workspace package from a file's own location.
+    bun: false,
+    node: false,
+    fn: async () => {
+      const root = new URL('../../../', import.meta.url).pathname;
+      for (const answers of SCAFFOLD_VARIANTS) {
+        const dir = await makeTempDir({
+          dir: root,
+          prefix: '.rapid-scaffold-test-',
+        });
+        try {
+          await writeScaffold(
+            dir,
+            scaffold(answers, '1.0.0'),
+            answers.vendorCss,
+          );
+          // Older Node skips `.ts` files unless the script names them.
+          const manifest = JSON.parse(
+            await readTextFile(`${dir}/package.json`),
+          ) as { scripts: { test: string } };
+          asserts.assertStringIncludes(manifest.scripts.test, '*.test.ts');
+          const out = await new Deno.Command(Deno.execPath(), {
+            args: ['test', '-A', '--config', `${root}deno.json`],
+            cwd: dir,
+            stdout: 'piped',
+            stderr: 'piped',
+          }).output();
+          asserts.assertEquals(
+            out.code,
+            0,
+            new TextDecoder().decode(out.stdout) +
+              new TextDecoder().decode(out.stderr),
+          );
+        } finally {
+          await removeDir(dir, { recursive: true });
+        }
       }
     },
   });
