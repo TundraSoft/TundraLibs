@@ -416,6 +416,38 @@ describe('rapid Transport — logger.access', () => {
     asserts.assertMatch(logged[0]!.msg, /^SOCKET tick 200 \d+ms$/);
   });
 
+  it('a socket reply that cannot be serialised is answered and logged as a 500', async () => {
+    const app = await Application.initialize({
+      name: 'access-bigint',
+      server: { port: 0 },
+    });
+    const lines = captureLog(app);
+    app.socket('big', () => ({ content: { n: 1n } }));
+    app.socket('refused', () => ({ status: 422, content: { n: 1n } }));
+    await app.start();
+    const ws = new Client({
+      url: `ws://localhost:${app.port}/ws`,
+      reconnect: { enabled: false },
+      defaultTimeoutMs: 2000,
+    });
+    try {
+      await ws.connect();
+      for (const command of ['big', 'refused']) {
+        const error = await asserts.assertRejects(() =>
+          ws.command(command, {})
+        ) as Error & { code?: string };
+        asserts.assertEquals(error.code, 'RAPID_RESPONSE_INVALID');
+      }
+    } finally {
+      await ws.close();
+      await app.stop();
+    }
+    asserts.assertEquals(
+      accessLines(lines).map((l) => [l.meta['action'], l.meta['status']]),
+      [['big', 500], ['refused', 500]],
+    );
+  });
+
   it('skip paths (exact and prefix) suppress the line, not the request; enabled: false silences everything', async () => {
     const app = await boot({
       access: { skip: ['/healthz', '/assets/*'] },

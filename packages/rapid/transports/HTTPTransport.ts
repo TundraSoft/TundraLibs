@@ -468,6 +468,33 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
               ctx.response = returned;
             }
           },
+          undefined,
+          undefined,
+          // rpc drops a frame it cannot encode and the client waits out its
+          // timeout; checked here so the access line reports the 500.
+          () => {
+            if (ctx.responded) return;
+            try {
+              JSON.stringify(ctx.response?.content);
+            } catch (error) {
+              const code = 'RAPID_RESPONSE_INVALID';
+              this._app.meter?.error(code, ctx.type);
+              this._app.log.error('socket reply cannot be serialised', {
+                requestId: ctx.requestId,
+                command: entry.command,
+                code,
+                error: error instanceof Error ? error.message : String(error),
+              });
+              ctx.response = {
+                status: 500,
+                content: {
+                  code,
+                  message: 'Internal server error',
+                  requestId: ctx.requestId,
+                },
+              };
+            }
+          },
         );
         let outcome: {
           status: StatusCode;

@@ -121,6 +121,8 @@ cron.start();
 - **`server.versioning.default` is only for a request without a version.** A
   version that is sent and has no route at the path used to be answered by the
   default version; it is now a 404, or the unversioned route when there is one.
+- **A socket reply that cannot be serialised**, such as one holding a BigInt, is
+  answered with `RAPID_RESPONSE_INVALID`. The client used to wait out its timeout.
 
 ---
 
