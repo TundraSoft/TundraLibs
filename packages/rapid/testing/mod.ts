@@ -112,6 +112,10 @@ export function view(
   });
 }
 
+/** Whether `start()` mounts a socket for `app`: a command or a channel. */
+const mountsSocket = (app: Application): boolean =>
+  app.socketCommands.length > 0 || app.channels.size > 0;
+
 type JarCookie = { name: string; value: string; path: string };
 
 /** RFC 6265 §5.1.4 path-match. */
@@ -162,6 +166,10 @@ function learn(
  * A route client over `app.fetch` — no port, JSON in/out, parsed responses.
  * An empty body typed as JSON gives an `undefined` body.
  *
+ * It stands for a started app: on one with socket commands or channels, a
+ * request first mounts the socket with `app.websocket()`, after which
+ * registering a command and `app.start()` with its own listener are refused.
+ *
  * `cookies` on the returned object is a frozen `name -> value` snapshot of
  * what the client holds, with values as the server sent them; of two cookies
  * with one name, the one with the longer path. Without
@@ -208,6 +216,13 @@ export function client(
       if (cookie !== '') headers.set('cookie', cookie);
     }
     init.headers = headers;
+    if (mountsSocket(app)) {
+      await app.websocket().catch((error) => {
+        // `fetch()` needs the mount only for the commands of an app that is
+        // not running; otherwise it serves, or gives its own refusal.
+        if (app.socketCommands.length > 0 && !app.running) throw error;
+      });
+    }
     const res = await app.fetch(new Request(url, init));
     if (clientOptions.cookies === true) {
       for (const line of res.headers.getSetCookie()) {
@@ -236,10 +251,6 @@ export function client(
     },
   };
 }
-
-/** Whether `start()` mounts a socket for `app`: a command or a channel. */
-const mountsSocket = (app: Application): boolean =>
-  app.socketCommands.length > 0 || app.channels.size > 0;
 
 /** What the upgrade request of a {@link socket} connection carries. */
 export type TestSocketOptions = {
@@ -285,9 +296,8 @@ export type TestSocket = {
  * middleware and the error envelope all run as on a real connection.
  *
  * It mounts that handler, with the rules of `app.websocket()`: register
- * commands first, and on an app with socket commands or channels call
- * `socket()` or `app.websocket()` before the first `app.fetch()` (a
- * {@link client} request).
+ * commands first. A direct `app.fetch()` before the mount refuses it; a
+ * {@link client} request mounts it itself, so the two work in either order.
  *
  * @throws {Error} When the app declares no socket command and no channel, or
  *   refuses the upgrade.

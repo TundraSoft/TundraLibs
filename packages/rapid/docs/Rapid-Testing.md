@@ -87,10 +87,10 @@ plain http), the fragment / page / JSON
 matrix of a templated route (`swap: true` vs a plain request), and the api
 surface (`host: 'api.rapid.test'` or an `/api/...` path).
 
-On an app with a socket command, `app.fetch()` refuses to serve until the
-socket is mounted: call [`socket(app)`](#sockets) or `await app.websocket()`
-before the first request. With channels but no command the order matters too:
-`app.websocket()` is refused after the first request.
+`client()` stands for a started app: on one with socket commands or channels,
+its requests mount the socket first, so it works beside
+[`socket(app)`](#sockets) in either order. Register commands before the first
+request, and do not `start()` such an app with its own listener afterwards.
 
 ### Cookies
 
@@ -245,7 +245,6 @@ app.socket('whoami', (ctx) => ({
   content: { cookie: ctx.connection.headers.get('cookie') },
 }));
 
-await app.websocket(); // socket commands: mount before the first request
 const api = client(app, { cookies: true });
 await api.post('/login');
 const conn = await socket(app, { cookies: api.cookies });

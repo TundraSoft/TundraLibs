@@ -344,7 +344,6 @@ describe('rapid/testing socket', () => {
       ctx.setCookie('sid', 'grace', { path: '/' });
       return { content: 'ok' };
     });
-    await app.websocket(); // before the first request: see the docs
     const api = client(app, { cookies: true });
     await api.post('/login');
     const conn = await socket(app, { cookies: api.cookies });
@@ -352,6 +351,32 @@ describe('rapid/testing socket', () => {
       ok: true,
       data: { auth: { user: 'grace' } },
     });
+    await app.stop();
+  });
+
+  it('lets client() serve an app with a socket command', async () => {
+    const app = await boot();
+    app.get('/ping', () => ({ content: 'pong' }));
+    asserts.assertEquals((await client(app).get('/ping')).text, 'pong');
+    await app.stop();
+  });
+
+  it('opens after a client() request on a channels-only app', async () => {
+    const app = await Application.initialize({
+      name: 'socket-channels',
+      logger: { handlers: [] },
+    });
+    app.channel('news');
+    app.post('/post', async () => {
+      await app.publish('news', 'posted');
+      return { content: 'ok' };
+    });
+    const api = client(app);
+    await api.post('/post');
+    const conn = await socket(app);
+    await conn.subscribe('news');
+    await api.post('/post');
+    asserts.assertEquals(conn.messages, [{ channel: 'news', data: 'posted' }]);
     await app.stop();
   });
 
@@ -364,6 +389,13 @@ describe('rapid/testing socket', () => {
       () => socket(app),
       Error,
       'mounts no socket',
+    );
+    // client() left it alone too: the mount is still refused as unprepared.
+    await client(app).get('/');
+    await asserts.assertRejects(
+      () => app.websocket(),
+      Error,
+      'after the first fetch()',
     );
     await app.stop();
   });
