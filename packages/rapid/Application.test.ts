@@ -348,6 +348,53 @@ describe('rapid.Application', () => {
         await app.stop();
       }
     });
+
+    it({
+      name:
+        'where no server can listen, start() rejects with UnsupportedRuntimeError and fetch() still serves',
+      // compat detects the runtime once, at import: a child with forged
+      // globals stands in for workerd. `deno eval` starts it.
+      bun: false,
+      node: false,
+      fn: async () => {
+        const script = `
+const hooks = await import('node:async_hooks');
+const define = (name, value) =>
+  Object.defineProperty(globalThis, name, { value, configurable: true });
+delete globalThis.Deno;
+define('process', {
+  versions: { node: '22.11.0' },
+  getBuiltinModule: (id) => id === 'node:async_hooks' ? hooks : undefined,
+});
+define('navigator', { userAgent: 'Cloudflare-Workers' });
+const { UnsupportedRuntimeError } = await import('@tundralibs/compat');
+const { Application } = await import('./mod.ts');
+const app = await Application.initialize({
+  name: 'no-listener',
+  logger: { handlers: [] },
+});
+app.get('/', () => ({ content: 'served' }));
+const error = await app.start().catch((error) => error);
+const reply = await app.fetch(new Request('http://app/'));
+console.log(JSON.stringify({
+  typed: error instanceof UnsupportedRuntimeError,
+  message: error.message,
+  body: await reply.text(),
+}));
+`;
+        const out = await new Deno.Command(Deno.execPath(), {
+          args: ['eval', '--ext=js', script],
+          cwd: import.meta.dirname,
+          stdout: 'piped',
+          stderr: 'piped',
+        }).output();
+        const stderr = new TextDecoder().decode(out.stderr);
+        asserts.assertEquals(out.code, 0, `child process failed:\n${stderr}`);
+        const result = JSON.parse(new TextDecoder().decode(out.stdout));
+        asserts.assertEquals([result.typed, result.body], [true, 'served']);
+        asserts.assertStringIncludes(result.message, 'WebServer.start');
+      },
+    });
   });
 
   describe('upload temp dir ownership (resource leak)', () => {

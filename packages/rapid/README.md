@@ -919,7 +919,8 @@ capabilities:
   `fetch()` serves HTTP only — socket commands need a listener (and error if
   registered), and file uploads degrade gracefully: with `uploads.path` unset
   they are rejected with a typed `RAPID_UPLOADS_UNAVAILABLE` (501) rather than
-  crashing. `app.websocket()` rejects with compat's `UnsupportedRuntimeError`.
+  crashing. `app.start()` and `app.websocket()` reject with compat's
+  `UnsupportedRuntimeError`, and `app.fetch()` serves all the same.
   The app needs the `nodejs_compat` flag with a compatibility date of
   2024-09-23 or later, because request correlation needs `AsyncLocalStorage`.
 - **The browser** — the package loads, but a browser has no

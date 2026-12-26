@@ -132,6 +132,9 @@ cron.start();
   waits for the stop; both used to act at once.
 - **A failed `app.start()` no longer runs the `onStop` hooks**, so the app can
   be started again. Call `app.stop()` when you give up on it.
+- **`app.start()` on Cloudflare Workers** rejects with compat's
+  `UnsupportedRuntimeError`, not `RAPID_UNHANDLED`, and `app.fetch()` still
+  serves after it.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
 - **`server.versioning.default` is only for a request without a version.** A

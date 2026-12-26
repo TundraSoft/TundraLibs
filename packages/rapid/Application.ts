@@ -2297,6 +2297,9 @@ export class Application<S extends RapidContextState = RapidContextState>
    * The app is then not started, and `start()` may be called again. The
    * {@link onStop} hooks have not run: call `stop()` to give the app up.
    *
+   * @throws {UnsupportedRuntimeError} On Cloudflare Workers and in the
+   *   browser, where no server can listen. {@link fetch} still serves on
+   *   Workers.
    * @throws {RapidError} RAPID_CONFIG when called after `stop()` on an app
    *   whose `onStop` hooks ran: what they closed cannot be revived.
    */
@@ -2375,6 +2378,10 @@ export class Application<S extends RapidContextState = RapidContextState>
       }
       this.__http = prepared;
       this.__started = false;
+      // By name, not `instanceof`: the app may hold another copy of compat.
+      if (error instanceof Error && error.name === 'UnsupportedRuntimeError') {
+        throw error;
+      }
       throw err;
     }
   }
