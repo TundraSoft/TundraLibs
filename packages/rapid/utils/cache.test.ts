@@ -734,18 +734,56 @@ describe('rapid.cache: what a stored reply may reach', () => {
 });
 
 describe('rapid.cache: what a hit does not replay', () => {
-  it('a set-cookie the handler appended goes to the first visitor only', async () => {
+  it('a reply that sets a cookie is not stored, however the handler set it', async () => {
     const app = await boot();
     let runs = 0;
-    app.get('/x', { cache: { seconds: 60 } }, (ctx) => {
-      ctx.appendHeader('set-cookie', 'visit=first');
-      return { content: { runs: ++runs } };
+    const reply = () => ({ content: { runs: ++runs } });
+    const cached = { cache: { seconds: 60 } };
+    app.get('/set', cached, (ctx) => {
+      ctx.setCookie('visit', 'v');
+      return reply();
+    })
+      .get('/delete', cached, (ctx) => {
+        ctx.deleteCookie('visit');
+        return reply();
+      })
+      .get('/append', cached, (ctx) => {
+        ctx.appendHeader('set-cookie', 'visit=v');
+        return reply();
+      })
+      .get('/headers', cached, () => ({
+        ...reply(),
+        headers: { 'Set-Cookie': 'visit=v' },
+      }));
+    for (const path of ['/set', '/delete', '/append', '/headers']) {
+      runs = 0;
+      for (const n of [1, 2]) {
+        const res = await get(app, path);
+        asserts.assertEquals(res.headers.getSetCookie().length, 1, path);
+        asserts.assertEquals(await res.json(), { runs: n }, path);
+      }
+    }
+  });
+
+  it("a cookie the app's middleware set does not keep the handler's reply out of the store", async () => {
+    const app = await boot();
+    let visits = 0;
+    app.use((ctx, next) => {
+      if (ctx.type === 'HTTP') ctx.setCookie('visit', String(++visits));
+      return next();
     });
-    const first = await get(app, '/x');
-    asserts.assertEquals(first.headers.getSetCookie(), ['visit=first']);
-    const second = await get(app, '/x');
-    asserts.assertEquals(second.headers.getSetCookie(), []);
-    asserts.assertEquals(await second.json(), { runs: 1 }); // it was a hit
+    let runs = 0;
+    app.get('/x', { cache: { seconds: 60 } }, () => ({
+      content: { runs: ++runs },
+    }));
+    for (const visit of ['1', '2']) {
+      const reply = await get(app, '/x');
+      asserts.assertStringIncludes(
+        reply.headers.getSetCookie().join(),
+        `visit=${visit}`,
+      );
+      asserts.assertEquals(await reply.json(), { runs: 1 });
+    }
   });
 
   it("a header the app's middleware set is each request's own", async () => {

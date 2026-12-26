@@ -343,10 +343,11 @@ The key is route · version · surface · every path param, extended (never
 replaced) by the `key` binders — `query()`, `paging()`, `header()`,
 `cookie()`, `auth()`, `config()`. The lookup runs **after** `access`, so a
 denied caller never reaches the store and the policy's answer is not in the
-key; only a 2xx data reply without cookies is stored, with its headers; each
-request still renders its own representation. A route whose binders read a
-channel the key does not carry fails at registration, and a handler that does so at
-run time — through `ctx.url` and `ctx.request` too — is served uncached (a
+key; only a 2xx data reply is stored, with its headers, and never one that
+sets a cookie, whether through `cookies`, `ctx.setCookie()` or a `set-cookie`
+header; each request still renders its own representation. A route whose
+binders read a channel the key does not carry fails at registration, and a
+handler that does so at run time — through `ctx.url` and `ctx.request` too — is served uncached (a
 warning; a throw in DEVELOPMENT). A header or a cookie is covered by name:
 `header('accept-language')` in the key does not cover a read of
 `authorization`. Reading the session reads its cookie, so put `cookie('sid')` in the key.

@@ -109,6 +109,9 @@ cron.start();
   request in which one of them differs runs the handler; it used to get the
   stored reply when the difference was written as `ctx.state.user.id = …` or
   by replacing `ctx.state`.
+- **A cached route whose handler sets a cookie** with `ctx.setCookie()` or a
+  `set-cookie` header is never stored; the next caller used to get the reply
+  without the cookie.
 - **`stateMode: 'PROTOTYPE'` no longer turns the cache off** for a handler
   that reads the app's default state: it was never cached in PRODUCTION and a
   500 `RAPID_CONFIG` in DEVELOPMENT.

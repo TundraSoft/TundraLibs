@@ -17,7 +17,7 @@ import { cached, type CacheHost, storableReply } from './cache.ts';
 
 /**
  * Run `entry`'s handler for `ctx`. A cached route stores a 2xx data reply
- * without cookies: `status`, `content`, `paging` and its headers, those the
+ * that sets no cookie: `status`, `content`, `paging` and its headers, those the
  * handler set on the context included.
  */
 export function runHandler<S extends RapidContextState>(
@@ -27,6 +27,7 @@ export function runHandler<S extends RapidContextState>(
 ): RapidContextResponse | void | Promise<RapidContextResponse | void> {
   if (entry.cache === undefined) return entry.handler(ctx);
   let set: [string, string][] = [];
+  let setsCookie = false;
   return cached<RapidContextResponse | void>(
     ctx as unknown as HTTPContext<RapidContextState>,
     host,
@@ -42,13 +43,17 @@ export function runHandler<S extends RapidContextState>(
     },
     async () => {
       const before = new Map(ctx._outboundHeaders());
+      const cookies = ctx._outboundCookies();
       const reply = checkReturned(await entry.handler(ctx), ctx);
+      const now = ctx._outboundCookies();
+      setsCookie = now.length > cookies.length ||
+        now.some((cookie) => !cookies.includes(cookie));
       set = ctx._outboundHeaders().filter(([name, value]) =>
         name !== 'set-cookie' && before.get(name) !== value
       );
       return reply;
     },
-    (reply) => storableReply(reply, set),
+    (reply) => setsCookie ? undefined : storableReply(reply, set),
     (stored) => stored as RapidContextResponse,
   );
 }

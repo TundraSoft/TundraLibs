@@ -461,6 +461,9 @@ export function storableReply(
       ? reply.headers
       : Object.entries(reply.headers ?? {})),
   ]);
+  if (Object.keys(headers).some((n) => n.toLowerCase() === 'set-cookie')) {
+    return undefined;
+  }
   return {
     content: reply.content,
     ...(reply.status !== undefined ? { status: reply.status } : {}),

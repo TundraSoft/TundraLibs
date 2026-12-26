@@ -429,6 +429,14 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
       : Object.entries(this.__rawHeaders);
   }
 
+  /** Every cookie set so far: the queued ones, and `set-cookie` headers as text. @internal */
+  public _outboundCookies(): unknown[] {
+    return [
+      ...(this.__replyCookies ?? []),
+      ...(this.__headersObj?.getSetCookie() ?? []),
+    ];
+  }
+
   /**
    * Whether THIS request asked for the fragment representation — the
    * exact decision the UI representer uses (`app.ui()`'s `swapHeader`
