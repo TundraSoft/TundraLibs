@@ -182,8 +182,9 @@ cron.start();
 - **A Worker that traces must pass `waitUntil` to `app.fetch()`**, or the
   spans a batching exporter holds are lost; rapid warns once.
 - **`rapid sdk` writes a client for one api version**: the app's
-  `server.versioning.default`, or `--api-version`. An app with versioned
-  routes and neither is refused.
+  `server.versioning.default`, or `--api-version`. It has no method for a
+  route only another version declares. An app with versioned routes and
+  neither is refused.
 - **A `pactAuth` `login()` route documents its body**, so a regenerated
   client's `postLogin` takes the two fields.
 

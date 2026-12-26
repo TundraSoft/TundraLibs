@@ -48,7 +48,8 @@ const USAGE: Record<string, string> = {
       class with one method per route, arguments and replies validated
       with @tundralibs/guardian. The entry exports the Application as
       for \`routes\`. The client speaks one api version: --api-version,
-      else the app's versioning default.`,
+      else the app's versioning default, and has only the routes that
+      version answers.`,
 };
 
 const HELP = `rapid <command> [--help]

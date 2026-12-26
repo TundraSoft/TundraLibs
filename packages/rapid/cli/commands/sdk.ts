@@ -7,7 +7,8 @@
  * server's error envelope.
  *
  * A client speaks ONE api version: `--api-version`, else the app's
- * `server.versioning.default`.
+ * `server.versioning.default`. It has a method for each route the server
+ * answers at that version: the version's own, else the unversioned one.
  *
  * The entry module must export the application, or a function (sync or
  * async, no arguments) returning it, as `default` or `app`. The app is
@@ -25,18 +26,16 @@ import { resolveVersion } from '../../utils/resolveVersion.ts';
 import { generateSdk } from '../sdk/generateSdk.ts';
 import { loadApp } from './access.ts';
 
-/** Each path's route as the server picks it: exact version, default, unversioned. */
+/** Each path's route as the server picks it: the version's, else unversioned. */
 function routesAt(
   routes: Application['routes'],
   version: string | undefined,
-  fallback: string | undefined,
 ): Application['routes'] {
   return routes.filter((route) => {
     const same = routes.filter((other) =>
       other.method === route.method && other.path === route.path
     );
     return route === (same.find((r) => r.version === version) ??
-      same.find((r) => r.version === fallback) ??
       same.find((r) => r.version === undefined));
   });
 }
@@ -108,7 +107,7 @@ export async function sdkCommand(
         mountedDocumentOptions(app),
         new Map(),
         '',
-        routesAt(app.routes, version, fallback),
+        routesAt(app.routes, version),
       ),
       {
         ...(opts.apiVersion === undefined

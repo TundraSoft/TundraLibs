@@ -701,11 +701,12 @@ describe('rapid.cli sdk api version', () => {
         title: 'old',
       });
       asserts.assertEquals(byDefault.source.includes('x-api-version'), false);
+      asserts.assertEquals(await byDefault.client.getAuthors(), ['ada']);
 
       const v2 = await generate(file, 'v2');
       asserts.assertEquals(await v2.client.getPostsId('7'), { heading: 'new' });
-      // v2 has no /authors of its own: the server falls back to the default.
-      asserts.assertEquals(await v2.client.getAuthors(), ['ada']);
+      // Only v1 declares /authors: the server answers v2 there with a 404.
+      asserts.assertEquals('getAuthors' in v2.client, false);
     } finally {
       await dispose();
     }
