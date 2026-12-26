@@ -149,6 +149,65 @@ describe({
         const result = argv();
         asserts.assert(Array.isArray(result._), 'argv()._ must be an array');
       });
+
+      it('should not let a declared boolean flag take the next token', () => {
+        const result = argv(['init', '--norm', 'shop', '--yes'], {
+          boolean: ['norm', 'yes'],
+        });
+        asserts.assertEquals(result, {
+          _: ['init', 'shop'],
+          norm: true,
+          yes: true,
+        });
+      });
+
+      it('should apply boolean to a short flag', () => {
+        const result = argv(['-y', 'file.txt'], { boolean: ['y'] });
+        asserts.assertEquals(result, { _: ['file.txt'], y: true });
+      });
+
+      it('should coerce =true and =false only for a declared flag', () => {
+        const options = { boolean: ['yes'] };
+        asserts.assertEquals(argv(['--yes=true'], options), {
+          _: [],
+          yes: true,
+        });
+        asserts.assertEquals(argv(['--yes=false'], options), {
+          _: [],
+          yes: false,
+        });
+        asserts.assertEquals(argv(['--yes=true']), { _: [], yes: 'true' });
+        asserts.assertEquals(argv(['--yes=false']), { _: [], yes: 'false' });
+      });
+
+      it('should keep any other =value of a declared flag', () => {
+        const result = argv(['--yes=maybe', '--norm', 'shop'], {
+          boolean: ['yes', 'norm'],
+        });
+        asserts.assertEquals(result, {
+          _: ['shop'],
+          yes: 'maybe',
+          norm: true,
+        });
+      });
+
+      it('should still give an undeclared flag its value', () => {
+        const options = { boolean: ['norm'] };
+        const expected = { _: ['shop'], norm: true, with: 'auth' };
+        asserts.assertEquals(
+          argv(['--norm', '--with', 'auth', 'shop'], options),
+          expected,
+        );
+        asserts.assertEquals(
+          argv(['--with', 'auth', '--norm', 'shop'], options),
+          expected,
+        );
+      });
+
+      it('should collect a repeated declared flag into an array', () => {
+        const result = argv(['--yes', 'a', '--yes'], { boolean: ['yes'] });
+        asserts.assertEquals(result, { _: ['a'], yes: [true, true] });
+      });
     });
   },
 });
