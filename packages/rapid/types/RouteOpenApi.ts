@@ -1,12 +1,11 @@
 /**
  * @fileoverview {@link RapidRouteOpenApi} — the OpenAPI metadata a route
  * carries: its `openapi` option (summary, description, tags, operation id,
- * security, module) plus its binders and response, read by `buildOpenApi`.
+ * security, module, response), read by `buildOpenApi`.
  *
  * @module
  */
 
-import type { RapidBinder } from './Binder.ts';
 import type { RapidRouteResponse } from './RouteResponse.ts';
 
 /** OpenAPI metadata attached to a registered route. */
@@ -37,8 +36,6 @@ export type RapidRouteOpenApi = {
    * tags of its routes in `x-tagGroups`.
    */
   module?: { name?: string; namespace?: string; description?: string };
-  /** The route's binders — param/query/header/payload sources. */
-  binds?: readonly RapidBinder[];
   /**
    * What the route declared it answers with (the `response` route
    * option). A schema is emitted as the 200 body

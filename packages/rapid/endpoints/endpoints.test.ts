@@ -18,6 +18,8 @@ import {
   ready,
 } from './mod.ts';
 import { mountedDocumentOptions } from './openapi.ts';
+import { header, payload } from '../binders/mod.ts';
+import type { RapidRouteOptions } from '../types/mod.ts';
 import { assertSecuritySchemes, buildOpenApi } from '../utils/mod.ts';
 import { html, render, template } from '../ui/mod.ts';
 import { RapidError } from '../errors/mod.ts';
@@ -335,6 +337,35 @@ describe('rapid.endpoints', () => {
       asserts.assertEquals(
         Object.keys(all.paths['/page/{id}'].get['x-compose']),
         ['items', 'fraud'],
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('documents inputs from `bind` alone — an authored openapi.binds is overwritten', async () => {
+    const app = await make();
+    const authored: RapidRouteOptions['openapi'] = {
+      // @ts-expect-error: `binds` is not part of the public option
+      binds: [header('x-ghost'), payload()],
+    };
+    const reply = () => ({ content: {} });
+    app.post('/plain', { openapi: authored }, reply);
+    app.group('/group', { openapi: authored })
+      .get('/bound', { bind: [header('x-real')] }, reply);
+    app.get('/openapi.json', openapi({ expose: 'ALL' }));
+    try {
+      const doc = await (await app.fetch(
+        new Request('http://app/openapi.json'),
+      )).json();
+      const plain = doc.paths['/plain'].post;
+      asserts.assertEquals(plain.parameters, undefined);
+      asserts.assertEquals(plain.requestBody, undefined);
+      asserts.assertEquals(
+        doc.paths['/group/bound'].get.parameters.map((
+          p: { name: string },
+        ) => p.name),
+        ['x-real'],
       );
     } finally {
       await app.stop();

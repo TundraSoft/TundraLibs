@@ -11,6 +11,7 @@ import type { RapidHTTPHandler } from './HTTPHandler.ts';
 import type { RapidRouteCache } from './RouteCache.ts';
 import type { RapidHTTPMiddleware } from './HTTPMiddleware.ts';
 import type { RapidContextState } from './context/State.ts';
+import type { RapidBinder } from './Binder.ts';
 import type { RapidRouteOpenApi } from './RouteOpenApi.ts';
 import type { RapidRouteTemplate } from './RouteTemplate.ts';
 
@@ -30,7 +31,10 @@ export type RapidRouteEntry<S extends RapidContextState = RapidContextState> = {
    */
   version?: string;
   /** OpenAPI metadata, with the route's binders and response; read by the assembler. */
-  openapi?: RapidRouteOpenApi;
+  openapi?: RapidRouteOpenApi & {
+    /** The route's `bind` option, for the document and the boot checks. @internal */
+    binds?: readonly RapidBinder[];
+  };
   /** Normalized template config; presence makes the route representable. */
   template?: RapidRouteTemplate;
   /**

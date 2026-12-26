@@ -125,6 +125,8 @@ cron.start();
   sharing `'unknown'`.
 - **A filtered API document** (`openapi`/`docs` with `filter`) also drops the
   tags, `x-tagGroups` entries and `x-compose` parts no visible operation uses.
+- **`openapi.binds` is no longer a route option.** The document takes a route's
+  inputs from `bind` alone.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
 - **`server.versioning.default` is only for a request without a version.** A

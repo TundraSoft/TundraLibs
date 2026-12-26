@@ -1413,14 +1413,15 @@ export class Application<S extends RapidContextState = RapidContextState>
       assertAccess(label, opts.access);
     }
     // `response` beside the chain is the plain route's spelling of
-    // `openapi.response`, and wins over it.
-    const openapi = opts.response !== undefined || opts.bind !== undefined
-      ? {
+    // `openapi.response`, and wins over it. `binds` comes from `bind` alone.
+    const openapi = opts.openapi === undefined &&
+        opts.response === undefined && opts.bind === undefined
+      ? undefined
+      : {
         ...opts.openapi,
         ...(opts.response === undefined ? {} : { response: opts.response }),
-        ...(opts.bind === undefined ? {} : { binds: opts.bind }),
-      }
-      : opts.openapi;
+        binds: opts.bind,
+      };
     if (opts.bind !== undefined) {
       this.__assertBindList(label, opts.bind);
       assertBindable(opts.bind, label);
