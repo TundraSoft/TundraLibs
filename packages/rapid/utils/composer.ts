@@ -33,7 +33,7 @@ import type { CacheHost } from './cache.ts';
 import { compose } from './compose.ts';
 import { attachContainer } from './requestContainer.ts';
 import { runHandler } from './runHandler.ts';
-import { isStreamBody } from './streams.ts';
+import { isStreamBody, toReadableStream } from './streams.ts';
 
 /** The caps with every default filled in (see `RapidUiComposeOptions`). */
 export type ComposeLimits = Required<RapidUiComposeOptions>;
@@ -358,6 +358,10 @@ async function serve(
   const reply = view.response;
   const content = reply?.content ?? null;
   if (content instanceof Uint8Array || isStreamBody(content)) {
+    // Nobody will read it: release the source.
+    if (isStreamBody(content)) {
+      toReadableStream(content).cancel().catch(() => {});
+    }
     throw new RapidError('RAPID_RESPONSE_INVALID', {
       message: `${action} answers bytes — a part answers data`,
       details: { part: part.name },

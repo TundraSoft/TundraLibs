@@ -1143,6 +1143,21 @@ describe('rapid.compose — what a part and its loader come out as', () => {
     asserts.assertEquals((await get(app, '/page')).status, 500);
   });
 
+  it('a part that answers a stream has it cancelled', async () => {
+    const app = await start();
+    let cancelled = false;
+    app.get('/tile', () => ({
+      content: new ReadableStream({
+        cancel() {
+          cancelled = true;
+        },
+      }),
+    }));
+    app.get('/page', { compose: { tile: '/tile' } }, page);
+    asserts.assertEquals((await parts(app, '/page'))['tile']!.status, 500);
+    asserts.assertEquals(cancelled, true);
+  });
+
   it('a response set on the context wins over the returned reply, in a part as on a direct visit', async () => {
     const app = await start();
     app.get('/tile', (ctx) => {
