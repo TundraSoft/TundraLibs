@@ -79,6 +79,12 @@ export class RedisConnection {
   private async __exchange(
     parts: ReadonlyArray<string | number>,
   ): Promise<RespValue> {
+    await this.write(parts);
+    return await this.readReply();
+  }
+
+  /** Write one command without reading its reply. @internal */
+  async write(parts: ReadonlyArray<string | number>): Promise<void> {
     try {
       await this.conn.write(encodeCommand(parts));
     } catch (e) {
@@ -93,11 +99,18 @@ export class RedisConnection {
       this.__closed = true;
       throw this.__lost(e);
     }
-    return await this.readReply();
   }
 
-  /** Read until a complete frame is available; returns it. */
+  /** Read the next command reply, skipping push frames. */
   async readReply(): Promise<RespValue> {
+    while (true) {
+      const frame = await this.readFrame();
+      if (frame.kind !== 'push') return frame;
+    }
+  }
+
+  /** Read until a complete frame is available, push frames included. @internal */
+  async readFrame(): Promise<RespValue> {
     while (true) {
       if (this.__writeOff > this.__readOff) {
         const window = this.__buffer.subarray(this.__readOff, this.__writeOff);
@@ -108,7 +121,6 @@ export class RedisConnection {
             this.__readOff = 0;
             this.__writeOff = 0;
           }
-          if (result.value.kind === 'push') continue;
           return result.value;
         }
       }
