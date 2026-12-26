@@ -76,6 +76,7 @@ import {
   splitChain,
   type StaticMount,
 } from './utils/mod.ts';
+import type { StateDefaults } from './utils/stateDefaults.ts';
 import { unknownConfigKeys } from './utils/configKeys.ts';
 import {
   assertRouteResponse,
@@ -2755,14 +2756,12 @@ export class Application<S extends RapidContextState = RapidContextState>
     return buildState(this._state, this.option('stateMode') ?? 'CLONE');
   }
 
-  /**
-   * The default state's own value under `key`, which no invocation can
-   * replace — `undefined` under `SHARE`, where any of them can. @internal
-   */
-  public _sharedState(key: string): unknown {
-    return this.option('stateMode') === 'SHARE'
-      ? undefined
-      : (this._state as Record<string, unknown>)[key];
+  /** What {@link state} is built from, and how. @internal */
+  public get _stateDefaults(): StateDefaults {
+    return {
+      values: this._state,
+      mode: this.option('stateMode') ?? 'CLONE',
+    };
   }
 
   /**

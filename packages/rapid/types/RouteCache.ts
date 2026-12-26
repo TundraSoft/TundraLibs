@@ -18,8 +18,8 @@ export type RapidRouteCache = {
    * key (route · surface · every path param) is never replaced. A route
    * whose binders read a channel the key does not carry fails the boot;
    * a plain handler that does so at run time is served uncached (a
-   * warning; a throw in DEVELOPMENT). A stored reply is given only to a
-   * request whose `ctx.state` holds what the handler read from it.
+   * warning; a throw in DEVELOPMENT). A `ctx.state` value this request
+   * wrote is such a read, a write inside a default value included.
    */
   key?: readonly RapidBinder[];
 };

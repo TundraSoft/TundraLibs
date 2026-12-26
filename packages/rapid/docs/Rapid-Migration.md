@@ -105,10 +105,11 @@ cron.start();
   surface, and its handler does not run. Its data used to be served there.
 - **`app.invalidateCache()`** takes `'GET /orgs/:code:/stats'` for every
   route, never `'ns:Module:method'`.
-- **A cached reply is tied to the `ctx.state` values its handler read.** A
-  request in which one of them differs runs the handler; it used to get the
-  stored reply when the difference was written as `ctx.state.user.id = …` or
-  by replacing `ctx.state`.
+- **A cached handler that reads state written as `ctx.state.user.id = …`, or by
+  replacing `ctx.state`,** needs `state('user')` in `cache.key`, as for a key
+  written on its own: without it the reply is served uncached with a warning,
+  and is a 500 `RAPID_CONFIG` in DEVELOPMENT. It used to be served to the next
+  caller.
 - **A cached route whose handler sets a cookie** with `ctx.setCookie()` or a
   `set-cookie` header is never stored; the next caller used to get the reply
   without the cookie.

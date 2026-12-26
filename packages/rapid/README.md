@@ -356,11 +356,13 @@ warning; a throw in DEVELOPMENT). A header or a cookie is covered by name:
 The same goes for a `ctx.state` key this
 request's middleware set, such as a tenant or the rows it loaded: put
 `state('key')` in the key. A value already in the app's default state is
-shared, not per request, and needs no key. A stored reply still remembers, as
-a digest, the state values its handler read: a request in which any of them
-differs, a write inside a default value included, runs the handler instead of
-taking that reply. Each such lookup reads those values, so keep large data out
-of the state a cached route reads. A `ctx.memo()` value loaded before the
+shared, not per request, and needs no key. Writing inside one, as in
+`ctx.state.user.id = …`, makes it per request like any other key, and a
+request that changed what a stored reply was built from never gets that reply.
+Under `SHARE` and `PROTOTYPE`, and for a value `CLONE` cannot copy, such a
+write changes the default itself: there is no warning, and each lookup compares
+the content instead, so keep large data out of what a cached route reads
+there. A `ctx.memo()` value loaded before the
 handler ran, by a middleware or the page around a tile, keeps the reply out of
 the store, with one warning per route: load it in the handler. A composed tile
 inherits its route's cache, keyed by the route, so the page and a direct visit

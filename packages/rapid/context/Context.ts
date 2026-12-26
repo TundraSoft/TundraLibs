@@ -10,7 +10,12 @@ import type { Meter } from '../utils/Meter.ts';
 import type { Slogger } from '@tundralibs/slogger';
 import type { Application } from '../Application.ts';
 import { RapidError } from '../errors/mod.ts';
-import { fingerprint } from '../utils/fingerprint.ts';
+import {
+  readState,
+  sharedText,
+  type StateRead,
+  strayKeys,
+} from '../utils/stateDefaults.ts';
 import type {
   RapidContextArgs,
   RapidContextResponse,
@@ -61,16 +66,16 @@ export abstract class Context<
   /** Backing slot for {@link state}; unset until the first read. */
   private __state?: S;
   /**
-   * `state` as the invocation began — what tells a REQUEST-scoped key (set
-   * by this invocation's middleware) from an app-wide one (a shared
-   * handle in the default state). Allocated lazily on first state access.
+   * Under `stateMode: 'SHARE'`, `state` as the invocation began: the default
+   * itself is written to there, so it cannot tell what this one replaced.
    */
   private __stateBase?: Readonly<Record<string, unknown>>;
   /**
    * What was read through {@link state} while a cached handler runs: each
-   * key and its value at the first read, as `_stateValue` tells it.
+   * key against its default at the first read, and under `null`, when the
+   * keys were listed, those that came or went.
    */
-  private __stateReads?: Map<string | null, string>;
+  private __stateReads?: Map<string | null, StateRead | string[]>;
   /** The recording view handed out while {@link __stateReads} is live. */
   private __stateView?: S;
 
@@ -82,7 +87,8 @@ export abstract class Context<
   }
 
   public set state(value: S) {
-    this.__loadState(); // what the replacement is compared with
+    // Under SHARE, what the replacement is compared with.
+    if (this.app._stateDefaults.mode === 'SHARE') this.__loadState();
     this.__state = value;
     this.__stateView = undefined;
   }
@@ -95,7 +101,9 @@ export abstract class Context<
   private __loadState(): S {
     if (this.__state === undefined) {
       this.__state = this.app.state;
-      this.__stateBase = shallowCopy(this.__state);
+      if (this.app._stateDefaults.mode === 'SHARE') {
+        this.__stateBase = shallowCopy(this.__state);
+      }
     }
     return this.__state;
   }
@@ -195,7 +203,8 @@ export abstract class Context<
   /**
    * This invocation as another action sees it: the same identity and marks,
    * a shallow copy of the state, a memo that falls back to this one, and a
-   * reply of its own. `__stateBase` stays this invocation's, so what its middleware set still counts as per request.
+   * reply of its own. `__stateBase` stays this invocation's, so what its
+   * middleware set still counts as per request.
    * @internal
    */
   protected _fork(action: string): this {
@@ -249,13 +258,17 @@ export abstract class Context<
   }
 
   /** The state bag as a view that notes in `reads` what is read through it. */
-  private __recordState(reads: Map<string | null, string>): S {
+  private __recordState(reads: Map<string | null, StateRead | string[]>): S {
+    const state = this.__loadState() as Record<string, unknown>;
+    const defaults = this.app._stateDefaults;
     const note = (key: string | symbol | null) => {
-      if (typeof key !== 'symbol' && !reads.has(key)) {
-        reads.set(key, this._stateValue(key));
-      }
+      if (typeof key === 'symbol' || reads.has(key)) return;
+      if (key !== null) reads.set(key, readState(state, defaults, key));
+      else if (defaults.mode !== 'SHARE') {
+        reads.set(key, strayKeys(state, defaults));
+      } else reads.set(key, { shared: sharedText(state, defaults, key) });
     };
-    return new Proxy(this.__loadState() as Record<string, unknown>, {
+    return new Proxy(state, {
       get(target, key) {
         note(key);
         return Reflect.get(target, key);
@@ -281,39 +294,73 @@ export abstract class Context<
   }
 
   /**
-   * One state value as text, `null` for the list of keys. Equal text in two
-   * requests means a handler reading it sees the same. @internal
+   * Whether every one of `keys` holds the app's default here (`null`: no
+   * key came or went, those in `keyed` aside). A state that was never
+   * loaded was never written to, and is not loaded to answer. @internal
    */
-  public _stateValue(key: string | null): string {
-    const state = this.__loadState() as Record<string, unknown>;
-    if (key === null) return JSON.stringify(Object.keys(state));
-    if (!(key in state)) return '';
-    const own = this.app._sharedState(key);
-    return fingerprint(
-      state[key],
-      own !== undefined && own === state[key] ? 'app' : undefined,
+  public _atDefault(
+    keys: readonly (string | null)[],
+    keyed: ReadonlySet<string | undefined>,
+  ): boolean {
+    const state = this.__state as Record<string, unknown> | undefined;
+    if (state === undefined) return true;
+    const defaults = this.app._stateDefaults;
+    return keys.every((key) =>
+      key === null
+        ? strayKeys(state, defaults).every((stray) => keyed.has(stray))
+        : readState(state, defaults, key) === 'default'
     );
   }
 
+  /** The content of the state values in `keys`, as text (see `StateRead`). @internal */
+  public _sharedState(keys: readonly (string | null)[]): string[] {
+    const defaults = this.app._stateDefaults;
+    const state = this.__state ?? defaults.values;
+    return keys.map((key) => sharedText(state, defaults, key));
+  }
+
   /**
-   * Stop recording and say what was read through {@link state}: every key
-   * with its value, and in `scoped` the REQUEST-scoped ones — added or
-   * replaced since the invocation began. @internal
+   * Stop recording and sort what was read through {@link state}, the keys in
+   * `keyed` left out: `atDefault` held the app's default, `shared` is an
+   * object held in common with it, by content, `scoped` is this request's
+   * own, `opaque` could not be compared. @internal
    */
-  public _takeStateReads(): {
-    reads: Map<string | null, string>;
-    scoped: string[];
+  public _takeStateReads(keyed: ReadonlySet<string | undefined>): {
+    atDefault: (string | null)[];
+    shared: Map<string | null, string>;
+    scoped: Set<string>;
+    opaque: string[];
   } {
-    const reads = this.__stateReads ?? new Map<string | null, string>();
+    const reads = this.__stateReads;
     this.__stateReads = undefined;
     this.__stateView = undefined;
-    const now = this.__state as Record<string, unknown> | undefined;
+    const atDefault: (string | null)[] = [];
+    const shared = new Map<string | null, string>();
+    const scoped = new Set<string>();
+    const opaque: string[] = [];
+    for (const [key, read] of reads ?? []) {
+      if (key !== null && keyed.has(key)) continue;
+      if (Array.isArray(read)) {
+        const stray = read.filter((k) => !keyed.has(k));
+        stray.forEach((k) => scoped.add(k));
+        if (stray.length === 0) atDefault.push(key);
+      } else if (read === 'default') atDefault.push(key);
+      else if (read === 'own') scoped.add(key!);
+      else if (read === 'opaque') opaque.push(key!);
+      else {
+        shared.set(key, read.shared);
+        if (key !== null && this.__replaced(key)) scoped.add(key);
+      }
+    }
+    return { atDefault, shared, scoped, opaque };
+  }
+
+  /** Under `SHARE`: whether `key` was added or replaced since the invocation began. */
+  private __replaced(key: string): boolean {
+    const now = this.__state as Record<string, unknown>;
     const base = this.__stateBase;
-    const scoped = [...reads.keys()].filter((key): key is string =>
-      key !== null && now !== undefined && key in now &&
-      (base === undefined || !(key in base) || base[key] !== now[key])
-    );
-    return { reads, scoped };
+    return base !== undefined && key in now &&
+      (!(key in base) || base[key] !== now[key]);
   }
 
   /**

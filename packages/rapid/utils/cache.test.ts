@@ -857,21 +857,27 @@ describe('rapid.cache: state the reply was built from', () => {
         app.get('/db', { cache: { seconds: 60 } }, (ctx) => ({
           content: { n: ctx.state.db.n(), runs: ++runs },
         }));
-        for (const path of ['/me', '/tag']) {
+        // A copy is this request's own, so the write is seen and refused. In
+        // the other modes the default itself changed: a miss, never a mix-up.
+        const refused = mode === 'DEVELOPMENT' && stateMode === 'CLONE';
+        for (const [path, key] of [['/me', 'user'], ['/tag', 'tags']]) {
           for (const user of ['alice', 'bob', undefined, 'alice']) {
-            asserts.assertEquals(
-              await (await ask(app, path, user)).json(),
-              { me: user ?? 'nobody' },
-              `${mode} ${stateMode} ${path}`,
-            );
+            const reply = await (await ask(app, path!, user)).json();
+            const label = `${mode} ${stateMode} ${path}`;
+            if (refused) {
+              asserts.assertStringIncludes(reply.message, `state('${key}')`);
+            } else {
+              asserts.assertEquals(reply, { me: user ?? 'nobody' }, label);
+            }
           }
         }
         const db = await (await ask(app, '/db', 'alice')).json();
         asserts.assertEquals(await (await ask(app, '/db', 'bob')).json(), db);
-        // The same state is still a hit.
-        const before = runs;
-        await ask(app, '/me', 'alice');
-        asserts.assertEquals(runs, before);
+        if (stateMode !== 'CLONE') {
+          const before = runs;
+          await ask(app, '/me', 'alice'); // whose reply is the stored one
+          asserts.assertEquals(runs, before);
+        }
       }
     }
   });
@@ -918,12 +924,123 @@ describe('rapid.cache: state the reply was built from', () => {
       await sleep(20);
       return { content: { me } };
     });
-    const users = ['alice', 'bob', 'alice'];
+    // The first one runs with the default state, so its reply is kept.
+    const users = [undefined, 'alice', 'bob', undefined];
     const replies = await Promise.all(users.map((u) => ask(app, '/me', u)));
     asserts.assertEquals(
       await Promise.all(replies.map(async (r) => (await r.json()).me)),
-      users,
+      [null, 'alice', 'bob', null],
     );
+  });
+
+  it('a nested write with no state() binder is one warning in PRODUCTION, and cached once the key carries it', async () => {
+    const app = await stateApp('PRODUCTION');
+    const warned: string[] = [];
+    app.log.warn = (message: string) => void warned.push(message);
+    app.use((ctx, next) => {
+      if (ctx.type === 'HTTP') {
+        (ctx.state as State).user.id = ctx.headers.get('x-user');
+      }
+      return next();
+    });
+    let runs = 0;
+    const me = (ctx: HTTPContext<State>) => ({
+      content: { me: ctx.state.user.id, runs: ++runs },
+    });
+    app.get('/nested', { cache: { seconds: 60 } }, me);
+    app.get('/nested/keyed', {
+      cache: { seconds: 60, key: [state('user')] },
+    }, me);
+    for (const _ of [1, 2]) await ask(app, '/nested', 'alice');
+    asserts.assertEquals(runs, 2);
+    asserts.assertEquals(warned.length, 1);
+    asserts.assertStringIncludes(warned[0]!, "state('user')");
+    for (const [user, n] of [['alice', 3], ['bob', 4], ['alice', 3]] as const) {
+      asserts.assertEquals(
+        await (await ask(app, '/nested/keyed', user)).json(),
+        { me: user, runs: n },
+      );
+    }
+  });
+
+  it("a part of a composed page is refused for the page's nested write", async () => {
+    const app = await stateApp('DEVELOPMENT');
+    app.use((ctx, next) => {
+      (ctx.state as State).user.id = 'alice';
+      return next();
+    });
+    app.get('/me', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { me: ctx.state.user.id },
+    }));
+    app.get('/page', { compose: { me: '/me' } }, () => ({ content: {} }));
+    const { parts } = await (await ask(app, '/page')).json();
+    asserts.assertStringIncludes(parts.me.content.message, "state('user')");
+  });
+
+  it('a hit for a request that never used its state does not build it', async () => {
+    let built = 0;
+    const app = await Application.initialize(
+      { name: 'cache-untouched', mode: 'DEVELOPMENT', ...QUIET },
+      {
+        get config() {
+          built++;
+          return { region: 'eu' };
+        },
+      },
+    );
+    app.cache(memoryStore());
+    app.get('/x', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { region: ctx.state.config.region },
+    }));
+    await get(app as never, '/x');
+    const before = built;
+    asserts.assertEquals(await (await get(app as never, '/x')).json(), {
+      region: 'eu',
+    });
+    asserts.assertEquals(built, before);
+  });
+
+  it('a default the app changed is still the default, and one that cannot be compared is served uncached', async () => {
+    const defaults = { board: { cards: 1 }, failure: new Error('x') };
+    const app = await Application.initialize(
+      { name: 'cache-defaults', mode: 'DEVELOPMENT', ...QUIET },
+      defaults,
+    );
+    app.cache(memoryStore());
+    app.get('/board', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { cards: ctx.state.board.cards },
+    }));
+    let runs = 0;
+    app.get('/failure', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { message: ctx.state.failure.message, runs: ++runs },
+    }));
+    const ask = async (path: string) =>
+      await (await get(app as never, path)).json();
+    asserts.assertEquals(await ask('/board'), { cards: 1 });
+    defaults.board.cards = 2;
+    await app.invalidateCache('GET /board');
+    asserts.assertEquals(await ask('/board'), { cards: 2 });
+    for (const n of [1, 2]) {
+      asserts.assertEquals(await ask('/failure'), { message: 'x', runs: n });
+    }
+  });
+
+  it('listing the keys is covered by a state() binder for the one that was added', async () => {
+    const app = await stateApp('DEVELOPMENT');
+    app.use((ctx, next) => {
+      if (ctx.type === 'HTTP') ctx.state.org = ctx.headers.get('x-user');
+      return next();
+    });
+    let runs = 0;
+    app.get('/all', { cache: { seconds: 60, key: [state('org')] } }, (ctx) => ({
+      content: { org: { ...ctx.state }.org, runs: ++runs },
+    }));
+    for (const [org, n] of [['a', 1], ['b', 2], ['a', 1]] as const) {
+      asserts.assertEquals(await (await ask(app, '/all', org)).json(), {
+        org,
+        runs: n,
+      });
+    }
   });
 
   it('a state replaced as a whole is per request like a key written on its own', async () => {

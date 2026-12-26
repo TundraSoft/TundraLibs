@@ -218,14 +218,37 @@ export async function invalidateRoute(
   await store.invalidate({ prefix });
 }
 
-/** A stored reply, with the state it was built from when it read any. */
-type Stored = { state?: { keys: (string | null)[]; digest: string } };
+/**
+ * A stored reply. `atDefault` names the state keys its handler read while they
+ * held the app's default; `shared` those that are the default's own object,
+ * which a write changes for everyone, with a digest of their content.
+ */
+type Stored = {
+  atDefault?: (string | null)[];
+  shared?: { keys: (string | null)[]; digest: string };
+};
+
+/** Each cached route's last digest: shared values rarely change between two requests. */
+const DIGESTS = new WeakMap<
+  RapidRouteCache,
+  { text: string; digest: string }
+>();
 
 /** State values as one digest: the store never holds the values. */
-const digestOf = async (values: readonly string[]): Promise<string> => {
-  const bytes = new TextEncoder().encode(JSON.stringify(values));
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+const digestOf = async (
+  route: RapidRouteCache,
+  values: readonly string[],
+): Promise<string> => {
+  const text = JSON.stringify(values);
+  const last = DIGESTS.get(route);
+  if (last?.text === text) return last.digest;
+  const bytes = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)),
+  );
+  const digest = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  DIGESTS.set(route, { text, digest });
+  return digest;
 };
 
 /**
@@ -237,8 +260,9 @@ const digestOf = async (values: readonly string[]): Promise<string> => {
  * that read a channel the key does not carry (`ctx.auth` with no
  * `auth()` key binder, …) is served uncached — a warning in PRODUCTION,
  * a `RAPID_CONFIG` throw in DEVELOPMENT, so the mistake surfaces where
- * it is made. The `state` values it read are kept with the reply as a
- * digest, and a request whose own values differ runs `work` instead of
+ * it is made. So is one that read a `state` value this request set, unless
+ * the key carries it: a reply is kept only when what it read was the app's
+ * default, and a request whose own value is another runs `work` instead of
  * taking it. Store failures are logged and never fail the request.
  * Requests that miss one key at the same moment share one run of `work`,
  * per store and per process: the others answer from what that run stored.
@@ -272,6 +296,9 @@ export async function cached<T>(
     });
   }
   const key = spec.cache.key ?? [];
+  const keyedState = new Set(
+    key.filter((b) => b.source === 'state').map((b) => b.name),
+  );
   const extras = await Promise.all(key.map((b) => spec.bind(b)));
   // A BigInt (pact's grant masks, in an `auth()` key) has no JSON form.
   const id = `${cachePrefix(spec.source)}${ctx.surface}:${
@@ -334,10 +361,14 @@ export async function cached<T>(
 
   /** The stored reply, unless it was built from other state than this request's. */
   async function serve(stored: unknown): Promise<{ value: T } | undefined> {
-    const { state, ...reply } = stored as Stored;
-    if (state === undefined) return { value: fromStore(stored) };
-    const digest = await digestOf(state.keys.map((k) => ctx._stateValue(k)));
-    return digest === state.digest ? { value: fromStore(reply) } : undefined;
+    const { atDefault = [], shared, ...reply } = stored as Stored;
+    if (!ctx._atDefault(atDefault, keyedState)) return undefined;
+    if (
+      shared !== undefined &&
+      await digestOf(spec.cache, ctx._sharedState(shared.keys)) !==
+        shared.digest
+    ) return undefined;
+    return { value: fromStore(reply) };
   }
 
   /** Run `work`; `stored` is what was written under the key, if anything. */
@@ -370,7 +401,7 @@ export async function cached<T>(
     try {
       value = await work();
     } finally {
-      state = ctx._takeStateReads();
+      state = ctx._takeStateReads(keyedState);
       named = ctx._takeNamedReads();
       earlyMemo = ctx._takeEarlyMemo();
     }
@@ -393,10 +424,7 @@ export async function cached<T>(
     // A request-scoped state key (one this request's middleware set — a
     // tenant, the rows it loaded) is per caller like ctx.auth: read raw, it
     // must be in the key by NAME, or one caller's reply serves the next.
-    const keyedState = new Set(
-      key.filter((b) => b.source === 'state').map((b) => b.name),
-    );
-    const unkeyedState = state.scoped.filter((k) => !keyedState.has(k));
+    const unkeyedState = [...state.scoped];
     if (
       uncovered !== 0 || unkeyedState.length > 0 || unkeyedNames.length > 0
     ) {
@@ -424,16 +452,28 @@ export async function cached<T>(
       );
       return { value };
     }
-    const reads = [...state.reads].filter(([k]) =>
-      k === null || !keyedState.has(k)
-    );
-    const stored = reads.length === 0 ? projection : {
+    if (state.opaque.length > 0) {
+      warnOnce(
+        `${spec.source} state`,
+        `${spec.source} is cached but its handler read ctx state ${
+          state.opaque.join(', ')
+        }, which cannot be compared with the default state — served uncached`,
+      );
+      return { value };
+    }
+    const { atDefault, shared } = state;
+    const stored: Stored = {
       ...projection,
-      state: {
-        keys: reads.map(([k]) => k),
-        digest: await digestOf(reads.map(([, v]) => v)),
-      },
-    } satisfies Stored;
+      ...(atDefault.length > 0 ? { atDefault } : {}),
+      ...(shared.size > 0
+        ? {
+          shared: {
+            keys: [...shared.keys()],
+            digest: await digestOf(spec.cache, [...shared.values()]),
+          },
+        }
+        : {}),
+    };
     return { value, stored };
   }
 }
