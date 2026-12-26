@@ -48,8 +48,8 @@
     "@tundralibs/restler": "workspace:*",
     "@tundralibs/utils": "workspace:*",
     "@tundralibs/id": "workspace:*",
-    "$maria": "npm:mariadb@^3.5.5",
-    "$mongo": "npm:mongodb@^7.8.0"
+    "$maria": "npm:mariadb@^3.5.6",
+    "$mongo": "npm:mongodb@^7.10.1"
   },
   "devDependencies": {
     "pg": "npm:pg@^8.23.0",
