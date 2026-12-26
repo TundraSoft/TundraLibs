@@ -118,6 +118,26 @@ describe('rapid.HTTPTransport: a header value HTTP cannot carry', () => {
     asserts.assertStringIncludes(counted(app, '/set')[0]!, 'status="5xx"');
   });
 
+  it('whitespace at the ends is trimmed, not refused, and a long run of spaces costs no time', async () => {
+    const app = await make();
+    app.get('/outer', () => ({
+      content: 'ok',
+      headers: { 'x-name': '\t ok \r\n' },
+    }));
+    app.get('/long', () => ({
+      content: 'ok',
+      headers: { 'x-name': `a\n${' '.repeat(60_000)}x` },
+    }));
+
+    const outer = await get(app, '/outer');
+    asserts.assertEquals(outer.status, 200);
+    asserts.assertEquals(outer.headers.get('x-name'), 'ok');
+
+    const started = performance.now();
+    asserts.assertEquals((await get(app, '/long')).status, 500);
+    asserts.assert(performance.now() - started < 500);
+  });
+
   it('on a templated route is the same 500, and onError may replace it', async () => {
     const app = await make();
     app.onError(() => ({ status: 503, content: { sorry: true } }));
