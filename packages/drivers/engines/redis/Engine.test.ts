@@ -51,6 +51,20 @@ async function isRedisAvailable(): Promise<boolean> {
   }
 }
 
+/** Split complete RESP command arrays off the front of `buf`. */
+const takeCommands = (buf: string): [string[][], string] => {
+  const commands: string[][] = [];
+  for (;;) {
+    const lines = buf.split('\r\n');
+    const count = Number(lines[0]?.slice(1));
+    if (!lines[0]?.startsWith('*') || lines.length < 2 * count + 2) {
+      return [commands, buf];
+    }
+    commands.push(lines.slice(1, 1 + 2 * count).filter((_, i) => i % 2));
+    buf = lines.slice(1 + 2 * count).join('\r\n');
+  }
+};
+
 const redisAvailable = liveAvailable('Redis', await isRedisAvailable());
 
 let keyCounter = 0;
@@ -588,7 +602,7 @@ describe({
       });
     });
 
-    describe('pub/sub (publish only)', () => {
+    describe('pub/sub', () => {
       it('publish returns the subscriber count', async () => {
         const engine = new RedisEngine('ps-1', TEST_CONFIG);
         await engine.connect();
@@ -596,6 +610,55 @@ describe({
         asserts.assert(typeof count === 'number');
         asserts.assert(count >= 0);
         await engine.disconnect();
+      });
+
+      it('a publish from the same engine reaches its own subscriber, non-ASCII text intact', async () => {
+        const engine = new RedisEngine('ps-2', {
+          ...TEST_CONFIG,
+          commandTimeoutMs: 5000,
+        });
+        const got: string[] = [];
+        try {
+          const channel = k('ps-own');
+          await engine.subscribe(channel, (message) => got.push(message));
+          asserts.assertEquals(await engine.publish(channel, 'plain'), 1);
+          await engine.publish(channel, 'नमस्ते 👋 é\r\nline two');
+          await until(() => got.length === 2);
+          asserts.assertEquals(got, ['plain', 'नमस्ते 👋 é\r\nline two']);
+        } finally {
+          await engine.disconnect();
+        }
+      });
+
+      it('a publish from a second engine arrives until unsubscribe, and not after', async () => {
+        const subscriber = new RedisEngine('ps-3', {
+          ...TEST_CONFIG,
+          commandTimeoutMs: 5000,
+        });
+        const publisher = new RedisEngine('ps-4', TEST_CONFIG);
+        const got: string[] = [];
+        const kept: string[] = [];
+        try {
+          const channel = k('ps-two');
+          const other = k('ps-two-kept');
+          const subscription = await subscriber.subscribe(
+            channel,
+            (message) => got.push(message),
+          );
+          await subscriber.subscribe(other, (message) => kept.push(message));
+          asserts.assertEquals(await publisher.publish(channel, 'one'), 1);
+          await until(() => got.length === 1);
+          await subscription.unsubscribe();
+          asserts.assertEquals(await publisher.publish(channel, 'two'), 0);
+          // Sent after `two` on the same connection, so once it arrives
+          // `two` would have too.
+          await publisher.publish(other, 'three');
+          await until(() => kept.length === 1);
+          asserts.assertEquals(got, ['one']);
+        } finally {
+          await subscriber.disconnect();
+          await publisher.disconnect();
+        }
       });
     });
 
@@ -1334,20 +1397,6 @@ describe({
 describe('drivers.RedisEngine - connect and command deadlines (offline)', () => {
   const enc = new TextEncoder();
 
-  /** Split complete RESP command arrays off the front of `buf`. */
-  const takeCommands = (buf: string): [string[][], string] => {
-    const commands: string[][] = [];
-    for (;;) {
-      const lines = buf.split('\r\n');
-      const count = Number(lines[0]?.slice(1));
-      if (!lines[0]?.startsWith('*') || lines.length < 2 * count + 2) {
-        return [commands, buf];
-      }
-      commands.push(lines.slice(1, 1 + 2 * count).filter((_, i) => i % 2));
-      buf = lines.slice(1 + 2 * count).join('\r\n');
-    }
-  };
-
   /**
    * A RESP2 server: refuses HELLO, answers `GET slow` with `LATE` only
    * after 300 ms, and any other GET with `v` at once.
@@ -1466,4 +1515,403 @@ describe({
       }
     });
   },
+});
+
+describe('drivers.RedisEngine - subscribe (offline)', () => {
+  const enc = new TextEncoder();
+  const bulk = (text: string) => `$${enc.encode(text).length}\r\n${text}\r\n`;
+
+  type Client = {
+    commands: string[][];
+    channels: Set<string>;
+    conn: Connection;
+  };
+
+  /**
+   * A Redis that speaks only what `subscribe` needs. `resp2` refuses HELLO
+   * and sends arrays where RESP3 sends push frames. `answer` runs before a
+   * command is answered: it may delay the answer, or return the reply to
+   * send in its place (`''` for none).
+   */
+  const pubSubServer = async (
+    { resp2 = false, answer = () => undefined }: {
+      resp2?: boolean;
+      answer?: (
+        command: string[],
+        client: Client,
+      ) => string | undefined | Promise<string | undefined>;
+    } = {},
+  ) => {
+    const clients: Client[] = [];
+    const frame = (...parts: string[]) =>
+      `${resp2 ? '*' : '>'}3\r\n${parts.join('')}`;
+    const server = await fakeServer(async (conn) => {
+      const client: Client = { commands: [], channels: new Set(), conn };
+      clients.push(client);
+      const decoder = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const chunk = await conn.read().catch(() => null);
+        if (chunk === null) {
+          client.channels.clear();
+          return;
+        }
+        let commands: string[][];
+        [commands, buf] = takeCommands(buf + decoder.decode(chunk));
+        for (const command of commands) {
+          client.commands.push(command);
+          const [verb, channel] = command as [string, string];
+          let reply = await answer(command, client);
+          if (reply === undefined) {
+            if (verb === 'HELLO') {
+              reply = resp2 ? '-ERR unknown command\r\n' : '%0\r\n';
+            } else if (verb === 'SUBSCRIBE' || verb === 'UNSUBSCRIBE') {
+              if (verb === 'SUBSCRIBE') client.channels.add(channel);
+              else client.channels.delete(channel);
+              reply = frame(
+                bulk(verb.toLowerCase()),
+                bulk(channel),
+                `:${client.channels.size}\r\n`,
+              );
+            } else reply = bulk('v');
+          }
+          if (reply !== '') await conn.write(enc.encode(reply));
+        }
+      }
+    });
+    return {
+      ...server,
+      clients,
+      /** Every SUBSCRIBE and UNSUBSCRIBE received, in order. */
+      sent: () =>
+        clients.flatMap((client) =>
+          client.commands.filter(([verb]) => verb!.endsWith('SUBSCRIBE'))
+            .map((command) => command.join(' '))
+        ),
+      /** Deliver `message` to every client subscribed to `channel`. */
+      push: async (channel: string, message: string) => {
+        for (const client of clients) {
+          if (!client.channels.has(channel)) continue;
+          await client.conn.write(
+            enc.encode(frame(bulk('message'), bulk(channel), bulk(message))),
+          );
+        }
+      },
+      /** Drop the newest connection. */
+      drop: () => {
+        const client = clients.at(-1)!;
+        client.channels.clear();
+        client.conn.close();
+      },
+    };
+  };
+
+  type PubSubServer = Awaited<ReturnType<typeof pubSubServer>>;
+
+  /** Run `test` with an engine on `server`; `errors` collects its `error` events. */
+  const withEngine = async (
+    server: PubSubServer,
+    test: (engine: RedisEngine, errors: EngineError[]) => Promise<void>,
+    options: { commandTimeoutMs?: number; password?: string } = {},
+  ) => {
+    const engine = new RedisEngine('redis-sub', {
+      host: '127.0.0.1',
+      port: server.port,
+      pool: { min: 0, max: 1 },
+      ...options,
+    });
+    const errors: EngineError[] = [];
+    engine.on('error', (_id, error) => errors.push(error as EngineError));
+    try {
+      await within(5000, test(engine, errors));
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  };
+
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  it('resolves only once the server confirms the subscription', async () => {
+    let confirm = () => {};
+    const confirmed = new Promise<undefined>((resolve) => {
+      confirm = () => resolve(undefined);
+    });
+    const server = await pubSubServer({
+      answer: ([verb]) => verb === 'SUBSCRIBE' ? confirmed : undefined,
+    });
+    await withEngine(server, async (engine) => {
+      let resolved = false;
+      const pending = engine.subscribe('news', () => {})
+        .then(() => resolved = true);
+      await until(() => server.sent().length === 1);
+      await pause(50);
+      asserts.assertEquals(resolved, false);
+      confirm();
+      await within(2000, pending);
+    });
+  });
+
+  for (const resp2 of [false, true]) {
+    it(`delivers messages from a ${resp2 ? 'RESP2-only' : 'RESP3'} server, on a connection outside the pool`, async () => {
+      const server = await pubSubServer({ resp2 });
+      await withEngine(server, async (engine) => {
+        const got: string[] = [];
+        const subscription = await within(
+          2000,
+          engine.subscribe('news', (message) => got.push(message)),
+        );
+        // `max: 1`: a subscriber held by the pool would block this GET.
+        asserts.assertEquals(await within(2000, engine.get('key')), 'v');
+        asserts.assertEquals(engine.poolStats.total, 1);
+        await server.push('news', 'first');
+        await server.push('news', '');
+        await until(() => got.length === 2);
+        asserts.assertEquals(got, ['first', '']);
+        await within(2000, subscription.unsubscribe());
+        asserts.assertEquals(server.sent(), [
+          'SUBSCRIBE news',
+          'UNSUBSCRIBE news',
+        ]);
+      });
+    });
+  }
+
+  it('shares one SUBSCRIBE and one connection, and closes it with the last handler', async () => {
+    const server = await pubSubServer();
+    await withEngine(server, async (engine) => {
+      const got: string[] = [];
+      const handler = (message: string) => {
+        got.push(message);
+      };
+      // The same function twice is still two subscriptions.
+      const [first, second, other] = await within(
+        2000,
+        Promise.all([
+          engine.subscribe('news', handler),
+          engine.subscribe('news', handler),
+          engine.subscribe('jobs', () => {}),
+        ]),
+      );
+      asserts.assertEquals(server.sent(), ['SUBSCRIBE news', 'SUBSCRIBE jobs']);
+      asserts.assertEquals(server.accepted(), 1);
+      await server.push('news', 'both');
+      await until(() => got.length === 2);
+
+      await Promise.all([first.unsubscribe(), first.unsubscribe()]);
+      await server.push('news', 'one');
+      await until(() => got.length === 3);
+      asserts.assertEquals(server.sent().length, 2);
+
+      await other.unsubscribe();
+      asserts.assertEquals(server.hungUp(), 0);
+      await second.unsubscribe();
+      asserts.assertEquals(server.sent().slice(2), [
+        'UNSUBSCRIBE jobs',
+        'UNSUBSCRIBE news',
+      ]);
+      await until(() => server.hungUp() === 1);
+      await second.unsubscribe();
+      asserts.assertEquals(got, ['both', 'both', 'one']);
+    });
+  });
+
+  it('reconnects after a drop, re-subscribes every live channel, and reports CONNECTION_LOST', async () => {
+    const server = await pubSubServer();
+    await withEngine(server, async (engine, errors) => {
+      const got: string[] = [];
+      await engine.subscribe('news', (message) => got.push(`news ${message}`));
+      await engine.subscribe('jobs', (message) => got.push(`jobs ${message}`));
+      const gone = await engine.subscribe('gone', () => {});
+      await gone.unsubscribe();
+      for (const round of [1, 2]) {
+        server.drop();
+        await until(() => server.clients.at(-1)!.channels.size === 2);
+        asserts.assertEquals(server.accepted(), round + 1);
+        asserts.assertEquals(
+          errors.map((error) => error.code),
+          Array(round).fill('CONNECTION_LOST'),
+        );
+      }
+      asserts.assertEquals(server.sent().slice(-2).sort(), [
+        'SUBSCRIBE jobs',
+        'SUBSCRIBE news',
+      ]);
+      await server.push('news', 'a');
+      await server.push('jobs', 'b');
+      await until(() => got.length === 2);
+      asserts.assertEquals(got, ['news a', 'jobs b']);
+    });
+  });
+
+  it('keeps retrying, further apart each time, while the server refuses, and a subscribe made meanwhile fails', async () => {
+    let refuse = false;
+    const at: number[] = [];
+    const server = await pubSubServer({
+      answer: ([verb]) => {
+        if (!refuse || (verb !== 'HELLO' && verb !== 'AUTH')) return undefined;
+        if (verb === 'AUTH') at.push(performance.now());
+        return '-WRONGPASS refused\r\n';
+      },
+    });
+    await withEngine(server, async (engine, errors) => {
+      const got: string[] = [];
+      await engine.subscribe('news', (message) => got.push(message));
+      refuse = true;
+      server.drop();
+      await until(() => at.length === 3);
+      asserts.assertGreater(at[2]! - at[1]!, (at[1]! - at[0]!) * 1.4);
+      const error = await asserts.assertRejects(
+        () => within(2000, engine.subscribe('news', () => {})),
+        EngineError,
+      );
+      asserts.assertEquals(error.code, 'INVALID_AUTH');
+      refuse = false;
+      // Resolves on the new connection, with the live channel back on it.
+      await within(2000, engine.subscribe('jobs', () => {}));
+      asserts.assertEquals(
+        [...server.clients.at(-1)!.channels].sort(),
+        ['jobs', 'news'],
+      );
+      await server.push('news', 'back');
+      await until(() => got.length === 1);
+      asserts.assertEquals(errors[0]!.code, 'CONNECTION_LOST');
+      asserts.assertEquals(errors[1]!.code, 'INVALID_AUTH');
+      // The next drop starts from the short wait again, not the 800 ms that
+      // was pending.
+      const accepted = server.accepted();
+      server.drop();
+      await until(() => server.accepted() === accepted + 1, 500);
+    }, { password: 'test' });
+  });
+
+  it('a handler that throws or rejects is reported, and the other handlers and later messages still run', async () => {
+    const server = await pubSubServer();
+    await withEngine(server, async (engine, errors) => {
+      const got: string[] = [];
+      const thrown = new Error('handler broke');
+      const rejected = new Error('handler rejected');
+      await engine.subscribe('news', () => {
+        throw thrown;
+      });
+      await engine.subscribe('news', () => Promise.reject(rejected));
+      await engine.subscribe('news', (message) => got.push(message));
+      await server.push('news', 'one');
+      await server.push('news', 'two');
+      await until(() => got.length === 2 && errors.length === 4);
+      asserts.assertEquals(errors.map((error) => error.code), [
+        'OPERATION_FAILED',
+        'OPERATION_FAILED',
+        'OPERATION_FAILED',
+        'OPERATION_FAILED',
+      ]);
+      asserts.assertStrictEquals(errors[0]!.cause, thrown);
+      asserts.assertStrictEquals(errors[1]!.cause, rejected);
+      asserts.assertEquals(server.accepted(), 1);
+    });
+  });
+
+  it('disconnect ends every subscription, and a later subscribe connects again', async () => {
+    const server = await pubSubServer();
+    await withEngine(server, async (engine, errors) => {
+      const got: string[] = [];
+      const news = await engine.subscribe('news', (m) => got.push(m));
+      await engine.subscribe('jobs', (m) => got.push(m));
+      await engine.disconnect();
+      await until(() => server.hungUp() === 1);
+      await news.unsubscribe();
+      await pause(300);
+      asserts.assertEquals(server.accepted(), 1);
+      asserts.assertEquals(errors, []);
+
+      await engine.subscribe('news', (m) => got.push(`again ${m}`));
+      asserts.assertEquals(engine.status, 'READY');
+      // The old handle must not end the new subscription.
+      await news.unsubscribe();
+      await server.push('news', 'x');
+      await until(() => got.length === 1);
+      asserts.assertEquals(got, ['again x']);
+    });
+  });
+
+  it('disconnect rejects a subscribe still waiting, and stops a pending reconnect', async () => {
+    let silent = false;
+    const server = await pubSubServer({
+      answer: ([verb]) => silent && verb === 'SUBSCRIBE' ? '' : undefined,
+    });
+    await withEngine(server, async (engine) => {
+      await engine.subscribe('news', () => {});
+      silent = true;
+      const waiting = asserts.assertRejects(
+        () => within(2000, engine.subscribe('jobs', () => {})),
+        EngineError,
+      );
+      await until(() => server.sent().length === 2);
+      await engine.disconnect();
+      asserts.assertEquals((await waiting).code, 'POOL_DRAINING');
+
+      silent = false;
+      await engine.subscribe('news', () => {});
+      const disconnected = new Promise<void>((resolve) => {
+        engine.once('error', () => resolve(engine.disconnect()));
+      });
+      server.drop();
+      await within(2000, disconnected);
+      await pause(300);
+      asserts.assertEquals(server.accepted(), 2);
+    });
+  });
+
+  it('a refused channel fails with the typed error and leaves the others subscribed', async () => {
+    const server = await pubSubServer({
+      answer: ([verb, channel]) =>
+        verb === 'SUBSCRIBE' && channel === 'secret'
+          ? '-NOPERM No permissions to access a channel\r\n'
+          : undefined,
+    });
+    await withEngine(server, async (engine) => {
+      const refused = () => within(2000, engine.subscribe('secret', () => {}));
+      asserts.assertEquals(
+        (await asserts.assertRejects(refused, EngineError)).code,
+        'PERMISSION_DENIED',
+      );
+      // Nothing is subscribed, so the connection is not kept.
+      await until(() => server.hungUp() === 1);
+
+      const got: string[] = [];
+      await engine.subscribe('news', (message) => got.push(message));
+      await asserts.assertRejects(refused, EngineError);
+      await server.push('news', 'still here');
+      await until(() => got.length === 1);
+      asserts.assertEquals(server.accepted(), 2);
+    });
+  });
+
+  it('fails CONNECTION_FAILED when no connection can be opened', async () => {
+    const server = await pubSubServer();
+    await withEngine(server, async (engine) => {
+      server.close();
+      const error = await asserts.assertRejects(
+        () => within(2000, engine.subscribe('news', () => {})),
+        EngineError,
+      );
+      asserts.assertEquals(error.code, 'CONNECTION_FAILED');
+      asserts.assertInstanceOf(error.cause, Error);
+    });
+  });
+
+  it('commandTimeoutMs fails an unconfirmed subscribe with QUERY_TIMEOUT', async () => {
+    const server = await pubSubServer({
+      answer: ([verb]) => verb === 'SUBSCRIBE' ? '' : undefined,
+    });
+    await withEngine(server, async (engine) => {
+      const error = await asserts.assertRejects(
+        () => within(2000, engine.subscribe('news', () => {})),
+        EngineError,
+      );
+      asserts.assertEquals(error.code, 'QUERY_TIMEOUT');
+      await until(() => server.hungUp() === 1);
+    }, { commandTimeoutMs: 100 });
+  });
 });

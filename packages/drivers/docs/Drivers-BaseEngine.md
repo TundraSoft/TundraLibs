@@ -311,14 +311,14 @@ Inside subclass methods, use the protected pool helpers:
 Subscribe via `engine.on('eventName', handler)` or supply via the
 `_on<event>` option key at construction.
 
-| Event              | Payload                 | When                                                                                                                                                                           |
-| ------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `connect`          | `(instanceId)`          | After `connect()` succeeds.                                                                                                                                                    |
-| `disconnect`       | `(instanceId)`          | After `disconnect()` succeeds.                                                                                                                                                 |
-| `connectionFailed` | `(instanceId, error)`   | When `connect()` fails. Handler type is `Error`; always an `EngineError` instance at runtime.                                                                                  |
-| `error`            | `(instanceId, error)`   | When `disconnect()` fails. Handler type is `Error`; always an `EngineError` instance at runtime.                                                                               |
-| `warn`             | `(instanceId, message)` | Misc warnings — "we noticed something off".                                                                                                                                    |
-| `notice`           | `(instanceId, message)` | Server-side notice / informational message (Postgres `NOTICE`, MariaDB warning, Redis/Memcached TLS-downgrade notices). Distinct from `warn` — "the server told us something". |
+| Event              | Payload                 | When                                                                                                                                                                                                                                  |
+| ------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connect`          | `(instanceId)`          | After `connect()` succeeds.                                                                                                                                                                                                           |
+| `disconnect`       | `(instanceId)`          | After `disconnect()` succeeds.                                                                                                                                                                                                        |
+| `connectionFailed` | `(instanceId, error)`   | When `connect()` fails. Handler type is `Error`; always an `EngineError` instance at runtime.                                                                                                                                         |
+| `error`            | `(instanceId, error)`   | When `disconnect()` fails, and on Redis when a subscription's connection drops or its handler throws (see [Pub/sub](../engines/redis/Drivers-Redis.md#pubsub)). Handler type is `Error`; always an `EngineError` instance at runtime. |
+| `warn`             | `(instanceId, message)` | Misc warnings — "we noticed something off".                                                                                                                                                                                           |
+| `notice`           | `(instanceId, message)` | Server-side notice / informational message (Postgres `NOTICE`, MariaDB warning, Redis/Memcached TLS-downgrade notices). Distinct from `warn` — "the server told us something".                                                        |
 
 ```typescript
 import type { EngineError } from '@tundralibs/drivers/errors';
