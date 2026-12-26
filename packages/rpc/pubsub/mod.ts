@@ -18,3 +18,5 @@ export {
 } from './Adapter.ts';
 
 export { MemoryPubSubAdapter } from './MemoryPubSubAdapter.ts';
+export { BrokerPubSubAdapter } from './BrokerPubSubAdapter.ts';
+export type { BrokerClient } from '../types/mod.ts';
