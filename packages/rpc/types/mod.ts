@@ -1,6 +1,6 @@
 /**
  * @fileoverview RPC type surface — single barrel over the
- * `protocol/`, `server/`, and `client/` sub-folders.
+ * `protocol/`, `server/`, `client/`, and `pubsub/` sub-folders.
  *
  * @module
  */
@@ -44,3 +44,6 @@ export type {
   ClientSubscription,
   ReconnectPolicy,
 } from './client/mod.ts';
+
+// pubsub/ — what an app hands a bundled adapter.
+export type { BrokerClient } from './pubsub/mod.ts';

@@ -1,9 +1,9 @@
 # Pub/Sub Adapters
 
 `Server` delegates topic broadcast to a `PubSubAdapter`.
-The default adapter ships in core (in-process); cross-process
-broadcast is handled by user-supplied adapters that conform to the
-same contract.
+The default adapter is in-process. For cross-process broadcast,
+`BrokerPubSubAdapter` runs over a broker client you supply, or you
+write an adapter that conforms to the same contract.
 
 ## Table of Contents
 
@@ -11,8 +11,8 @@ same contract.
 - [Capabilities](#capabilities)
 - [Inspecting capabilities at runtime](#inspecting-capabilities-at-runtime)
 - [`MemoryPubSubAdapter`](#memorypubsubadapter)
+- [`BrokerPubSubAdapter`](#brokerpubsubadapter)
 - [Custom Adapters](#custom-adapters)
-- [Sketch: Redis Adapter](#sketch-redis-adapter)
 - [Testing Your Adapter](#testing-your-adapter)
 - [When to Reach for Cross-Process](#when-to-reach-for-cross-process)
 - [Pitfalls](#pitfalls)
@@ -153,6 +153,69 @@ const server = new Server({
 This is the right adapter for single-process deployments and tests.
 Reach for a cross-process adapter only when you actually need it.
 
+## `BrokerPubSubAdapter`
+
+Broadcasts across processes through any client that can publish and
+subscribe text.
+
+```ts
+import {
+  type BrokerClient,
+  BrokerPubSubAdapter,
+  Server,
+} from '@tundralibs/rpc';
+
+// Your connection to the broker.
+declare const broker: BrokerClient;
+
+const server = new Server({
+  pubsub: new BrokerPubSubAdapter(broker, {
+    onError: (error) => console.error('pubsub', error),
+  }),
+});
+```
+
+### What the client provides
+
+- `publish(topic, text)`: sends the text, and rejects when it could not.
+- `subscribe(topic, onText)`: resolves once the broker has confirmed, with a
+  handle whose `unsubscribe()` ends that subscription and no other. `onText`
+  receives every text published to the topic, this process's own included.
+
+Reconnecting, and restoring subscriptions after it, is the client's job.
+
+### What the adapter adds
+
+- JSON both ways. Data with no JSON form, such as `undefined`, is sent as
+  `null`.
+- One broker subscription per topic, ended when its last local handler leaves.
+- `publish()` waits for this adapter's pending broker subscribe to the same
+  topic, so a publish made right after a subscribe is delivered. A `subscribe`
+  that never settles holds later publishes to that topic, not to others.
+- One delivery path: a local handler receives a message only when the broker
+  sends it back.
+- `onError` receives a failed broker subscribe or unsubscribe, a text that is
+  not JSON, and whatever a handler throws or rejects with. Without it they are
+  dropped. After a failed subscribe the handlers stay registered, and the next
+  `subscribe` to that topic tries again.
+- `publish()` rejects when the client's `publish` does.
+- `close()` ends its broker subscriptions. The client stays open: close it
+  yourself.
+
+### What it does not give
+
+- No ordering or delivery promise beyond the broker's, so `crossProcess` is the
+  only capability it declares.
+- No topic prefixing: topics reach the broker unchanged, so applications that
+  share a broker share topic names.
+- `subscribe()` returns before the broker confirms, so `Server` tells a
+  WebSocket client it is subscribed early: a message published from another
+  process in that instant can be missed. A broker subscribe that fails is
+  reported to `onError`, not to that client.
+
+For what this does not cover, a custom adapter can still extend
+`PubSubAdapter` and be checked with the [conformance suite](#testing-your-adapter).
+
 ## Custom Adapters
 
 Subclass `PubSubAdapter` and provide the four required members:
@@ -204,121 +267,6 @@ declare const MyAdapter: new () => PubSubAdapter;
 
 const server = new Server({ pubsub: new MyAdapter() });
 ```
-
-## Sketch: Redis Adapter
-
-Pseudocode — fill in your Redis client of choice (the `cacher` package
-already speaks Redis, or use a direct driver).
-
-```ts
-import {
-  type AdapterCapabilities,
-  PubSubAdapter,
-  type Subscription,
-} from '@tundralibs/rpc';
-
-// The surface your Redis client of choice has to provide.
-declare class RedisClient {
-  constructor(opts: { url: string });
-  on(event: 'message', cb: (topic: string, raw: string) => void): void;
-  subscribe(topic: string): void;
-  unsubscribe(topic: string): void;
-  publish(topic: string, payload: string): Promise<void>;
-  quit(): Promise<void>;
-}
-
-class RedisPubSubAdapter extends PubSubAdapter {
-  override readonly capabilities: AdapterCapabilities = {
-    patternSubscribe: true, // PSUBSCRIBE
-    presence: false,
-    replay: false,
-    guaranteedOrder: true,
-    guaranteedDelivery: false, // Redis pub/sub is at-most-once
-    crossProcess: true,
-    backpressureVisibility: false,
-  };
-
-  // Two connections: one for publish (write), one for subscribe (read).
-  // Redis subscribe-mode connections can't issue normal commands.
-  __pub: RedisClient;
-  __sub: RedisClient;
-  __handlers = new Map<string, Set<(data: unknown) => void>>();
-  __closed = false;
-
-  constructor(opts: { url: string }) {
-    super();
-    this.__pub = new RedisClient(opts);
-    this.__sub = new RedisClient(opts);
-
-    this.__sub.on('message', (topic, raw) => {
-      const handlers = this.__handlers.get(topic);
-      if (!handlers) return;
-      let data: unknown;
-      try {
-        data = JSON.parse(raw);
-      } catch {
-        return; // malformed — drop
-      }
-      for (const fn of [...handlers]) {
-        try {
-          fn(data);
-        } catch { /* swallow */ }
-      }
-    });
-  }
-
-  override subscribe(
-    topic: string,
-    handler: (data: unknown) => void,
-  ): Subscription {
-    if (this.__closed) throw new Error('adapter closed');
-    let set = this.__handlers.get(topic);
-    if (!set) {
-      set = new Set();
-      this.__handlers.set(topic, set);
-      this.__sub.subscribe(topic); // SUBSCRIBE only when first handler registers
-    }
-    set.add(handler);
-    return {
-      unsubscribe: () => {
-        const s = this.__handlers.get(topic);
-        if (!s) return;
-        s.delete(handler);
-        if (s.size === 0) {
-          this.__handlers.delete(topic);
-          this.__sub.unsubscribe(topic); // UNSUBSCRIBE when last handler leaves
-        }
-      },
-    };
-  }
-
-  override async publish(topic: string, data: unknown): Promise<void> {
-    if (this.__closed) return;
-    await this.__pub.publish(topic, JSON.stringify(data));
-  }
-
-  override async close(): Promise<void> {
-    this.__closed = true;
-    this.__handlers.clear();
-    await Promise.all([this.__sub.quit(), this.__pub.quit()]);
-  }
-}
-```
-
-### Notes
-
-- **Two connections**: Redis blocks normal commands on a connection
-  in subscribe mode. Use one for SUBSCRIBE, another for PUBLISH.
-- **Local subscriber bookkeeping**: even with cross-process Redis,
-  the adapter still tracks local handlers — only one Redis SUBSCRIBE
-  per topic, and only when the first local handler registers.
-- **JSON serialization is the adapter's choice**: the contract takes
-  `unknown`. Adapters serialize as needed. For binary payloads,
-  use msgpack / CBOR / etc. and document the choice.
-- **At-most-once delivery**: Redis pub/sub doesn't persist. Messages
-  published while a process is restarting are lost. If at-least-once
-  matters, use Redis Streams or a different broker — adapter
-  capabilities should reflect that.
 
 ## Testing Your Adapter
 

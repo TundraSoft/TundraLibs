@@ -3,11 +3,12 @@
  *
  * Exports the {@link Server} and {@link Client} classes — RPC +
  * pub/sub framework over WebSocket — along with their supporting
- * types, the wire-protocol codec, and the default in-memory pub/sub
- * adapter. Cross-process broadcast adapters (Redis, etc.) are out of
- * scope here; plug your own implementation of {@link PubSubAdapter}
- * into `new Server({ pubsub: ... })`. To verify such an adapter
- * against the contract, import `runAdapterConformance` from the
+ * types, the wire-protocol codec, the default in-memory pub/sub
+ * adapter, and {@link BrokerPubSubAdapter} for cross-process broadcast
+ * over any {@link BrokerClient}. Broker clients (Redis, etc.) are out
+ * of scope here; bring your own, or your own implementation of
+ * {@link PubSubAdapter}, into `new Server({ pubsub: ... })`. To verify
+ * such an adapter against the contract, import `runAdapterConformance` from the
  * `@tundralibs/rpc/conformance` sub-path — it is kept off this barrel
  * because it pulls in a test framework, which browser and edge-worker
  * bundlers cannot resolve.
@@ -75,6 +76,8 @@ export {
 
 export {
   type AdapterCapabilities,
+  type BrokerClient,
+  BrokerPubSubAdapter,
   MemoryPubSubAdapter,
   PubSubAdapter,
   type Subscription,
