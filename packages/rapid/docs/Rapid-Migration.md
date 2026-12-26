@@ -147,6 +147,8 @@ cron.start();
 - **`app.start()` on Cloudflare Workers** rejects with compat's
   `UnsupportedRuntimeError`, not `RAPID_UNHANDLED`, and `app.fetch()` still
   serves after it.
+- **A reply that cannot be serialised** goes through `app.onError`, is a 500
+  `RAPID_RESPONSE_INVALID` instead of `RAPID_UNHANDLED`, and is counted as 5xx.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
 - **`server.versioning.default` is only for a request without a version.** A

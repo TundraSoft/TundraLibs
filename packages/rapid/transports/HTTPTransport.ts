@@ -187,7 +187,8 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   private readonly __finalizeBound = (
     ctx: HTTPContext<S>,
     started: number,
-  ): Response | Promise<Response> => this.__finalize(ctx, started);
+    thrown?: RapidError,
+  ): Response | Promise<Response> => this.__finalize(ctx, started, thrown);
 
   public get address(): string | null {
     return this.__server?.address ?? null;
@@ -1165,6 +1166,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   private __finalize(
     ctx: HTTPContext<S>,
     started: number,
+    thrown?: RapidError,
   ): Response | Promise<Response> {
     // Reply `cookies` apply right before respond(). SYNC-THROUGH: a plain
     // request (no reply cookies, or only unsigned ones) gets `undefined`
@@ -1180,15 +1182,15 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     try {
       signing = ctx._applyReplyCookies();
     } catch (error) {
-      return this.__errorResponse(ctx, error, started);
+      return this.__replyFailed(ctx, error, started, thrown);
     }
     if (signing !== undefined) {
       return signing.then(
-        () => this.__materialize(ctx, started),
-        (error) => this.__errorResponse(ctx, error, started),
+        () => this.__materialize(ctx, started, thrown),
+        (error) => this.__replyFailed(ctx, error, started, thrown),
       );
     }
-    return this.__materialize(ctx, started);
+    return this.__materialize(ctx, started, thrown);
   }
 
   /** `<ms>ms` since the request arrived — what `headers.responseTime` carries. */
@@ -1197,9 +1199,59 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   }
 
   /**
-   * Build the disclosure `Response` for a finalize-time failure (a reply-cookie
-   * apply or a respond()/serialization throw), through the same model the
-   * onion uses. Seeds from `ctx.responseHeaders` so headers already accumulated
+   * A reply that could not be finalized (a reply cookie, or a respond() /
+   * serialization throw) takes the error path a thrown error takes. When
+   * that path already ran, the hook is not asked again: its reply could not
+   * be sent, so the default envelope goes out.
+   */
+  private __replyFailed(
+    ctx: HTTPContext<S>,
+    error: unknown,
+    started: number,
+    thrown: RapidError | undefined,
+  ): Response | Promise<Response> {
+    // A middleware froze the context early: nothing can replace the reply.
+    if (ctx.responded) return this.__errorResponse(ctx, error, started);
+    const err = error instanceof RapidError
+      ? error
+      : new RapidError('RAPID_RESPONSE_INVALID', {
+        message: `${ctx.action}: the reply could not be sent`,
+        debug: {
+          message: error instanceof Error ? error.message : String(error),
+        },
+        cause: error instanceof Error ? error : undefined,
+      });
+    if (thrown === undefined) {
+      this._disclose(ctx, err);
+      return this.__finalize(ctx, started, err);
+    }
+    this._app.log.error('response finalization failed', {
+      requestId: ctx.requestId,
+      code: err.code,
+      stack: err.stack,
+    });
+    this._applyEnvelope(ctx, thrown);
+    let response: Response;
+    try {
+      response = this.__send(ctx, started);
+    } catch (again) {
+      return this.__errorResponse(ctx, again, started);
+    }
+    if (ctx.hasPendingCleanup) ctx.cleanup().catch(() => {});
+    return response;
+  }
+
+  /** Stamp the response time, last before the headers leave, and respond. */
+  private __send(ctx: HTTPContext<S>, started: number): Response {
+    if (this.__responseTimeHeader !== false && !ctx.responded) {
+      ctx.setHeader(this.__responseTimeHeader, this.__elapsed(started));
+    }
+    return ctx.respond();
+  }
+
+  /**
+   * Build the disclosure `Response` for a failure nothing else can answer,
+   * in the same model the onion uses. Seeds from `ctx.responseHeaders` so headers already accumulated
    * (a queued `Set-Cookie`, CORS/security headers) survive — the success path
    * keeps them, so the error path must too.
    */
@@ -1242,20 +1294,20 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   private __materialize(
     ctx: HTTPContext<S>,
     started: number,
+    thrown: RapidError | undefined,
   ): Response | Promise<Response> {
+    const early = ctx.responded;
     let response: Response;
     try {
-      // Stamped last, right before the headers leave: arrival to send.
-      if (this.__responseTimeHeader !== false && !ctx.responded) {
-        ctx.setHeader(this.__responseTimeHeader, this.__elapsed(started));
-      }
-      response = ctx.respond();
+      response = this.__send(ctx, started);
     } catch (error) {
-      // respond() itself failing (bad status, serialization) must NOT escape
-      // into the WebServer as a raw handler rejection — surface it through the
-      // same disclosure model, keeping the accumulated headers (see
-      // __errorResponse: a just-queued Set-Cookie must not vanish).
-      response = this.__errorResponse(ctx, error, started);
+      // Must NOT escape into the WebServer as a raw handler rejection.
+      if (early) {
+        response = this.__errorResponse(ctx, error, started);
+      } else {
+        ctx._reopen();
+        return this.__replyFailed(ctx, error, started, thrown);
+      }
     }
     // Cleanup (settle a still-in-flight body parse, unlink upload temp files)
     // runs AFTER the response — and must NOT delay it, as the client gains

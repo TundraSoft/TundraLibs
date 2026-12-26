@@ -512,6 +512,14 @@ export abstract class Context<
   }
 
   /**
+   * Lift the freeze after `respond()` threw: nothing was materialised, so
+   * an error reply may still replace the one that failed. @internal
+   */
+  public _reopen(): void {
+    this._responded = false;
+  }
+
+  /**
    * Subtype materialization ONLY — no lifecycle duties. Runs after the
    * base has frozen the context.
    */

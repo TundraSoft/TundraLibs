@@ -25,6 +25,13 @@ const REPLACED_BODY_HEADERS = [
   'last-modified',
 ] as const;
 
+/** The last step of an invocation; `thrown` is the error already disclosed. */
+type Finalize<C, R> = (
+  ctx: C,
+  started: number,
+  thrown?: RapidError,
+) => R | Promise<R>;
+
 /**
  * The invariant slice of every invocation, whatever the trigger. The
  * scratch-repo audit's D5 finding is the reason this is BASE-owned:
@@ -84,7 +91,7 @@ export abstract class Transport<
     dispatch: () => void | Promise<void>,
     parent?: unknown,
     attributes?: Record<string, string | number | boolean>,
-    finalize?: (ctx: C, started: number) => R | Promise<R>,
+    finalize?: Finalize<C, R>,
     /** The arrival clock — HTTP passes its own so `ms` matches `headers.responseTime`. */
     started?: number,
   ): R | Promise<R> {
@@ -222,7 +229,7 @@ export abstract class Transport<
    * so it runs on both the sync and async paths without allocating a
    * per-request closure on the happy path.
    */
-  private __disclose<C extends Context<S, unknown>>(
+  protected _disclose<C extends Context<S, unknown>>(
     ctx: C,
     error: unknown,
   ): RapidError {
@@ -272,52 +279,7 @@ export abstract class Transport<
       if (override !== undefined && override !== null) {
         ctx.response = override;
       } else {
-        const payload = err.payload(this._app.mode);
-        const content = typeof payload === 'object' && payload !== null
-          ? { ...payload, requestId: ctx.requestId }
-          : payload;
-        // HTML error page/fragment when `app.ui({ errorTemplate })`
-        // is set AND the representation resolves to HTML for this
-        // request — same disclosure payload, themed; the JSON
-        // envelope otherwise (and always off-HTTP). Isolated like
-        // the errorHook above: a throwing errorTemplate/layout/
-        // view projection must never break disclosure — logged,
-        // and the JSON envelope goes out instead (the outer catch
-        // would otherwise swallow it into an empty 204).
-        let htmlError: RapidContextResponse | undefined;
-        if (
-          ctx.type === 'HTTP' && typeof content === 'object' &&
-          content !== null
-        ) {
-          try {
-            htmlError = representError(
-              err.status,
-              content as Record<string, unknown>,
-              ctx as unknown as HTTPContext<S>,
-              this._app.mode,
-            );
-          } catch (templateError) {
-            this._app.log.error(
-              'errorTemplate render failed — using the JSON envelope',
-              {
-                requestId: ctx.requestId,
-                error: templateError instanceof Error
-                  ? templateError.message
-                  : String(templateError),
-              },
-            );
-          }
-        }
-        // The envelope replaces whatever body was committed — its
-        // representation headers (a file's type, compress's
-        // encoding, a range, an etag) describe bytes that are gone.
-        if (ctx.type === 'HTTP') {
-          const http = ctx as unknown as HTTPContext<S>;
-          for (const name of REPLACED_BODY_HEADERS) {
-            http.deleteHeader(name);
-          }
-        }
-        ctx.response = htmlError ?? { status: err.status, content };
+        this._applyEnvelope(ctx, err);
       }
     } catch {
       // The context was already finalized (a middleware called
@@ -327,15 +289,68 @@ export abstract class Transport<
     return err;
   }
 
+  /** Commit the default error envelope for `err`; no hook, no log. */
+  protected _applyEnvelope<C extends Context<S, unknown>>(
+    ctx: C,
+    err: RapidError,
+  ): void {
+    const payload = err.payload(this._app.mode);
+    const content = typeof payload === 'object' && payload !== null
+      ? { ...payload, requestId: ctx.requestId }
+      : payload;
+    // HTML error page/fragment when `app.ui({ errorTemplate })`
+    // is set AND the representation resolves to HTML for this
+    // request — same disclosure payload, themed; the JSON
+    // envelope otherwise (and always off-HTTP). Isolated like
+    // the errorHook above: a throwing errorTemplate/layout/
+    // view projection must never break disclosure — logged,
+    // and the JSON envelope goes out instead (the outer catch
+    // would otherwise swallow it into an empty 204).
+    let htmlError: RapidContextResponse | undefined;
+    if (
+      ctx.type === 'HTTP' && typeof content === 'object' &&
+      content !== null
+    ) {
+      try {
+        htmlError = representError(
+          err.status,
+          content as Record<string, unknown>,
+          ctx as unknown as HTTPContext<S>,
+          this._app.mode,
+        );
+      } catch (templateError) {
+        this._app.log.error(
+          'errorTemplate render failed — using the JSON envelope',
+          {
+            requestId: ctx.requestId,
+            error: templateError instanceof Error
+              ? templateError.message
+              : String(templateError),
+          },
+        );
+      }
+    }
+    // The envelope replaces whatever body was committed — its
+    // representation headers (a file's type, compress's
+    // encoding, a range, an etag) describe bytes that are gone.
+    if (ctx.type === 'HTTP') {
+      const http = ctx as unknown as HTTPContext<S>;
+      for (const name of REPLACED_BODY_HEADERS) {
+        http.deleteHeader(name);
+      }
+    }
+    ctx.response = htmlError ?? { status: err.status, content };
+  }
+
   /** Run optional finalization and emit the access log line. */
   private __finish<C extends Context<S, unknown>, R>(
     ctx: C,
     started: number,
     thrown: RapidError | undefined,
-    finalize?: (ctx: C, started: number) => R | Promise<R>,
+    finalize?: Finalize<C, R>,
   ): R | Promise<R> {
     const out = finalize !== undefined
-      ? finalize(ctx, started)
+      ? finalize(ctx, started, thrown)
       : (undefined as R);
     if (isThenable(out)) {
       return (out as Promise<R>).then((sent) => {
@@ -355,7 +370,7 @@ export abstract class Transport<
     dispatch: () => void | Promise<void>,
     parent?: unknown,
     attributes?: Record<string, string | number | boolean>,
-    finalize?: (ctx: C, started: number) => R | Promise<R>,
+    finalize?: Finalize<C, R>,
     started: number = performance.now(),
   ): R | Promise<R> {
     return ambient.run(
@@ -383,7 +398,7 @@ export abstract class Transport<
                 await (chain !== undefined ? chain(ctx, dispatch) : dispatch());
               });
             } catch (error) {
-              thrown = this.__disclose(ctx, error);
+              thrown = this._disclose(ctx, error);
             }
             return await this.__finish(ctx, started, thrown, finalize);
           })();
@@ -403,13 +418,13 @@ export abstract class Transport<
             return (ran as Promise<void>).then(
               () => this.__finish(ctx, started, undefined, finalize),
               (error) => {
-                const err = this.__disclose(ctx, error);
+                const err = this._disclose(ctx, error);
                 return this.__finish(ctx, started, err, finalize);
               },
             );
           }
         } catch (error) {
-          thrown = this.__disclose(ctx, error);
+          thrown = this._disclose(ctx, error);
         }
         return this.__finish(ctx, started, thrown, finalize);
       },
