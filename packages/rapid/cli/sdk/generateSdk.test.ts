@@ -7,26 +7,23 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { isDeno } from '@tundralibs/compat/runtime';
-import { makeDir, removeDir, writeTextFile } from '@tundralibs/compat/file';
+import {
+  makeDir,
+  readTextFile,
+  removeDir,
+  writeTextFile,
+} from '@tundralibs/compat/file';
 import { Guardian } from '@tundralibs/guardian';
 import { Application } from '../../Application.ts';
-import {
-  GET,
-  header,
-  Module,
-  param,
-  PATCH,
-  payload,
-  POST,
-  query,
-} from '../../decorators/mod.ts';
+import { header, param, payload, query } from '../../binders/mod.ts';
 import {
   assembleOpenApi,
   mountedDocumentOptions,
   openapi,
 } from '../../endpoints/openapi.ts';
 import { RapidError } from '../../errors/mod.ts';
-import type { RapidContextResponse } from '../../types/mod.ts';
+import { sdkCommand } from '../commands/sdk.ts';
+import { run as cli } from '../mod.ts';
 import { generateSdk } from './generateSdk.ts';
 
 const UUID = '6f1c2f6e-8a57-4a39-9d1b-3f6a0c9a2b11';
@@ -44,128 +41,116 @@ const Search = Guardian.object({
   role: Guardian.enum(['admin', 'user'] as const).optional(),
 });
 
-@Module('Users', { prefix: '/users' })
-class Users {
-  @GET('/', { bind: [query(Search)], response: Guardian.array(User) })
-  list(search: { role?: 'admin' | 'user' }): RapidContextResponse {
-    return {
-      content: [{ id: UUID, name: 'Ada', role: search.role ?? 'user' }],
-    };
-  }
+const op = (operationId: string, more: { security?: string[] } = {}) => ({
+  openapi: { operationId, ...more },
+});
 
-  @GET('/:id:', {
+function users(app: Application): void {
+  const group = app.group('/users');
+  group.get(
+    '/',
+    {
+      ...op('Users_list'),
+      bind: [query(Search)],
+      response: Guardian.array(User),
+    },
+    (search) => ({
+      content: [{ id: UUID, name: 'Ada', role: search.role ?? 'user' }],
+    }),
+  );
+  group.get('/:id:', {
+    ...op('Users_find'),
     bind: [param('id', Guardian.string().uuid())],
     response: User,
-  })
-  find(id: string): RapidContextResponse {
+  }, (id) => {
     throw new RapidError('RAPID_NOT_FOUND', { details: { id } });
-  }
-
-  @GET('/tenant', { bind: [header('x-tenant')] })
-  tenant(tenant: string | null): RapidContextResponse {
-    return { content: { tenant } };
-  }
-
-  @GET('/paged', { paging: true })
-  paged(): RapidContextResponse {
-    return { content: [{ n: 1 }], paging: { total: 41 } };
-  }
-
-  @GET('/unwindowed', { paging: true })
-  unwindowed(): RapidContextResponse {
-    return { content: [] };
-  }
-
-  @PATCH('/:id:', {
+  });
+  group.get(
+    '/tenant',
+    { ...op('Users_tenant'), bind: [header('x-tenant')] },
+    (tenant) => ({ content: { tenant } }),
+  );
+  group.get('/paged', {
+    openapi: { operationId: 'Users_paged', paging: true },
+  }, () => ({ content: [{ n: 1 }], paging: { total: 41 } }));
+  group.get('/unwindowed', {
+    openapi: { operationId: 'Users_unwindowed', paging: true },
+  }, () => ({ content: [] }));
+  group.patch('/:id:', {
+    ...op('Users_update'),
     bind: [param('id'), payload(NewUser.partial())],
     response: Guardian.object({ user: User.nullable() }),
-  })
-  update(_id: string, _changes: unknown): RapidContextResponse {
-    return { content: { user: null } };
-  }
-
-  @POST('/', { bind: [payload(NewUser)], response: User })
-  create(body: { name: string; role: 'admin' | 'user' }): RapidContextResponse {
-    return { content: { id: UUID, ...body } };
-  }
+  }, () => ({ content: { user: null } }));
+  group.post(
+    '/',
+    { ...op('Users_create'), bind: [payload(NewUser)], response: User },
+    (body) => ({ content: { id: UUID, ...body } }),
+  );
 }
 
-@Module('Vault', { prefix: '/vault' })
-class Vault {
-  @GET('/token', { security: ['bearerAuth'] })
-  token(): RapidContextResponse {
-    return { content: {} };
-  }
-
-  @GET('/open', { security: [] })
-  open(): RapidContextResponse {
-    return { content: {} };
-  }
-
-  @GET('/keys', { security: ['headerKey', 'queryKey', 'cookieKey'] })
-  keys(): RapidContextResponse {
-    return { content: {} };
-  }
+function vault(app: Application): void {
+  const none = () => ({ content: {} });
+  app.group('/vault')
+    .get('/token', op('Vault_token', { security: ['bearerAuth'] }), none)
+    .get('/open', op('Vault_open', { security: [] }), none)
+    .get(
+      '/keys',
+      op('Vault_keys', { security: ['headerKey', 'queryKey', 'cookieKey'] }),
+      none,
+    );
 }
 
-@Module('Files', { prefix: '/files' })
-class Files {
-  @GET('/note', { response: 'text' })
-  note(): RapidContextResponse {
-    return { content: 'hello' };
-  }
-
-  @GET('/raw', { response: 'bytes' })
-  raw(): RapidContextResponse {
-    return { content: new Uint8Array([1, 2, 3]) };
-  }
-
-  @GET('/feed', { response: 'stream', security: [] })
-  feed(): RapidContextResponse {
-    return {
+function files(app: Application): void {
+  app.group('/files')
+    .get('/note', { ...op('Files_note'), response: 'text' }, () => ({
+      content: 'hello',
+    }))
+    .get('/raw', { ...op('Files_raw'), response: 'bytes' }, () => ({
+      content: new Uint8Array([1, 2, 3]),
+    }))
+    .get('/feed', {
+      ...op('Files_feed', { security: [] }),
+      response: 'stream',
+    }, () => ({
       content: new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(new Uint8Array([4, 5]));
           controller.close();
         },
       }),
-    };
-  }
-
-  @GET('/missing', { response: 'bytes' })
-  missing(): RapidContextResponse {
-    throw new RapidError('RAPID_NOT_FOUND');
-  }
-
-  @POST('/purge', { response: 'none' })
-  purge(): RapidContextResponse {
-    return { status: 204, content: '' };
-  }
-
-  @GET('/latest', { response: 'redirect' })
-  latest(): RapidContextResponse {
-    return { content: '', redirect: '/files/raw' };
-  }
-
-  @POST('/upload', {
-    response: { status: 201, body: Guardian.object({ id: Guardian.string() }) },
-  })
-  upload(): RapidContextResponse {
-    return { status: 201, content: { id: 'f-1' } };
-  }
-
-  @GET('/report', { response: { type: 'text/csv', body: 'text' } })
-  report(): RapidContextResponse {
-    return {
+    }))
+    .get('/missing', { ...op('Files_missing'), response: 'bytes' }, () => {
+      throw new RapidError('RAPID_NOT_FOUND');
+    })
+    .post('/purge', { ...op('Files_purge'), response: 'none' }, () => ({
+      status: 204,
+      content: '',
+    }))
+    .get('/latest', { ...op('Files_latest'), response: 'redirect' }, () => ({
+      content: '',
+      redirect: '/files/raw',
+    }))
+    .post('/upload', {
+      ...op('Files_upload'),
+      response: {
+        status: 201,
+        body: Guardian.object({ id: Guardian.string() }),
+      },
+    }, () => ({ status: 201, content: { id: 'f-1' } }))
+    .get('/report', {
+      ...op('Files_report'),
+      response: { type: 'text/csv', body: 'text' },
+    }, () => ({
       content: 'id,total\n1,40\n',
       headers: { 'content-type': 'text/csv' },
-    };
-  }
-
-  @GET('/badge', { response: { type: 'image/svg+xml', body: 'text' } })
-  badge(): RapidContextResponse {
-    return { content: '<svg/>', headers: { 'content-type': 'image/svg+xml' } };
-  }
+    }))
+    .get('/badge', {
+      ...op('Files_badge'),
+      response: { type: 'image/svg+xml', body: 'text' },
+    }, () => ({
+      content: '<svg/>',
+      headers: { 'content-type': 'image/svg+xml' },
+    }));
 }
 
 type Fetch = typeof globalThis.fetch;
@@ -261,7 +246,7 @@ describe('rapid.cli sdk generateSdk', () => {
       name: 'sdk-demo',
       logger: { handlers: [] },
     });
-    app.module(new Users());
+    users(app);
     const sent: string[] = [];
     const { client, entry, dispose } = await build(app, async (input, init) => {
       const request = new Request(input as string, init);
@@ -351,7 +336,7 @@ describe('rapid.cli sdk generateSdk', () => {
       name: 'sdk-demo',
       logger: { handlers: [] },
     });
-    app.module(new Users());
+    users(app);
     let reply: [number, unknown] = [200, {}];
     const { client, dispose } = await build(
       app,
@@ -387,7 +372,7 @@ describe('rapid.cli sdk generateSdk', () => {
       name: 'sdk-auth',
       logger: { handlers: [] },
     });
-    app.module(new Vault());
+    vault(app);
     app.get(
       '/openapi.json',
       openapi({
@@ -468,7 +453,7 @@ describe('rapid.cli sdk generateSdk', () => {
       name: 'sdk-servers',
       logger: { handlers: [] },
     });
-    app.module(new Users());
+    users(app);
     app.get(
       '/openapi.json',
       openapi({
@@ -563,7 +548,7 @@ describe('rapid.cli sdk generateSdk', () => {
       name: 'sdk-paged',
       logger: { handlers: [] },
     });
-    app.module(new Users());
+    users(app);
     try {
       const schemas = generateSdk(
         assembleOpenApi(app, {}, new Map(), ''),
@@ -582,7 +567,7 @@ describe('rapid.cli sdk generateSdk', () => {
       mode: 'DEVELOPMENT',
       logger: { handlers: [] },
     });
-    app.module(new Files());
+    files(app);
     const { client, entry, dispose } = await build(
       app,
       async (input, init) =>
@@ -647,5 +632,118 @@ describe('rapid.cli sdk generateSdk', () => {
       Error,
       'give the route an operationId',
     );
+  });
+});
+
+type VersionedClient = {
+  getPostsId(id: string): Promise<unknown>;
+  getAuthors(): Promise<unknown>;
+};
+
+describe('rapid.cli sdk api version', () => {
+  const tmp = new URL('./tmp-version/', import.meta.url);
+
+  /** An entry module with one path at v1 and v2, and one at v1 only. */
+  async function entry(name: string, versioning: string): Promise<URL> {
+    await makeDir(tmp.pathname, { recursive: true });
+    const file = new URL(`${name}-${Date.now()}.mts`, tmp);
+    const application = new URL('../../Application.ts', import.meta.url).href;
+    await writeTextFile(
+      file.pathname,
+      [
+        `import { Application } from '${application}';`,
+        `import { Guardian } from '@tundralibs/guardian';`,
+        `export const app = await Application.initialize({ name: '${name}', logger: { handlers: [] }, server: { versioning: ${versioning} } });`,
+        `app.get('/posts/:id:', { version: 'v1', response: Guardian.object({ title: Guardian.string() }) }, () => ({ content: { title: 'old' } }));`,
+        `app.get('/posts/:id:', { version: 'v2', response: Guardian.object({ heading: Guardian.string() }) }, () => ({ content: { heading: 'new' } }));`,
+        `app.get('/authors', { version: 'v1' }, () => ({ content: ['ada'] }));`,
+      ].join('\n'),
+    );
+    return file;
+  }
+
+  /** Generate with `sdkCommand` or the CLI, and bind the client to the app. */
+  async function generate(file: URL, apiVersion?: string) {
+    const out = new URL(`${file.href}.${apiVersion ?? 'default'}.sdk/`);
+    const code = apiVersion === undefined
+      ? await sdkCommand(
+        file.pathname,
+        { out: out.pathname, name: 'Demo' },
+        () => {},
+      )
+      : await cli({
+        _: ['sdk', file.pathname],
+        out: out.pathname,
+        name: 'Demo',
+        'api-version': apiVersion,
+      });
+    asserts.assertEquals(code, 0);
+    const { app } = await import(file.href) as { app: Application };
+    const mod = await import(new URL('mod.ts', out).href) as {
+      Demo: new (options: Record<string, unknown>) => VersionedClient;
+    };
+    const client = new mod.Demo({ baseURL: 'http://rapid.test' });
+    (client as unknown as { _fetch: Fetch })._fetch = async (input, init) =>
+      await app.fetch(new Request(input as string, init));
+    return {
+      client,
+      source: await readTextFile(new URL('Demo.ts', out).pathname),
+    };
+  }
+
+  const dispose = () => removeDir(tmp.pathname, { recursive: true });
+
+  it("a client has one version's schemas: the app's default unheaded, or --api-version with its header", async () => {
+    try {
+      const file = await entry('header', `{ default: 'v1' }`);
+      const byDefault = await generate(file);
+      asserts.assertEquals(await byDefault.client.getPostsId('7'), {
+        title: 'old',
+      });
+      asserts.assertEquals(byDefault.source.includes('x-api-version'), false);
+      asserts.assertEquals(await byDefault.client.getAuthors(), ['ada']);
+
+      const v2 = await generate(file, 'v2');
+      asserts.assertEquals(await v2.client.getPostsId('7'), { heading: 'new' });
+      // Only v1 declares /authors: the server answers v2 there with a 404.
+      asserts.assertEquals('getAuthors' in v2.client, false);
+    } finally {
+      await dispose();
+    }
+  });
+
+  it('sends the version the way the app reads it: a named header, Accept or the path', async () => {
+    try {
+      for (
+        const [name, versioning] of [
+          ['named', `{ identifier: 'x-shop-version' }`],
+          ['accept', `{ mode: 'accept', identifier: 'shop' }`],
+          ['path', `{ mode: 'path' }`],
+        ] as const
+      ) {
+        const { client } = await generate(await entry(name, versioning), 'v2');
+        asserts.assertEquals(
+          await client.getPostsId('7'),
+          { heading: 'new' },
+          name,
+        );
+      }
+    } finally {
+      await dispose();
+    }
+  });
+
+  it('refuses a versioned app with no version to pick, and a version no route declares', async () => {
+    try {
+      const out = new URL('out/', tmp).pathname;
+      const open = await entry('open', `{}`);
+      asserts.assertEquals(await sdkCommand(open.pathname, { out }), 1);
+      asserts.assertEquals(
+        await sdkCommand(open.pathname, { out, apiVersion: 'v9' }),
+        1,
+      );
+    } finally {
+      await dispose();
+    }
   });
 });

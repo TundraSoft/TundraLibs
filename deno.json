@@ -103,7 +103,6 @@
       "coverage",
       "docs",
       "**/fixtures/**",
-      "**/examples/**",
       "./backup"
     ]
   },

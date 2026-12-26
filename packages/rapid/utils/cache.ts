@@ -13,6 +13,7 @@ import type { Slogger } from '@tundralibs/slogger';
 import { CTX_READ } from '../context/Context.ts';
 import type { HTTPContext } from '../context/HTTPContext.ts';
 import { RapidError } from '../errors/mod.ts';
+import { meterAction } from './Meter.ts';
 import { isStreamBody } from './streams.ts';
 import type {
   RapidBinder,
@@ -84,7 +85,7 @@ const covered = (key: readonly RapidBinder[]): number =>
  * @throws {RapidError} RAPID_CONFIG — a non-GET route, `seconds` not a
  *   positive number, a `key` that is not an array of binders, or a key
  *   binder whose source cannot key a reply (`payload`, `session`,
- *   `connection`); with `binds` (a decorated route's own binders), one
+ *   `connection`); with `binds` (the route's own binders), one
  *   that reads a channel the key does not carry.
  */
 export function assertRouteCache(
@@ -170,18 +171,85 @@ export const describeCache = (cache: RapidRouteCache): string =>
   `${cache.seconds}s${(cache.key ?? []).map((b) => ` +${b.source}`).join('')}`;
 
 /** Key prefix for every entry of one action — what `invalidate({ prefix })` takes. */
-export const cachePrefix = (source: string): string => `rapid:${source}:`;
+const cachePrefix = (source: string): string => `rapid:${source}:`;
 
-/** Routes whose uncovered reads were already reported — one warning per route per process. */
+/** What was already reported — one warning of a kind per route per process. */
 const warned = new Set<string>();
 
 /** The misses being filled right now, per store: key → what gets stored. */
 const FLIGHTS = new WeakMap<RapidCacheStore, Map<string, Promise<unknown>>>();
 
+/** One running miss: `stale` once an invalidation overtook it, `writing` while its reply goes to the store. */
+type Run = { id: string; stale: boolean; writing?: Promise<unknown> };
+
+/** Every miss running right now, per store — a caller that runs beside a flight included. */
+const RUNS = new WeakMap<RapidCacheStore, Set<Run>>();
+
+const runsOf = (store: RapidCacheStore): Set<Run> => {
+  let runs = RUNS.get(store);
+  if (runs === undefined) RUNS.set(store, runs = new Set());
+  return runs;
+};
+
 const flightsOf = (store: RapidCacheStore): Map<string, Promise<unknown>> => {
   let flights = FLIGHTS.get(store);
   if (flights === undefined) FLIGHTS.set(store, flights = new Map());
   return flights;
+};
+
+/**
+ * Drop every entry of `action`. A miss of it still running in this process
+ * read what is being invalidated: it stores nothing, and nobody joins it any
+ * more. One already writing is waited for, so the drop comes after it.
+ */
+export async function invalidateRoute(
+  store: RapidCacheStore,
+  action: string,
+): Promise<void> {
+  const prefix = cachePrefix(action);
+  const flights = flightsOf(store);
+  const writing: Promise<unknown>[] = [];
+  for (const run of runsOf(store)) {
+    if (!run.id.startsWith(prefix)) continue;
+    run.stale = true;
+    flights.delete(run.id);
+    if (run.writing !== undefined) writing.push(run.writing);
+  }
+  await Promise.all(writing);
+  await store.invalidate({ prefix });
+}
+
+/**
+ * A stored reply. `atDefault` names the state keys its handler read while they
+ * held the app's default; `shared` those that are the default's own object,
+ * which a write changes for everyone, with a digest of their content.
+ */
+type Stored = {
+  atDefault?: (string | null)[];
+  shared?: { keys: (string | null)[]; digest: string };
+};
+
+/** Each cached route's last digest: shared values rarely change between two requests. */
+const DIGESTS = new WeakMap<
+  RapidRouteCache,
+  { text: string; digest: string }
+>();
+
+/** State values as one digest: the store never holds the values. */
+const digestOf = async (
+  route: RapidRouteCache,
+  values: readonly string[],
+): Promise<string> => {
+  const text = JSON.stringify(values);
+  const last = DIGESTS.get(route);
+  if (last?.text === text) return last.digest;
+  const bytes = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)),
+  );
+  const digest = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  DIGESTS.set(route, { text, digest });
+  return digest;
 };
 
 /**
@@ -193,9 +261,17 @@ const flightsOf = (store: RapidCacheStore): Map<string, Promise<unknown>> => {
  * that read a channel the key does not carry (`ctx.auth` with no
  * `auth()` key binder, …) is served uncached — a warning in PRODUCTION,
  * a `RAPID_CONFIG` throw in DEVELOPMENT, so the mistake surfaces where
- * it is made. Store failures are logged and never fail the request.
+ * it is made. So is one that read a `state` value this request set, unless
+ * the key carries it: a reply is kept only when what it read was the app's
+ * default, and a request whose own value is another runs `work` instead of
+ * taking it. A reply whose handler read the error in `ctx.authFailed` is not
+ * stored either, without a warning. Store failures are logged and never fail
+ * the request.
  * Requests that miss one key at the same moment share one run of `work`,
  * per store and per process: the others answer from what that run stored.
+ * The meter counts each call whose answer or `work` was reached, once: `hit`,
+ * `miss` or `uncached`. In DEVELOPMENT the same word is the reply's
+ * `rapid-cache` header.
  *
  * @throws {RapidError} RAPID_CACHE_UNBOUND when no store is bound (the
  *   boot check makes this unreachable in a started app).
@@ -226,6 +302,9 @@ export async function cached<T>(
     });
   }
   const key = spec.cache.key ?? [];
+  const keyedState = new Set(
+    key.filter((b) => b.source === 'state').map((b) => b.name),
+  );
   const extras = await Promise.all(key.map((b) => spec.bind(b)));
   // A BigInt (pact's grant masks, in an `auth()` key) has no JSON form.
   const id = `${cachePrefix(spec.source)}${ctx.surface}:${
@@ -238,14 +317,17 @@ export async function cached<T>(
       (_, value) => typeof value === 'bigint' ? `${value}n` : value,
     )
   }`;
-  const write = async (projection: unknown): Promise<void> => {
+  /** Whether the store took it. */
+  const write = async (projection: unknown): Promise<boolean> => {
     try {
       await store.write(id, projection, spec.cache.seconds);
+      return true;
     } catch (error) {
       host.log.warn(`cache write failed for ${spec.source}`, {
         requestId: ctx.requestId,
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   };
   let hit: unknown;
@@ -257,7 +339,8 @@ export async function cached<T>(
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  if (hit !== undefined) return fromStore(hit);
+  const own = hit === undefined ? undefined : await serve(hit);
+  if (own !== undefined) return own.value;
   // A miss another request is already filling: wait for what that one
   // stores and answer from it, exactly as a hit a moment later would.
   // When it stores nothing (it failed, or its reply is not one to keep),
@@ -266,7 +349,8 @@ export async function cached<T>(
   const flying = flights.get(id);
   if (flying !== undefined) {
     const stored = await flying;
-    return stored !== undefined ? fromStore(stored) : (await fill()).value;
+    const shared = stored === undefined ? undefined : await serve(stored);
+    return (shared ?? await fill()).value;
   }
   const filling = fill();
   const flight = filling.then((filled) => filled.stored, () => undefined);
@@ -274,33 +358,82 @@ export async function cached<T>(
   try {
     return (await filling).value;
   } finally {
-    flights.delete(id);
+    // An invalidation may have let a newer flight take the place.
+    if (flights.get(id) === flight) flights.delete(id);
+  }
+
+  function warnOnce(about: string, message: string): void {
+    if (warned.has(about)) return;
+    warned.add(about);
+    host.log.warn(message, { action: spec.source });
+  }
+
+  /** The stored reply, unless it was built from other state than this request's. */
+  async function serve(stored: unknown): Promise<{ value: T } | undefined> {
+    const { atDefault = [], shared, ...reply } = stored as Stored;
+    if (!ctx._atDefault(atDefault, keyedState)) return undefined;
+    if (
+      shared !== undefined &&
+      await digestOf(spec.cache, ctx._sharedState(shared.keys)) !==
+        shared.digest
+    ) return undefined;
+    const value = fromStore(reply);
+    count('hit');
+    return { value };
+  }
+
+  function count(result: 'hit' | 'miss' | 'uncached'): void {
+    ctx.meter?.cache(meterAction(ctx), result);
+    // Set after `work`, so it is never part of what is stored. A part's
+    // headers are discarded, so a composed page never carries it.
+    if (host.mode === 'DEVELOPMENT' && !ctx.responded) {
+      ctx.setHeader('rapid-cache', result);
+    }
   }
 
   /** Run `work`; `stored` is what was written under the key, if anything. */
   async function fill(): Promise<{ value: T; stored?: unknown }> {
+    const run: Run = { id, stale: false };
+    const runs = runsOf(store!);
+    runs.add(run);
+    let written = false;
+    try {
+      const { value, stored } = await produce();
+      if (stored === undefined || run.stale) return { value };
+      const writing = write(stored);
+      run.writing = writing;
+      written = await writing;
+      return run.stale ? { value } : { value, stored };
+    } finally {
+      runs.delete(run);
+      count(written ? 'miss' : 'uncached');
+    }
+  }
+
+  /** Run `work`; `stored` is what may be written under the key, if anything. */
+  async function produce(): Promise<{ value: T; stored?: unknown }> {
     if (!spec.checkReads) {
       const value = await work();
-      const projection = storable(value);
-      if (projection !== undefined) await write(projection);
-      return { value, stored: projection };
+      return { value, stored: storable(value) };
     }
     ctx._resetReads();
     let value: T;
-    let stateReads: string[];
+    let state: ReturnType<typeof ctx._takeStateReads>;
+    let earlyMemo: boolean;
     let named: { headers: string[]; cookies: string[] };
     try {
       value = await work();
     } finally {
-      stateReads = ctx._takeStateReads();
+      state = ctx._takeStateReads(keyedState);
       named = ctx._takeNamedReads();
+      earlyMemo = ctx._takeEarlyMemo();
     }
     const projection = storable(value);
     if (projection === undefined) return { value };
     // Headers and cookies are judged by name below; every other channel by
     // whether the key carries it at all.
     const uncovered = ctx._readChannels & ~covered(key) &
-      ~(CTX_READ.HEADERS | CTX_READ.COOKIES);
+      ~(CTX_READ.HEADERS | CTX_READ.COOKIES | CTX_READ.AUTH_FAILED);
     const keyedHeaders = namesOf(key, 'header');
     const keyedCookies = namesOf(key, 'cookie');
     const unkeyedNames = [
@@ -314,10 +447,7 @@ export async function cached<T>(
     // A request-scoped state key (one this request's middleware set — a
     // tenant, the rows it loaded) is per caller like ctx.auth: read raw, it
     // must be in the key by NAME, or one caller's reply serves the next.
-    const keyedState = new Set(
-      key.filter((b) => b.source === 'state').map((b) => b.name),
-    );
-    const unkeyedState = stateReads.filter((k) => !keyedState.has(k));
+    const unkeyedState = [...state.scoped];
     if (
       uncovered !== 0 || unkeyedState.length > 0 || unkeyedNames.length > 0
     ) {
@@ -334,14 +464,43 @@ export async function cached<T>(
           details: { action: spec.source, read },
         });
       }
-      if (!warned.has(spec.source)) {
-        warned.add(spec.source);
-        host.log.warn(message, { action: spec.source });
-      }
+      warnOnce(spec.source, message);
       return { value };
     }
-    await write(projection);
-    return { value, stored: projection };
+    // The reply tells of an auth outage: true for this request, not for one
+    // after auth is back. Not a mistake in the route, so nothing is reported.
+    if ((ctx._readChannels & CTX_READ.AUTH_FAILED) !== 0) return { value };
+    // No binder can key it, so there is nothing to refuse the route for.
+    if (earlyMemo) {
+      warnOnce(
+        `${spec.source} memo`,
+        `${spec.source} is cached but its handler took a ctx.memo() value loaded before it ran — served uncached; load the value in the handler`,
+      );
+      return { value };
+    }
+    if (state.opaque.length > 0) {
+      warnOnce(
+        `${spec.source} state`,
+        `${spec.source} is cached but its handler read ctx state ${
+          state.opaque.join(', ')
+        }, which cannot be compared with the default state — served uncached`,
+      );
+      return { value };
+    }
+    const { atDefault, shared } = state;
+    const stored: Stored = {
+      ...projection,
+      ...(atDefault.length > 0 ? { atDefault } : {}),
+      ...(shared.size > 0
+        ? {
+          shared: {
+            keys: [...shared.keys()],
+            digest: await digestOf(spec.cache, [...shared.values()]),
+          },
+        }
+        : {}),
+    };
+    return { value, stored };
   }
 }
 
@@ -368,6 +527,9 @@ export function storableReply(
       ? reply.headers
       : Object.entries(reply.headers ?? {})),
   ]);
+  if (Object.keys(headers).some((n) => n.toLowerCase() === 'set-cookie')) {
+    return undefined;
+  }
   return {
     content: reply.content,
     ...(reply.status !== undefined ? { status: reply.status } : {}),

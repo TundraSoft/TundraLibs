@@ -25,16 +25,6 @@ export type MeterSample = {
   start: number;
 };
 
-/** One job run's outcome, as {@link Meter.job} records it. */
-export type MeterJobSample = {
-  job: string;
-  outcome: 'ok' | 'failed' | 'skipped' | 'overlap';
-  /** Handler wall time in milliseconds (absent for an `overlap` skip). */
-  durationMs?: number;
-  /** Scheduled → fired in milliseconds. */
-  driftMs?: number;
-};
-
 /** The resolved family switches. */
 export type MeterFamilies = Readonly<Required<RapidApplicationMetricsOptions>>;
 
@@ -54,15 +44,11 @@ const LATENCY_BUCKETS_MS = [
   5000,
   10000,
 ];
-/** Job wall time, milliseconds — jobs run longer than requests. */
-const JOB_BUCKETS_MS = [10, 50, 100, 500, 1000, 5000, 15000, 60000, 300000];
-/** Scheduler drift, milliseconds. */
-const DRIFT_BUCKETS_MS = [1, 10, 100, 1000, 5000, 60000];
 /** Pre-allocated HTTP status classes (`0xx`–`5xx`). */
 const STATUS_CLASSES = ['0xx', '1xx', '2xx', '3xx', '4xx', '5xx'] as const;
 
 /**
- * The `action` label for a context: the route / command / job pattern,
+ * The `action` label for a context: the route / command pattern,
  * or `<method> <unmatched>` for an HTTP request no route matched — its
  * `action` is then the raw pathname, which must never become a label.
  */
@@ -80,8 +66,8 @@ export function meterAction(
 /**
  * Records framework metrics into a metro-man registry. Every recorder is
  * a no-op for a family that is off. Labels stay low-cardinality:
- * `transport`, the route/command/job pattern `action`, the `2xx..5xx`
- * status class, a registered error `code`, a job or channel name.
+ * `transport`, the route/command pattern `action`, the `2xx..5xx`
+ * status class, a registered error `code`, a channel name.
  */
 export class Meter {
   /** The underlying registry — `collect('PROMETHEUS' | 'JSON')`; register app metrics here. */
@@ -94,9 +80,6 @@ export class Meter {
   private readonly __inflight?: Gauge;
   private readonly __errors?: Counter;
   private readonly __codes?: Counter;
-  private readonly __jobRuns?: Counter;
-  private readonly __jobDuration?: Histogram;
-  private readonly __jobDrift?: Histogram;
   private readonly __upgrades?: Counter;
   private readonly __subscriptions?: Counter;
   private readonly __publishes?: Counter;
@@ -105,17 +88,18 @@ export class Meter {
   private readonly __uploads?: Counter;
   private readonly __representations?: Counter;
   private readonly __static?: Counter;
+  private readonly __cache?: Counter;
 
   /** Build a meter; every family defaults to on. */
   constructor(options: RapidApplicationMetricsOptions = {}) {
     this.families = Object.freeze({
       requests: options.requests !== false,
       errors: options.errors !== false,
-      jobs: options.jobs !== false,
       sockets: options.sockets !== false,
       middleware: options.middleware !== false,
       bodies: options.bodies !== false,
       ui: options.ui !== false,
+      cache: options.cache !== false,
     });
     const r = this.registry;
     if (this.families.requests) {
@@ -141,22 +125,6 @@ export class Meter {
       this.__codes = r.counter({
         name: 'rapid_error_codes_total',
         help: 'Disclosed errors by registered code and transport.',
-      });
-    }
-    if (this.families.jobs) {
-      this.__jobRuns = r.counter({
-        name: 'rapid_job_runs_total',
-        help: 'Job runs by name and outcome (ok, failed, skipped, overlap).',
-      });
-      this.__jobDuration = r.histogram({
-        name: 'rapid_job_duration_ms',
-        help: 'Job wall time in milliseconds.',
-        buckets: JOB_BUCKETS_MS,
-      });
-      this.__jobDrift = r.histogram({
-        name: 'rapid_job_drift_ms',
-        help: 'Scheduled-to-fired drift in milliseconds.',
-        buckets: DRIFT_BUCKETS_MS,
       });
     }
     if (this.families.sockets) {
@@ -198,6 +166,12 @@ export class Meter {
         name: 'rapid_static_requests_total',
         help:
           'Static file requests by event (hit, not_modified, range, unsatisfiable, miss).',
+      });
+    }
+    if (this.families.cache) {
+      this.__cache = r.counter({
+        name: 'rapid_cache_total',
+        help: 'Cached routes by action and result (hit, miss, uncached).',
       });
     }
   }
@@ -291,19 +265,6 @@ export class Meter {
     this.__codes?.inc({ code, transport });
   }
 
-  /** Record a job run (or an `overlap` skip, which has no duration). */
-  public job(sample: MeterJobSample): void {
-    if (this.__jobRuns === undefined) return;
-    const { job, outcome } = sample;
-    this.__jobRuns.inc({ job, outcome });
-    if (sample.durationMs !== undefined) {
-      this.__jobDuration!.observe(sample.durationMs, { job });
-    }
-    if (sample.driftMs !== undefined) {
-      this.__jobDrift!.observe(sample.driftMs, { job });
-    }
-  }
-
   /** Record a websocket upgrade decision. */
   public upgrade(result: 'accepted' | 'refused'): void {
     this.__upgrades?.inc({ result });
@@ -347,6 +308,11 @@ export class Meter {
     event: 'hit' | 'not_modified' | 'range' | 'unsatisfiable' | 'miss',
   ): void {
     this.__static?.inc({ event });
+  }
+
+  /** Record how a cached route was answered (`action` from {@link meterAction}). */
+  public cache(action: string, result: 'hit' | 'miss' | 'uncached'): void {
+    this.__cache?.inc({ action, result });
   }
 
   /** Serialize every metric — `'PROMETHEUS'` text or a `'JSON'` object. */

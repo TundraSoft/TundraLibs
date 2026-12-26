@@ -2,11 +2,10 @@
  * @fileoverview `buildOpenApi` — assemble an OpenAPI 3.0.3 document from
  * the app's registered routes and their attached metadata. Pure and
  * cacheable (the `openapi()` endpoint caches per version); never runs on
- * the request path. Decorated routes contribute summary/description,
- * tags (the owning module's name by default), an operation id, security
- * requirements, the request-body schema (`payload(Schema)`) and the
- * response schema (`response: Schema`); function routes contribute a bare
- * path. Every route references one shared error-envelope component.
+ * the request path. A route contributes its path, what its `openapi` option
+ * says (summary, description, tags, operation id, security), the
+ * request-body schema (`payload(Schema)`) and the response schema
+ * (`response: Schema`). Every route references one shared error-envelope component.
  *
  * @module
  */
@@ -15,6 +14,7 @@ import { RAPID_ERROR_CODES, RapidError } from '../errors/mod.ts';
 import type { RapidRouteEntry } from '../types/mod.ts';
 import {
   bodyOf,
+  documentedBody,
   isReply,
   isResponseKind,
   responseFor,
@@ -190,7 +190,10 @@ export function assertSecuritySchemes(
 /** Declared when a route names it in `security`, unless the app declares its own. */
 const BEARER_AUTH = { type: 'http', scheme: 'bearer' } as const;
 
-const toOpenApiPath = (path: string): { path: string; params: string[] } => {
+/** A route path as the document spells it, with the params it names. */
+export const toOpenApiPath = (
+  path: string,
+): { path: string; params: string[] } => {
   const params: string[] = [];
   const converted = path.replace(/:([^:/]+):/g, (_, name: string) => {
     params.push(name);
@@ -277,7 +280,7 @@ export function buildOpenApi(
   const paths: Record<string, Record<string, unknown>> = {};
   // Top-level aggregates, in first-seen route order.
   const allTags = new Set<string>(); // every operation tag → the tags[] catalog
-  const tagDocs = new Map<string, string>(); // a module's name tag → its description
+  const tagDocs = new Map<string, string>(); // `openapi.module.name` → its description
   const groups = new Map<string, Set<string>>(); // namespace → its operation tags
   const versions = new Set<string>();
   let bearer = false;
@@ -375,6 +378,11 @@ export function buildOpenApi(
     // a bare validator function still marks that a body exists. Both body and
     // response accept an OpenAPI OR a JSON-Schema emitter (the same fallback).
     const body = (meta?.binds ?? []).find((b) => b.source === 'payload');
+    // A shipped handler that reads a body itself records its shape.
+    const bodySchema = body === undefined
+      ? documentedBody(route.handler)
+      : body.schema?.toOpenAPI?.() ?? body.schema?.toJSONSchema?.() ??
+        { type: 'object' };
     // A DECLARED response is used verbatim — never wrapped, so the
     // documented schema is exactly what DEVELOPMENT validates the reply
     // against. Undeclared, the shape is a guess, and the only honest
@@ -394,17 +402,17 @@ export function buildOpenApi(
         ? { type: 'array', items: { type: 'object' } }
         : { type: 'object' });
 
-    // Aggregate the ACTUAL operation tags (module default + route extras), not
-    // just the module name — so every tag reaches the top-level catalog and a
-    // namespace group. Redoc/Scalar HIDE any tag absent from both once
-    // `x-tagGroups` exists, which is why keying by name alone dropped custom
-    // `@Module({tags})` / `@GET({tags})`.
-    const opTags = meta?.tags ?? [];
+    // Every operation tag, so each reaches the top-level catalog and a
+    // namespace group: Redoc/Scalar HIDE any tag absent from both once
+    // `x-tagGroups` exists.
+    // `openapi.module.name` is the tag of a route that says nothing about
+    // tags; `tags: []` opts out.
+    const opTags = meta?.tags ??
+      (meta?.module?.name === undefined ? [] : [meta.module.name]);
     for (const t of opTags) allTags.add(t);
     if (meta?.module !== undefined) {
       const { name, namespace, description } = meta.module;
-      // A module's description annotates its NAME tag, when that tag is in use
-      // (a module that opted out of the name tag via `tags: []` has none).
+      // The description annotates the tag of that NAME, when it is in use.
       if (
         description !== undefined && name !== undefined && opTags.includes(name)
       ) {
@@ -426,23 +434,21 @@ export function buildOpenApi(
       ...(meta?.operationId !== undefined
         ? { operationId: meta.operationId }
         : {}),
-      ...(meta?.tags !== undefined && meta.tags.length > 0
-        ? { tags: [...meta.tags] }
-        : {}),
+      ...(opTags.length > 0 ? { tags: [...opTags] } : {}),
       ...(route.version !== undefined ? { 'x-version': route.version } : {}),
       // The declared `access` string, as written — what the auth binding
       // judges; a reviewer sees it beside the operation.
       ...(route.access !== undefined ? { 'x-access': route.access } : {}),
       ...(route.cache !== undefined ? { 'x-cache': route.cache.seconds } : {}),
-      // The page's parts, as declared: the slot, the action behind it and
+      // The page's parts, as declared: the slot, the route behind it and
       // whether the first paint carries it — what a `?parts=` client may ask for.
       ...(route.compose !== undefined
         ? {
           'x-compose': Object.fromEntries(
             Object.entries(route.compose).map(([slot, part]) => [
               slot,
-              typeof part === 'string' ? { action: part } : {
-                action: part.action,
+              typeof part === 'string' ? { route: part } : {
+                route: part.route,
                 ...(part.defer ? { defer: true } : {}),
               },
             ]),
@@ -455,14 +461,13 @@ export function buildOpenApi(
         ? { security: meta.security.map((name) => ({ [name]: [] })) }
         : {}),
       ...(parameters.length > 0 ? { parameters } : {}),
-      ...(body !== undefined
+      ...(bodySchema !== undefined
         ? {
           requestBody: {
             required: true,
             content: {
               'application/json': {
-                schema: body.schema?.toOpenAPI?.() ??
-                  body.schema?.toJSONSchema?.() ?? { type: 'object' },
+                schema: bodySchema,
               },
             },
           },
@@ -527,7 +532,7 @@ export function buildOpenApi(
   }
 
   // Redoc/Scalar hide any tag that is not in SOME group once `x-tagGroups`
-  // exists, so module tags without a namespace get a trailing catch-all.
+  // exists, so tags without a namespace get a trailing catch-all.
   const tagGroups = [...groups].map(([name, tags]) => ({
     name,
     tags: [...tags],

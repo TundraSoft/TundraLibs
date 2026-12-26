@@ -68,8 +68,8 @@ Four habits keep it flat:
 - **Compute above the markup.** Branches and derived lists are plain
   variables; the `html` block interpolates names, not logic.
 - **Split into components.** A page is a tree of small `template()`s
-  (the shipped examples run 5–8 per page); shared ones in `views/`, a
-  module's beside it as `<Module>.views.ts` (see Recipes).
+  (the shipped examples run 5–8 per page); shared ones in `views/`, the
+  others beside the routes that use them (see Recipes).
 - **`when` / `each`** for the two shapes `&&`/`.map` handle worst — a
   value-truthiness branch (`0`/`''` would leak as text) and a list with an
   empty state:
@@ -99,23 +99,20 @@ Four habits keep it flat:
 app.get('/users', { template: UserList }, listUsers);
 app.get('/page', { template: { render: UserList, prefer: 'html' } }, listUsers);
 
-// Decorators:
-@Module('Users', { layout: Shell }) // module-wide layout default
-class Users {
-  @GET('/users', { template: UserList }) // route template
-  list() {
-    return { content: { status: 'ok', items: [] } };
-  }
-}
+// A layout for a whole group of routes:
+app.group('/users', { layout: Shell }).get(
+  '/',
+  { template: UserList },
+  listUsers,
+);
 ```
 
-A wrong import or shape throws `RAPID_CONFIG` at registration/mount, never at
-first request. `template` is HTTP-only — ignored on `@SOCKET`/`@JOB`, the
-same documented rule as the reply envelope's `cookies`/`redirect`.
+A wrong import or shape throws `RAPID_CONFIG` at registration, never at first
+request. `template` is a route option; a socket command has none.
 
 **Layouts** (`RapidTemplate<RapidLayoutData>`: `{ body, title?, page? }`) wrap pages, never
 fragments — see [The three tiers](#the-three-tiers): resolution is route
-(`layout` either form, `false` to opt out) → `@Module({ layout })` → the
+(`layout` either form, `false` to opt out) → the group's `layout` → the
 app default → none (straight into the core). The CORE — not a layout —
 owns `htmlDocument({ lang?, title?, meta?, head?, body, bodyEnd? })`, the
 doctype/charset/viewport/`<title>` preamble every page needs (skip it
@@ -160,7 +157,7 @@ const app = await Application.initialize({
   path: './configs',
   ui: { // the CODE half
     core: CoreShell,
-    layout: PageShape, // app-default module-tier layout
+    layout: PageShape, // app-default page layout
     errorTemplates: { 404: NotFound, '5xx': ServerFault },
     view: (ctx) => ({ // OPT-IN identity projection
       user: ctx.auth ? { name: ctx.auth.name as string } : undefined,
@@ -242,8 +239,7 @@ Middleware scopes per side with `onlyApi()` / `onlyUi()` — `app.use(onlyApi(co
 answers at `/api/users` (api) and at `/users` (ui), and `onlyApi()` skips
 its middleware on the second — so `onlyApi()` scopes _where_ a middleware
 runs and must never be the thing that decides access. A route that belongs
-to the API declares it: `app.get('/users', { apiOnly: true }, …)` or
-`@GET('/users', { apiOnly: true })`. It is then absent from the ui surface
+to the API declares it: `app.get('/users', { apiOnly: true }, …)`. It is then absent from the ui surface
 (a 404 there, indistinguishable from a missing URL), which is what closes
 the un-prefixed path. `apiOnly` needs an api surface configured; on an app
 with none it is a `RAPID_CONFIG` error at registration. The mirror is
@@ -251,7 +247,7 @@ with none it is a `RAPID_CONFIG` error at registration. The mirror is
 pages included, so a page whose content is not an API contract (a sign-in
 form) declares `{ uiOnly: true }` and is a 404 there. The two exclude each
 other.
-Both RUN on sockets and jobs (no surface — fail-closed, unlike
+Both RUN on sockets (no surface — fail-closed, unlike
 `onlyHTTP`). Do **not** scope `csrf()` or `session()` to `ui` on a
 shared host (`prefix` mode) unless nothing on the api surface
 authenticates from a cookie: the cookie jar is one, and an unchecked
@@ -261,7 +257,7 @@ in through `/api` keeps `csrf()` unscoped and echoes the token.
 
 `ui.enabled: false` is the blunt form: every request is `api` — the same
 app code serves JSON only, and its `uiOnly` routes simply do not exist.
-Sockets and jobs have no surface; `/ws` upgrades under the prefix too.
+Sockets have no surface; `/ws` upgrades under the prefix too.
 OpenAPI documents a page as `application/json` when an api surface exists.
 In tests, `client(app).get('/users', { host: 'api.rapid.test' })`
 addresses a host.
@@ -275,12 +271,12 @@ Pages compose from exactly three tiers — no deeper chaining exists:
    irreplaceable below the app: every page renders inside it. Its
    per-page "edits" are its data slots — `title`, `meta`, `head` and
    `bodyEnd`.
-2. **The module/route layout** — the PAGE SHAPE (nav, header, footer, a
+2. **The group/route layout** — the PAGE SHAPE (nav, header, footer, a
    content slot), always nesting inside the core. Resolution: route
-   `layout` → the `@Module`'s → the app default → none (straight into
-   the core). `layout: false` at route or module level opts out of the
+   `layout` → the group's → the app default → none (straight into
+   the core). `layout: false` on a route or a group opts out of the
    tier even when a default exists (the print/embed page inside a
-   chrome-heavy module). Its per-page data slots are `title` and `page`,
+   chrome-heavy group). Its per-page data slots are `title` and `page`,
    the route's `layoutData`: a record, or a function of the handler's
    content, for whatever else the frame shows on this page (a breadcrumb,
    a back link). The core never sees `page`, and a swap never renders the
@@ -332,7 +328,7 @@ show a heading; either may ignore it. On swap replies it rides the
 `htmlDocument` renders it escaped:
 
 ```ts ignore
-@GET('/posts/:id:', {
+app.get('/posts/:id:', {
   template: {
     render: PostPage,
     title: (p) => p.title,
@@ -341,7 +337,7 @@ show a heading; either may ignore it. On swap replies it rides the
     bodyEnd: (_p, view) =>
       html`<script src="${view.asset('/ads.js')}" async></script>`,
   },
-})
+}, showPost);
 ```
 
 `head` and `bodyEnd` carry markup only some pages need, such as a preload
@@ -442,15 +438,15 @@ stylesheet caches forever.
 One delegated `click` + one `submit` listener over `data-action` elements —
 no inline handlers anywhere, so `script-src 'self'` suffices.
 
-| attribute          | meaning                                                                                                                                                                                                                  |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `data-action`      | URL to fetch                                                                                                                                                                                                             |
-| `data-method`      | default `get`; forms default `post`. A GET form sends its fields as the query string, replacing any on the action, like a native form                                                                                    |
-| `data-target`      | selector to swap into (default: the element itself)                                                                                                                                                                      |
-| `data-swap`        | `replace` (default) \| `outer` \| `append` \| `prepend`                                                                                                                                                                  |
-| `data-swap-status` | statuses besides 2xx whose HTML reply swaps too (`"400 422"`, spaces or commas): a form that answers its own refusal with the form again. rapid's own error pages carry `rapid-error: 1` and never swap                  |
-| `data-load`        | present → fetch the action on DOM ready / when swapped in (a lazy region; GET only)                                                                                                                                      |
-| `data-compose`     | on a composed page's placeholder: one fetch per distinct action URL, and the response's `[data-part]` elements replace the placeholders of the same name (see [Composed pages](#composed-pages--one-request-many-tiles)) |
+| attribute          | meaning                                                                                                                                                                                                           |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `data-action`      | URL to fetch                                                                                                                                                                                                      |
+| `data-method`      | default `get`; forms default `post`. A GET form sends its fields as the query string, replacing any on the action, like a native form                                                                             |
+| `data-target`      | selector to swap into (default: the element itself)                                                                                                                                                               |
+| `data-swap`        | `replace` (default) \| `outer` \| `append` \| `prepend`                                                                                                                                                           |
+| `data-swap-status` | statuses besides 2xx whose HTML reply swaps too (`"400 422"`, spaces or commas): a form that answers its own refusal with the form again. rapid's own error pages carry `rapid-error: 1` and never swap           |
+| `data-load`        | present → fetch the action on DOM ready / when swapped in (a lazy region; GET only)                                                                                                                               |
+| `data-compose`     | on a composed page's placeholder: one fetch per distinct URL, and the response's `[data-part]` elements replace the placeholders of the same name (see [Composed pages](#composed-pages--one-request-many-tiles)) |
 
 Requests carry `rapid-swap: 1` (the only header the representer reads) plus
 `Accept: text/html` as a courtesy. Forms post
@@ -563,7 +559,7 @@ on a templated route on the ui surface:
   `secret`: without one the reply is a 500 `RAPID_CONFIG`.
 
 Without a redirect, a JSON reply drops the notice unchecked; the api
-surface, JOB and SOCKET always do. A bad `text` or `kind` where it is
+surface and a socket always do. A bad `text` or `kind` where it is
 delivered is `RAPID_RESPONSE_INVALID`. `html` escapes `view.notice.text`; a
 toast script must set it with `textContent`, never `innerHTML`:
 
@@ -615,11 +611,11 @@ the full page. Pages never stream (see Bytes and streams).
 ### Composed pages — one request, many tiles
 
 A dashboard is made of other resources. Lazy regions buy it N requests,
-each paying authentication again; a handler that `invoke`s five modules
+each paying authentication again; a handler that calls five services
 and merges by hand re-implements their access checks. `compose` declares
-the parts instead, and rapid runs them **in-process under the page's
+the parts instead, each of them another GET route, and rapid runs them **in-process under the page's
 request**: one authentication, every part judged by its own `access` for
-this caller (`invoke()` enforces it), each rendered through **its own
+this caller and run through its own route middleware, each rendered through **its own
 route's template**, the results attached to the reply as `content.parts`.
 The API surface keeps one resource per endpoint; the page is a view over
 them.
@@ -627,18 +623,24 @@ them.
 Parts share the page's request state. A part's binders read the page's
 `ctx.state`, so `state('org')` gets the very object the page's middleware
 stored: load the organisation, the plan or a per-request loader once in a
-middleware and every tile reuses it. The state a part's method runs under
-is a shallow copy, as for any `invoke()`, so a key a part adds stays in
-that part, while the objects behind the page's keys are shared.
+middleware and every tile reuses it. The state a part runs under is a
+shallow copy, so a key a part adds stays in
+that part, while the objects behind the page's keys are shared. `ctx.memo`
+works the same way: a part reuses what the page memoised before it ran, and
+what a part memoises stays in that part. A part whose route has `cache` is not
+stored when it reuses one.
 
 ```ts
-import { GET, param } from '@tundralibs/rapid/decorators';
-import { RapidModule } from '@tundralibs/rapid/modules';
+import { Application } from '@tundralibs/rapid';
+import { param } from '@tundralibs/rapid/binders';
 import { html, template } from '@tundralibs/rapid/ui';
 import type { RapidComposeSlot } from '@tundralibs/rapid';
 
-const STATS = template<{ total: number }>((d) => html`<b>${d.total}</b>`);
-const DASHBOARD = template<
+const Stats = template<{ total: number }>((d) => html`<b>${d.total}</b>`);
+const People = template<{ names: string[] }>((d) =>
+  html`<ul>${d.names.map((n) => html`<li>${n}</li>`)}</ul>`
+);
+const Dashboard = template<
   { title: string; parts: Record<string, RapidComposeSlot> }
 >((d) =>
   html`
@@ -648,51 +650,49 @@ const DASHBOARD = template<
   `
 );
 
-class Organisations extends RapidModule {
-  readonly name = 'Organisations';
-  readonly namespace = 'org';
-  protected readonly events = {};
+const app = await Application.initialize({ name: 'org' });
+const org = app.group('/orgs/:code:', { access: 'Org:VIEW' });
 
-  // A resource of its own — and a tile.
-  @GET('/orgs/:code:/stats', {
-    bind: [param('code')],
-    access: 'Org:VIEW',
-    template: STATS,
-  })
-  stats(code: string) {
-    return { content: { total: code.length } };
-  }
+// Resources of their own — and tiles.
+org.get('/stats', { bind: [param('code')], template: Stats }, (code) => ({
+  content: { total: code.length },
+}));
+org.get('/people', { template: People }, () => ({
+  content: { names: ['Ada'] },
+}));
 
-  @GET('/orgs/:code:', {
-    bind: [param('code')],
-    access: 'Org:VIEW',
-    template: DASHBOARD,
-    compose: {
-      stats: 'org:Organisations:stats', // same addressing as events
-      people: { action: 'org:People:list', defer: true },
-    },
-  })
-  dashboard(code: string) {
-    return { content: { title: `Org ${code}` } }; // rapid adds `parts`
-  }
-}
+org.get('/', {
+  bind: [param('code')],
+  template: Dashboard,
+  compose: {
+    stats: '/orgs/:code:/stats', // the path as registered
+    people: { route: '/orgs/:code:/people', defer: true },
+  },
+}, (code) => ({ content: { title: `Org ${code}` } })); // rapid adds `parts`
 ```
 
-- **Addressing.** A part is `'namespace:Module:method'`, resolved when the
-  app boots: an unknown action is `RAPID_COMPOSE_UNKNOWN_ACTION`; a target
-  served by a non-GET route, one that binds the payload, or a set larger
-  than `ui.compose.maxParts` is `RAPID_CONFIG`. A part is a read.
-- **Params.** The target's `param()` binders take the page's path params of
-  the same name; `params: { code: 'team' }` maps one onto another, and a
-  param the page cannot supply fails the boot. Query, paging, header,
-  cookie, auth and session binders read the page's request.
+- **Addressing.** A part is the full path of another GET route, found when the app boots, in the
+  page's own `version` first. No such route is `RAPID_COMPOSE_UNKNOWN_ROUTE`;
+  a route with another verb, one that binds the payload, one that is itself
+  composed, or a set larger than `ui.compose.maxParts` is `RAPID_CONFIG`.
+- **A part has a URL.** Anyone can request it directly, so it needs the
+  `access` it would need alone; `uiOnly: true` keeps it off the api surface,
+  where its slot in a page is a 404 too, deferred or not.
+- **What of a part reaches the page.** Its content or markup and its status.
+  Its headers, cookies and redirect are dropped, and a part that answers
+  bytes or a stream is a 500 in its slot.
+- **Params.** A part takes the page's path params of the same name;
+  `params: { code: 'team' }` fills the part's `code` from the page's `team`,
+  and a param the page cannot supply fails the boot. Query, paging, headers,
+  cookies, identity and session are the page's request.
 - **Slots.** `content.parts[name]` is `{ status, html }` when the page is
   HTML (the part's template rendered, wrapped in
   `<div data-part="name" data-status="…">`), `{ status, content }` on the
   api surface or for an untemplated target. A denied part is its 403
-  fragment, a failed one its 5xx fragment — rendered through the app's
-  `errorTemplates`, never carrying the part's content or real error — and
-  the page template decides what to show. The error template's data then
+  fragment; a failed one, whether its handler or its template threw, is its
+  5xx fragment. Both render through the app's `errorTemplates`, never
+  carrying the part's content or real error, and the page template decides
+  what to show. The error template's data then
   carries `part`, the slot name, so it can render a compact notice
   instead of a page heading; the built-in `DefaultErrorPage` does. The page's own `access` gates
   everything first.
@@ -719,16 +719,16 @@ class Organisations extends RapidModule {
   fails at mount, and a handler that reads `ctx.auth`, or a `ctx.state`
   key this request set, without one is served uncached.
 - **Refusals in the log.** A part refused by its own `access` or reach
-  check (a 4xx) is one warn line naming the part, the action and the code,
+  check (a 4xx) is one warn line naming the part, the route and the code,
   with no stack; a part that broke (a 5xx) is an error with its stack.
 - **Caps.** `ui.compose: { maxParts: 5, concurrency: 4, timeout: 2 }` in
   the data half. A part past `timeout` seconds is a 504 fragment that
   retries once through the deferred path, then stays an error state.
 - **Cache.** A part inherits its route's `cache` (the README's Route
-  cache): the entry is keyed by the action and the mapped params, so the
+  cache): the entry is keyed by the route and the mapped params, so the
   composed tile and a direct visit to the tile route share it, and
-  `app.invalidateCache('ns:Module:method')` drops both.
-- **Contract.** OpenAPI carries `x-compose` per page (slot → action,
+  `app.invalidateCache('GET /orgs/:code:/stats')` drops both.
+- **Contract.** OpenAPI carries `x-compose` per page (slot → route,
   `defer`); each part's own operation still documents its `x-access`.
 
 ## Dynamic updates — one action, many regions
@@ -771,7 +771,7 @@ loaded page fall back to an explicit `rapid.swap` when `refresh`
 resolves `false` (the kanban example's `freshen()` helper).
 
 **3. The live channel** — updates this user did NOT initiate: another
-tab, another user, a cron job. Broadcast server-side and map
+tab, another user, a scheduled task. Broadcast server-side and map
 `rapid:push` to the same refreshes (next section). The kanban example
 composes all three: a move button's own swap replaces the board, the
 `rapid:swapped` listener refreshes the stats rail, and the broadcast
@@ -835,7 +835,7 @@ document.addEventListener('rapid:live', (e) => {
 
 Server side: `app.channel('comments')` declares the lane — one-way by
 construction, clients can never publish into it — and `app.publish()` /
-`ctx.publish()` broadcast; a cron job pushing an update is the canonical
+`ctx.publish()` broadcast; a scheduled task pushing an update is the canonical
 pattern. The bridge reconnects with capped backoff and resubscribes (a
 refused subscribe is `console.warn`ed — undeclared channel, `authorize`
 veto); `rapid.live.disconnect()` stops it. The socket path defaults to
@@ -860,8 +860,8 @@ shown again it reconnects, resubscribes and emits `{ connected: true }`.
 Broadcasts sent while paused are not replayed, so refetch on that event.
 
 **Known limit:** the bridge rides the rpc WebSocket, which mounts only
-in `app.start()`'s listening server — on ANY `fetch()`-only deployment
-(Cloudflare Workers included) there is no socket to dial, so
+in a listening server: `app.start()`'s, or your own with `app.websocket()`
+mounted. On a `fetch()`-only deployment without it (Cloudflare Workers included) there is no socket to dial, so
 `live: true` serves a script that can never connect, and the first
 `fetch()` logs a warning saying so. An SSE variant is on the roadmap;
 until then, live updates are a listening-server feature.
@@ -1006,7 +1006,7 @@ secrets (they land in the address bar and browser history).
   Templates stay pure; `t` is per-request-constant.
 - **Layout composition** — the two wrapper tiers cover page structure;
   anything fancier is a plain function call. A section wrapper shared by
-  a module's fragments is a component its views apply; a layout variant
+  several fragments is a component its views apply; a layout variant
   that extends another passes through it explicitly (thread `title`
   yourself past the first level):
 
@@ -1019,19 +1019,17 @@ secrets (they land in the address bar and browser history).
   );
   ```
 
-  The doctrine that keeps tiers honest: a module `layout:` means "this
-  module owns the page shape"; a module that only wants a strip INSIDE
-  the app's shape shouldn't set `layout:` at all — wrap in a component
-  and inherit the default. And module-specific css belongs in the
-  module's layout as a body-level
+  The doctrine that keeps tiers honest: a group `layout:` means "these
+  routes own the page shape"; routes that only want a strip INSIDE the app's
+  shape shouldn't set `layout:` at all — wrap in a component and inherit the
+  default. And css for that group belongs in its layout as a body-level
   `<link rel="stylesheet" href="${view.asset(…)}">` (spec-legal) — the
   core's head stays app-wide.
 - **View separation** — the convention the scaffold generates: shared
-  code (the core, error pages, cross-module components) in `views/`;
-  each module's fragments co-located as `<Module>.views.ts` beside the
-  module, its layout with them. Templates are plain values — organize
-  freely, but this shape keeps "edit the page" next to "edit the
-  module".
+  code (the core, error pages, common components) in `views/`; the templates
+  of one group of routes in a file beside it. Templates are plain values —
+  organize freely, but this shape keeps "edit the page" next to "edit the
+  route".
 - **Designer-handoff shells** — a truly static chrome file needs no
   template language: read it at boot, split on a marker, `raw()` the
   halves (server runtimes only):
@@ -1109,7 +1107,7 @@ is the one place Accept is ever read; a MATCHED route — templated or
 not — keeps its declared representation, so a JSON API route's errors
 stay JSON whatever a browser's Accept says). A swap gets the bare fragment, a
 page renders inside the CORE
-(the module tier is skipped: errors are not module-scoped, and a module
+(the layout tier is skipped: an error belongs to no group, and a group's
 layout may depend on the very data that failed) with
 `"{status} {message}"` as the core's title. Off-HTML (and on the `api`
 surface), the JSON envelope is sent unchanged. A matched route WITHOUT

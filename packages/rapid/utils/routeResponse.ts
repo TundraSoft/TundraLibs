@@ -181,6 +181,25 @@ export function builtInHandler<H extends object>(handler: H): H {
   return handler;
 }
 
+/** Body schemas of shipped handlers that read one without a `payload()` bind. */
+const BODIES = new WeakMap<object, Record<string, unknown>>();
+
+/** Record the request body `handler` reads, for the API document. */
+export function documentBody<H extends object>(
+  handler: H,
+  schema: Record<string, unknown>,
+): H {
+  BODIES.set(handler, schema);
+  return handler;
+}
+
+/** The schema {@link documentBody} recorded for `handler`. */
+export function documentedBody(
+  handler: object,
+): Record<string, unknown> | undefined {
+  return BODIES.get(handler);
+}
+
 /**
  * The routes that answer data and declare no `response`: every route
  * except a `uiOnly` one, a page (`prefer: 'html'`) on an app with no api

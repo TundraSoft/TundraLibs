@@ -13,21 +13,18 @@ import type { HTTPContext } from '../context/HTTPContext.ts';
 import {
   auth,
   cookie,
-  GET,
   header,
   paging,
   param,
   query,
   state,
-} from '../decorators/mod.ts';
+} from '../binders/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import { getSession, session } from '../middlewares/session.ts';
-import { RapidModule } from '../modules/mod.ts';
 import type {
   RapidAuthBinding,
   RapidCacheStore,
   RapidComposeSlot,
-  RapidContextPaging,
 } from '../types/mod.ts';
 import { html, template } from '../ui/html.ts';
 import { formatAccessReport } from '../cli/commands/access.ts';
@@ -314,46 +311,19 @@ const PAGE = template<{ parts: Record<string, RapidComposeSlot> }>((d) =>
 );
 let statsRuns = 0;
 
-class Stats extends RapidModule {
-  readonly name = 'Stats';
-  readonly namespace = 'org';
-  protected readonly events = {};
-
-  @GET('/orgs/:code:/stats', {
+const stats = (app: Application) =>
+  app.get('/orgs/:code:/stats', {
     bind: [param('code')],
     template: STATS,
     cache: { seconds: 60 },
-  })
-  stats(code: string) {
-    statsRuns++;
-    return { content: { code, n: statsRuns } };
-  }
+  }, (code) => ({ content: { code, n: ++statsRuns } }))
+    .get(
+      '/orgs/:code:',
+      { template: PAGE, compose: { stats: '/orgs/:code:/stats' } },
+      () => ({ content: {} }),
+    );
 
-  @GET('/orgs/:code:', {
-    bind: [param('code')],
-    template: PAGE,
-    compose: { stats: 'org:Stats:stats' },
-  })
-  page(_code: string) {
-    return { content: {} };
-  }
-}
-
-class Leaky extends RapidModule {
-  readonly name = 'Leaky';
-  readonly namespace = 'org';
-  protected readonly events = {};
-
-  @GET('/people/:code:', {
-    bind: [param('code'), paging()],
-    cache: { seconds: 60 },
-  })
-  list(code: string, window: RapidContextPaging) {
-    return { content: { code, page: window.page } };
-  }
-}
-
-describe('rapid.cache: modules and composition', () => {
+describe('rapid.cache: binders and composition', () => {
   it("a composed part inherits its route's cache, and a direct visit shares the entry", async () => {
     statsRuns = 0;
     const app = await Application.initialize({
@@ -364,7 +334,7 @@ describe('rapid.cache: modules and composition', () => {
     });
     app.auth(binding);
     app.cache(memoryStore());
-    await app.modules({ modules: [{ Stats }] });
+    stats(app);
     asserts.assertStringIncludes(
       await (await get(app, '/orgs/acme')).text(),
       '<b>acme:1</b>',
@@ -381,17 +351,21 @@ describe('rapid.cache: modules and composition', () => {
       await (await get(app, '/orgs/other/stats')).text(),
       '<b>other:2</b>',
     );
-    await app.invalidateCache('org:Stats:stats');
+    await app.invalidateCache('GET /orgs/:code:/stats');
     asserts.assertStringIncludes(
       await (await get(app, '/orgs/acme')).text(),
       '<b>acme:3</b>',
     );
   });
 
-  it('a decorated route whose binders read what the key does not carry fails at mount', async () => {
+  it('a route whose binders read what the key does not carry is refused at registration', async () => {
     const app = await boot();
-    const error = await asserts.assertRejects(
-      () => app.modules({ modules: [{ Leaky }] }),
+    const error = asserts.assertThrows(
+      () =>
+        app.get('/people/:code:', {
+          bind: [param('code'), paging()],
+          cache: { seconds: 60 },
+        }, (code, { page }) => ({ content: { code, page } })),
       RapidError,
     );
     asserts.assertEquals(error.code, 'RAPID_CONFIG');
@@ -450,6 +424,34 @@ describe('rapid.cache: the declaration and the store', () => {
     );
   });
 
+  it('invalidateCache() with a name no cached route has: refused in DEVELOPMENT, one warning per name in PRODUCTION', async () => {
+    const routes = (app: Application) =>
+      app.get('/x/:id:', { cache: { seconds: 60 } }, () => ({ content: {} }))
+        .get('/plain', () => ({ content: {} }));
+    const dev = await boot('DEVELOPMENT');
+    routes(dev);
+    for (const name of ['GET /x/7', 'GET /plain', '/x/:id:']) {
+      const error = await asserts.assertRejects(
+        () => dev.invalidateCache(name),
+        RapidError,
+        `'${name}'`,
+      );
+      asserts.assertEquals(error.code, 'RAPID_CONFIG');
+    }
+    await dev.invalidateCache('GET /x/:id:');
+
+    const prod = await boot('PRODUCTION');
+    routes(prod);
+    const warned: unknown[] = [];
+    prod.log.warn = (_message: string, context?: Record<string, unknown>) => {
+      warned.push(context?.action);
+    };
+    for (
+      const name of ['GET /x/7', 'GET /x/7', 'GET /plain', 'GET /x/:id:']
+    ) await prod.invalidateCache(name);
+    asserts.assertEquals(warned, ['GET /x/7', 'GET /plain']);
+  });
+
   it('the audit and OpenAPI show the cache policy', async () => {
     const app = await boot();
     app.get(
@@ -470,52 +472,41 @@ describe('rapid.cache: the declaration and the store', () => {
   });
 });
 
-class Vault extends RapidModule {
-  readonly name = 'Vault';
-  readonly namespace = 'org';
-  protected readonly events = {};
-  static runs = 0;
-  static down = false;
-
-  @GET('/vault/:code:/secret', {
+const tile = { runs: 0, down: false };
+const vaultRoutes = (app: Application) =>
+  app.get('/vault/:code:/secret', {
     bind: [param('code')],
     template: STATS,
     cache: { seconds: 60 },
     access: 'Admin',
-  })
-  secret(code: string) {
-    Vault.runs++;
+  }, (code) => {
+    tile.runs++;
     return { content: { code: `secret-${code}`, n: 1 } };
-  }
-
-  @GET('/vault/:code:/health', {
-    bind: [param('code')],
-    template: STATS,
-    cache: { seconds: 60 },
   })
-  health(code: string) {
-    Vault.runs++;
-    return Vault.down
-      ? { status: 503, content: { code: 'down', n: 0 } }
-      : { content: { code, n: Vault.runs } };
-  }
-
-  @GET('/vault/:code:', {
-    bind: [param('code')],
-    template: template<{ parts: Record<string, RapidComposeSlot> }>((d) =>
-      html`<main>${d.parts.secret?.html}${d.parts.health?.html}</main>`
-    ),
-    compose: { secret: 'org:Vault:secret', health: 'org:Vault:health' },
-  })
-  page(_code: string) {
-    return { content: {} };
-  }
-}
+    .get('/vault/:code:/health', {
+      bind: [param('code')],
+      template: STATS,
+      cache: { seconds: 60 },
+    }, (code) => {
+      tile.runs++;
+      return tile.down
+        ? { status: 503, content: { code: 'down', n: 0 } }
+        : { content: { code, n: tile.runs } };
+    })
+    .get('/vault/:code:', {
+      template: template<{ parts: Record<string, RapidComposeSlot> }>((d) =>
+        html`<main>${d.parts.secret?.html}${d.parts.health?.html}</main>`
+      ),
+      compose: {
+        secret: '/vault/:code:/secret',
+        health: '/vault/:code:/health',
+      },
+    }, () => ({ content: {} }));
 
 describe('rapid.cache: what a stored reply may reach', () => {
   const vault = async (mode: 'DEVELOPMENT' | 'PRODUCTION' = 'PRODUCTION') => {
-    Vault.runs = 0;
-    Vault.down = false;
+    tile.runs = 0;
+    tile.down = false;
     const app = await Application.initialize({
       name: 'cache-vault',
       mode,
@@ -524,7 +515,7 @@ describe('rapid.cache: what a stored reply may reach', () => {
     });
     app.auth(binding);
     app.cache(memoryStore());
-    await app.modules({ modules: [{ Vault }] });
+    vaultRoutes(app);
     return app;
   };
   const text = async (app: Application, path: string, user?: string) =>
@@ -544,13 +535,13 @@ describe('rapid.cache: what a stored reply may reach', () => {
       );
       asserts.assertEquals(page.includes('secret-acme'), false);
     }
-    // The admin still reads the stored tile: neither method ran again.
-    const runs = Vault.runs;
+    // The admin still reads the stored tile: neither handler ran again.
+    const runs = tile.runs;
     asserts.assertStringIncludes(
       await text(app, '/vault/acme', 'admin'),
       '<b>secret-acme:1</b>',
     );
-    asserts.assertEquals(Vault.runs, runs);
+    asserts.assertEquals(tile.runs, runs);
   });
 
   it('a part stores only what a direct visit would, and the two share the entry in both directions', async () => {
@@ -562,9 +553,9 @@ describe('rapid.cache: what a stored reply may reach', () => {
       'data-part="health" data-status="200"><b>a:1</b>',
     );
     // A 503 from the part is shown but never stored.
-    Vault.down = true;
+    tile.down = true;
     asserts.assertStringIncludes(await text(app, '/vault/b', 'admin'), 'down');
-    Vault.down = false;
+    tile.down = false;
     asserts.assertEquals((await get(app, '/vault/b/health')).status, 200);
   });
 
@@ -658,20 +649,13 @@ describe('rapid.cache: what a stored reply may reach', () => {
       asserts.assertEquals(await ask(path, 'bob'), { who: 'bob', q: 'bob' });
     }
 
-    class Token extends RapidModule {
-      readonly name = 'Token';
-      readonly namespace = 'org';
-      protected readonly events = {};
-      @GET('/token', {
-        bind: [header('authorization')],
-        cache: { seconds: 60, key: [header('accept-language')] },
-      })
-      token(value: string | null) {
-        return { content: { value } };
-      }
-    }
-    const error = await asserts.assertRejects(
-      async () => (await boot()).modules({ modules: [{ Token }] }),
+    const strict = await boot();
+    const error = asserts.assertThrows(
+      () =>
+        strict.get('/token', {
+          bind: [header('authorization')],
+          cache: { seconds: 60, key: [header('accept-language')] },
+        }, (value) => ({ content: { value } })),
       RapidError,
     );
     asserts.assertStringIncludes(error.message, "header('authorization')");
@@ -746,5 +730,727 @@ describe('rapid.cache: what a stored reply may reach', () => {
     asserts.assertEquals(await ask('1'), { runs: 1 });
     asserts.assertEquals(await ask('1'), { runs: 1 });
     asserts.assertEquals(await ask('2'), { runs: 2 });
+  });
+});
+
+describe('rapid.cache: what a hit does not replay', () => {
+  it('a reply that sets a cookie is not stored, however the handler set it', async () => {
+    const app = await boot();
+    let runs = 0;
+    const reply = () => ({ content: { runs: ++runs } });
+    const cached = { cache: { seconds: 60 } };
+    app.get('/set', cached, (ctx) => {
+      ctx.setCookie('visit', 'v');
+      return reply();
+    })
+      .get('/delete', cached, (ctx) => {
+        ctx.deleteCookie('visit');
+        return reply();
+      })
+      .get('/append', cached, (ctx) => {
+        ctx.appendHeader('set-cookie', 'visit=v');
+        return reply();
+      })
+      .get('/headers', cached, () => ({
+        ...reply(),
+        headers: { 'Set-Cookie': 'visit=v' },
+      }));
+    for (const path of ['/set', '/delete', '/append', '/headers']) {
+      runs = 0;
+      for (const n of [1, 2]) {
+        const res = await get(app, path);
+        asserts.assertEquals(res.headers.getSetCookie().length, 1, path);
+        asserts.assertEquals(await res.json(), { runs: n }, path);
+      }
+    }
+  });
+
+  it("a cookie the app's middleware set does not keep the handler's reply out of the store", async () => {
+    const app = await boot();
+    let visits = 0;
+    app.use((ctx, next) => {
+      if (ctx.type === 'HTTP') ctx.setCookie('visit', String(++visits));
+      return next();
+    });
+    let runs = 0;
+    app.get('/x', { cache: { seconds: 60 } }, () => ({
+      content: { runs: ++runs },
+    }));
+    for (const visit of ['1', '2']) {
+      const reply = await get(app, '/x');
+      asserts.assertStringIncludes(
+        reply.headers.getSetCookie().join(),
+        `visit=${visit}`,
+      );
+      asserts.assertEquals(await reply.json(), { runs: 1 });
+    }
+  });
+
+  it("a header the app's middleware set is each request's own", async () => {
+    const app = await boot();
+    let visits = 0;
+    app.use(async (ctx, next) => {
+      if (ctx.type === 'HTTP') ctx.setHeader('x-visit', String(++visits));
+      await next();
+    });
+    let runs = 0;
+    app.get('/x', { cache: { seconds: 60 } }, () => ({
+      content: { runs: ++runs },
+    }));
+    for (const visit of ['1', '2']) {
+      const reply = await get(app, '/x');
+      asserts.assertEquals(reply.headers.get('x-visit'), visit);
+      asserts.assertEquals(await reply.json(), { runs: 1 });
+    }
+  });
+});
+
+describe('rapid.cache: a reply made while auth is down', () => {
+  const outageApp = async (mode: 'DEVELOPMENT' | 'PRODUCTION') => {
+    const auth = { down: true };
+    const app = await Application.initialize({
+      name: 'outage',
+      mode,
+      ...QUIET,
+    });
+    app.cache(memoryStore());
+    app.auth({
+      authenticate: () => {
+        if (auth.down) throw new Error('session store down');
+        return undefined;
+      },
+      authorize: () => true,
+    });
+    return { app, auth };
+  };
+
+  it('is not stored when the handler read ctx.authFailed, nor handed to a waiting request', async () => {
+    for (const mode of ['DEVELOPMENT', 'PRODUCTION'] as const) {
+      const { app, auth } = await outageApp(mode);
+      let runs = 0;
+      app.get('/x', { cache: { seconds: 60 } }, async (ctx) => {
+        const n = ++runs;
+        await sleep(5);
+        return { content: { down: ctx.authFailed !== undefined, n } };
+      });
+      const ask = async () => await (await get(app, '/x')).json();
+      const together = await Promise.all([ask(), ask()]);
+      asserts.assertEquals(together.map((reply) => reply.down), [true, true]);
+      asserts.assertEquals(runs, 2, mode);
+      auth.down = false;
+      asserts.assertEquals(await ask(), { down: false, n: 3 });
+      // Read while undefined, it keeps nothing out of the store.
+      asserts.assertEquals(await ask(), { down: false, n: 3 });
+    }
+  });
+
+  it('is not stored for a part of a composed page either', async () => {
+    const { app, auth } = await outageApp('PRODUCTION');
+    app.get('/who', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { down: ctx.authFailed !== undefined },
+    }));
+    app.get('/page', { compose: { who: '/who' } }, () => ({ content: {} }));
+    const part = async () =>
+      (await (await get(app, '/page')).json()).parts.who.content;
+    asserts.assertEquals(await part(), { down: true });
+    auth.down = false;
+    asserts.assertEquals(await part(), { down: false });
+  });
+
+  it('is stored when the handler never read ctx.authFailed', async () => {
+    const { app } = await outageApp('PRODUCTION');
+    let runs = 0;
+    app.get('/x', { cache: { seconds: 60 } }, () => ({
+      content: { runs: ++runs },
+    }));
+    for (let i = 0; i < 2; i++) {
+      asserts.assertEquals(await (await get(app, '/x')).json(), { runs: 1 });
+    }
+  });
+});
+
+describe('rapid.cache: state the reply was built from', () => {
+  type State = {
+    user: { id: string | null };
+    tags: Map<string, string>;
+    db: { n: () => number };
+    org?: string;
+  };
+  const MODES = ['DEVELOPMENT', 'PRODUCTION'] as const;
+  const stateApp = async (
+    mode: 'DEVELOPMENT' | 'PRODUCTION',
+    stateMode: 'CLONE' | 'PROTOTYPE' | 'SHARE' = 'CLONE',
+  ) => {
+    const app = await Application.initialize<State>(
+      { name: 'cache-written', mode, stateMode, ...QUIET },
+      { user: { id: null }, tags: new Map(), db: { n: () => 1 } },
+    );
+    app.cache(memoryStore());
+    return app;
+  };
+  const ask = (app: Application<State>, path: string, user?: string) =>
+    app.fetch(
+      new Request(`http://app${path}`, {
+        headers: user === undefined ? {} : { 'x-user': user },
+      }),
+    );
+
+  it('a value written inside a default state value is never served to a caller with another one', async () => {
+    for (const mode of MODES) {
+      for (const stateMode of ['CLONE', 'PROTOTYPE', 'SHARE'] as const) {
+        const app = await stateApp(mode, stateMode);
+        app.use((ctx, next) => {
+          if (ctx.type === 'HTTP') {
+            const user = ctx.headers.get('x-user') ?? 'nobody';
+            const own = ctx.state as State;
+            own.user.id = user;
+            own.tags.set('user', user);
+          }
+          return next();
+        });
+        let runs = 0;
+        app.get('/me', { cache: { seconds: 60 } }, async (ctx) => {
+          runs++;
+          const me = ctx.state.user.id;
+          await sleep(5);
+          return { content: { me } };
+        });
+        app.get('/tag', { cache: { seconds: 60 } }, (ctx) => ({
+          content: { me: ctx.state.tags.get('user') },
+        }));
+        app.get('/db', { cache: { seconds: 60 } }, (ctx) => ({
+          content: { n: ctx.state.db.n(), runs: ++runs },
+        }));
+        // A copy is this request's own, so the write is seen and refused. In
+        // the other modes the default itself changed: a miss, never a mix-up.
+        const refused = mode === 'DEVELOPMENT' && stateMode === 'CLONE';
+        for (const [path, key] of [['/me', 'user'], ['/tag', 'tags']]) {
+          for (const user of ['alice', 'bob', undefined, 'alice']) {
+            const reply = await (await ask(app, path!, user)).json();
+            const label = `${mode} ${stateMode} ${path}`;
+            if (refused) {
+              asserts.assertStringIncludes(reply.message, `state('${key}')`);
+            } else {
+              asserts.assertEquals(reply, { me: user ?? 'nobody' }, label);
+            }
+          }
+        }
+        const db = await (await ask(app, '/db', 'alice')).json();
+        asserts.assertEquals(await (await ask(app, '/db', 'bob')).json(), db);
+        if (stateMode !== 'CLONE') {
+          const before = runs;
+          await ask(app, '/me', 'alice'); // whose reply is the stored one
+          asserts.assertEquals(runs, before);
+        }
+      }
+    }
+  });
+
+  it('a handler that reads the default state is cached in every stateMode, and a key written over it is per request', async () => {
+    for (const mode of MODES) {
+      for (const stateMode of ['CLONE', 'PROTOTYPE', 'SHARE'] as const) {
+        const app = await stateApp(mode, stateMode);
+        let runs = 0;
+        app.get('/app', { cache: { seconds: 60 } }, (ctx) => ({
+          content: { id: ctx.state.user.id, n: ctx.state.db.n(), r: ++runs },
+        }));
+        app.get('/over', { cache: { seconds: 60 } }, (ctx, next) => {
+          ctx.state.user = { id: 'own' };
+          return next();
+        }, (ctx) => ({
+          content: { id: (ctx.state as State).user.id, r: ++runs },
+        }));
+        for (const _ of [1, 2]) {
+          const reply = await ask(app, '/app');
+          asserts.assertEquals(
+            await reply.json(),
+            { id: null, n: 1, r: 1 },
+            `${mode} ${stateMode}`,
+          );
+        }
+        const over = await (await ask(app, '/over')).json();
+        if (mode === 'PRODUCTION') asserts.assertEquals(over.id, 'own');
+        else asserts.assertStringIncludes(over.message, "state('user')");
+      }
+    }
+  });
+
+  it('callers that miss together share a run only when their state is the same', async () => {
+    const app = await stateApp('PRODUCTION');
+    app.use((ctx, next) => {
+      if (ctx.type === 'HTTP') {
+        (ctx.state as State).user.id = ctx.headers.get('x-user');
+      }
+      return next();
+    });
+    app.get('/me', { cache: { seconds: 60 } }, async (ctx) => {
+      const me = ctx.state.user.id;
+      await sleep(20);
+      return { content: { me } };
+    });
+    // The first one runs with the default state, so its reply is kept.
+    const users = [undefined, 'alice', 'bob', undefined];
+    const replies = await Promise.all(users.map((u) => ask(app, '/me', u)));
+    asserts.assertEquals(
+      await Promise.all(replies.map(async (r) => (await r.json()).me)),
+      [null, 'alice', 'bob', null],
+    );
+  });
+
+  it('a nested write with no state() binder is one warning in PRODUCTION, and cached once the key carries it', async () => {
+    const app = await stateApp('PRODUCTION');
+    const warned: string[] = [];
+    app.log.warn = (message: string) => void warned.push(message);
+    app.use((ctx, next) => {
+      if (ctx.type === 'HTTP') {
+        (ctx.state as State).user.id = ctx.headers.get('x-user');
+      }
+      return next();
+    });
+    let runs = 0;
+    const me = (ctx: HTTPContext<State>) => ({
+      content: { me: ctx.state.user.id, runs: ++runs },
+    });
+    app.get('/nested', { cache: { seconds: 60 } }, me);
+    app.get('/nested/keyed', {
+      cache: { seconds: 60, key: [state('user')] },
+    }, me);
+    for (const _ of [1, 2]) await ask(app, '/nested', 'alice');
+    asserts.assertEquals(runs, 2);
+    asserts.assertEquals(warned.length, 1);
+    asserts.assertStringIncludes(warned[0]!, "state('user')");
+    for (const [user, n] of [['alice', 3], ['bob', 4], ['alice', 3]] as const) {
+      asserts.assertEquals(
+        await (await ask(app, '/nested/keyed', user)).json(),
+        { me: user, runs: n },
+      );
+    }
+  });
+
+  it("a part of a composed page is refused for the page's nested write", async () => {
+    const app = await stateApp('DEVELOPMENT');
+    app.use((ctx, next) => {
+      (ctx.state as State).user.id = 'alice';
+      return next();
+    });
+    app.get('/me', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { me: ctx.state.user.id },
+    }));
+    app.get('/page', { compose: { me: '/me' } }, () => ({ content: {} }));
+    const { parts } = await (await ask(app, '/page')).json();
+    asserts.assertStringIncludes(parts.me.content.message, "state('user')");
+  });
+
+  it('a hit for a request that never used its state does not build it', async () => {
+    let built = 0;
+    const app = await Application.initialize(
+      { name: 'cache-untouched', mode: 'DEVELOPMENT', ...QUIET },
+      {
+        get config() {
+          built++;
+          return { region: 'eu' };
+        },
+      },
+    );
+    app.cache(memoryStore());
+    app.get('/x', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { region: ctx.state.config.region },
+    }));
+    await get(app as never, '/x');
+    const before = built;
+    asserts.assertEquals(await (await get(app as never, '/x')).json(), {
+      region: 'eu',
+    });
+    asserts.assertEquals(built, before);
+  });
+
+  it('a default the app changed is still the default, and one that cannot be compared is served uncached', async () => {
+    const defaults = { board: { cards: 1 }, failure: new Error('x') };
+    const app = await Application.initialize(
+      { name: 'cache-defaults', mode: 'DEVELOPMENT', ...QUIET },
+      defaults,
+    );
+    app.cache(memoryStore());
+    app.get('/board', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { cards: ctx.state.board.cards },
+    }));
+    let runs = 0;
+    app.get('/failure', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { message: ctx.state.failure.message, runs: ++runs },
+    }));
+    const ask = async (path: string) =>
+      await (await get(app as never, path)).json();
+    asserts.assertEquals(await ask('/board'), { cards: 1 });
+    defaults.board.cards = 2;
+    await app.invalidateCache('GET /board');
+    asserts.assertEquals(await ask('/board'), { cards: 2 });
+    for (const n of [1, 2]) {
+      asserts.assertEquals(await ask('/failure'), { message: 'x', runs: n });
+    }
+  });
+
+  it('listing the keys is covered by a state() binder for the one that was added', async () => {
+    const app = await stateApp('DEVELOPMENT');
+    app.use((ctx, next) => {
+      if (ctx.type === 'HTTP') ctx.state.org = ctx.headers.get('x-user');
+      return next();
+    });
+    let runs = 0;
+    app.get('/all', { cache: { seconds: 60, key: [state('org')] } }, (ctx) => ({
+      content: { org: { ...ctx.state }.org, runs: ++runs },
+    }));
+    for (const [org, n] of [['a', 1], ['b', 2], ['a', 1]] as const) {
+      asserts.assertEquals(await (await ask(app, '/all', org)).json(), {
+        org,
+        runs: n,
+      });
+    }
+  });
+
+  it('a state replaced as a whole is per request like a key written on its own', async () => {
+    for (const mode of MODES) {
+      const app = await stateApp(mode);
+      app.use((ctx, next) => {
+        if (ctx.type === 'HTTP') {
+          ctx.state = { ...ctx.state, org: ctx.headers.get('x-user')! };
+        }
+        return next();
+      });
+      app.get('/org', { cache: { seconds: 60 } }, (ctx) => ({
+        content: { org: ctx.state.org },
+      }));
+      app.get(
+        '/keyed',
+        { cache: { seconds: 60, key: [state('org')] } },
+        (ctx) => ({ content: { org: ctx.state.org } }),
+      );
+      for (const org of ['alice', 'bob']) {
+        const reply = await ask(app, '/org', org);
+        if (mode === 'PRODUCTION') {
+          asserts.assertEquals(await reply.json(), { org });
+        } else {
+          asserts.assertStringIncludes(
+            (await reply.json()).message,
+            "state('org')",
+          );
+        }
+        asserts.assertEquals(await (await ask(app, '/keyed', org)).json(), {
+          org,
+        });
+      }
+    }
+  });
+
+  it('a reply built while a key was absent is not served to a caller who has it', async () => {
+    const app = await stateApp('PRODUCTION');
+    app.use((ctx, next) => {
+      const user = ctx.type === 'HTTP' ? ctx.headers.get('x-user') : null;
+      if (user !== null) ctx.state.org = user;
+      return next();
+    });
+    app.get('/org', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { org: ctx.state.org ?? 'none' },
+    }));
+    app.get('/keys', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { org: Object.keys(ctx.state).includes('org') },
+    }));
+    await ask(app, '/org');
+    await ask(app, '/keys');
+    asserts.assertEquals(await (await ask(app, '/org', 'acme')).json(), {
+      org: 'acme',
+    });
+    asserts.assertEquals(await (await ask(app, '/keys', 'acme')).json(), {
+      org: true,
+    });
+  });
+});
+
+describe('rapid.cache: what the handler took from ctx.memo()', () => {
+  const memoApp = async (mode: 'DEVELOPMENT' | 'PRODUCTION') => {
+    const app = await boot(mode);
+    const row = (ctx: HTTPContext) =>
+      ctx.memo('row', () => `row-of-${ctx.headers.get('x-user')}`);
+    app.get(`/early/${mode}`, { cache: { seconds: 60 } }, async (ctx, next) => {
+      if (ctx.type === 'HTTP') await row(ctx);
+      await next();
+    }, async (ctx) => ({ content: { row: await row(ctx) } }));
+    app.get('/late', { cache: { seconds: 60 } }, async (ctx) => ({
+      content: { row: await row(ctx) },
+    }));
+    app.get('/page', { compose: { early: `/early/${mode}` } }, async (ctx) => {
+      await row(ctx);
+      return { content: {} };
+    });
+    return app;
+  };
+
+  it('a value memoised before the handler ran keeps the reply out of the store, and one warning names the route', async () => {
+    for (const mode of ['DEVELOPMENT', 'PRODUCTION'] as const) {
+      const app = await memoApp(mode);
+      const warned: unknown[] = [];
+      app.log.warn = (message: string, context?: Record<string, unknown>) => {
+        if (message.includes('ctx.memo()')) warned.push(context?.action);
+      };
+      for (const user of ['alice', 'bob']) {
+        asserts.assertEquals(
+          await (await get(app, `/early/${mode}`, user)).json(),
+          { row: `row-of-${user}` },
+          mode,
+        );
+        asserts.assertEquals(
+          (await (await get(app, '/page', user)).json()).parts.early.content,
+          { row: `row-of-${user}` },
+          mode,
+        );
+      }
+      asserts.assertEquals(warned, [`GET /early/${mode}`]);
+    }
+  });
+
+  it('what a loader the handler started reads is checked against the key', async () => {
+    const dev = await memoApp('DEVELOPMENT');
+    asserts.assertStringIncludes(
+      (await (await get(dev, '/late', 'alice')).json()).message,
+      "header('x-user')",
+    );
+    const store = memoryStore();
+    let writes = 0;
+    const app = await boot('DEVELOPMENT', {
+      ...store,
+      write: (...args) => (writes++, store.write(...args)),
+    });
+    app.get(
+      '/keyed',
+      { cache: { seconds: 60, key: [header('x-user')] } },
+      async (ctx) => {
+        const load = () => ctx.memo('row', () => ctx.headers.get('x-user'));
+        await load();
+        return { content: { row: await load() } };
+      },
+    );
+    for (const user of ['alice', 'bob', 'alice']) {
+      asserts.assertEquals(await (await get(app, '/keyed', user)).json(), {
+        row: user,
+      });
+    }
+    asserts.assertEquals(writes, 2);
+  });
+});
+
+describe('rapid.cache: an invalidation while a miss is running', () => {
+  it('the run it overtook stores nothing, and a later caller starts its own', async () => {
+    const app = await boot();
+    let db = 'old';
+    let runs = 0;
+    const gate = Promise.withResolvers<void>();
+    app.get('/x', { cache: { seconds: 60 } }, async () => {
+      const n = ++runs;
+      const value = db;
+      if (n === 1) await gate.promise;
+      return { content: { value, n } };
+    });
+    const first = get(app, '/x');
+    await sleep(5);
+    const joined = get(app, '/x');
+    await sleep(5);
+    db = 'new';
+    await app.invalidateCache('GET /x');
+    const later = get(app, '/x');
+    await sleep(5);
+    gate.resolve();
+    asserts.assertEquals(await (await later).json(), { value: 'new', n: 2 });
+    asserts.assertEquals(await (await first).json(), { value: 'old', n: 1 });
+    asserts.assertEquals((await (await joined).json()).value, 'new');
+    asserts.assertEquals((await (await get(app, '/x')).json()).value, 'new');
+  });
+
+  it('old data already on its way to the store does not outlive it', async () => {
+    const store = memoryStore();
+    const app = await boot('PRODUCTION', {
+      ...store,
+      write: async (...args) => {
+        await sleep(20);
+        await store.write(...args);
+      },
+    });
+    let db = 'old';
+    app.get('/x', { cache: { seconds: 60 } }, () => ({
+      content: { value: db },
+    }));
+    const first = get(app, '/x');
+    await sleep(5);
+    db = 'new';
+    await app.invalidateCache('GET /x');
+    await first;
+    asserts.assertEquals(await (await get(app, '/x')).json(), { value: 'new' });
+  });
+});
+
+/** The `rapid_cache_total` samples of a scrape, as `action result count`. */
+const counted = (app: Application) =>
+  String(app.meter!.collect('PROMETHEUS'))
+    .split('\n')
+    .filter((line) => line.startsWith('rapid_cache_total{'))
+    .map((line) =>
+      `${/action="([^"]*)"/.exec(line)![1]} ${
+        /result="([^"]*)"/.exec(line)![1]
+      } ${line.slice(line.lastIndexOf(' ') + 1)}`
+    )
+    .sort();
+
+describe('rapid.cache: what the meter counts', () => {
+  const metered = async (
+    options: {
+      metrics?: boolean | { cache: boolean };
+      mode?: 'DEVELOPMENT' | 'PRODUCTION';
+      store?: RapidCacheStore;
+    } = {},
+  ) => {
+    const app = await Application.initialize({
+      name: 'cache-metered',
+      mode: options.mode ?? 'PRODUCTION',
+      ...QUIET,
+      server: { ...QUIET.server, metrics: options.metrics ?? true },
+      ui: { prefer: 'html' },
+    });
+    app.auth(binding);
+    app.cache(options.store ?? memoryStore());
+    return app;
+  };
+  const ok = () => ({ content: { ok: true } });
+  const hit = async (app: Application, path: string) =>
+    await (await get(app, path)).body?.cancel();
+
+  it('counts a stored reply as hit, a run that stored as miss, one that did not as uncached', async () => {
+    const app = await metered();
+    app.get('/a/:id:', { cache: { seconds: 60 } }, (ctx) => ({
+      content: {},
+      ...(ctx.params.id === 'c'
+        ? { cookies: [{ name: 'k', value: 'v' }] }
+        : {}),
+    }));
+    for (const path of ['/a/1', '/a/1', '/a/c']) await hit(app, path);
+    await app.fetch(new Request('http://app/a/1', { method: 'HEAD' }));
+    asserts.assertEquals(counted(app), [
+      'GET /a/:id: hit 1',
+      'GET /a/:id: miss 1',
+      'GET /a/:id: uncached 1',
+      'HEAD /a/:id: hit 1', // the label its request series has
+    ]);
+  });
+
+  it('counts a run that threw, was refused in DEVELOPMENT or could not be written as uncached', async () => {
+    const app = await metered({ mode: 'DEVELOPMENT' });
+    app.get('/throws', { cache: { seconds: 60 } }, () => {
+      throw new Error('boom');
+    });
+    app.get('/leaks', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { page: ctx.args.paging.page },
+    }));
+    for (const path of ['/throws', '/leaks']) await hit(app, path);
+    asserts.assertEquals(counted(app), [
+      'GET /leaks uncached 1',
+      'GET /throws uncached 1',
+    ]);
+    const unwritable = await metered({
+      store: {
+        ...memoryStore(),
+        write: () => Promise.reject(new Error('down')),
+      },
+    });
+    unwritable.get('/w', { cache: { seconds: 60 } }, ok);
+    await hit(unwritable, '/w');
+    asserts.assertEquals(counted(unwritable), ['GET /w uncached 1']);
+  });
+
+  it("counts the request that waited for another one's run as a hit", async () => {
+    const app = await metered();
+    app.get('/slow', { cache: { seconds: 60 } }, async () => {
+      await sleep(20);
+      return ok();
+    });
+    await Promise.all([hit(app, '/slow'), hit(app, '/slow')]);
+    asserts.assertEquals(counted(app), [
+      'GET /slow hit 1',
+      'GET /slow miss 1',
+    ]);
+  });
+
+  it("counts a composed part under its own route's action", async () => {
+    statsRuns = 0;
+    const app = await metered();
+    stats(app);
+    await hit(app, '/orgs/acme');
+    await hit(app, '/orgs/acme/stats');
+    asserts.assertEquals(counted(app), [
+      'GET /orgs/:code:/stats hit 1',
+      'GET /orgs/:code:/stats miss 1',
+    ]);
+  });
+
+  it('declares no rapid_cache_total series with the family off', async () => {
+    const app = await metered({ metrics: { cache: false } });
+    app.get('/a', { cache: { seconds: 60 } }, ok);
+    await hit(app, '/a');
+    await hit(app, '/a');
+    const text = String(app.meter!.collect('PROMETHEUS'));
+    asserts.assertStringIncludes(text, 'rapid_requests_total{');
+    asserts.assertEquals(text.includes('rapid_cache_total'), false);
+  });
+});
+
+describe('rapid.cache: the rapid-cache header', () => {
+  const boots = async (mode: 'DEVELOPMENT' | 'PRODUCTION') => {
+    const app = await Application.initialize({
+      name: 'cache-header',
+      mode,
+      ...QUIET,
+      ui: { prefer: 'html' },
+    });
+    app.auth(binding);
+    app.cache(memoryStore());
+    app.get('/a', { cache: { seconds: 60 } }, () => ({ content: {} }));
+    app.get('/c', { cache: { seconds: 60 } }, () => ({
+      content: {},
+      cookies: [{ name: 'k', value: 'v' }],
+    }));
+    stats(app);
+    return app;
+  };
+  const said = async (app: Application, paths: string[]) => {
+    const seen: (string | null)[] = [];
+    for (const path of paths) {
+      const res = await get(app, path);
+      await res.body?.cancel();
+      seen.push(res.headers.get('rapid-cache'));
+    }
+    return seen;
+  };
+
+  it('says miss, then hit, and uncached for a reply with a cookie, in DEVELOPMENT', async () => {
+    const app = await boots('DEVELOPMENT');
+    asserts.assertEquals(await said(app, ['/a', '/a', '/c']), [
+      'miss',
+      'hit',
+      'uncached',
+    ]);
+  });
+
+  it('is not sent in PRODUCTION', async () => {
+    const app = await boots('PRODUCTION');
+    asserts.assertEquals(await said(app, ['/a', '/a', '/c']), [
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it('is not added to a page by its cached part', async () => {
+    statsRuns = 0;
+    const app = await boots('DEVELOPMENT');
+    asserts.assertEquals(
+      await said(app, ['/orgs/acme', '/orgs/acme/stats']),
+      [null, 'hit'],
+    );
   });
 });

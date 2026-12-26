@@ -1,33 +1,23 @@
 /**
- * A full-blown rAPId example: a tiny blog API (posts + nested comments) on
- * the decorator/module tier, backed by a real SQLite database through
- * `@tundralibs/norm`, with dependencies wired by `@tundralibs/doctor`.
- * Split into files the way a real app would be — MODULES ARE FILES:
+ * A full-blown rAPId example: a tiny blog API (posts + nested comments) in
+ * function-style routes, backed by a real SQLite database through
+ * `@tundralibs/norm`. Split into files the way a real app would be:
  *
  *   public/            static assets (index.html + style.css) served as-is
  *   models/            norm entities (one per file) + the Blog schema
  *   db.ts              Norm + SQLite + the Migrator that owns the DDL
- *   di.ts              doctor: stock the Norm instance under a typed label
- *   modules/BlogModule.ts   the project's RapidModule base (db via doctor)
- *   modules/Posts.ts   HTTP + JOB module, publishes PostCreated/PostDeleted
- *   modules/CommentsSocket.ts   SOCKET-only module; invoke()s Posts.get
- *   modules/views.ts   the blog's HTML templates (pure functions, ./ui)
- *   modules/Audit.ts   event-only module — subscribes, logs, no transport
- *   modules/mod.ts     the static barrel app.modules() boots from
+ *   store.ts           every read and write, over the Blog schema
+ *   posts.ts           the posts routes + the `comments.create` command
+ *   views.ts           the blog's HTML templates (pure functions, ./ui)
  *   schemas.ts         guardian request schemas (validated() bridges 400s)
- *   auth.ts            the @tundralibs/pact instance + its auth binding/authorize
+ *   auth.ts            the @tundralibs/pact instance + its auth binding
  *   types.ts           domain types
- *   main.ts            boot: open db → mount endpoints + modules
+ *   main.ts            boot: open db → mount endpoints + routes
  *
- * Beyond the modules it also mounts the `./endpoints` catalog —
+ * Beyond the posts it also mounts the `./endpoints` catalog —
  * `health`, `metrics` (metro-man), `openapi` (the assembled 3.0.3 doc),
- * — plus pact's binding (`app.auth`) and `authorize` guard on a
+ * — plus pact's binding (`app.auth`) and an `access` string on a
  * protected `/admin/summary` route. See the curl block below.
- *
- * The modules take NO constructor args — `BlogModule` pulls `Norm` with an
- * `inject()` field initializer, so boot stocks that one label and hands
- * `app.modules()` the barrel: it constructs each module, wires events,
- * mounts the decorated routes/commands/jobs, and `stop()` disposes them.
  *
  * Run (from the repo root):
  *
@@ -35,9 +25,12 @@
  * deno run -A packages/rapid/examples/blog/main.ts
  * ```
  *
+ * The module exports `app` and listens only when run directly, so
+ * `rapid sdk packages/rapid/examples/blog/main.ts` can read it.
+ *
  * THE LIVE PAGE — the same routes, HTML representation: open
  * http://localhost:8001/ (→ /posts/ui). The list/detail/comments you see
- * are the very routes curl'd below; a cron job (posts.fakeComment) drops
+ * are the very routes curl'd below; a demo timer drops
  * comments and the page streams them in over the websocket 'comments'
  * channel (public/blog.js subscribes, then rapid.swap()s the fragment).
  *
@@ -50,14 +43,15 @@
  * curl -s 'localhost:8001/posts?level=advanced' | jq     # the page chips' filter — same route
  * ID=$(curl -s localhost:8001/posts | jq -r '.rows[0].id')
  * curl -s localhost:8001/posts/$ID | jq                  # no header → server.versioning.default (v1)
- * curl -s localhost:8001/posts/$ID -H 'x-api-version: v2' | jq   # findV2() — same path, adds _links
+ * curl -s localhost:8001/posts/$ID -H 'x-api-version: v2' | jq   # same path, adds _links
  *
  * curl -s -X POST localhost:8001/posts -H 'content-type: application/json' \
  *   -d '{"title":"Hello rAPId","body":"First post.","tags":["meta"]}' | jq
  * curl -s -X PATCH localhost:8001/posts/$ID -H 'content-type: application/json' \
  *   -d '{"published":true}' | jq
  * curl -si -X DELETE localhost:8001/posts/$ID            # its comments cascade in SQLite
- * curl -si -X POST localhost:8001/posts -d '{"title":""}'   # 400 — guardian rejects it
+ * curl -si -X POST localhost:8001/posts -H 'content-type: application/json' \
+ *   -d '{"title":""}'                                      # 400 — guardian rejects it
  *
  * curl -s localhost:8001/posts/$ID/comments | jq         # nested resource path
  * curl -s -X POST localhost:8001/posts/$ID/comments -H 'content-type: application/json' \
@@ -79,8 +73,7 @@
  *   -H "x-api-key: <id from the boot log>" -H "x-api-secret: <secret from the boot log>" | jq
  * ```
  *
- * Websocket (same port, rpc protocol on /ws) — the module's `namespace`
- * field ("comments") joins onto the bare command name:
+ * Websocket (same port, rpc protocol on /ws):
  *
  * ```ts ignore
  * const ws = new Client({ url: 'ws://localhost:8001/ws' });
@@ -92,9 +85,6 @@
  * });
  * ```
  *
- * `posts.digest` is a real cron job (9am daily) — trigger it on demand
- * with `await app.triggerJob('posts.digest')`.
- *
  * @module
  */
 
@@ -103,9 +93,7 @@ import { cors, secureHeaders } from '@tundralibs/rapid/middlewares';
 import { docs, health, metrics, openapi } from '@tundralibs/rapid/endpoints';
 import type { PactAuthContext } from '@tundralibs/rapid/middlewares/pact';
 import { openBlogDatabase } from './db.ts';
-import { registerBlogServices } from './di.ts';
 import {
-  authorize,
   binding,
   DEMO_ACCOUNTS,
   isAuthor,
@@ -118,14 +106,15 @@ import {
 } from './auth.ts';
 import { BlogSchema } from './models/mod.ts';
 import { AdminSummary } from './schemas.ts';
-import * as blog from './modules/mod.ts';
+import { comments, posts } from './posts.ts';
+import { blogStore } from './store.ts';
 import {
   AdminChrome,
   AdminSummaryView,
   BlogCore,
   type BlogView,
   NotFoundView,
-} from './modules/views.ts';
+} from './views.ts';
 
 // ── app + database ────────────────────────────────────────────────────
 const database = await openBlogDatabase();
@@ -137,7 +126,7 @@ const configDir = new URL('./configs', import.meta.url).pathname;
 // reaches templates. It computes the MENU server-side from ctx.auth
 // (permission-based navigation: an author's menu gains Admin; nobody
 // else's does — templates just render what crossed).
-const app = await Application.initialize({
+export const app = await Application.initialize({
   path: configDir,
   ui: {
     core: BlogCore,
@@ -168,7 +157,7 @@ const app = await Application.initialize({
 
 app.use(secureHeaders(), cors());
 // IDENTIFICATION, once per request, before any middleware (gating stays
-// per-route via authorize): a bearer token or API key on the headers, else
+// per-route via `access`): a bearer token or API key on the headers, else
 // the `session` cookie the /login route set — the cookie is what lets a
 // BROWSER be signed in, so the projection above can vary the nav per caller
 // on ordinary page loads. Anonymous requests flow through.
@@ -177,17 +166,15 @@ app.auth(binding);
 // `server.static` (`/public` → ../public): served framework-side on
 // route miss, so routes always win and secureHeaders/cors still apply.
 
-// A plain function route alongside the modules: GET / redirects to the
-// blog PAGE (the /posts/ui route the Posts module registers — same
-// handler as the /posts JSON API). The old static landing page stays at
-// /public/. Shows `ctx.redirect` and that function-API and module-API
-// routes coexist.
+// GET / redirects to the blog PAGE (/posts/ui in posts.ts — same handler as
+// the /posts JSON API). The old static landing page stays at /public/.
+// Without `bind` a handler gets the context: `ctx.redirect`.
 app.get('/', { response: 'redirect' }, (ctx) => ctx.redirect('/posts/ui'));
 
 // ── the UI layer + the live channel ──────────────────────────────────
 // The UI's data half is CONFIG — configs/Application.yaml's `ui:` set
-// (`live: true` serves /__rapid/ui.js + /__rapid/live.js); the module's
-// own @Module({ layout }) shells its pages. The 'comments' channel is a
+// (`live: true` serves /__rapid/ui.js + /__rapid/live.js); the `layout` of
+// the posts group shells its pages. The 'comments' channel is a
 // server-broadcast lane — app.channel() lanes are one-way, clients can
 // never publish into them; the blog page subscribes over /ws and
 // refreshes fragments on 'msg'.
@@ -208,7 +195,7 @@ app.get(
 app.get('/metrics', metrics());
 
 // The assembled OpenAPI 3.0.3 document, built from the mounted routes
-// (module routes included) and cached. `?version=v2` selects a version.
+// and cached. `?version=v2` selects a version.
 // The security schemes are DECLARED (rapid infers nothing from middleware):
 // the session bearer token and the two API-key headers auth.ts reads.
 const OPENAPI = {
@@ -270,7 +257,7 @@ app.get('/logout', { response: 'redirect' }, async (ctx) => {
 
 // The ADMIN PAGE — the /admin/summary data as a page. Route-level
 // `layout: AdminChrome` swaps the tier-2 chrome (different nav, same
-// core document); authorize() gates it exactly like the API twin below.
+// core document); `access` gates it exactly like the API twin below.
 app.get(
   '/admin/ui',
   {
@@ -280,8 +267,8 @@ app.get(
       prefer: 'html',
       title: 'Admin — The Library',
     },
+    access: 'Admin:READ',
   },
-  authorize('Admin', 'READ'),
   async (ctx) => {
     const { count } = await database.norm.use(BlogSchema).repo('Posts').count();
     const you = ctx.auth as PactAuthContext;
@@ -291,14 +278,13 @@ app.get(
   },
 );
 // The API twin: a session (bearer or cookie) or the demo API key — the
-// bound pact binding accepted either; `authorize` is typed by the
-// blog's own catalog. grants are BigInt masks, so pick the fields JSON
+// bound pact binding accepted either, and judges `access` against
+// the blog's own catalog. grants are BigInt masks, so pick the fields JSON
 // can carry rather than serializing ctx.auth whole.
 const demoApiKey = await issueDemoApiKey();
 app.get(
   '/admin/summary',
-  { response: AdminSummary },
-  authorize('Admin', 'READ'),
+  { response: AdminSummary, access: 'Admin:READ' },
   async (ctx) => {
     const { count } = await database.norm.use(BlogSchema).repo('Posts').count();
     const { principal, via } = ctx.auth as PactAuthContext;
@@ -308,11 +294,9 @@ app.get(
   },
 );
 
-// Stock the label the modules inject(), THEN boot them — the inject()
-// field initializers resolve during construction, so the label must be
-// bound first. app.modules() constructs, wires events, mounts routes.
-registerBlogServices(database.norm);
-const { modules } = await app.modules({ modules: [blog] });
+const store = blogStore(database.norm);
+posts(app, store);
+comments(app, store);
 
 // Seed the library. Titles nod to real published guides (the demo's
 // muse); every blurb below is this example's own two-line summary —
@@ -365,30 +349,29 @@ await postsRepo.delete({ '@title': 'Draft in progress' });
   }
 }
 
-await app.start();
+app.onStop(() => database.close());
 
-// LIVE demo loop — posts.fakeComment is a real cron job (every minute),
-// but a demo can't wait that long: trigger it on a short interval too
-// and broadcast the outcome on the 'comments' channel, which the blog
-// page's websocket subscription turns into a fragment refresh.
-// Keep the handle: an embedder shutting down gracefully must
-// `clearInterval(_liveDemo)` BEFORE `app.stop()` + `database.close()` —
-// the loop would otherwise keep firing jobs against disposed modules.
-// (This standalone demo just dies with the process on Ctrl-C.) The
-// callback never rejects: triggerJob wraps handler failures into a 500
-// OUTCOME, and publish resolves even with nobody subscribed.
-const _liveDemo = setInterval(async () => {
-  const fired = await app.triggerJob('posts.fakeComment');
-  if (fired.handlerRan && fired.status === 201) {
-    await app.publish('comments', fired.content);
-  }
-}, 8000);
-app.log.info(
-  `pact demo key — curl -s localhost:${app.port}/admin/summary ` +
-    `-H "x-api-key: ${demoApiKey.key}" -H "x-api-secret: ${demoApiKey.secret}"`,
-);
-app.log.info(
-  `blog example listening — the LIVE page: http://localhost:${app.port}/posts/ui ` +
-    `(same data as: curl -s localhost:${app.port}/posts | jq)`,
-  { modules: Object.keys(modules) },
-);
+// Listen only when run directly: `rapid sdk` imports this file to read the app.
+if (import.meta.main) {
+  await app.start();
+  // LIVE demo loop — a timer writes a comment and broadcasts it on the
+  // 'comments' channel, which the blog page's websocket subscription turns into
+  // a fragment refresh. `onStop` hooks run in reverse on `app.stop()`: the timer
+  // ends before the database it writes to closes.
+  const demo = setInterval(async () => {
+    try {
+      await app.publish('comments', await store.fakeComment());
+    } catch (error) {
+      app.log.warn('fake comment failed', { error });
+    }
+  }, 8000);
+  app.onStop(() => clearInterval(demo));
+  app.log.info(
+    `pact demo key — curl -s localhost:${app.port}/admin/summary ` +
+      `-H "x-api-key: ${demoApiKey.key}" -H "x-api-secret: ${demoApiKey.secret}"`,
+  );
+  app.log.info(
+    `blog example listening — the LIVE page: http://localhost:${app.port}/posts/ui ` +
+      `(same data as: curl -s localhost:${app.port}/posts | jq)`,
+  );
+}

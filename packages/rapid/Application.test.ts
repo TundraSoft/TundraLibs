@@ -10,6 +10,7 @@
 
 import { onSignal } from '@tundralibs/compat/runtime';
 import * as asserts from '@std/asserts';
+import { type AddressInfo, createServer } from 'node:net';
 import { describe, it } from '@tundralibs/compat/test';
 import {
   makeTempDir,
@@ -22,12 +23,18 @@ import {
 } from '@tundralibs/compat/file';
 import { Client, MemoryPubSubAdapter } from '@tundralibs/rpc';
 import { WebServer } from '@tundralibs/compat/webserver';
-import { Doctor, inject, label } from '@tundralibs/doctor';
+import {
+  Doctor,
+  inject,
+  label,
+  setContainerProvider,
+} from '@tundralibs/doctor';
+import { ambient } from '@tundralibs/ambient';
+import { BatchSpanProcessor, MemoryExporter } from '@tundralibs/tracer';
 import { sequenceID, ulid } from '@tundralibs/id';
 import { Application } from './Application.ts';
 import { onlyApi } from './middlewares/scope.ts';
-import { HTTPContext, JOBContext, SOCKETContext } from './context/mod.ts';
-import type { SOCKETConnection } from './context/mod.ts';
+import { HTTPContext, SOCKETContext } from './context/mod.ts';
 import { RapidError } from './errors/mod.ts';
 import { markStateKeyUser } from './middlewares/mod.ts';
 import type { RapidMiddleware } from './types/mod.ts';
@@ -39,39 +46,57 @@ const stateWriter = (key: string): RapidMiddleware =>
     await next();
   });
 import { session as sessionMw } from './middlewares/session.ts';
-import type { RapidSession } from './middlewares/session.ts';
 import {
   auth,
   clientAddress,
   config,
   connection,
   cookie,
-  GET,
   header,
-  JOB,
-  Module,
-  On,
   paging,
   param,
   payload,
-  POST,
   query,
   session,
-  SOCKET,
   state,
   surface,
-  Use,
-} from './decorators/mod.ts';
-import { event, type EventContext, RapidModule } from './modules/mod.ts';
+} from './binders/mod.ts';
+import { withSocket } from './fixtures/withSocket.ts';
 import { buildOpenApi } from './utils/mod.ts';
-import type {
-  RapidClusterSnapshot,
-  RapidContextResponse,
-} from './types/mod.ts';
+import type { RapidClusterSnapshot } from './types/mod.ts';
 
 // ==========================================================================
 // Core
 // ==========================================================================
+
+/**
+ * Run `body` with `Application` in scope where compat sees Workers, and return
+ * the JSON it logs. compat detects the runtime once, at import: a child with
+ * forged globals stands in for workerd. `deno eval` starts it, so Deno only.
+ */
+const onWorkers = async (body: string) => {
+  const script = `
+const hooks = await import('node:async_hooks');
+const define = (name, value) =>
+  Object.defineProperty(globalThis, name, { value, configurable: true });
+delete globalThis.Deno;
+define('process', {
+  versions: { node: '22.11.0' },
+  getBuiltinModule: (id) => id === 'node:async_hooks' ? hooks : undefined,
+});
+define('navigator', { userAgent: 'Cloudflare-Workers' });
+const { Application } = await import('./mod.ts');
+${body}`;
+  const out = await new Deno.Command(Deno.execPath(), {
+    args: ['eval', '--ext=js', script],
+    cwd: import.meta.dirname,
+    stdout: 'piped',
+    stderr: 'piped',
+  }).output();
+  const stderr = new TextDecoder().decode(out.stderr);
+  asserts.assertEquals(out.code, 0, `child process failed:\n${stderr}`);
+  return JSON.parse(new TextDecoder().decode(out.stdout));
+};
 
 describe('rapid.Application', () => {
   describe('error classification (U1)', () => {
@@ -99,24 +124,6 @@ describe('rapid.Application', () => {
   });
 
   describe('lifecycle (U2/B3)', () => {
-    it('triggerJob() before start() cannot brick the server', async () => {
-      const app = await Application.initialize({
-        name: 'a',
-        server: { port: 0 },
-      });
-      app.job('j', '0 6 * * *', () => ({ content: 'ran' }));
-      app.get('/', () => ({ content: 'hi' }));
-      const outcome = await app.triggerJob('j'); // throwaway transport
-      asserts.assertEquals(outcome.status, 200);
-      asserts.assertEquals(app.running, false); // no lifecycle pollution
-      await app.start();
-      try {
-        asserts.assert(app.address !== null); // the server actually boots
-      } finally {
-        await app.stop();
-      }
-    });
-
     it('start/stop are idempotent and event-symmetric, even bootless', async () => {
       const app = await Application.initialize({
         name: 'b',
@@ -221,26 +228,187 @@ describe('rapid.Application', () => {
         await app.stop();
       }
     });
-  });
 
-  describe("job handlers see the app's typed state, like HTTP/SOCKET (B11 gap)", () => {
-    it('ctx.state in a job handler is the declared S, not the untyped base bag', async () => {
-      const app = await Application.initialize<{ counter: number }>(
-        { name: 'typed-jobs', server: { enabled: false } },
-        { counter: 0 },
-      );
-      let seen = -1;
-      app.job('j', '0 6 * * *', (ctx) => {
-        // Compiles only because ctx: JOBContext<{counter:number}> — if
-        // RapidJOBHandler ever regresses to its old non-generic form,
-        // ctx.state.counter degrades to `unknown` and this line stops
-        // type-checking (no runtime signal would catch that regression).
-        const counter: number = ctx.state.counter;
-        seen = counter;
-        return { content: 'ran' };
+    it('concurrent start() calls share one boot: each resolves with the listener up', async () => {
+      const app = await Application.initialize({
+        name: 'start-shared',
+        logger: { handlers: [] },
+        server: { port: 0, hostname: '127.0.0.1' },
       });
-      await app.triggerJob('j');
-      asserts.assertEquals(seen, 0);
+      app.get('/', () => ({ content: 'x' }));
+      let starts = 0;
+      app.on('start', () => starts++);
+      const first = app.start();
+      try {
+        await app.start();
+        const port = app.port;
+        asserts.assert(port !== null, 'resolved before the listener was up');
+        const res = await fetch(`http://127.0.0.1:${port}/`);
+        asserts.assertEquals(await res.text(), 'x');
+        asserts.assertEquals(starts, 1);
+      } finally {
+        await first;
+        await app.stop();
+      }
+    });
+
+    it('a failed boot rejects every concurrent start(), runs no onStop hook, and a later start() works', async () => {
+      // Not a compat WebServer: on Bun two of those share a port.
+      const holder = createServer();
+      await new Promise<void>((done) => holder.listen(0, '127.0.0.1', done));
+      const release = () =>
+        new Promise<void>((done) => holder.close(() => done()));
+      const port = (holder.address() as AddressInfo).port;
+      let held = true;
+      const app = await Application.initialize({
+        name: 'start-busy',
+        logger: { handlers: [] },
+        server: { port, hostname: '127.0.0.1' },
+      });
+      app.get('/', () => ({ content: 'x' }));
+      let closed = 0;
+      app.onStop(() => void closed++);
+      try {
+        const [first, second] = await Promise.allSettled([
+          app.start(),
+          app.start(),
+        ]);
+        asserts.assertEquals(
+          [first.status, second.status],
+          ['rejected', 'rejected'],
+        );
+        asserts.assertEquals(app.running, false);
+        asserts.assertEquals(closed, 0);
+        await release();
+        held = false;
+        await app.start();
+        const res = await fetch(`http://127.0.0.1:${app.port}/`);
+        asserts.assertEquals(await res.text(), 'x');
+      } finally {
+        if (held) await release();
+        await app.stop();
+      }
+      asserts.assertEquals(closed, 1);
+    });
+
+    it('stop() during the boot waits for it, then closes the listener it opened', async () => {
+      const app = await Application.initialize({
+        name: 'stop-in-boot',
+        logger: { handlers: [] },
+        server: { port: 0, hostname: '127.0.0.1' },
+      });
+      const seen: string[] = [];
+      let port: number | null = null;
+      app.on('start', () => {
+        port = app.port;
+        seen.push('start');
+      });
+      app.on('stop', () => seen.push('stop'));
+      const starting = app.start();
+      await app.stop();
+      await starting;
+      try {
+        asserts.assertEquals(seen, ['start', 'stop']);
+        asserts.assertEquals(app.running, false);
+        asserts.assert(
+          port !== null,
+          'the listener opened after stop() had let go of it',
+        );
+        await asserts.assertRejects(() => fetch(`http://127.0.0.1:${port}/`));
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('start() during a drain waits for the stop, then boots an app that takes uploads', async () => {
+      const app = await Application.initialize({
+        name: 'start-in-drain',
+        logger: { handlers: [] },
+        server: { port: 0, hostname: '127.0.0.1' },
+        uploads: { allowedExtensions: ['.txt'] },
+      });
+      const seen: string[] = [];
+      app.on('start', () => seen.push('start'));
+      app.on('stop', () => seen.push('stop'));
+      let entered!: () => void;
+      const inHandler = new Promise<void>((resolve) => entered = resolve);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => release = resolve);
+      app.get('/slow', async () => {
+        entered();
+        await gate;
+        return { content: 'done' };
+      });
+      app.post('/up', async (ctx) => ({
+        content: { files: Object.keys((await ctx.payload) ?? {}) },
+      }));
+      await app.start();
+      const inflight = fetch(`http://127.0.0.1:${app.port}/slow`);
+      await inHandler;
+      const stopping = app.stop();
+      const restarting = app.start();
+      release();
+      asserts.assertEquals(await (await inflight).text(), 'done');
+      await stopping;
+      await restarting;
+      try {
+        asserts.assertEquals(seen, ['start', 'stop', 'start']);
+        const form = new FormData();
+        form.append('f', new File(['x'], 'x.txt', { type: 'text/plain' }));
+        const reply = await fetch(`http://127.0.0.1:${app.port}/up`, {
+          method: 'POST',
+          body: form,
+        });
+        asserts.assertEquals(reply.status, 200);
+        asserts.assertEquals(await reply.json(), { files: ['f'] });
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('a start() between two stop() calls is stopped by the second', async () => {
+      const app = await Application.initialize({
+        name: 'stop-start-stop',
+        logger: { handlers: [] },
+        server: { port: 0, hostname: '127.0.0.1' },
+      });
+      const seen: string[] = [];
+      app.on('start', () => seen.push('start'));
+      app.on('stop', () => seen.push('stop'));
+      await app.start();
+      await Promise.all([app.stop(), app.start(), app.stop()]);
+      try {
+        asserts.assertEquals(seen, ['start', 'stop', 'start', 'stop']);
+        asserts.assertEquals([app.running, app.port], [false, null]);
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it({
+      name:
+        'where no server can listen, start() rejects with UnsupportedRuntimeError and fetch() still serves',
+      bun: false,
+      node: false,
+      fn: async () => {
+        const result = await onWorkers(`
+const { UnsupportedRuntimeError } = await import('@tundralibs/compat');
+const app = await Application.initialize({
+  name: 'no-listener',
+  logger: { handlers: [] },
+});
+app.get('/', () => ({ content: 'served' }));
+const error = await app.start().catch((error) => error);
+const reply = await app.fetch(new Request('http://app/'));
+console.log(JSON.stringify({
+  typed: error instanceof UnsupportedRuntimeError,
+  message: error.message,
+  body: await reply.text(),
+}));
+`);
+        asserts.assertEquals([result.typed, result.body], [true, 'served']);
+        asserts.assertStringIncludes(result.message, 'WebServer.start');
+      },
     });
   });
 
@@ -526,21 +694,6 @@ describe('rapid.Application', () => {
     });
   });
 
-  describe('context contract: body-only override preserves status', () => {
-    it('holds on JOB outcomes too (not just HTTP/SOCKET)', async () => {
-      const app = await Application.initialize({
-        name: 'jc',
-        server: { enabled: false },
-      });
-      app.job('j', '0 6 * * *', (ctx) => {
-        ctx.response = { status: 500, content: { failed: true } };
-        ctx.response = { content: { failed: true, enriched: true } }; // body-only
-      });
-      const outcome = await app.triggerJob('j');
-      asserts.assertEquals(outcome.status, 500); // NOT laundered to 200
-    });
-  });
-
   describe('route versioning (a dimension separate from path)', () => {
     it('the same path resolves a DIFFERENT handler per x-api-version', async () => {
       const app = await Application.initialize({
@@ -811,35 +964,6 @@ describe('rapid.Application', () => {
         await app.stop();
       }
     });
-
-    it('JOB: registration defaults ⊕ trigger overrides', async () => {
-      const app = await Application.initialize({
-        name: 'jargs',
-        server: { enabled: false },
-      });
-      app.job('sync', '0 6 * * *', (ctx) => ({
-        content: {
-          action: ctx.action,
-          params: ctx.args.params,
-          paging: ctx.args.paging,
-          payload: ctx.payload === undefined ? 'undefined' : 'set',
-        },
-      }), { args: { source: 'cron', keep: 1 } });
-      // Overrides merge OVER defaults, per key:
-      const t1 = await app.triggerJob('sync', { source: 'manual' });
-      asserts.assertEquals(t1.status, 200);
-      const c1 = t1.content as Record<string, unknown>;
-      asserts.assertEquals(c1['action'], 'sync');
-      asserts.assertEquals(c1['params'], { source: 'manual', keep: 1 });
-      asserts.assertEquals(c1['paging'], { page: 1, size: 10 });
-      asserts.assertEquals(c1['payload'], 'undefined');
-      // No overrides → the registration defaults verbatim:
-      const t2 = await app.triggerJob('sync');
-      asserts.assertEquals(
-        (t2.content as Record<string, unknown>)['params'],
-        { source: 'cron', keep: 1 },
-      );
-    });
   });
 
   describe('R2 LOW sweep: context immutability + status truth', () => {
@@ -900,18 +1024,6 @@ describe('rapid.Application', () => {
       asserts.assertEquals(Object.isFrozen(httpCtx.args.query.filters), true);
       asserts.assertEquals(Object.isFrozen(httpCtx.args.query.sorting), true);
       asserts.assertEquals(Object.isFrozen(httpCtx.args.paging), true);
-
-      const jobApp = await Application.initialize({
-        name: 'l4-job',
-        server: { enabled: false },
-      });
-      const jobCtx = new JOBContext(jobApp, {
-        job: 'j',
-        tick: { scheduledAt: new Date(), firedAt: new Date(), count: 1 },
-      });
-      asserts.assertEquals(Object.isFrozen(jobCtx.args.query.filters), true);
-      asserts.assertEquals(Object.isFrozen(jobCtx.args.query.sorting), true);
-      asserts.assertEquals(Object.isFrozen(jobCtx.args.paging), true);
 
       const socketApp = await Application.initialize({
         name: 'l4-socket',
@@ -1085,25 +1197,22 @@ describe('rapid.Application', () => {
     });
 
     it('await ctx.payload is uniform across transports', async () => {
-      // SOCKET: synchronous frame value — await passes it through.
-      // (Round-tripped in the websocket suite; here the JOB base case.)
       const app = await Application.initialize({
         name: 'p4',
-        server: { enabled: false },
+        server: { port: 0 },
       });
-      app.job('j', '0 6 * * *', async (ctx) => ({
-        content: { payload: (await ctx.payload) === undefined },
+      app.socket('j', async (ctx) => ({
+        content: { payload: await ctx.payload },
       }));
-      const outcome = await app.triggerJob('j');
       asserts.assertEquals(
-        (outcome.content as Record<string, unknown>)['payload'],
-        true,
+        (await withSocket(app, (call) => call('j', { a: 1 }))).content,
+        { payload: { a: 1 } },
       );
     });
   });
 
   describe('universal middleware engine (Phase C)', () => {
-    it('ONE use() registration runs on HTTP, SOCKET, and JOB', async () => {
+    it('ONE use() registration runs on HTTP and SOCKET', async () => {
       const app = await Application.initialize({
         name: 'um',
         server: { port: 0 },
@@ -1115,7 +1224,6 @@ describe('rapid.Application', () => {
       });
       app.get('/u', () => ({ content: 'ok' }));
       app.socket('cmd', () => ({ content: 'ok' }));
-      app.job('j', '0 6 * * *', () => ({ content: 'ok' }));
       await app.start();
       const ws = new Client({
         url: `ws://localhost:${app.port}/ws`,
@@ -1125,46 +1233,11 @@ describe('rapid.Application', () => {
         await (await fetch(`http://localhost:${app.port}/u`)).text();
         await ws.connect();
         await ws.command('cmd', {});
-        await app.triggerJob('j');
-        asserts.assertEquals(seen, ['HTTP:GET /u', 'SOCKET:cmd', 'JOB:j']);
+        asserts.assertEquals(seen, ['HTTP:GET /u', 'SOCKET:cmd']);
       } finally {
         await ws.close();
         await app.stop();
       }
-    });
-
-    it('a middleware short-circuiting a JOB is a loud, distinct outcome', async () => {
-      const app = await Application.initialize({
-        name: 'ums',
-        server: { enabled: false },
-      });
-      const warns: Record<string, unknown>[] = [];
-      (app.log as unknown as Record<string, unknown>)['warn'] = (
-        msg: string,
-        meta: Record<string, unknown> = {},
-      ) => {
-        warns.push({ msg, ...meta });
-      };
-      let handlerCalls = 0;
-      app.use(async (ctx, next) => {
-        if (ctx.type === 'JOB') {
-          ctx.response = { status: 200, content: 'held back' };
-          return; // never calls next()
-        }
-        await next();
-      });
-      app.job('nightly', '0 6 * * *', () => {
-        handlerCalls++;
-        return { content: 'ran' };
-      });
-      const outcome = await app.triggerJob('nightly');
-      asserts.assertEquals(handlerCalls, 0);
-      asserts.assertEquals(outcome.handlerRan, false);
-      asserts.assertEquals(outcome.content, 'held back');
-      // WARN-level and named — never a debug "finished".
-      asserts.assertEquals(warns.length, 1);
-      asserts.assertEquals(warns[0]!['msg'], 'job skipped by middleware');
-      asserts.assertEquals(warns[0]!['job'], 'nightly');
     });
 
     it('a 3xx status is rejected AT SET TIME off-HTTP', async () => {
@@ -1172,17 +1245,6 @@ describe('rapid.Application', () => {
         name: 'um3',
         server: { enabled: false },
       });
-      const job = new JOBContext(app, {
-        job: 'j',
-        tick: { scheduledAt: new Date(), firedAt: new Date(), count: 1 },
-      });
-      asserts.assertThrows(
-        () => {
-          job.response = { status: 301, content: 'moved' };
-        },
-        RapidError,
-        'no meaning on a background job',
-      );
       const socket = new SOCKETContext(app, {
         connection: { id: 'c', query: {}, headers: new Headers() },
         command: 'x',
@@ -1295,29 +1357,25 @@ describe('rapid.Application', () => {
         await next();
       });
       app.get('/r', () => ({ content: 'never' }));
-      app.job('j', '0 6 * * *', () => ({ content: 'never' }));
       await app.start();
       try {
         const r = await fetch(`http://localhost:${app.port}/r`);
         asserts.assertEquals(r.status, 500);
         await r.text();
-        // JOB parity: a mid-chain respond() yields a 500 OUTCOME (no
-        // path-dependent rejection from triggerJob).
-        const appJ = await Application.initialize({
-          name: 'umrj',
-          server: { enabled: false },
+        // SOCKET parity: the same refusal, by code.
+        const sockets = await Application.initialize({
+          name: 'umrs',
+          server: { port: 0 },
         });
-        appJ.use(async (ctx, next) => {
+        sockets.use(async (ctx, next) => {
           ctx.respond();
           await next();
         });
-        appJ.job('j', '0 6 * * *', () => ({ content: 'never' }));
-        const outcome = await appJ.triggerJob('j');
-        asserts.assertEquals(outcome.status, 500);
-        asserts.assertEquals(
-          (outcome.content as Record<string, unknown>)['code'],
-          'RAPID_RESPONSE_INVALID',
-        );
+        sockets.socket('j', () => ({ content: 'never' }));
+        asserts.assertEquals(await withSocket(sockets, (call) => call('j')), {
+          ok: false,
+          code: 'RAPID_RESPONSE_INVALID',
+        });
       } finally {
         await app.stop();
       }
@@ -1347,20 +1405,7 @@ describe('rapid.Application', () => {
     });
   });
 
-  describe('triggerJob / fetch / newRequestId guards', () => {
-    it('triggerJob() for an unregistered name rejects with RAPID_CONFIG', async () => {
-      const app = await Application.initialize({
-        name: 'tj',
-        server: { enabled: false },
-      });
-      const err = await asserts.assertRejects(
-        () => app.triggerJob('does-not-exist'),
-        RapidError,
-        'No job registered',
-      );
-      asserts.assertEquals(err.code, 'RAPID_CONFIG');
-    });
-
+  describe('fetch / newRequestId guards', () => {
     it('fetch() with socket commands throws RAPID_CONFIG synchronously', async () => {
       // fetch has no socket owner; the guard fires on the first call
       // (before any listener), SYNCHRONOUSLY out of __prepareFetch.
@@ -1391,26 +1436,6 @@ describe('rapid.Application', () => {
       asserts.assertNotEquals(app.newRequestId(long), long);
       // Absent inbound → still a fresh, non-empty id.
       asserts.assert(app.newRequestId(null).length > 0);
-    });
-
-    it('ctx.detach absorbs a rejection (no unhandled rejection on the HTTP path)', async () => {
-      // settleDetached() only runs for the JOB slot-hold; on the HTTP path
-      // nothing awaits detached work, so detach() itself must swallow the
-      // rejection. If that regressed, the test runner would flag an
-      // unhandled rejection from the line below.
-      const app = await Application.initialize({
-        name: 'detach',
-        server: { port: 0, hostname: '127.0.0.1' },
-      });
-      app.get('/fire', (ctx) => {
-        ctx.detach(Promise.reject(new Error('fire-and-forget boom')));
-        return { content: { ok: true } };
-      });
-      const res = await app.fetch(new Request('http://x/fire'));
-      asserts.assertEquals(res.status, 200);
-      await res.text();
-      // Let the rejected microtask reach the unhandled-rejection checkpoint.
-      await new Promise((r) => setTimeout(r, 20));
     });
   });
 });
@@ -1924,6 +1949,50 @@ describe('rapid.Application', () => {
       asserts.assertStrictEquals(Application.requestIdGenerator, prior);
     });
 
+    it({
+      name:
+        'on Workers a generator set at global scope is first called, and checked, by a request',
+      bun: false,
+      node: false,
+      fn: async () => {
+        const result = await onWorkers(`
+let serving = false;
+let minted = 0;
+const generator = () => {
+  if (!serving) throw new Error('random values at global scope');
+  return 'worker-' + ++minted;
+};
+Application.requestIdGenerator = generator;
+const same = Application.requestIdGenerator === generator;
+const app = await Application.initialize({
+  name: 'worker-ids',
+  logger: { handlers: [] },
+});
+app.get('/', () => ({ content: 'served' }));
+serving = true;
+const ask = async () => await app.fetch(new Request('http://app/'));
+const ids = [];
+for (let i = 0; i < 2; i++) ids.push((await ask()).headers.get('x-request-id'));
+const refused = [];
+for (const bad of [() => 'not safe', () => { throw new Error('boom'); }]) {
+  Application.requestIdGenerator = bad;
+  const error = await ask().catch((error) => error);
+  refused.push([error.code, error.message]);
+}
+console.log(JSON.stringify({ same, ids, refused }));
+`);
+        asserts.assertEquals(result.same, true);
+        asserts.assertEquals(result.ids, ['worker-1', 'worker-2']);
+        const [unsafe, threw] = result.refused;
+        asserts.assertEquals(
+          [unsafe[0], threw[0]],
+          ['RAPID_CONFIG', 'RAPID_CONFIG'],
+        );
+        asserts.assertStringIncludes(unsafe[1], 'non-empty string');
+        asserts.assertStringIncludes(threw[1], 'threw when called');
+      },
+    });
+
     it('a real alternative (ulid) is accepted and used', async () => {
       const prior = Application.requestIdGenerator;
       try {
@@ -1949,6 +2018,133 @@ describe('rapid.Application', () => {
       uploads: { path: '/tmp/rapid-fetch-test' },
       ...extra,
     });
+
+  describe('rapid.Application tracer without an exporter', () => {
+    it('builds, and starts a span for a request', async () => {
+      let ids = 0;
+      const app = await Application.initialize({
+        name: 'no-exporter',
+        logger: { handlers: [] },
+        tracer: {
+          idGenerator: {
+            traceId: () => (ids++, 'a'.repeat(32)),
+            spanId: () => (ids++, 'b'.repeat(16)),
+          },
+        },
+      });
+      app.get('/hi', () => ({ content: 'hi' }));
+      const built = ids;
+      const res = await app.fetch(new Request('http://app/hi'));
+      asserts.assertEquals(res.status, 200);
+      asserts.assert(ids > built);
+    });
+  });
+
+  describe('rapid.Application global scope (Workers)', () => {
+    it('initialize() and route registration draw nothing random', async () => {
+      const original = crypto.getRandomValues;
+      crypto.getRandomValues = () => {
+        throw new Error('random values drawn at global scope');
+      };
+      let app: Application;
+      try {
+        app = await Application.initialize({
+          name: 'boot',
+          logger: { handlers: [] },
+          tracer: { exporter: { type: 'CONSOLE' } },
+        });
+        app.get('/hi', () => ({ content: 'hi' }));
+      } finally {
+        crypto.getRandomValues = original;
+      }
+      asserts.assertMatch(app.instanceId, /^[0-9A-Z]{26}$/);
+      asserts.assertStrictEquals(app.instanceId, app.instanceId);
+      await app.stop();
+    });
+
+    it({
+      name:
+        "a tracer's own idGenerator is first called, and checked, by a request",
+      bun: false,
+      node: false,
+      fn: async () => {
+        const result = await onWorkers(`
+const { MemoryExporter } = await import('@tundralibs/tracer');
+let serving = false;
+const at = (id) => () => {
+  if (!serving) throw new Error('random values at global scope');
+  return id;
+};
+const boot = async (idGenerator) => {
+  serving = false;
+  const exporter = new MemoryExporter();
+  const app = await Application.initialize({
+    name: 'worker-spans',
+    logger: { handlers: [] },
+    tracer: { exporter, idGenerator },
+  });
+  app.get('/', () => ({ content: 'served' }));
+  serving = true;
+  const { status } = await app.fetch(new Request('http://app/'));
+  return { status, ids: exporter.spans.map((s) => [s.context.traceId, s.context.spanId]) };
+};
+console.log(JSON.stringify({
+  good: await boot({ traceId: at('a'.repeat(32)), spanId: at('b'.repeat(16)) }),
+  bad: await boot({ traceId: at('nope'), spanId: at('b'.repeat(16)) }),
+}));
+`);
+        asserts.assertEquals(result.good, {
+          status: 200,
+          ids: [['a'.repeat(32), 'b'.repeat(16)]],
+        });
+        asserts.assertEquals(result.bad, { status: 500, ids: [] });
+      },
+    });
+  });
+
+  describe('rapid.Application without AsyncLocalStorage', () => {
+    it('fetch() refuses with a RAPID_CONFIG naming the nodejs_compat flag', async () => {
+      const app = await Application.initialize({
+        name: 'no-als',
+        logger: { handlers: [] },
+      });
+      app.get('/hi', () => ({ content: 'hi' }));
+      const run = ambient.run;
+      ambient.run = () => {
+        throw new TypeError('requires AsyncLocalStorage');
+      };
+      try {
+        const error = asserts.assertThrows(
+          () => app.fetch(new Request('http://app/hi')),
+          RapidError,
+          'nodejs_compat',
+        );
+        asserts.assertEquals(error.code, 'RAPID_CONFIG');
+      } finally {
+        ambient.run = run;
+      }
+      await app.stop();
+    });
+  });
+
+  describe('rapid.Application.fetch waitUntil', () => {
+    it('flushes the batching exporter through the promise it hands over', async () => {
+      const memory = new MemoryExporter();
+      const app = await Application.initialize({
+        name: 'flush',
+        logger: { handlers: [] },
+        tracer: { exporter: new BatchSpanProcessor(memory) },
+      });
+      app.get('/hi', () => ({ content: 'hi' }));
+      const pending: Promise<unknown>[] = [];
+      await app.fetch(new Request('http://app/hi'), {
+        waitUntil: (promise) => pending.push(promise),
+      });
+      await Promise.all(pending);
+      asserts.assertEquals(memory.spans.length, 1);
+      await app.stop();
+    });
+  });
 
   describe('rapid.Application.fetch', () => {
     it('serves routes, middleware and 404s from a Request — no port, no start()', async () => {
@@ -2056,25 +2252,6 @@ describe('rapid.Application', () => {
         await app.stop();
       }
     });
-
-    it('jobs are not scheduled by fetch(); triggerJob still runs the onion', async () => {
-      const app = await make('fetch-jobs');
-      let ran = 0;
-      app.job('tick', '0 6 * * *', () => {
-        ran++;
-        return { content: 'ran' };
-      });
-      app.get('/', () => ({ content: 'hi' }));
-      await app.fetch(new Request('http://app/'));
-      asserts.assertEquals(app.jobMetrics, undefined); // no scheduler started
-      const outcome = await app.triggerJob('tick');
-      asserts.assertEquals([outcome.status, outcome.handlerRan, ran], [
-        200,
-        true,
-        1,
-      ]);
-      await app.stop();
-    });
   });
 }
 
@@ -2158,86 +2335,6 @@ describe('rapid.Application', () => {
       asserts.assertEquals(app.metrics, undefined);
     });
 
-    it('jobMetrics reports registered jobs + snapshots (not gated on metrics)', async () => {
-      const app = await Application.initialize({
-        name: 'jobmetrics',
-        server: { port: 0, hostname: '127.0.0.1' }, // metrics OFF
-      });
-      app.job('nightly', '0 0 1 1 *', () => ({ content: 'ok' }));
-      await app.start();
-      try {
-        const jm = app.jobMetrics;
-        asserts.assert(jm !== undefined, 'job transport is running');
-        asserts.assertEquals(jm!.total, 1);
-        asserts.assertEquals(jm!.running, 0);
-        asserts.assertEquals(jm!.jobs[0]!.name, 'nightly');
-        asserts.assertEquals(jm!.jobs[0]!.runCount, 0);
-      } finally {
-        await app.stop();
-      }
-    });
-
-    it("jobs.timezone and a job's own timezone reach the scheduler", async () => {
-      class Reports {
-        @JOB('decorated', '0 9 * * *', { timezone: 'America/New_York' })
-        run() {
-          return { content: 'ok' };
-        }
-      }
-      const app = await Application.initialize({
-        name: 'jobzones',
-        server: { enabled: false },
-        jobs: { timezone: 'Asia/Tokyo' },
-      });
-      app.job('inherits', '0 9 * * *', () => ({ content: 'ok' }));
-      app.job('own', '0 9 * * *', () => ({ content: 'ok' }), {
-        timezone: 'UTC',
-      });
-      app.module(new Reports());
-      await app.start();
-      try {
-        const zones = Object.fromEntries(
-          app.jobMetrics!.jobs.map((job) => [job.name, job.timezone]),
-        );
-        asserts.assertEquals(zones, {
-          inherits: 'Asia/Tokyo',
-          own: 'UTC',
-          decorated: 'America/New_York',
-        });
-      } finally {
-        await app.stop();
-      }
-    });
-
-    it('an unknown time zone is refused at registration, not at start()', async () => {
-      const boot = await asserts.assertRejects(
-        () =>
-          Application.initialize({
-            name: 'badzone',
-            server: { enabled: false },
-            jobs: { timezone: 'Mars/Olympus' },
-          }),
-        RapidError,
-        'jobs.timezone must be an IANA time zone name',
-      );
-      asserts.assertEquals(boot.code, 'RAPID_CONFIG');
-
-      const app = await Application.initialize({
-        name: 'badjobzone',
-        server: { enabled: false },
-      });
-      const job = asserts.assertThrows(
-        () =>
-          app.job('j', '0 9 * * *', () => ({ content: 'ok' }), {
-            timezone: 'Mars/Olympus',
-          }),
-        RapidError,
-        "job 'j' timezone must be an IANA time zone name",
-      );
-      asserts.assertEquals(job.code, 'RAPID_CONFIG');
-      asserts.assertEquals(app.jobs.length, 0);
-    });
-
     it('socketMetrics reports websocket connection counters', async () => {
       const app = await Application.initialize({
         name: 'sockmetrics',
@@ -2259,18 +2356,16 @@ describe('rapid.Application', () => {
       }
     });
 
-    it('context exposes meter + jobMetrics; server counters come from ctx.app (not mirrored on ctx)', async () => {
+    it('context exposes meter; server counters come from ctx.app (not mirrored on ctx)', async () => {
       const app = await Application.initialize({
         name: 'ctxmetrics',
         server: { port: 0, hostname: '127.0.0.1', metrics: true },
       });
-      app.job('j', '0 0 1 1 *', () => ({ content: 'ok' }));
       app.get('/peek', (ctx) => ({
         content: {
           meter: ctx.meter !== undefined, // the metro-man recorder (kept on ctx)
-          jobs: ctx.jobMetrics?.total ?? -1, // cron stats (kept on ctx)
           // Server HTTP/websocket counters moved OFF the context (G5) — reach
-          // them via the app, so a JOB context no longer carries HTTP surface.
+          // them via the app.
           http: ctx.app.metrics !== undefined,
           socket: ctx.app.socketMetrics !== undefined,
         },
@@ -2281,7 +2376,6 @@ describe('rapid.Application', () => {
           .json();
         asserts.assertEquals(body, {
           meter: true,
-          jobs: 1,
           http: true,
           socket: true,
         });
@@ -2606,6 +2700,14 @@ describe('rapid.Application', () => {
       asserts.assertEquals((await res.json()).word, 'gamma');
     });
 
+    it('an app created after the doctor provider was cleared still resolves inject()', async () => {
+      await makeApp('first');
+      setContainerProvider(undefined);
+      const later = await makeApp('later');
+      const res = await later.fetch(new Request('http://app/hi-async'));
+      asserts.assertEquals((await res.json()).word, 'later');
+    });
+
     it('gives each app a distinct child; a stock never leaks to a sibling or the global', async () => {
       const a = await makeApp('one');
       const b = await makeApp('two');
@@ -2665,6 +2767,55 @@ describe('rapid.Application', () => {
         `stop() resolved too early (${elapsed}ms); it did not drain`,
       );
     });
+
+    it('gives the stop hooks a hard-exit window of their own after a drain that used all of its', async () => {
+      const app = await Application.initialize({
+        name: 'hook-window',
+        server: { port: 0, hostname: '127.0.0.1' },
+        logger: { handlers: [] },
+        shutdownTimeout: 1,
+      });
+      app.get('/ticks', (ctx) =>
+        ctx.sse((async function* () {
+          while (true) {
+            yield { data: 1 };
+            await sleep(50);
+          }
+        })()));
+      // The hard exit is the one timer of 1.1 × shutdownTimeout: count it
+      // instead of letting it end the test process.
+      let exits = 0;
+      const seen: number[] = [];
+      app.onStop(async () => {
+        await sleep(300);
+        seen.push(exits);
+        await sleep(1000);
+        seen.push(exits); // a wedged hook still meets it
+      });
+      await app.start();
+      const client = new AbortController();
+      const res = await fetch(`http://127.0.0.1:${app.port}/ticks`, {
+        signal: client.signal,
+      });
+      const read = res.text().catch(() => {}); // an open stream: no drain
+      const real = globalThis.setTimeout;
+      globalThis.setTimeout =
+        ((fn: () => void, ms?: number) =>
+          real(ms === 1100 ? () => exits++ : fn, ms)) as typeof setTimeout;
+      const t0 = Date.now();
+      try {
+        await app.stop();
+      } finally {
+        globalThis.setTimeout = real;
+        client.abort();
+        await read;
+      }
+      asserts.assert(
+        Date.now() - t0 >= 2200,
+        'the drain did not use its window',
+      );
+      asserts.assertEquals(seen, [0, 1]);
+    });
   });
 }
 
@@ -2696,12 +2847,10 @@ describe('rapid.Application', () => {
       const snap: RapidClusterSnapshot = {
         seq: 1,
         at: '2026-08-22T00:00:00.000Z',
-        leader: app.instanceId,
         members: [{
           id: app.instanceId,
           host: 'pod-1',
           startedAt: '2026-08-22T00:00:00.000Z',
-          role: 'leader',
           lastSeen: '2026-08-22T00:00:01.000Z',
         }],
       };
@@ -2714,514 +2863,158 @@ describe('rapid.Application', () => {
 }
 
 // ==========================================================================
-// module system — app.modules()
+// onStop()
 // ==========================================================================
-{
-  const make = (name: string) =>
-    Application.initialize({
-      name,
-      server: { port: 0, hostname: '127.0.0.1' },
-      logger: { handlers: [] },
-      uploads: { path: '/tmp/rapid-modules-test' },
-    });
-
-  const USER_EVENTS = { UserViewed: event<{ id: string }>() };
-  @Module({ prefix: '/users' }) // no `version`: the test app sets no versioning default
-  class Users extends RapidModule<typeof USER_EVENTS> {
-    readonly name = 'Users';
-    readonly namespace = 'users';
-    protected readonly events = USER_EVENTS;
-    @GET('/:id:', { bind: [param('id')] })
-    async find(id: string) {
-      await this.emit('UserViewed', { id });
-      this.log.info('user viewed');
-      return { content: { id } };
-    }
-  }
-  class Audit extends RapidModule {
-    readonly name = 'Audit';
-    readonly namespace = 'audit';
-    protected readonly events = {};
-    readonly seen: { id: string; requestId: string }[] = [];
-    disposed = false;
-    @On('users:Users:UserViewed')
-    record(p: { id: string }, ctx: EventContext) {
-      this.seen.push({ id: p.id, requestId: ctx.requestId });
-    }
-    dispose() {
-      this.disposed = true;
-    }
-  }
-
-  describe('rapid.Application.modules', () => {
-    it("boots the runtime on the app, mounts decorated routes, and a request's id flows into module events", async () => {
-      const app = await make('mods-boot');
-      const { modules, runtime } = await app.modules({
-        modules: [{ Users, Audit }],
+describe('rapid.Application.onStop', () => {
+  it('runs the hooks once, last registered first — after start(), and for a fetch-only app that never listened', async () => {
+    for (const listens of [true, false]) {
+      const app = await Application.initialize({
+        name: 'on-stop',
+        server: { port: 0, hostname: '127.0.0.1' },
+        logger: { handlers: [] },
       });
-      asserts.assertStrictEquals(app.moduleRuntime, runtime);
-      asserts.assertEquals(runtime.declaredEvents, ['users:Users:UserViewed']);
-
-      const res = await app.fetch(new Request('http://app/users/7'));
-      asserts.assertEquals([res.status, await res.json()], [200, { id: '7' }]);
-      const requestId = res.headers.get('x-request-id')!;
-      asserts.assertEquals(modules.Audit.seen, [{ id: '7', requestId }]); // transport scope → event
+      const closed: string[] = [];
+      app.onStop(() => void closed.push('first'));
+      app.onStop(() => void closed.push('second'));
+      app.get('/', () => ({ content: 'x' }));
+      if (listens) await app.start();
+      else await (await app.fetch(new Request('http://app/'))).text();
       await app.stop();
-    });
-
-    it('module log lines carry the module identity (scoped view of the app logger)', async () => {
-      const app = await make('mods-log');
-      const lines: Record<string, unknown>[] = [];
-      (app.log as unknown as {
-        log: (l: number, m: string, c?: Record<string, unknown>) => void;
-      }).log = (
-        _l,
-        _m,
-        c,
-      ) => {
-        lines.push(c ?? {});
-      };
-      await app.modules({ modules: [{ Users, Audit }] });
-      await app.fetch(new Request('http://app/users/1'));
-      asserts.assert(lines.some((c) => c.module === 'users:Users'));
       await app.stop();
-    });
-
-    it('identity comes from the fields: @Module with a name on a RapidModule is refused', async () => {
-      @Module('Twice', { prefix: '/t' })
-      class Twice extends RapidModule {
-        readonly name = 'Twice';
-        readonly namespace = 'twice';
-        protected readonly events = {};
-        @GET('/')
-        root() {
-          return { content: 'x' };
-        }
-      }
-      const app = await make('mods-identity');
-      const err = await asserts.assertRejects(
-        () => app.modules({ modules: [{ Twice }] }),
-        RapidError,
-      );
-      asserts.assertEquals(err.code, 'RAPID_CONFIG');
-      asserts.assertStringIncludes(
-        err.message,
-        'name/namespace come from the class fields',
-      );
-      asserts.assertEquals(app.moduleRuntime, undefined); // rolled back
-    });
-
-    it('event-only modules mount without decorations; a second modules() call is refused', async () => {
-      const app = await make('mods-twice');
-      await app.modules({ modules: [{ Users, Audit }] }); // Audit has no routes — still mounted in the runtime
-      const err = await asserts.assertRejects(
-        () => app.modules({ modules: [{ Users }] }),
-        RapidError,
-      );
-      asserts.assertEquals(err.code, 'RAPID_CONFIG');
-      await app.stop();
-    });
-
-    it('stop() disposes the runtime — after start(), and for a fetch-only app that never listened', async () => {
-      const started = await make('mods-stop-started');
-      const a = await started.modules({ modules: [{ Users, Audit }] });
-      await started.start();
-      await started.stop();
-      asserts.assert(a.runtime.disposed);
-      asserts.assert(a.modules.Audit.disposed);
-      asserts.assertEquals(started.moduleRuntime, undefined);
-      // Its routes are still registered but its modules are gone: a
-      // second start() is refused, where it used to serve a 500 per route.
+      asserts.assertEquals(closed, ['second', 'first']);
+      // What a hook closed cannot be revived: a second start() is refused.
       const refused = await asserts.assertRejects(
-        () => started.start(),
+        () => app.start(),
         RapidError,
       );
       asserts.assertEquals(refused.code, 'RAPID_CONFIG');
       asserts.assertStringIncludes(refused.message, 'create a new Application');
+    }
+  });
 
-      const fetchOnly = await make('mods-stop-fetch');
-      const b = await fetchOnly.modules({ modules: [{ Users, Audit }] });
-      await fetchOnly.fetch(new Request('http://app/users/2'));
-      await fetchOnly.stop();
-      asserts.assert(b.runtime.disposed);
+  it('a start() called by a hook is refused at once, not left waiting for the stop', async () => {
+    const app = await Application.initialize({
+      name: 'on-stop-starts',
+      server: { enabled: false },
+      logger: { handlers: [] },
+    });
+    let outcome: unknown;
+    app.onStop(async () => {
+      outcome = await Promise.race([
+        app.start().catch((error) => error),
+        new Promise((resolve) => setTimeout(resolve, 500, 'still waiting')),
+      ]);
+    });
+    await app.start();
+    await app.stop();
+    asserts.assertInstanceOf(outcome, RapidError);
+    asserts.assertEquals(outcome.code, 'RAPID_CONFIG');
+  });
+
+  it('a hook that throws rejects stop() with a RapidError, and the app is stopped all the same — listening or fetch-only', async () => {
+    for (const listens of [true, false]) {
+      const app = await Application.initialize({
+        name: 'on-stop-throws',
+        server: { port: 0, hostname: '127.0.0.1', requireResponse: false },
+        logger: { handlers: [] },
+      });
+      const boom = new Error('boom');
+      app.onStop(() => {
+        throw boom;
+      });
+      app.get('/', () => ({ content: 'x' }));
+      if (listens) await app.start();
+      else await (await app.fetch(new Request('http://app/'))).text();
+      const error = await asserts.assertRejects(() => app.stop(), RapidError);
+      asserts.assertStrictEquals(error.cause, boom);
+      asserts.assertThrows(
+        () => app.fetch(new Request('http://app/')),
+        RapidError,
+        'fetch() after stop()',
+      );
+    }
+  });
+});
+
+// ==========================================================================
+// bound handlers on both transports
+// ==========================================================================
+describe('rapid.Application bound handlers', () => {
+  it('every binder source extracts correctly on both transports', async () => {
+    const app = await Application.initialize({
+      name: 'binders-both',
+      server: { port: 0 },
+    });
+    app.get(
+      '/svc/:id:',
+      { bind: [param('id'), query(), paging(), header('x-trace')] },
+      (id, { filters }, { page }, trace) => ({
+        content: { id, filters, page, trace },
+      }),
+    );
+    app.socket(
+      'reports.inspect',
+      { bind: [param('id'), payload(), connection()] },
+      (id, frame, conn) => ({
+        content: { id, payload: frame, hasConnection: conn.id.length > 0 },
+      }),
+    );
+    await withSocket(app, async (call) => {
+      // No query string: confirms wiring with the empty-query default,
+      // not the query grammar itself (that's parseQueryFilters' own suite).
+      const res = await fetch(`http://localhost:${app.port}/svc/7`, {
+        headers: { 'x-trace': 'abc' },
+      });
+      asserts.assertEquals(await res.json(), {
+        id: '7',
+        filters: {},
+        page: 1,
+        trace: 'abc',
+      });
+      // Frame payload IS params, so the whole frame becomes the payload():
+      asserts.assertEquals(
+        (await call('reports.inspect', { id: '9', extra: 'x' })).content,
+        { id: '9', payload: { id: '9', extra: 'x' }, hasConnection: true },
+      );
     });
   });
-}
 
-// ==========================================================================
-// module system — routes/commands/jobs
-// ==========================================================================
-{
-  describe('rapid.Application.module', () => {
-    it('prefix joins HTTP paths only; SOCKET/JOB stay flat', async () => {
-      @Module('Users', { prefix: '/api/v1' })
-      class Users {
-        @GET('/:id:', { bind: [param('id')] })
-        find(id: string): RapidContextResponse {
-          return { content: { id } };
-        }
-
-        @SOCKET('users.get', { bind: [param('id')] })
-        findViaSocket(id: string): RapidContextResponse {
-          return { content: { id } };
-        }
-      }
-
-      const app = await Application.initialize({
-        name: 'mod-prefix',
-        server: { port: 0 },
-      });
-      app.module(new Users());
-      await app.start();
-      try {
-        const res = await fetch(`http://localhost:${app.port}/api/v1/7`);
-        asserts.assertEquals(res.status, 200);
-        asserts.assertEquals(await res.json(), { id: '7' });
-
-        const ws = new Client({
-          url: `ws://localhost:${app.port}/ws`,
-          reconnect: { enabled: false },
-        });
-        await ws.connect();
-        try {
-          // Socket commands ignore the module's HTTP prefix entirely.
-          const r = await ws.command<{ id: string }>('users.get', { id: '9' });
-          asserts.assertEquals(r, { id: '9' });
-        } finally {
-          await ws.close();
-        }
-      } finally {
-        await app.stop();
-      }
+  it('a malformed reply throws RAPID_RESPONSE_INVALID at invocation time', async () => {
+    const app = await Application.initialize({
+      name: 'bad-reply',
+      logger: { handlers: [] },
     });
-
-    it('no @Module at all still mounts (opt-in, empty prefix)', async () => {
-      class Bare {
-        @GET('/plain')
-        handler(): RapidContextResponse {
-          return { content: 'ok' };
-        }
-      }
-      const app = await Application.initialize({
-        name: 'mod-bare',
-        server: { port: 0 },
-      });
-      app.module(new Bare());
-      await app.start();
-      try {
-        const res = await fetch(`http://localhost:${app.port}/plain`);
-        asserts.assertEquals(await res.text(), 'ok');
-      } finally {
-        await app.stop();
-      }
-    });
-
-    it('every binder source extracts correctly across all three transports', async () => {
-      @Module('Reports', { prefix: '/svc' })
-      class Reports {
-        @GET('/:id:', {
-          bind: [param('id'), query(), paging(), header('x-trace')],
-        })
-        httpFind(
-          id: string,
-          q: { filters: Record<string, unknown> },
-          paging: { page: number; size: number },
-          trace: string | null,
-        ): RapidContextResponse {
-          return {
-            content: { id, filters: q.filters, page: paging.page, trace },
-          };
-        }
-
-        @SOCKET('reports.inspect', {
-          bind: [param('id'), payload(), connection()],
-        })
-        socketInspect(
-          id: string,
-          payload: unknown,
-          conn: SOCKETConnection,
-        ): RapidContextResponse {
-          return { content: { id, payload, connId: conn.id } };
-        }
-
-        @JOB('daily-report', '0 6 * * *', {
-          args: { id: 'latest' },
-          bind: [param('id'), payload()],
-        })
-        job(id: string, payload: unknown): RapidContextResponse {
-          return { content: { id, payload } };
-        }
-      }
-
-      const app = await Application.initialize({
-        name: 'mod-binders',
-        server: { port: 0 },
-      });
-      app.module(new Reports());
-      await app.start();
-      try {
-        // No query string: confirms wiring with the empty-query default,
-        // not the query grammar itself (that's parseQueryFilters' own suite).
-        const res = await fetch(`http://localhost:${app.port}/svc/7`, {
-          headers: { 'x-trace': 'abc' },
-        });
-        asserts.assertEquals(await res.json(), {
-          id: '7',
-          filters: {},
-          page: 1,
-          trace: 'abc',
-        });
-
-        const ws = new Client({
-          url: `ws://localhost:${app.port}/ws`,
-          reconnect: { enabled: false },
-        });
-        await ws.connect();
-        try {
-          const r = await ws.command<
-            { id: string; payload: unknown; connId: string }
-          >('reports.inspect', { id: '9', extra: 'x' });
-          // Frame payload IS params, so the whole frame becomes the payload():
-          asserts.assertEquals(r.payload, { id: '9', extra: 'x' });
-          asserts.assert(r.connId.length > 0);
-        } finally {
-          await ws.close();
-        }
-
-        const outcome = await app.triggerJob('daily-report');
-        asserts.assertEquals(outcome.status, 200);
-        // JOB has no payload source: ctx.payload resolves to undefined.
-        asserts.assertEquals(outcome.content, {
-          id: 'latest',
-          payload: undefined,
-        });
-      } finally {
-        await app.stop();
-      }
-    });
-
-    it('connection() bound off @SOCKET is rejected at MOUNT time, not first request', async () => {
-      class Bad {
-        @GET('/x', { bind: [connection()] })
-        // deno-lint-ignore no-explicit-any
-        handler(_conn: any): RapidContextResponse {
-          return { content: 'unreachable' };
-        }
-      }
-      const app = await Application.initialize({
-        name: 'mod-badbind',
-        server: { enabled: false },
-      });
-      asserts.assertThrows(
-        () => app.module(new Bad()),
-        RapidError,
-        'connection() only binds on @SOCKET',
-      );
-    });
-
-    it('a malformed reply throws RAPID_RESPONSE_INVALID at invocation time', async () => {
-      class Broken {
-        @GET('/broken')
-        // deno-lint-ignore no-explicit-any
-        handler(): any {
-          return 'not an envelope'; // missing { content }
-        }
-      }
-      const app = await Application.initialize({
-        name: 'mod-badreply',
-        server: { port: 0 },
-      });
-      app.module(new Broken());
-      await app.start();
-      try {
-        const res = await fetch(`http://localhost:${app.port}/broken`);
-        asserts.assertEquals(res.status, 500); // RAPID_RESPONSE_INVALID maps to 500
-      } finally {
-        await app.stop();
-      }
-    });
-
-    it('zero decorated methods anywhere on the instance is a mount-time error', async () => {
-      class Empty {
-        plain(): string {
-          return 'not a route';
-        }
-      }
-      const app = await Application.initialize({
-        name: 'mod-empty',
-        server: { enabled: false },
-      });
-      asserts.assertThrows(
-        () => app.module(new Empty()),
-        RapidError,
-        'no @GET/@POST/@PUT/@PATCH/@DELETE/@SOCKET/@JOB decorated methods',
-      );
-    });
-
-    it('an inherited (non-overridden) decorated method mounts fine, bound to the subclass instance', async () => {
-      class Base {
-        @GET('/who')
-        who(): RapidContextResponse {
-          // `this` must be the SUBCLASS instance at call time, not Base's.
-          return { content: (this as unknown as Derived).label };
-        }
-      }
-      class Derived extends Base {
-        public readonly label = 'derived';
-      }
-      const app = await Application.initialize({
-        name: 'mod-inherit',
-        server: { port: 0 },
-      });
-      app.module(new Derived());
-      await app.start();
-      try {
-        const res = await fetch(`http://localhost:${app.port}/who`);
-        asserts.assertEquals(await res.text(), 'derived');
-      } finally {
-        await app.stop();
-      }
-    });
-
-    it('a subclass overriding a decorated method WITHOUT re-decorating is rejected loudly', async () => {
-      class Base {
-        @GET('/x')
-        handler(): RapidContextResponse {
-          return { content: 'base' };
-        }
-      }
-      class Broken extends Base {
-        override handler(): RapidContextResponse {
-          return { content: 'override' };
-        }
-      }
-      const app = await Application.initialize({
-        name: 'mod-override-bad',
-        server: { enabled: false },
-      });
-      asserts.assertThrows(
-        () => app.module(new Broken()),
-        RapidError,
-        'overrides a method decorated on Base',
-      );
-    });
-
-    it('a subclass overriding AND re-decorating mounts the OVERRIDE, base entry shadowed', async () => {
-      class Base {
-        @GET('/x')
-        handler(): RapidContextResponse {
-          return { content: 'base' };
-        }
-      }
-      class Fixed extends Base {
-        @GET('/x')
-        override handler(): RapidContextResponse {
-          return { content: 'fixed' };
-        }
-      }
-      const app = await Application.initialize({
-        name: 'mod-override-fixed',
-        server: { port: 0 },
-      });
-      app.module(new Fixed());
-      await app.start();
-      try {
-        const res = await fetch(`http://localhost:${app.port}/x`);
-        asserts.assertEquals(await res.text(), 'fixed');
-      } finally {
-        await app.stop();
-      }
-    });
-
-    it('module() reuses the plain core: a duplicate socket command across TWO module() calls throws', async () => {
-      class A {
-        @SOCKET('dup')
-        a(): RapidContextResponse {
-          return { content: 'a' };
-        }
-      }
-      class B {
-        @SOCKET('dup')
-        b(): RapidContextResponse {
-          return { content: 'b' };
-        }
-      }
-      const app = await Application.initialize({
-        name: 'mod-dup',
-        server: { enabled: false },
-      });
-      app.module(new A());
-      asserts.assertThrows(
-        () => app.module(new B()),
-        RapidError,
-        "socket command 'dup' is already registered",
-      );
-    });
-
-    it('app.module(a, b) mounts several instances in one call', async () => {
-      class Cats {
-        @GET('/cats')
-        list(): RapidContextResponse {
-          return { content: 'cats' };
-        }
-      }
-      class Dogs {
-        @GET('/dogs')
-        list(): RapidContextResponse {
-          return { content: 'dogs' };
-        }
-      }
-      const app = await Application.initialize({
-        name: 'mod-multi',
-        server: { port: 0 },
-      });
-      app.module(new Cats(), new Dogs());
-      await app.start();
-      try {
-        const cats = await fetch(`http://localhost:${app.port}/cats`);
-        const dogs = await fetch(`http://localhost:${app.port}/dogs`);
-        asserts.assertEquals(await cats.text(), 'cats');
-        asserts.assertEquals(await dogs.text(), 'dogs');
-      } finally {
-        await app.stop();
-      }
-    });
+    // Not an envelope: missing { content }.
+    app.get('/broken', () => 'not an envelope' as never);
+    const res = await app.fetch(new Request('http://app/broken'));
+    asserts.assertEquals(res.status, 500);
+    asserts.assertEquals((await res.json()).code, 'RAPID_RESPONSE_INVALID');
   });
-}
+});
 
 // ==========================================================================
-// module binders — cookie/auth/session
+// binders — cookie/auth/session
 // ==========================================================================
 {
-  @Module('Binders', {})
-  class Binders {
-    @GET('/cookie', { bind: [cookie('theme')] })
-    readCookie(theme: string | null): RapidContextResponse {
-      return { content: { theme } };
-    }
-
-    @GET('/auth', { bind: [auth()] })
-    readAuth(a: Record<string, unknown> | undefined): RapidContextResponse {
-      return { content: { user: (a?.userId as string | undefined) ?? null } };
-    }
-
-    @GET('/session', { bind: [session()] })
-    readSession(s: RapidSession | undefined): RapidContextResponse {
-      if (s) s.set('seen', (s.get<number>('seen') ?? 0) + 1);
-      return { content: { seen: s?.get<number>('seen') ?? null } };
-    }
-
-    @GET('/request', {
-      bind: [state('tenant'), surface(), clientAddress()],
-    })
-    readRequest(
-      tenant: unknown,
-      where: 'api' | 'ui' | undefined,
-      address: string | undefined,
-    ): RapidContextResponse {
-      return { content: { tenant: tenant ?? null, where, address } };
-    }
-  }
+  const register = (app: Application) => {
+    app.get('/cookie', { bind: [cookie('theme')] }, (theme) => ({
+      content: { theme },
+    }));
+    app.get('/auth', { bind: [auth()] }, (identity) => ({
+      content: { user: (identity?.userId as string | undefined) ?? null },
+    }));
+    app.get('/session', { bind: [session()] }, (current) => {
+      current?.set('seen', (current.get<number>('seen') ?? 0) + 1);
+      return { content: { seen: current?.get<number>('seen') ?? null } };
+    });
+    app.get(
+      '/request',
+      { bind: [state('tenant'), surface(), clientAddress()] },
+      (tenant, where, address) => ({
+        content: { tenant: tenant ?? null, where, address },
+      }),
+    );
+  };
 
   const make = () =>
     Application.initialize({
@@ -3231,10 +3024,10 @@ describe('rapid.Application', () => {
       logger: { handlers: [] },
     });
 
-  describe('rapid module binders (cookie / auth / session)', () => {
-    it('cookie() binds an inbound cookie to a method param', async () => {
+  describe('rapid binders (cookie / auth / session)', () => {
+    it('cookie() binds an inbound cookie to an argument', async () => {
       const app = await make();
-      app.module(new Binders());
+      register(app);
       const r = await app.fetch(
         new Request('http://app/cookie', { headers: { cookie: 'theme=dark' } }),
       );
@@ -3251,7 +3044,7 @@ describe('rapid.Application', () => {
           ctx.type === 'HTTP' ? { userId: 'u1' } : undefined,
         authorize: () => true,
       });
-      app.module(new Binders());
+      register(app);
       const r = await app.fetch(new Request('http://app/auth'));
       asserts.assertEquals((await r.json()).user, 'u1');
     });
@@ -3259,7 +3052,7 @@ describe('rapid.Application', () => {
     it('session() binds the request session', async () => {
       const app = await make();
       app.use(sessionMw({ secure: false }));
-      app.module(new Binders());
+      register(app);
       const r = await app.fetch(new Request('http://app/session'));
       asserts.assertEquals((await r.json()).seen, 1);
     });
@@ -3274,7 +3067,7 @@ describe('rapid.Application', () => {
         (ctx.state as Record<string, unknown>).tenant = 'acme';
         return next();
       });
-      app.module(new Binders());
+      register(app);
       const ui = await (await app.fetch(new Request('http://app/request')))
         .json();
       asserts.assertEquals(ui, { tenant: 'acme', where: 'ui', address: '' });
@@ -3286,7 +3079,7 @@ describe('rapid.Application', () => {
 }
 
 // ==========================================================================
-// OpenAPI metadata from modules — tags / operationId / security / payload(Schema)
+// OpenAPI metadata from routes and groups — tags / operationId / security / payload(Schema)
 // ==========================================================================
 {
   const make = () =>
@@ -3303,52 +3096,46 @@ describe('rapid.Application', () => {
   const ops = (doc: Record<string, unknown>) =>
     doc.paths as Record<string, Record<string, Op>>;
 
-  describe('OpenAPI metadata from mounted modules', () => {
-    it('a decorated class: module name is the default tag, route tags merge, security resolves route → module, operationId defaults to Module_method', async () => {
+  describe('OpenAPI metadata from routes and groups', () => {
+    it('a group: its module names and describes the tag, tags merge, security resolves route → group', async () => {
       const UserSchema = {
         parse: (v: unknown) => v as { email: string },
         toOpenAPI: () => ({ type: 'object', required: ['email'] }),
       };
-      @Module('Users', {
-        prefix: '/users',
-        namespace: 'people',
-        description: 'User directory',
-        security: ['bearerAuth'],
-      })
-      class Users {
-        @GET('/:id:', {
-          bind: [param('id')],
-          summary: 'One user',
-          tags: ['Lookup'],
-        })
-        find(id: string): RapidContextResponse {
-          return { content: { id } };
-        }
-        @POST('/', { bind: [payload(UserSchema)], security: [] })
-        create(body: { email: string }): RapidContextResponse {
-          return { content: body, status: 201 };
-        }
-        @GET('/me', { tags: ['Users'], operationId: 'whoami' }) // dup tag + explicit id
-        me(): RapidContextResponse {
-          return { content: {} };
-        }
-      }
       const app = await make();
-      app.module(new Users());
+      app.group('/users', {
+        openapi: {
+          tags: ['Users'],
+          security: ['bearerAuth'],
+          module: {
+            name: 'Users',
+            namespace: 'people',
+            description: 'User directory',
+          },
+        },
+      })
+        .get('/:id:', {
+          bind: [param('id')],
+          openapi: { summary: 'One user', tags: ['Lookup'] },
+        }, (id) => ({ content: { id } }))
+        .post('/', {
+          bind: [payload(UserSchema)],
+          openapi: { security: [] },
+        }, (body) => ({ content: body, status: 201 }))
+        .get('/me', {
+          openapi: { tags: ['Users'], operationId: 'whoami' }, // dup tag
+        }, () => ({ content: {} }));
       const doc = buildOpenApi(app.routes);
       const p = ops(doc);
       asserts.assertEquals(p['/users/{id}']!.get!.tags, ['Users', 'Lookup']);
       asserts.assertEquals(p['/users/{id}']!.get!.summary, 'One user');
-      asserts.assertEquals(p['/users/{id}']!.get!.operationId, 'Users_find');
       asserts.assertEquals(p['/users/{id}']!.get!.security, [{
         bearerAuth: [],
-      }]); // module default
-      // `@POST('/')` under prefix `/users` registers the joined `/users/` —
-      // the document shows the path as registered.
-      const create = p['/users/']!.post!;
-      // Route-level `[]` overrides the module default → public.
+      }]); // the group's
+      // `post('/')` under prefix `/users` is the prefix itself.
+      const create = p['/users']!.post!;
+      // Route-level `[]` overrides the group's → public.
       asserts.assertEquals(create.security, []);
-      asserts.assertEquals(create.operationId, 'Users_create');
       asserts.assertEquals(
         create.requestBody!.content['application/json'].schema,
         { type: 'object', required: ['email'] },
@@ -3356,10 +3143,9 @@ describe('rapid.Application', () => {
       // Duplicate tag deduped; explicit operationId wins.
       asserts.assertEquals(p['/users/me']!.get!.tags, ['Users']);
       asserts.assertEquals(p['/users/me']!.get!.operationId, 'whoami');
-      // Top-level catalog + group list EVERY operation tag (not just the
-      // module name) — the custom `Lookup` route tag must appear, or Redoc
-      // would hide the operation carrying it. The module description annotates
-      // its name tag.
+      // Top-level catalog + group list EVERY operation tag — the custom `Lookup` route tag must appear, or Redoc
+      // would hide the operation carrying it. The description annotates the
+      // tag of the module's name.
       asserts.assertEquals(doc.tags, [
         { name: 'Users', description: 'User directory' },
         { name: 'Lookup' },
@@ -3375,54 +3161,11 @@ describe('rapid.Application', () => {
       );
     });
 
-    it('a RapidModule: name/namespace come from the fields; @Module may still add description/tags', async () => {
-      @Module({ description: 'Role catalog', tags: ['Roles', 'Access'] })
-      class Roles extends RapidModule {
-        readonly name = 'Roles';
-        readonly namespace = 'people';
-        protected readonly events = {};
-        @GET('/roles')
-        list(): RapidContextResponse {
-          return { content: { roles: [] } };
-        }
-      }
+    it('a route that says nothing has no tags and no operationId', async () => {
       const app = await make();
-      await app.modules({ modules: [{ Roles }] });
-      const doc = buildOpenApi(app.routes);
-      asserts.assertEquals(ops(doc)['/roles']!.get!.tags, ['Roles', 'Access']);
-      asserts.assertEquals(ops(doc)['/roles']!.get!.operationId, 'Roles_list');
-      // Both the module's own tags reach the catalog + the namespace group.
-      asserts.assertEquals(doc.tags, [
-        { name: 'Roles', description: 'Role catalog' },
-        { name: 'Access' },
-      ]);
-      asserts.assertEquals(doc['x-tagGroups'], [{
-        name: 'people',
-        tags: ['Roles', 'Access'],
-      }]);
-    });
-
-    it('tags: [] on a module opts out of the default tag; a plain class without @Module has none', async () => {
-      @Module('Quiet', { tags: [] })
-      class Quiet {
-        @GET('/q')
-        q(): RapidContextResponse {
-          return { content: {} };
-        }
-      }
-      class Bare {
-        @GET('/b')
-        b(): RapidContextResponse {
-          return { content: {} };
-        }
-      }
-      const app = await make();
-      app.module(new Quiet());
-      app.module(new Bare());
-      const p = ops(buildOpenApi(app.routes));
-      asserts.assertEquals(p['/q']!.get!.tags, undefined);
-      asserts.assertEquals(p['/b']!.get!.tags, undefined);
-      asserts.assertEquals(p['/b']!.get!.operationId, 'b'); // no module name → method only
+      app.get('/b', () => ({ content: {} }));
+      const op = ops(buildOpenApi(app.routes))['/b']!.get!;
+      asserts.assertEquals([op.tags, op.operationId], [undefined, undefined]);
     });
   });
 }
@@ -3431,28 +3174,19 @@ describe('rapid.Application', () => {
 // config() binder + ctx.config — settings from the loaded config sets
 // ==========================================================================
 {
-  @Module('Cfg', {})
-  class Cfg {
-    @GET('/skew', { bind: [config('auth.hmac.maxSkew')] })
-    raw(skew: unknown): RapidContextResponse {
-      return { content: { skew: skew ?? null } };
-    }
-    @GET('/skew-typed', {
-      bind: [config('auth.hmac.maxSkew', (v) => Number(v))],
-    })
-    typed(skew: number): RapidContextResponse {
-      return { content: { skew } };
-    }
+  const register = (app: Application) => {
+    const bound = (path: string, key: string) =>
+      app.get(path, { bind: [config(key)] }, (v) => ({
+        content: { v: v ?? null },
+      }));
+    bound('/skew', 'auth.hmac.maxSkew');
     // Keys are case-sensitive; the SET name is the file basename lowercased.
-    @GET('/wrong-key-case', { bind: [config('auth.hmac.MaxSkew')] })
-    wrongKey(v: unknown): RapidContextResponse {
-      return { content: { v: v ?? null } };
-    }
-    @GET('/wrong-set-case', { bind: [config('Auth.hmac.maxSkew')] })
-    wrongSet(v: unknown): RapidContextResponse {
-      return { content: { v: v ?? null } };
-    }
-  }
+    bound('/wrong-key-case', 'auth.hmac.MaxSkew');
+    bound('/wrong-set-case', 'Auth.hmac.maxSkew');
+    app.get('/skew-typed', {
+      bind: [config('auth.hmac.maxSkew', (v) => Number(v) + 1)],
+    }, (v) => ({ content: { v } }));
+  };
 
   const withConfigDir = async (): Promise<[Application, string]> => {
     const dir = await makeTempDir({ prefix: 'rapid-cfg-' });
@@ -3469,11 +3203,11 @@ describe('rapid.Application', () => {
     it('binds a value from another config set; a validator narrows it', async () => {
       const [app, dir] = await withConfigDir();
       try {
-        app.module(new Cfg());
+        register(app);
         const raw = await app.fetch(new Request('http://app/skew'));
-        asserts.assertEquals((await raw.json()).skew, 300000);
+        asserts.assertEquals((await raw.json()).v, 300000);
         const typed = await app.fetch(new Request('http://app/skew-typed'));
-        asserts.assertEquals((await typed.json()).skew, 300000);
+        asserts.assertEquals((await typed.json()).v, 300001);
       } finally {
         await removeDir(dir, { recursive: true });
       }
@@ -3482,7 +3216,7 @@ describe('rapid.Application', () => {
     it('a missing path is undefined (not a throw); keys are case-sensitive and the set name is lowercased', async () => {
       const [app, dir] = await withConfigDir();
       try {
-        app.module(new Cfg());
+        register(app);
         for (const path of ['/wrong-key-case', '/wrong-set-case']) {
           const r = await app.fetch(new Request(`http://app${path}`));
           asserts.assertEquals(r.status, 200, path);
@@ -3508,111 +3242,6 @@ describe('rapid.Application', () => {
       } finally {
         await removeDir(dir, { recursive: true });
       }
-    });
-  });
-}
-
-// ==========================================================================
-// @Use trust-boundary guards — fail loud, never silent
-// ==========================================================================
-{
-  const make = () =>
-    Application.initialize({
-      name: 'useguard',
-      server: { port: 0, hostname: '127.0.0.1' },
-      logger: { handlers: [] },
-    });
-  const pass = (_c: unknown, next: () => void | Promise<void>) => next();
-
-  describe('rapid @Use guard boundary', () => {
-    it('#1 @Use stacked on a route decorator is rejected at mount (would not guard the request)', async () => {
-      @Module('Admin', { prefix: '/admin' })
-      class Admin {
-        @GET('/purge')
-        @Use(pass)
-        purge(): RapidContextResponse {
-          return { content: {} };
-        }
-      }
-      const app = await make();
-      const err = asserts.assertThrows(
-        () => app.module(new Admin()),
-        RapidError,
-      );
-      asserts.assertEquals((err as RapidError).code, 'RAPID_CONFIG');
-      asserts.assertStringIncludes((err as Error).message, '@Use');
-    });
-
-    it('#12 @Use/@On on a plain (non-RapidModule) class is rejected at mount', async () => {
-      class Plain {
-        @GET('/ok')
-        ok(): RapidContextResponse {
-          return { content: {} };
-        }
-        @Use(pass)
-        helper(): RapidContextResponse {
-          return { content: {} };
-        }
-      }
-      const app = await make();
-      asserts.assertEquals(
-        asserts.assertThrows(() => app.module(new Plain()), RapidError).code,
-        'RAPID_CONFIG',
-      );
-    });
-
-    it('#2 a subclass overriding a @Use-guarded invoke method without re-decorating is rejected', async () => {
-      class Base extends RapidModule {
-        readonly name: string = 'Base';
-        readonly namespace = 'guarded';
-        protected readonly events = {};
-        @Use(pass)
-        doThing(): RapidContextResponse {
-          return { content: { guarded: true } };
-        }
-        // A route so the module is mountable.
-        @GET('/base')
-        route(): RapidContextResponse {
-          return { content: {} };
-        }
-      }
-      class Sub extends Base {
-        override readonly name = 'Sub';
-        // Overrides doThing WITHOUT re-applying @Use — the guard would vanish.
-        override doThing(): RapidContextResponse {
-          return { content: { guarded: false } };
-        }
-      }
-      const app = await make();
-      const err = await asserts.assertRejects(
-        () => app.modules({ modules: [{ Sub }] }),
-        RapidError,
-      );
-      asserts.assertEquals((err as RapidError).code, 'RAPID_CONFIG');
-      asserts.assertStringIncludes(
-        (err as Error).message,
-        'without re-declaring',
-      );
-    });
-
-    it('a @Use guard on a pure invoke method (no route) still mounts fine', async () => {
-      class Svc extends RapidModule {
-        readonly name = 'Svc';
-        readonly namespace = 'svc';
-        protected readonly events = {};
-        @Use(pass)
-        compute(): RapidContextResponse {
-          return { content: { ok: true } };
-        }
-        @GET('/svc')
-        route(): RapidContextResponse {
-          return { content: {} };
-        }
-      }
-      const app = await make();
-      await app.modules({ modules: [{ Svc }] }); // must NOT throw
-      const r = await app.fetch(new Request('http://app/svc'));
-      asserts.assertEquals(r.status, 200);
     });
   });
 }
@@ -3785,26 +3414,19 @@ describe('rapid.Application boot-loud config', () => {
     );
   });
 
-  it('job()/socket() still register after a first fetch() (read live at start); after start() they throw', async () => {
+  it('socket() still registers after a first fetch() (read live at start); after start() it throws', async () => {
     const app = await Application.initialize({
-      name: 'late-job',
+      name: 'late-socket',
       server: { port: 0, hostname: '127.0.0.1' },
       logger: { handlers: [] },
     });
     app.get('/warm', () => ({ content: { ok: true } }));
     await (await app.fetch(new Request('http://app/warm'))).body?.cancel();
-    // Jobs are consumed live at start() — a warmup fetch must not close
+    // Commands are read live at start() — a warmup fetch must not close
     // this surface (the router-snapshot deadline is route()/use()'s).
-    app.job('nightly', '0 6 * * *', () => ({ content: 'ran' }));
-    const out = await app.triggerJob('nightly');
-    asserts.assertEquals(out.status, 200);
+    app.socket('early-cmd', () => ({ content: {} }));
     await app.start();
     try {
-      asserts.assertThrows(
-        () => app.job('later', '0 7 * * *', () => ({ content: '' })),
-        RapidError,
-        'after start()',
-      );
       asserts.assertThrows(
         () => app.socket('late-cmd', () => ({ content: {} })),
         RapidError,
@@ -3875,36 +3497,6 @@ describe('rapid.Application graceful stop', () => {
       asserts.assertEquals((await res.json()).got, ['doc']);
     } finally {
       await stopping;
-    }
-  });
-
-  it('stop() waits, within the drain window, for an in-flight job firing', async () => {
-    const app = await Application.initialize({
-      name: 'stop-jobs',
-      server: { port: 0, hostname: '127.0.0.1' },
-      shutdownTimeout: 2,
-      logger: { handlers: [] },
-    });
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let finished = false;
-    app.job('slow', '0 6 * * *', async () => {
-      await gate;
-      finished = true;
-      return { content: 'done' };
-    });
-    await app.start();
-    const firing = app.triggerJob('slow');
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    const stopping = app.stop();
-    setTimeout(release, 50);
-    try {
-      await stopping;
-      asserts.assertEquals(finished, true); // resolved only after the job finished
-    } finally {
-      await firing;
     }
   });
 });
@@ -4088,48 +3680,6 @@ describe('rapid.Application — uploads.allowedExtensions shape', () => {
   });
 });
 
-describe('rapid.Application — the SCHEDULED job path', () => {
-  it('a firing through the scheduler runs the handler with a tick, refuses an overlapping firing, counts one run, and stop() drains it', async () => {
-    const app = await Application.initialize({
-      name: 'cron-path',
-      server: { port: 0, hostname: '127.0.0.1' },
-      shutdownTimeout: 2,
-      logger: { handlers: [] },
-    });
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const ticks: { scheduledAt: Date; firedAt: Date; count: number }[] = [];
-    let finished = false;
-    app.job('every', '* * * * *', async (ctx) => {
-      ticks.push(ctx.tick);
-      await gate;
-      finished = true;
-      return { content: 'ok' };
-    });
-    await app.start();
-    try {
-      const scheduler = app._scheduler!;
-      const first = scheduler._trigger('every');
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      // The overlap guard: a second firing while the first runs is refused.
-      asserts.assertEquals(await scheduler._trigger('every'), false);
-      asserts.assertEquals(ticks.length, 1);
-      asserts.assert(ticks[0]!.scheduledAt instanceof Date);
-      asserts.assertEquals(typeof ticks[0]!.count, 'number');
-      // stop() waits for the running firing before tearing down.
-      const stopping = app.stop();
-      setTimeout(release, 30);
-      await stopping;
-      asserts.assertEquals(finished, true);
-      asserts.assertEquals(await first, true);
-    } finally {
-      await app.stop();
-    }
-  });
-});
-
 describe('rapid.Application — lifecycle and socket paging (audit)', () => {
   it('fetch() after stop() refuses with RAPID_CONFIG instead of rebuilding a transport', async () => {
     const app = await Application.initialize({
@@ -4236,22 +3786,15 @@ describe('rapid.Application — apiOnly routes (audit)', () => {
     await app.stop();
   });
 
-  it('a uiOnly route (plain or decorated) is served on the ui surface and is a 404 on the api surface; apiOnly + uiOnly is RAPID_CONFIG', async () => {
+  it('a uiOnly route is served on the ui surface and is a 404 on the api surface; apiOnly + uiOnly is RAPID_CONFIG', async () => {
     const app = await Application.initialize({
       name: 'x-uionly',
       server: { port: 0, api: { prefix: '/api' } },
     });
     app.get('/signin', { uiOnly: true }, () => ({ content: { form: true } }));
-    class Pages extends RapidModule {
-      readonly name = 'Pages';
-      readonly namespace = 'pages';
-      protected readonly events = {};
-      @GET('/settings', { uiOnly: true })
-      settings() {
-        return { content: { page: true } };
-      }
-    }
-    await app.modules({ modules: [{ Pages }] });
+    app.group('', { uiOnly: true }).get('/settings', () => ({
+      content: { page: true },
+    }));
     asserts.assertThrows(
       () =>
         app.get('/both', { apiOnly: true, uiOnly: true }, () => ({
@@ -4283,4 +3826,114 @@ describe('rapid.Application — apiOnly routes (audit)', () => {
     );
     await app.stop();
   });
+});
+
+// ==========================================================================
+// onStop() on a started app, when a hook or a request is not done yet
+// ==========================================================================
+describe('rapid.Application.onStop — on a started app', () => {
+  const make = async () => {
+    const app = await Application.initialize({
+      name: 'on-stop-started',
+      server: { port: 0, hostname: '127.0.0.1' },
+      logger: { handlers: [] },
+    });
+    return { app, closed: [] as string[] };
+  };
+
+  it('stop() waits for an async hook, and the next hook waits too', async () => {
+    const { app, closed } = await make();
+    app.onStop(() => void closed.push('database'));
+    app.onStop(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      closed.push('queue');
+    });
+    await app.start();
+    await app.stop();
+    asserts.assertEquals(closed, ['queue', 'database']);
+  });
+
+  it('a failing hook does not keep the others from running, and stop() rejects with it', async () => {
+    const failing: [string, () => void | Promise<void>][] = [
+      ['thrown', () => {
+        throw new Error('queue is stuck');
+      }],
+      ['rejected', () => Promise.reject(new Error('queue is stuck'))],
+    ];
+    for (const [how, hook] of failing) {
+      const { app, closed } = await make();
+      app.onStop(() => void closed.push('database'));
+      app.onStop(hook);
+      app.onStop(() => void closed.push('mailer'));
+      await app.start();
+      const error = await asserts.assertRejects(() => app.stop(), RapidError);
+      asserts.assertEquals(
+        (error.cause as Error | undefined)?.message,
+        'queue is stuck',
+        how,
+      );
+      asserts.assertEquals(closed, ['mailer', 'database'], how);
+      asserts.assertEquals(app.running, false, how);
+    }
+  });
+
+  it('the hooks run after the requests in flight are answered', async () => {
+    const { app, closed: events } = await make();
+    let entered!: () => void;
+    const inHandler = new Promise<void>((resolve) => entered = resolve);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => release = resolve);
+    app.get('/slow', async () => {
+      entered();
+      await gate;
+      events.push('answered');
+      return { content: 'done' };
+    });
+    app.onStop(() => void events.push('closed'));
+    await app.start();
+    const inflight = fetch(`http://127.0.0.1:${app.port}/slow`);
+    await inHandler;
+    const stopping = app.stop();
+    setTimeout(release, 5); // well after a hook that did not wait has run
+    asserts.assertEquals(await (await inflight).text(), 'done');
+    await stopping;
+    asserts.assertEquals(events, ['answered', 'closed']);
+  });
+});
+
+// ==========================================================================
+// stateMode SHARE — middleware that is not app-wide
+// ==========================================================================
+describe("rapid.Application stateMode: 'SHARE' below app.use()", () => {
+  const registrations: [string, (app: Application) => void][] = [
+    [
+      'a route',
+      (app) => app.get('/x', stateWriter('k'), () => ({ content: '' })),
+    ],
+    [
+      'a socket command',
+      (app) => app.socket('x', stateWriter('k'), () => ({ content: '' })),
+    ],
+  ];
+  for (const [where, register] of registrations) {
+    it(`a state-writing middleware on ${where} fails the boot`, async () => {
+      const app = await Application.initialize({
+        name: 'share-scoped',
+        server: { port: 0, hostname: '127.0.0.1' },
+        logger: { handlers: [] },
+        stateMode: 'SHARE',
+      });
+      register(app);
+      try {
+        const error = await asserts.assertRejects(
+          () => app.start(),
+          RapidError,
+          "stateMode: 'SHARE'",
+        );
+        asserts.assertEquals(error.code, 'RAPID_CONFIG');
+      } finally {
+        await app.stop();
+      }
+    });
+  }
 });

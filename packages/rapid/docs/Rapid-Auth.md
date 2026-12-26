@@ -2,10 +2,9 @@
 
 Rapid owns two things here: the auth bag and the `access` string. An
 application **binds** an auth platform once — `app.auth({ authenticate,
-authorize })` — and rapid runs `authenticate` once per request, job run or
-module `invoke()`, sets `ctx.auth` from the answer, and hands every `access`
-string a route, socket command, job or module method declares to
-`authorize`. Rapid never parses an identity or an access string: both belong
+authorize })` — and rapid runs `authenticate` once per request or
+socket frame, sets `ctx.auth` from the answer, and hands every `access`
+string a route or socket command declares to `authorize`. Rapid never parses an identity or an access string: both belong
 to the binding. The `@tundralibs/pact` adapter ships one; any other identity
 system is two functions.
 
@@ -13,8 +12,8 @@ system is two functions.
 
 ## TL;DR
 
-- **Declare, don't guard.** `access: 'Posts:READ'` on the route (or `@GET`
-  option, `@SOCKET`, `@JOB`, `@Action`) is the whole authorization. No
+- **Declare, don't guard.** `access: 'Posts:READ'` on the route or
+  socket command is the whole authorization. No
   `access` means **public** — by decision, and `rapid access <entry.ts>`
   lists every action with its string so that decision is reviewed, not
   guessed (`--fail-on-undeclared` for a CI gate).
@@ -25,9 +24,8 @@ system is two functions.
   subpath only — importing `@tundralibs/rapid/middlewares` never pulls it in.
 - **Anything else** — write the binding: identify from the request, judge the
   string against the identity. See [Bind an auth platform](#bind-an-auth-platform).
-- **Declared but unbound fails boot** (`RAPID_AUTH_UNBOUND`): `fetch()`,
-  `start()`, `triggerJob()`, `app.modules()` and the test `harness()` all
-  refuse while any action declares `access` and no binding exists.
+- **Declared but unbound fails boot** (`RAPID_AUTH_UNBOUND`): `fetch()`
+  and `start()` refuse while any action declares `access` and no binding exists.
 
 ---
 
@@ -42,7 +40,6 @@ declare function verify(
 
 const binding: RapidAuthBinding = {
   async authenticate(ctx) {
-    if (ctx.type === 'JOB') return { id: 'cron', roles: ['system'] };
     const headers = ctx.type === 'HTTP' ? ctx.headers : ctx.connection.headers;
     const token = headers.get('authorization')?.replace(/^Bearer\s+/i, '');
     return token ? (await verify(token)) ?? undefined : undefined;
@@ -59,7 +56,7 @@ app.get('/', () => ({ content: 'public' })); // no access: public
 app.get('/admin', { access: 'admin' }, (ctx) => ({
   content: { auth: ctx.auth },
 }));
-app.job('purge', '0 3 * * *', () => ({ content: 'ok' }), { access: 'system' });
+app.socket('purge', { access: 'admin' }, () => ({ content: 'ok' }));
 ```
 
 What rapid does with it, in chain order:
@@ -73,7 +70,9 @@ What rapid does with it, in chain order:
    answered as thrown, on a public route too. Any other throw (a session
    store down) marks `ctx.authFailed`: a declared action answers 503
    `RAPID_AUTH_UNAVAILABLE`, an undeclared one serves anonymous. Never
-   downgrade a failure to anonymous yourself.
+   downgrade a failure to anonymous yourself. A cached route whose handler
+   reads that error is not stored for that request; one that never reads it is
+   cached through the outage.
 3. **`app.use(...)`** middleware runs with `ctx.auth` already set, so a
    per-user rate limit reads it.
 4. **`authorize(ctx, access)`** runs when the action declares `access`.
@@ -86,23 +85,9 @@ What rapid does with it, in chain order:
 6. **`finish(ctx)`** runs after a chain that completed — the hook a scheme
    uses to sign or encrypt the response.
 
-A job has no client: `authenticate` sees `ctx.type === 'JOB'` and returns
-either `undefined` (so a declared job is 401 — useful to keep a job declared
-but disabled) or a system identity the policy recognises.
-
-### Modules
-
-The same string on a decorated method guards both the request **and**
-module-to-module `invoke()`: an `invoke` of a method declaring `access` is
-judged for the **caller's** identity, and a denial is the 401/403 envelope,
-not a throw. `@Action({ access })` declares an invoke-only method — one no
-transport serves. Details in [Modules](./Rapid-Modules.md#access-on-decorated-methods);
-the test harness takes an `auth` binding, an `allowAll` stub and `h.as(identity)`
-([Testing](./Rapid-Testing.md#harness--the-module-system-with-fakes)).
-
 ### The audit
 
-`app.accessReport()` returns every routed action and every `@Action` with
+`app.accessReport()` returns every route and socket command with
 its declared string; the CLI prints it:
 
 ```ts ignore
@@ -193,7 +178,7 @@ pactAuth(pact, {
 });
 ```
 
-Sockets and jobs have no surface and use the top-level settings. The full option and
+Sockets have no surface and use the top-level settings. The full option and
 wire contract lives in [`@tundralibs/pact`](https://jsr.io/@tundralibs/pact)'s
 Middleware guide; rapid's
 adapter is glue over the same neutral core as pact's express/fastify/oak/hono
@@ -232,8 +217,7 @@ API key with `basic.credential: 'apiKey'`), `Authorization: ApiKey
   The stale-cookie 401 under `optional: false`, `me()`'s 401 and the session
   handlers' 401s carry no challenge.
 - Socket frames authenticate from the UPGRADE request's headers/cookies with
-  the header-only schemes (no HMAC, no encryption); a job is anonymous (there
-  is no client) — `access` on a job fails closed.
+  the header-only schemes (no HMAC, no encryption).
 - The binding runs before any `app.use()` middleware, so the HMAC body
   digest and JWE decryption read the raw bytes once (`ctx.rawPayload`) and
   `ctx.payload` then parses from those same bytes. Keep body-reading
@@ -265,9 +249,7 @@ pactAuth(pact, {
 app.post('/orgs/:org:/posts', { access: 'Posts:EDIT' }, create);
 ```
 
-The resolver sees the access context: a transport request, or an in-process
-`invoke()`, which carries no params. For composed parts and `invoke()`, have a
-middleware put the tenant in `ctx.state` and read it from there. Query and
+A composed part is judged with its own params, mapped from the page's. Query and
 write with the tenant just checked, never a second tenant id from the body.
 
 A check the option cannot express stays a handler check. Throw
@@ -360,12 +342,12 @@ app.post('/refresh', refresh());
 app.get('/me', me());
 ```
 
-| Handler     | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `login()`   | Reads the two body fields → `pact.login()` → `200 { token, expiresAt, refreshToken?, principal }` and, when `bearer.cookie` is set, the session cookie (`Max-Age` = remaining session life, capped at 400 days). `refreshToken` is in the body only when the JWT strategy issued one AND no `refreshCookie` is configured — with the cookie it travels there (`Max-Age` = `session.refreshMaxAge`, default 7 days). Malformed body → 400. Every pact authentication failure → one 401 `invalid credentials`; anything else is a real 500. |
-| `logout()`  | Ends the presented session (header or cookie) via `pact.logout()`, clears the session and refresh cookies, answers 204. Idempotent — an unknown or already-ended token still clears the cookie.                                                                                                                                                                                                                                                                                                                                           |
-| `refresh()` | JWT strategy only: `pact.refresh()` with the token from `refreshCookie` (or `refreshToken` in the body) → the same reply as `login` with rotated tokens. A reused or expired token is 401 and clears the refresh cookie; an OPAQUE instance is a `RAPID_CONFIG` 500.                                                                                                                                                                                                                                                                      |
-| `me()`      | `{ principal, via }` for the current credential through the same projection; 401 when anonymous. Needs the binding bound.                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Handler     | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `login()`   | Reads the two body fields → `pact.login()` → `200 { token, expiresAt, refreshToken?, principal }` and, when `bearer.cookie` is set, the session cookie (`Max-Age` = remaining session life, capped at 400 days). `refreshToken` is in the body only when the JWT strategy issued one AND no `refreshCookie` is configured — with the cookie it travels there (`Max-Age` = `session.refreshMaxAge`, default 7 days). Malformed body → 400. The OpenAPI document declares the two fields as its request body. Every pact authentication failure → one 401 `invalid credentials`; anything else is a real 500. |
+| `logout()`  | Ends the presented session (header or cookie) via `pact.logout()`, clears the session and refresh cookies, answers 204. Idempotent — an unknown or already-ended token still clears the cookie.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `refresh()` | JWT strategy only: `pact.refresh()` with the token from `refreshCookie` (or `refreshToken` in the body) → the same reply as `login` with rotated tokens. A reused or expired token is 401 and clears the refresh cookie; an OPAQUE instance is a `RAPID_CONFIG` 500.                                                                                                                                                                                                                                                                                                                                        |
+| `me()`      | `{ principal, via }` for the current credential through the same projection; 401 when anonymous. Needs the binding bound.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 Rules worth knowing: the principal projection defaults to `{ id }` on purpose
 (grants, status and metadata are yours to expose field by field, and grants
@@ -426,9 +408,5 @@ guide.
 
 ## Norm + pact
 
-pact owns no storage — its hooks are just queries. For the full pattern
-(sharing one pool, backing `getUser`/`getApiKey` with norm repos, caching
-`getUser` safely), see
-[Database access & connection pooling](./Rapid-Database.md); a runnable
-version lives in [`examples/blog/auth.ts`](../examples/blog/auth.ts) and
-`examples/blog/main.ts`'s `/login` + `/admin/*` routes.
+pact owns no storage — its hooks are just queries. For sharing one pool with
+them, see [Database access & connection pooling](./Rapid-Database.md).

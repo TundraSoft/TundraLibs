@@ -91,14 +91,13 @@ app.get(
 | before etag    | `compress`              | `etag` must hash the identity body; `compress` then weakens the tag                         |
 | before session | `csrf`                  | reads the session cookie the inner `session()` issued on THIS response to re-bind its token |
 | after csrf     | `session`               | loads lazily; must be inside `csrf`                                                         |
-| after session  | `authenticate` (pact)   | may read the session cookie; sets `ctx.auth` for guards and `idempotency`'s `scope`         |
-| after auth     | `idempotency`           | needs the caller's identity for its key; must be outside the handler it protects            |
+| after session  | `idempotency`           | needs the caller's identity for its key; must be outside the handler it protects            |
 | per route      | `authorize(...)`        | route-level guards; liveness is the `health()` endpoint, an ordinary route                  |
 
 Scope helpers narrow any middleware to one transport or surface:
-`onlyHTTP(m)` / `onlySOCKET(m)` / `onlyJOB(m)` run it there and pass through
-elsewhere; `guardHTTP(m)` / `guardSOCKET(m)` / `guardJOB(m)` run it there and
-**block** other transports (fail-closed — use these for auth); `onlyApi(m)` /
+`onlyHTTP(m)` / `onlySOCKET(m)` run it there and pass through
+elsewhere; `guardHTTP(m)` / `guardSOCKET(m)` run it there and
+**block** the other transport (fail-closed — use these for auth); `onlyApi(m)` /
 `onlyUi(m)` run it on one HTTP surface (and, deliberately, on every off-HTTP
 invocation: `onlyApi(authenticate)` must never unguard a socket frame).
 
@@ -107,24 +106,20 @@ invocation: `onlyApi(authenticate)` must never unguard a socket frame).
 ## How middleware runs
 
 **The shape.** A middleware is `(ctx, next) => Promise<void>` (`RapidMiddleware`). It
-receives the full transport context (`HTTPContext`, `SOCKETContext` or
-`JOBContext`) and a `next()` that runs the rest of the chain. Call `next()`
+receives the full transport context (`HTTPContext` or
+`SOCKETContext`) and a `next()` that runs the rest of the chain. Call `next()`
 at most once and **return or await it** — a second call is a 500
 (`next() called multiple times`), and an abandoned `void next()` is logged,
 because a handler rejection landing after the middleware returned would
 otherwise be an unhandled rejection instead of a disclosed response.
 
 **Where it runs.** `app.use()` middleware is the universal onion: it runs on
-every HTTP request, every socket frame and every job firing, in
-registration order. Route- and command-scoped middleware go inline before
+every HTTP request and every socket frame, in registration order. Route- and command-scoped middleware go inline before
 the handler (`app.get('/x', a, b, handler)`) and run after the universal
-chain, in that order; a decorated route declares the same chain with
-`@GET(path, { middleware: [a, b] })`, and `@Module(name, { middleware })`
-prepends one to every route and command in the class. Both chains are
-composed once at registration, not per request. Inside a `RapidModule`, `@Use` guards module-to-module
-`invoke()` only and never runs for a transport request. A job whose
-middleware never called `next()` is a distinct, logged outcome
-(`handlerRan: false`), not a silent success.
+chain, in that order. `app.group(prefix, options, a, b)` puts a chain before
+every route of the group. Chains are composed once at registration, not per
+request. A composed page's part runs the middleware of its own route; the
+page's own and the universal chain have already run for the request.
 
 **What a middleware may do.**
 
@@ -149,11 +144,11 @@ middleware never called `next()` is a distinct, logged outcome
 
 **Transport awareness.** Branch on `ctx.type`, or wrap the middleware:
 
-| Wrapper                                           | On its transport          | Elsewhere                                                                                          |
-| ------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------- |
-| `onlyHTTP(m)` / `onlySOCKET(m)` / `onlyJOB(m)`    | runs                      | skipped — `next()` is called for it                                                                |
-| `guardHTTP(m)` / `guardSOCKET(m)` / `guardJOB(m)` | runs                      | **rejected** with 403 `RAPID_ACCESS_DENIED` (fail-closed — auth)                                   |
-| `onlyApi(m)` / `onlyUi(m)`                        | runs on that HTTP surface | skipped on the other surface; **runs** off-HTTP so a surface gate can never unguard a socket frame |
+| Wrapper                           | On its transport          | Elsewhere                                                                                          |
+| --------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------- |
+| `onlyHTTP(m)` / `onlySOCKET(m)`   | runs                      | skipped — `next()` is called for it                                                                |
+| `guardHTTP(m)` / `guardSOCKET(m)` | runs                      | **rejected** with 403 `RAPID_ACCESS_DENIED` (fail-closed — auth)                                   |
+| `onlyApi(m)` / `onlyUi(m)`        | runs on that HTTP surface | skipped on the other surface; **runs** off-HTTP so a surface gate can never unguard a socket frame |
 
 `middlewareScope(m)` reads the transport metadata a wrapper stamps
 (`MIDDLEWARE_SCOPE`); it is informational — tooling can tell a
@@ -466,6 +461,9 @@ flips between sessions — inject shared hooks the moment you scale out. A
 read-only request slides the window through `touchSession` (or a re-save of
 the _current_ stored record when the hook is absent), never by writing back
 its own snapshot, so a page render overlapping a POST cannot erase the write.
+A request never writes back a session destroyed or regenerated while it ran:
+before writing to an existing session the middleware reads it again, and when it
+is gone nothing is saved and no cookie is sent.
 Values must be `structuredClone`-able: a function or a class instance in the
 session fails _that_ request loudly rather than poisoning the record. Under
 `stateMode: 'SHARE'` nothing changes — the session rides the request context,
@@ -473,14 +471,15 @@ not `ctx.state`.
 
 ## rateLimit
 
-Fixed-window limiting keyed per client address (HTTP), per connection
-(sockets); jobs are exempt. Counting is one hook, atomic by contract.
+Fixed-window limiting keyed per client address (HTTP; an IPv6 client by its
+/64 prefix; a private or loopback client by its socket peer while
+`server.trustProxy` is off), per connection (sockets). Counting is one hook, atomic by contract.
 
 | Option    | Type                                                                                                                        | Default                                                               |
 | --------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `max`     | positive integer hits per window                                                                                            | `60`                                                                  |
 | `window`  | positive integer **seconds**                                                                                                | `60`                                                                  |
-| `key`     | `(ctx) => string \| null` — `null` exempts the invocation; `''` is a real key (every caller returning it shares ONE bucket) | address / connection id / `null` on jobs                              |
+| `key`     | `(ctx) => string \| null` — `null` exempts the invocation; `''` is a real key (every caller returning it shares ONE bucket) | address / connection id                                               |
 | `maxKeys` | positive integer — bound on distinct keys in the memory default                                                             | `100000`                                                              |
 | `hooks`   | `{ increment(key, window) }`                                                                                                | `memoryRateLimitHooks({ maxKeys })`                                   |
 | `headers` | `true`, `false`, or `{ limit?, remaining?, reset?, retryAfter? }` header names                                              | `true` — `x-ratelimit-limit` / `-remaining` / `-reset`, `retry-after` |
@@ -560,6 +559,56 @@ exceeds the cap. Behind pact `encryption` the raw body is the JWE ciphertext,
 which changes on every encryption — an encrypted client's retry is a 422, not
 a replay; keep `idempotency()` off encrypted routes.
 
+## A shared store with cacher
+
+`@tundralibs/cacher` has every operation the three stateful middlewares' hooks
+ask for, so a shared backend is a few lines each. One cacher, three key
+prefixes:
+
+```ts
+import { Cacher } from '@tundralibs/cacher'; // deno add @tundralibs/cacher
+import type {
+  IdempotencyHooks,
+  IdempotencyRecord,
+  RateLimitHooks,
+  SessionHooks,
+  SessionRecord,
+} from '@tundralibs/rapid/middlewares';
+
+const store = Cacher.create('app', 'redis://cache.internal:6379/0');
+
+export const sessionHooks: SessionHooks = {
+  getSession: (id) => store.get<SessionRecord>(`sess:${id}`),
+  saveSession: (id, record, ttl) =>
+    store.set(`sess:${id}`, record, { expiry: ttl }),
+  deleteSession: (id) => store.delete(`sess:${id}`),
+};
+
+export const rateLimitHooks: RateLimitHooks = {
+  // One counter per clock-aligned window: counting is one atomic call.
+  async increment(key, window) {
+    const slot = Math.floor(Date.now() / 1000 / window);
+    const count = await store.increment(`rate:${key}:${slot}`, 1, {
+      expiry: window,
+    });
+    return { count, resetAt: (slot + 1) * window * 1000 };
+  },
+};
+
+export const idempotencyHooks: IdempotencyHooks = {
+  getRecord: (key) => store.get<IdempotencyRecord>(`idem:${key}`),
+  claim: (key, record, ttl) =>
+    store.add(`idem:${key}`, record, { expiry: ttl }),
+  saveRecord: (key, record, ttl) =>
+    store.set(`idem:${key}`, record, { expiry: ttl }),
+  release: (key) => store.delete(`idem:${key}`),
+};
+```
+
+Hand each to its factory as `hooks`. The rate window is aligned to the clock,
+so a key's first window can be shorter than `window`. The Workers KV engine has
+no `add` or `increment`: only the session hooks work there.
+
 ## timeout
 
 `timeout(seconds)` — a deadline on everything registered after it, on every
@@ -568,9 +617,7 @@ at least one millisecond. On expiry the response is overridden with `504
 RAPID_TIMEOUT` (`details: { seconds, action }`).
 
 **Pitfalls.** JavaScript cannot cancel a promise: the handler **keeps running**
-after the 504, its result discarded. On jobs the abandoned work is handed to
-`ctx.detach()` so the scheduler's overlap guard stays held — otherwise every
-tick would start another copy of a wedged handler. Combined with
+after the 504, its result discarded. Combined with
 `idempotency()` the key stays pending until `pendingTtl`. A handler that
 finishes in a photo-finish with the deadline may still win — best-effort, not
 a fence.
@@ -589,7 +636,7 @@ described in
 ## Writing your own
 
 A middleware is `(ctx, next) => Promise<void>` (`RapidMiddleware`); narrow by `ctx.type`
-(`'HTTP' | 'SOCKET' | 'JOB'`) and, on HTTP, by `ctx.surface`. Set headers
+(`'HTTP' | 'SOCKET'`) and, on HTTP, by `ctx.surface`. Set headers
 before `next()` when they must survive an error; read the reply after
 `next()` via `ctx.response`, `ctx.status` and `ctx.responseHeaders`; replace it
 with `ctx.response = { content, headers }` (the interpreted status is kept).

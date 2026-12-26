@@ -8,7 +8,6 @@ import type { Signal } from '@tundralibs/compat/runtime';
 import type { SloggerOptions } from '@tundralibs/slogger';
 import type { SpanExporter, TracerOptions } from '@tundralibs/tracer';
 import type { RapidApplicationExporterConfig } from './ExporterConfig.ts';
-import type { RapidApplicationJobsOptions } from './JobsOptions.ts';
 import type { RapidAccessLogOptions } from './AccessLogOptions.ts';
 import type { RapidApplicationHeaderOptions } from './HeaderOptions.ts';
 import type { RapidApplicationServerOptions } from './ServerOptions.ts';
@@ -53,13 +52,16 @@ export type RapidApplicationOptions = {
    *   for large templates. Mutating a NESTED object still hits the
    *   shared template.
    * - 'SHARE': every invocation reads and writes THE template instance
-   *   (Oak's `alias`).
+   *   (Oak's `alias`). A part of a composed page still gets a shallow
+   *   copy of its own.
    */
   stateMode?: 'CLONE' | 'PROTOTYPE' | 'SHARE';
   /**
    * Graceful-shutdown drain window in SECONDS (an integer, 1–30): in-flight
    * requests get this long to finish on `stop()`, then the rest are
-   * force-closed and a process-exit backstop fires at 1.1× the window.
+   * force-closed on Bun and Node, and left running on Deno. The `onStop`
+   * hooks then share a window of the same length. A process-exit backstop
+   * fires at 1.1× either window.
    * Default sits under Cloud Run's 30 s SIGTERM grace window.
    * @default 25
    */
@@ -98,17 +100,13 @@ export type RapidApplicationOptions = {
   /** Upload handling configuration. */
   uploads?: RapidApplicationUploadOptions;
 
-  /** Scheduled-job execution configuration. */
-  jobs?: RapidApplicationJobsOptions;
-
   /**
    * Logging — ALWAYS on (a framework that cannot log its own boot
    * errors is broken). rAPId supplies `appName` (= {@link name}) and
    * OWNS `contextProvider` (correlation is the framework's job — not
    * overridable). Every field is optional; the constructor defaults a
    * console handler and mode-appropriate level. Custom logging SYSTEMS
-   * integrate as handlers (slogger is a fan-out) — the module-facing
-   * API stays uniform.
+   * integrate as handlers (slogger is a fan-out).
    */
   logger?: Partial<Omit<SloggerOptions, 'appName' | 'contextProvider'>> & {
     /**

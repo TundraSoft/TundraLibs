@@ -58,7 +58,8 @@ route middleware are yours. Two consequences worth knowing:
   UI infrastructure (`uiOnly`), so it exists on the ui surface only. Prefix the probe paths the way
   your platform expects — nothing is reserved.
 - **Versioning.** A versioned app resolves these routes like any other
-  (exact → default → unversioned). Mount them unversioned unless you want
+  (exact → unversioned, with `versioning.default` as the version of a
+  request that carries none). Mount them unversioned unless you want
   `/v2/healthz` to exist.
 
 ## `health()` — liveness
@@ -111,9 +112,9 @@ With `server.metrics` off there is no meter, and the endpoint answers a
 plain operational `503 { status: 'disabled', message }` (not a `RAPID_*`
 error — nothing went wrong). Which series exist depends on the families
 enabled: `server.metrics: true` turns on all seven (`requests`, `errors`,
-`jobs`, `sockets`, `middleware`, `bodies`, `ui`); the object form picks.
+`sockets`, `middleware`, `bodies`, `ui`, `cache`); the object form picks.
 Series are prefixed `rapid_` (`rapid_requests_total`,
-`rapid_request_duration_ms`, `rapid_job_runs_total`, …) — the full list per
+`rapid_request_duration_ms`, …) — the full list per
 family is in the [configuration reference](./Rapid-Configuration.md#servermetrics--metric-families).
 Your own instruments registered on `app.meter.registry` are served by the
 same endpoint.
@@ -136,7 +137,7 @@ routes on first request and cached per version (`?version=v2` selects one).
 
 The document is the subject of its own guide —
 [OpenAPI and the API reference](./Rapid-OpenAPI.md) — which covers what the
-routes and decorators contribute, the scheme types and their validation, and
+routes contribute, the scheme types and their validation, and
 versions.
 
 ## `docs()` — the API reference page

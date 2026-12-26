@@ -1,5 +1,5 @@
 /**
- * @fileoverview Tests for `app.ui()` — layout resolution (route → module
+ * @fileoverview Tests for `app.ui()` — layout resolution (route → group
  * → app), the app-wide `prefer`, the view projection's safe-by-
  * construction default, the served runtime, `errorTemplate`, and the
  * runtime source's pinned invariants (no DOM runner in CI — the string
@@ -9,13 +9,8 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
-import { GET, Module } from '../decorators/mod.ts';
 import { RapidError } from '../errors/mod.ts';
-import type {
-  RapidContextResponse,
-  RapidTemplate,
-  RapidView,
-} from '../types/mod.ts';
+import type { RapidTemplate, RapidView } from '../types/mod.ts';
 import { html, template } from './html.ts';
 import { UI_LIVE, UI_LIVE_ETAG } from './live.ts';
 import { UI_RUNTIME, UI_RUNTIME_ETAG } from './ui.ts';
@@ -35,9 +30,9 @@ const Shell = template<{ body: unknown }>(
   (data) => html`<main>${data.body}</main>`,
   'Shell',
 );
-const ModShell = template<{ body: unknown }>(
+const GroupShell = template<{ body: unknown }>(
   (data) => html`<section>${data.body}</section>`,
-  'ModShell',
+  'GroupShell',
 );
 const RouteShell = template<{ body: unknown }>(
   (data) => html`<article>${data.body}</article>`,
@@ -45,23 +40,18 @@ const RouteShell = template<{ body: unknown }>(
 );
 
 describe('rapid.ui.app', () => {
-  it('layout resolution: route wins over module wins over app; a swap gets the bare fragment', async () => {
-    @Module('Pages', { layout: ModShell })
-    class Pages {
-      @GET('/route-layout', {
-        template: { render: Item, layout: RouteShell, prefer: 'html' },
-      })
-      a(): RapidContextResponse {
-        return { content: { name: 'r' } };
-      }
-      @GET('/module-layout', { template: { render: Item, prefer: 'html' } })
-      b(): RapidContextResponse {
-        return { content: { name: 'm' } };
-      }
-    }
+  it('layout resolution: route wins over group wins over app; a swap gets the bare fragment', async () => {
     const app = await make();
     app.ui({ layout: Shell });
-    app.module(new Pages());
+    app.group('', { layout: GroupShell })
+      .get('/route-layout', {
+        template: { render: Item, layout: RouteShell, prefer: 'html' },
+      }, () => ({ content: { name: 'r' } }))
+      .get(
+        '/group-layout',
+        { template: { render: Item, prefer: 'html' } },
+        () => ({ content: { name: 'm' } }),
+      );
     app.get(
       '/app-layout',
       { template: { render: Item, prefer: 'html' } },
@@ -81,7 +71,7 @@ describe('rapid.ui.app', () => {
       '<article><p>r</p></article>',
     );
     asserts.assertEquals(
-      await body('/module-layout'),
+      await body('/group-layout'),
       '<section><p>m</p></section>',
     );
     asserts.assertEquals(await body('/app-layout'), '<main><p>a</p></main>');

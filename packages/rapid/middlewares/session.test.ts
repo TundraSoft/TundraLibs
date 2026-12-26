@@ -576,3 +576,105 @@ describe('rapid.middlewares.session — a loaded session marks the response priv
     await app.stop();
   });
 });
+
+describe('rapid session() — logout while a request is in flight', () => {
+  const gate = () => {
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => open = resolve);
+    return { open, opened };
+  };
+
+  /** An app whose `/held` requests load the session, then wait to be released. */
+  const heldApp = async (hooks: SessionHooks) => {
+    const app = await Application.initialize({
+      name: 'sess-held',
+      secret: 'test-secret-0123456789-abcdefghijklmnop',
+      logger: { handlers: [] },
+    });
+    const loaded = gate();
+    const release = gate();
+    app.use(session({ secure: false, hooks }));
+    app.post('/login', async (ctx) => {
+      (await getSession(ctx))!.set('user', 'victim');
+      return { content: {} };
+    });
+    app.post('/logout', async (ctx) => {
+      (await getSession(ctx))!.destroy();
+      return { content: {} };
+    });
+    app.get('/me', async (ctx) => ({
+      content: { user: (await getSession(ctx))!.get('user') ?? null },
+    }));
+    app.post('/held/:how:', async (ctx) => {
+      const s = (await getSession(ctx))!;
+      loaded.open();
+      await release.opened;
+      if (ctx.params.how === 'write') s.set('seen', true);
+      if (ctx.params.how === 'regenerate') s.regenerate();
+      return { content: {} };
+    });
+    return { app, loaded, release };
+  };
+
+  const send = (
+    app: Application,
+    path: string,
+    sid?: string,
+    method = 'POST',
+  ) =>
+    app.fetch(
+      new Request(`http://app${path}`, {
+        method,
+        headers: sid === undefined ? {} : { cookie: `sid=${sid}` },
+      }),
+    );
+
+  const me = async (app: Application, sid: string) =>
+    (await (await send(app, '/me', sid, 'GET')).json()).user;
+
+  const { touchSession: _touch, ...noTouch } = memorySessionHooks();
+  const stores: [string, () => SessionHooks][] = [
+    ['with touchSession', () => memorySessionHooks()],
+    ['without touchSession', () => ({ ...noTouch })],
+  ];
+
+  for (const [label, store] of stores) {
+    for (const how of ['write', 'regenerate', 'read']) {
+      it(`a held ${how} does not restore a destroyed session, ${label}`, async () => {
+        const hooks = store();
+        // The logout lands on a second app sharing the store: another replica.
+        const held = await heldApp(hooks);
+        const other = await heldApp(hooks);
+        const sid = sidFrom(await send(held.app, '/login'))!;
+        const pending = send(held.app, `/held/${how}`, sid);
+        await held.loaded.opened;
+        await send(other.app, '/logout', sid);
+        held.release.open();
+        const res = await pending;
+        asserts.assertEquals(res.status, 200);
+        asserts.assertEquals(res.headers.get('set-cookie'), null);
+        asserts.assertEquals(await me(held.app, sid), null);
+      });
+    }
+  }
+
+  it('a store whose reads lag its delete is not written back to in the same process', async () => {
+    const backing = memorySessionHooks();
+    let saves = 0;
+    const { app, loaded, release } = await heldApp({
+      ...backing,
+      saveSession: (id, record, ttl) => {
+        saves++;
+        return backing.saveSession(id, record, ttl);
+      },
+      deleteSession: () => {}, // the delete is not visible to reads yet
+    });
+    const sid = sidFrom(await send(app, '/login'))!;
+    const pending = send(app, '/held/write', sid);
+    await loaded.opened;
+    await send(app, '/logout', sid);
+    release.open();
+    asserts.assertEquals((await pending).headers.get('set-cookie'), null);
+    asserts.assertEquals(saves, 1);
+  });
+});

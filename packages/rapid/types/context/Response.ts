@@ -15,7 +15,7 @@ import type { RapidNotice } from '../Notice.ts';
  *
  * `content` is universal. `status`/`headers` are optional extras each
  * context INTERPRETS in its `response` setter override — HTTP consumes
- * both, JOB and SOCKET read `status` as the outcome and skip `headers`.
+ * both, SOCKET reads `status` as the outcome and skips `headers`.
  * A future transport-specific key widens the
  * override's parameter type (`RapidContextResponse & { frameMeta?: … }`)
  * so it is visible exactly to transport-bound middleware.
@@ -27,7 +27,7 @@ export type RapidContextResponse = {
    * STREAMED to the client as-is — no buffering, so large files / SSE / proxy
    * passthrough never hold the body in memory. Stream bodies are opaque to
    * body-inspecting middleware (`etag` skips them; `compress` pipes them
-   * chunk-wise) and are HTTP-only (a JOB/SOCKET reply rejects one).
+   * chunk-wise) and are HTTP-only (a SOCKET reply rejects one).
    */
   content:
     | string
@@ -50,8 +50,7 @@ export type RapidContextResponse = {
    *
    * `total` is never inferred: it is the one figure only the handler
    * can know, and it costs a second count query, so it is absent
-   * unless counted. JOB ignores the key, like `cookies` and `redirect`,
-   * so a multi-transport method needs no branching.
+   * unless counted.
    */
   paging?: {
     /** 1-based page number. Defaults to the request's resolved page. */
@@ -74,15 +73,15 @@ export type RapidContextResponse = {
    * part as before. Read only on a composed page.
    */
   compose?: readonly string[];
-  /** HTTP status / JOB outcome / SOCKET ok-error. */
+  /** HTTP status / SOCKET ok-error. */
   status?: StatusCode;
   /** Consumed by HTTP (merged per-key); ignored elsewhere. */
   headers?: Record<string, string> | Headers;
   /**
    * Cookies to set, with proper encoding (and HMAC signing via the app
    * `secret` when `options.signed`). HTTP-ONLY: consumed by the HTTP context
-   * and SILENTLY IGNORED on JOB/SOCKET (a job has no cookies), so a method
-   * decorated for several transports may return one harmlessly. Prefer this
+   * and SILENTLY IGNORED on SOCKET, so a function serving both may return
+   * one harmlessly. Prefer this
    * over a raw `Set-Cookie` header.
    */
   cookies?: ReadonlyArray<{
@@ -94,8 +93,8 @@ export type RapidContextResponse = {
    * Redirect the client: a URL string → `302 Found`; `{ url, permanent }` →
    * `301 Moved Permanently` when `permanent`. Sets `location` and takes
    * precedence over `status` (the body is sent empty). HTTP-ONLY: SILENTLY
-   * IGNORED on JOB/SOCKET — it never becomes a 3xx there (which those
-   * transports reject), so a shared method may return one harmlessly. On
+   * IGNORED on SOCKET — it never becomes a 3xx there (which that
+   * transport rejects), so a shared function may return one harmlessly. On
    * a TEMPLATED route the representer owns it: a real 3xx on a ui
    * navigation, the redirect header on a swap, and DROPPED on the api
    * surface, where the reply is its `content` (an API client would follow
@@ -111,7 +110,7 @@ export type RapidContextResponse = {
    * Beside a `redirect` on the ui surface, templated route or not, it
    * rides the signed `ui.noticeCookie` to the next page's `view.notice`
    * (no app `secret`: RAPID_CONFIG). DROPPED everywhere else — other
-   * JSON replies, the api surface, JOB and SOCKET — without being checked.
+   * JSON replies, the api surface and SOCKET — without being checked.
    *
    * @since 0.19.0
    */

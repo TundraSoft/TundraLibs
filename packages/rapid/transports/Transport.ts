@@ -5,9 +5,9 @@ import type { Application } from '../Application.ts';
 import type { Context } from '../context/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import { isThenable } from '../utils/isThenable.ts';
+import { isReplyContent } from '../utils/bindings.ts';
 import { representError } from '../ui/represent.ts';
 import type { HTTPContext } from '../context/HTTPContext.ts';
-import type { JOBContext } from '../context/JOBContext.ts';
 import { type Meter, meterAction } from '../utils/Meter.ts';
 import { attachContainer } from '../utils/requestContainer.ts';
 import type {
@@ -26,13 +26,20 @@ const REPLACED_BODY_HEADERS = [
   'last-modified',
 ] as const;
 
+/** The last step of an invocation; `thrown` is the error already disclosed. */
+type Finalize<C, R> = (
+  ctx: C,
+  started: number,
+  thrown?: RapidError,
+) => R | Promise<R>;
+
 /**
  * The invariant slice of every invocation, whatever the trigger. The
  * scratch-repo audit's D5 finding is the reason this is BASE-owned:
  * its predecessor implemented the cycle four times with four different
- * semantics (HTTP validated, cron didn't). Here it exists once.
+ * semantics. Here it exists once.
  *
- * Transports own their trigger machinery (listener, scheduler) and
+ * Transports own their trigger machinery (listener, socket) and
  * their context construction; the cycle they run it through is shared.
  */
 export abstract class Transport<
@@ -43,8 +50,8 @@ export abstract class Transport<
   public abstract start(): Promise<void>;
   public abstract stop(): Promise<void>;
 
-  /** Span kind for this transport's invocations (HTTP overrides). */
-  protected _spanKind: SpanKind = SpanKind.INTERNAL;
+  /** Span kind for this transport's invocations. */
+  protected abstract _spanKind: SpanKind;
 
   /**
    * Run one invocation: ambient scope (log correlation) → optional
@@ -56,7 +63,7 @@ export abstract class Transport<
    *
    * `chain` is a PRE-COMPOSED onion (`compose(middlewares)`), not the
    * raw middleware array — composing allocates a fresh runner closure
-   * per call, and the middleware LIST for a given route/command/job
+   * per call, and the middleware LIST for a given route/command
    * never changes between invocations, so every transport composes
    * once (at registration) and passes the same runner every time.
    *
@@ -68,9 +75,9 @@ export abstract class Transport<
    * `ambient.run()` around it after `_invoke` returns (HTTP used to;
    * the two scopes always carried the identical, already-immutable
    * `requestId`/`action`, so nesting inside one call is free of any
-   * behavior change). Callers that don't need this (JOB, SOCKET —
-   * their post-invoke logging isn't ambient-correlated today, and
-   * this doesn't change that) simply omit it.
+   * behavior change). A caller that doesn't need this (SOCKET — its
+   * post-invoke logging isn't ambient-correlated today, and this
+   * doesn't change that) simply omits it.
    */
   /**
    * The invocation cycle, bracketed by metrics when `server.metrics` is
@@ -85,7 +92,7 @@ export abstract class Transport<
     dispatch: () => void | Promise<void>,
     parent?: unknown,
     attributes?: Record<string, string | number | boolean>,
-    finalize?: (ctx: C, started: number) => R | Promise<R>,
+    finalize?: Finalize<C, R>,
     /** The arrival clock — HTTP passes its own so `ms` matches `headers.responseTime`. */
     started?: number,
   ): R | Promise<R> {
@@ -145,8 +152,8 @@ export abstract class Transport<
    * attacker-controlled (see `HTTPContext.matched`) and would mint a fresh
    * metric time-series per distinct 404 URL (a memory-exhaustion vector).
    * Collapse it to `<METHOD> <unmatched>` so metric cardinality stays
-   * bounded by real routes. SOCKET/JOB actions are already bounded (command
-   * / job names), so they pass through unchanged.
+   * bounded by real routes. SOCKET actions are already bounded (command
+   * names), so they pass through unchanged.
    */
   private __identity(ctx: Context<S, unknown>): string {
     return meterAction(
@@ -205,8 +212,6 @@ export abstract class Transport<
         line['userAgent'] = http.headers.get('user-agent');
         line['referer'] = http.headers.get('referer');
       }
-    } else if (ctx.type === 'JOB') {
-      line['drift'] = (ctx as unknown as JOBContext<S>).drift;
     }
     if (slow) line['slow'] = true;
     // The message is the whole story on a plain console (`GET /users 200
@@ -225,10 +230,10 @@ export abstract class Transport<
    * so it runs on both the sync and async paths without allocating a
    * per-request closure on the happy path.
    */
-  private __disclose<C extends Context<S, unknown>>(
+  protected _disclose<C extends Context<S, unknown>>(
     ctx: C,
     error: unknown,
-  ): RapidError {
+  ): RapidError | Promise<RapidError> {
     const err = RapidError.from(error);
     this._app.meter?.error(err.code, ctx.type);
     // A 5xx is the server's bug report: error level, stack, debug
@@ -249,85 +254,142 @@ export abstract class Transport<
         requestId: ctx.requestId,
       });
     }
-    // The payload carries `requestId` so it appears in the BODY
-    // too, consistent with the 404 shape (the header always has it).
+    // app.onError may override the envelope. It runs in THIS ambient scope
+    // (its logs correlate). A hook that throws or rejects never breaks
+    // disclosure — it's logged and the default envelope is used.
+    let override: unknown;
     try {
-      // app.onError may override the envelope. It runs in THIS ambient
-      // scope (its logs correlate). A hook that throws never breaks
-      // disclosure — it's logged and the default envelope is used.
-      let override: RapidContextResponse | void = undefined;
-      try {
-        override = this._app.errorHook?.(
-          err,
-          ctx as unknown as RapidContext<S>,
-        );
-      } catch (hookError) {
-        this._app.log.error(
-          'app.onError handler threw — using the default disclosure',
-          {
-            requestId: ctx.requestId,
-            error: hookError instanceof Error
-              ? hookError.message
-              : String(hookError),
-          },
-        );
-      }
+      override = this._app.errorHook?.(err, ctx as unknown as RapidContext<S>);
+    } catch (hookError) {
+      this.__hookFailed(ctx, hookError);
+    }
+    if (isThenable(override)) {
+      return Promise.resolve(override).then(
+        (value) => this.__override(ctx, err, value),
+        (hookError) => {
+          this.__hookFailed(ctx, hookError);
+          return this.__override(ctx, err, undefined);
+        },
+      );
+    }
+    return this.__override(ctx, err, override);
+  }
+
+  private __hookFailed(ctx: Context<S, unknown>, error: unknown): void {
+    this._app.log.error(
+      'app.onError handler threw — using the default disclosure',
+      {
+        requestId: ctx.requestId,
+        error: error instanceof Error ? error.message : String(error),
+      },
+    );
+  }
+
+  /**
+   * Commit what the hook returned, or the default envelope when it returned
+   * nothing or something that is not an error reply.
+   */
+  private __override<C extends Context<S, unknown>>(
+    ctx: C,
+    err: RapidError,
+    override: unknown,
+  ): RapidError {
+    try {
       if (override !== undefined && override !== null) {
-        ctx.response = override;
-      } else {
-        const payload = err.payload(this._app.mode);
-        const content = typeof payload === 'object' && payload !== null
-          ? { ...payload, requestId: ctx.requestId }
-          : payload;
-        // HTML error page/fragment when `app.ui({ errorTemplate })`
-        // is set AND the representation resolves to HTML for this
-        // request — same disclosure payload, themed; the JSON
-        // envelope otherwise (and always off-HTTP). Isolated like
-        // the errorHook above: a throwing errorTemplate/layout/
-        // view projection must never break disclosure — logged,
-        // and the JSON envelope goes out instead (the outer catch
-        // would otherwise swallow it into an empty 204).
-        let htmlError: RapidContextResponse | undefined;
+        const reply = override as RapidContextResponse;
+        const status = reply.status ?? err.status;
+        // 204, 205 and 304 carry no body: an error never answers with one.
+        // A redirect needs no content; over HTTP it sets its own status.
         if (
-          ctx.type === 'HTTP' && typeof content === 'object' &&
-          content !== null
+          (ctx.type === 'HTTP' && reply.redirect !== undefined) ||
+          (isReplyContent(reply.content) && status !== 204 && status !== 205 &&
+            status !== 304)
         ) {
           try {
-            htmlError = representError(
-              err.status,
-              content as Record<string, unknown>,
-              ctx as unknown as HTTPContext<S>,
-              this._app.mode,
-            );
-          } catch (templateError) {
+            this.__dropReplaced(ctx);
+            ctx.response = { ...reply, status };
+            return err;
+          } catch (refused) {
             this._app.log.error(
-              'errorTemplate render failed — using the JSON envelope',
+              'app.onError reply was refused — using the default disclosure',
               {
                 requestId: ctx.requestId,
-                error: templateError instanceof Error
-                  ? templateError.message
-                  : String(templateError),
+                error: refused instanceof Error
+                  ? refused.message
+                  : String(refused),
               },
             );
           }
+        } else {
+          this._app.log.error(
+            'app.onError returned no error reply — using the default disclosure',
+            { requestId: ctx.requestId },
+          );
         }
-        // The envelope replaces whatever body was committed — its
-        // representation headers (a file's type, compress's
-        // encoding, a range, an etag) describe bytes that are gone.
-        if (ctx.type === 'HTTP') {
-          const http = ctx as unknown as HTTPContext<S>;
-          for (const name of REPLACED_BODY_HEADERS) {
-            http.deleteHeader(name);
-          }
-        }
-        ctx.response = htmlError ?? { status: err.status, content };
       }
+      this._applyEnvelope(ctx, err);
     } catch {
-      // The context was already finalized (a middleware called
-      // respond() early), or the override was malformed. The committed
-      // response stands; the failure is already logged above.
+      // The context was already finalized (a middleware called respond()
+      // early). The committed response stands; the failure is logged above.
     }
     return err;
+  }
+
+  /**
+   * Drop what described the reply being replaced — a file's type,
+   * compress's encoding, a range, an etag, its cache headers.
+   */
+  private __dropReplaced(ctx: Context<S, unknown>): void {
+    if (ctx.type !== 'HTTP') return;
+    const http = ctx as unknown as HTTPContext<S>;
+    for (const name of REPLACED_BODY_HEADERS) http.deleteHeader(name);
+    http._dropReplyCacheHeaders();
+  }
+
+  /** Commit the default error envelope for `err`; no hook, no log. */
+  protected _applyEnvelope<C extends Context<S, unknown>>(
+    ctx: C,
+    err: RapidError,
+  ): void {
+    const payload = err.payload(this._app.mode);
+    const content = typeof payload === 'object' && payload !== null
+      ? { ...payload, requestId: ctx.requestId }
+      : payload;
+    // HTML error page/fragment when `app.ui({ errorTemplate })`
+    // is set AND the representation resolves to HTML for this
+    // request — same disclosure payload, themed; the JSON
+    // envelope otherwise (and always off-HTTP). Isolated like
+    // the errorHook above: a throwing errorTemplate/layout/
+    // view projection must never break disclosure — logged,
+    // and the JSON envelope goes out instead (the outer catch
+    // would otherwise swallow it into an empty 204).
+    let htmlError: RapidContextResponse | undefined;
+    // First: the error page sets its own cache headers only where none are.
+    this.__dropReplaced(ctx);
+    if (
+      ctx.type === 'HTTP' && typeof content === 'object' &&
+      content !== null
+    ) {
+      try {
+        htmlError = representError(
+          err.status,
+          content as Record<string, unknown>,
+          ctx as unknown as HTTPContext<S>,
+          this._app.mode,
+        );
+      } catch (templateError) {
+        this._app.log.error(
+          'errorTemplate render failed — using the JSON envelope',
+          {
+            requestId: ctx.requestId,
+            error: templateError instanceof Error
+              ? templateError.message
+              : String(templateError),
+          },
+        );
+      }
+    }
+    ctx.response = htmlError ?? { status: err.status, content };
   }
 
   /** Run optional finalization and emit the access log line. */
@@ -335,10 +397,10 @@ export abstract class Transport<
     ctx: C,
     started: number,
     thrown: RapidError | undefined,
-    finalize?: (ctx: C, started: number) => R | Promise<R>,
+    finalize?: Finalize<C, R>,
   ): R | Promise<R> {
     const out = finalize !== undefined
-      ? finalize(ctx, started)
+      ? finalize(ctx, started, thrown)
       : (undefined as R);
     if (isThenable(out)) {
       return (out as Promise<R>).then((sent) => {
@@ -350,6 +412,20 @@ export abstract class Transport<
     return out;
   }
 
+  /** {@link __finish}, once an async `onError` hook has settled. */
+  private __finishDisclosed<C extends Context<S, unknown>, R>(
+    ctx: C,
+    started: number,
+    disclosed: RapidError | Promise<RapidError> | undefined,
+    finalize?: Finalize<C, R>,
+  ): R | Promise<R> {
+    return isThenable(disclosed)
+      ? (disclosed as Promise<RapidError>).then((err) =>
+        this.__finish(ctx, started, err, finalize)
+      )
+      : this.__finish(ctx, started, disclosed as RapidError, finalize);
+  }
+
   private __runInvoke<C extends Context<S, unknown>, R = void>(
     ctx: C,
     chain:
@@ -358,7 +434,7 @@ export abstract class Transport<
     dispatch: () => void | Promise<void>,
     parent?: unknown,
     attributes?: Record<string, string | number | boolean>,
-    finalize?: (ctx: C, started: number) => R | Promise<R>,
+    finalize?: Finalize<C, R>,
     started: number = performance.now(),
   ): R | Promise<R> {
     return ambient.run(
@@ -386,7 +462,7 @@ export abstract class Transport<
                 await (chain !== undefined ? chain(ctx, dispatch) : dispatch());
               });
             } catch (error) {
-              thrown = this.__disclose(ctx, error);
+              thrown = await this._disclose(ctx, error);
             }
             return await this.__finish(ctx, started, thrown, finalize);
           })();
@@ -396,7 +472,7 @@ export abstract class Transport<
         // handler) actually returns a promise. A bare sync handler with
         // no middleware finalizes without allocating a single request
         // promise — the whole point of R1.
-        let thrown: RapidError | undefined;
+        let disclosed: RapidError | Promise<RapidError> | undefined;
         try {
           const ran = chain !== undefined ? chain(ctx, dispatch) : dispatch();
           if (
@@ -405,16 +481,19 @@ export abstract class Transport<
           ) {
             return (ran as Promise<void>).then(
               () => this.__finish(ctx, started, undefined, finalize),
-              (error) => {
-                const err = this.__disclose(ctx, error);
-                return this.__finish(ctx, started, err, finalize);
-              },
+              (error) =>
+                this.__finishDisclosed(
+                  ctx,
+                  started,
+                  this._disclose(ctx, error),
+                  finalize,
+                ),
             );
           }
         } catch (error) {
-          thrown = this.__disclose(ctx, error);
+          disclosed = this._disclose(ctx, error);
         }
-        return this.__finish(ctx, started, thrown, finalize);
+        return this.__finishDisclosed(ctx, started, disclosed, finalize);
       },
     );
   }

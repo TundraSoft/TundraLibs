@@ -1,6 +1,6 @@
 /**
  * @fileoverview {@link RapidRouteResponse} — what a route declares it
- * answers with (`@GET(..., { response })` / the `response` route option),
+ * answers with (the `response` route option),
  * for every surface or per surface.
  *
  * @module

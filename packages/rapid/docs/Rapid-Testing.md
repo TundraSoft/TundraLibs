@@ -10,11 +10,9 @@ and how to keep a suite green on Deno, Bun and Node at once.
 - `client(app)` drives routes through `app.fetch()` — no port, no network,
   the whole middleware onion. `{ status, headers, body, text }` back, JSON
   decoded.
-- `harness({ modules, stub })` boots the module system with fakes stocked
-  into a **fresh child** DI container, so tests cannot leak into each other.
+- `socket(app)` drives socket commands and channels with no port either.
 - `view(overrides)` builds the frozen view bag a template receives, for
   pure template tests.
-- Decorated methods are plain methods: `new Users().find('7')` needs no app.
 - One suite, three runtimes: import `describe`/`it` from
   `@tundralibs/rapid/testing` (re-exported from `@tundralibs/compat/test`).
 
@@ -62,12 +60,13 @@ see the access lines.
 
 `client(app).get|post|put|patch|delete(path, options?)` builds a `Request`
 against `http://rapid.test` and hands it to `app.fetch()`; every middleware,
-the router, the representer and disclosure run exactly as in production.
+the router, the representer and disclosure run exactly as in production. An
+empty body typed as JSON gives an `undefined` body.
 
 | Option    | Effect                                                                                                                          |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `body`    | JSON-serialised; `content-type: application/json` unless `headers` names one.                                                   |
-| `headers` | Request headers; explicit entries win. Cookies go here: `{ cookie: 'sid=…' }`.                                                  |
+| `headers` | Request headers; explicit entries win.                                                                                          |
 | `query`   | Query-string pairs.                                                                                                             |
 | `swap`    | `true` sends the app's **resolved** swap header, so a UI test never hardcodes a header a later htmx config would silently miss. |
 | `host`    | The hostname (default `rapid.test`) — for `server.api.hosts` tests. An absolute `path` overrides it.                            |
@@ -81,65 +80,78 @@ manual control call `app.fetch(new Request(...))` directly — it is the same
 path.
 
 Things to test through `client()`: error envelopes (`body.code`,
-`body.requestId`), the `x-request-id` / `x-response-time` stamps, cookie
-round-trips (capture `set-cookie` from one response and send it as `cookie`
-on the next), CSRF (`client()` sees the `set-cookie` header either way;
+`body.requestId`), the `x-request-id` / `x-response-time` stamps, login and
+session flows (see below), CSRF (`client()` sees the `set-cookie` header either way;
 `csrf({ secure: false })` only when a real browser drives the test over
 plain http), the fragment / page / JSON
 matrix of a templated route (`swap: true` vs a plain request), and the api
 surface (`host: 'api.rapid.test'` or an `/api/...` path).
 
-## `harness()` — the module system with fakes
+`client()` stands for a started app: on one with socket commands or channels,
+its requests mount the socket first, so it works beside
+[`socket(app)`](#sockets) in either order. Register commands before the first
+request, and do not `start()` such an app with its own listener afterwards.
+
+### Cookies
+
+`client(app, { cookies: true })` keeps cookies between that client's calls, so
+a login test carries nothing by hand:
 
 ```ts
-import { RapidModule } from '@tundralibs/rapid/modules';
-import { harness } from '@tundralibs/rapid/testing';
+import { Application } from '@tundralibs/rapid';
+import { getSession, session } from '@tundralibs/rapid/middlewares';
+import { client } from '@tundralibs/rapid/testing';
+import * as asserts from '@std/assert';
+
+const app = await Application.initialize({
+  name: 'test',
+  secret: 'a-test-secret-of-32-characters-or-more',
+});
+app.use(session());
+app.post('/login', async (ctx) => {
+  (await getSession(ctx))!.set('user', 'ada');
+  return { content: 'ok' };
+});
+app.get('/me', async (ctx) => ({
+  content: { user: (await getSession(ctx))!.get('user') },
+}));
+
+const api = client(app, { cookies: true });
+await api.post('/login');
+asserts.assertEquals((await api.get('/me')).body, { user: 'ada' });
+```
+
+- A cookie goes to the paths its `Path` covers. A `Max-Age` of zero or less,
+  or a past `Expires`, removes it; a held cookie does not age out later.
+- `Domain`, `Secure`, `SameSite` and `HttpOnly` are ignored: the client talks
+  to one app in-process.
+- A call with its own `cookie` header sends that one; the client still learns
+  from the reply.
+- `api.cookies` is a frozen `name -> value` snapshot of what it holds.
+
+## Fakes
+
+A route file is a function, so pass it the fake: `users(app, fakeStore)`. A
+handler that calls `inject()` resolves against the app's own container:
+
+```ts
+import { Application } from '@tundralibs/rapid';
+import { client } from '@tundralibs/rapid/testing';
 import { inject, label } from '@tundralibs/doctor'; // also: deno add @tundralibs/doctor
 import * as asserts from '@std/assert';
 
 const Clock = label<{ now(): string }>('Clock');
 
-class Stamper extends RapidModule {
-  readonly name = 'Stamper';
-  readonly namespace = 'stamp';
-  protected readonly events = {};
-  private readonly clock = inject(Clock);
-  stamp(): { at: string } {
-    return { at: this.clock.now() };
-  }
-}
-
-const h = await harness({
-  modules: [{ Stamper }],
-  stub: [[Clock, { now: () => 'FROZEN' }]],
-});
-asserts.assertEquals(h.modules.Stamper.stamp(), { at: 'FROZEN' });
-const result = await h.invoke(Stamper, 'stamp', []);
-asserts.assertEquals(result.status, 200);
-await h.dispose();
+const app = await Application.initialize({ name: 'test' });
+app.get('/time', () => ({ content: { at: inject(Clock).now() } }));
+app.container.stock(Clock, { now: () => 'FROZEN' }); // this app only
+asserts.assertEquals((await client(app).get('/time')).body, { at: 'FROZEN' });
 ```
 
-- `modules` are namespaces or plain objects of classes; `instances` hands
-  over pre-built modules with constructor arguments.
-- `stub` entries (`[token, value]`) are stocked into a **fresh child** of the
-  global doctor before boot and revoked on dispose; the process-wide registry
-  is never touched. Pass `container: app.container` to boot against exactly
-  what an app resolves.
-- `context` is the boot context (`{ name, mode?, logger? }`); the default is
-  a quiet in-memory logger. A module's `this.config` is empty under the
-  harness — stub the dependency that needs configuration.
-- The harness is `RapidModuleInitResult` plus `invoke` (bound to the
-  runtime), `dispose()` and `Symbol.asyncDispose`, so `await using h =
-  await harness(...)` tears it down at block end.
-- `h.runtime.emit('ns:Module:Event', payload)` fires subscribers;
-  `h.invoke(Target, 'method', args)` runs the target's `@Use` guards and
-  returns the envelope, so a denial is asserted as `result.status === 403`.
-- `auth` is the auth binding, **required** when any booted module declares
-  `access` (the harness fails with `RAPID_AUTH_UNBOUND` otherwise, exactly
-  as the app would). `allowAll` from the same subpath grants everything for
-  a test that is not about authorization; `h.as(identity)` returns an
-  `invoke` that runs as that caller — `h.as(undefined)` invokes anonymously,
-  so `(await h.as(undefined)(Posts, 'find', ['1'])).status` is `401`.
+A test of a route with `access` binds a small `app.auth({ authenticate,
+authorize })` of its own: `authorize: () => true` when authorization is not
+its subject. An app that declares `access` with nothing bound refuses to
+serve, as in production.
 
 ## Templates and the UI
 
@@ -168,19 +180,80 @@ integration test through `client()` with and without `swap: true`.
 The client runtime scripts have no DOM runner in the suite; rapid pins them
 by source-string invariants, and the examples are the manual check.
 
-## Jobs, sockets, events
+## Sockets
 
-- **Jobs**: `await app.triggerJob('name', args)` runs a job now through the
-  full cycle (bypassing the overlap guard and `jobs.enabled`) and returns
-  the outcome (`status`, `handlerRan`); no scheduler is started.
-- **Sockets**: `app.fetch()` serves HTTP only, so a socket command needs a
-  listening app: `await app.start()` on `server: { port: 0 }` and connect an
-  `@tundralibs/rpc` `Client` to `ws://127.0.0.1:${app.port}/ws`. Unit-test
-  the handler itself by constructing a `SOCKETContext` from
-  `@tundralibs/rapid/context`, as rapid's own suite does.
-- **Events**: assert through a subscriber module in the harness, or through
-  the emitting module's own observable effect; `runtime.drain()` waits for
-  fire-and-forget emissions.
+`socket(app)` opens a connection with no listener. It drives the handler of
+`app.websocket()`, so the origin check, the auth binding, `bind`, `access`,
+middleware and the error envelope run as they do on a real connection.
+
+```ts
+import { Application } from '@tundralibs/rapid';
+import { socket } from '@tundralibs/rapid/testing';
+import * as asserts from '@std/assert';
+
+const app = await Application.initialize({ name: 'test' });
+app.socket('greet', async (ctx) => {
+  await app.publish('news', 'someone said hello');
+  return { content: { hello: ctx.connection.query['name'] } };
+});
+app.channel('news');
+
+const conn = await socket(app, {
+  query: { name: 'ada' },
+  headers: { authorization: 'Bearer test-token' }, // read by your auth binding
+});
+await conn.subscribe('news');
+
+const reply = await conn.send('greet');
+asserts.assert(reply.type === 'result' && reply.ok);
+asserts.assertEquals(reply.data, { hello: 'ada' });
+asserts.assertEquals(conn.messages, [
+  { channel: 'news', data: 'someone said hello' },
+]);
+
+await conn.close();
+await app.stop();
+```
+
+| Option    | Effect                                                                    |
+| --------- | ------------------------------------------------------------------------- |
+| `headers` | Upgrade headers: a credential, an `origin`.                               |
+| `query`   | Upgrade query, read back as `ctx.connection.query`.                       |
+| `cookies` | A `name -> value` record sent as the `cookie` header: `client().cookies`. |
+
+`send(command, payload?)`, `subscribe(channel)` and `unsubscribe(channel)`
+resolve with the server's answer frame as received; a failed command is a `result` with `ok: false` and `error.code`,
+not a rejection. A call rejects when no answer came (a payload over rpc's
+1 MB frame cap) or the connection is closed. `messages` lists what was pushed
+to this connection, `{ channel, data }`. `socket()` rejects when the app
+refuses the upgrade, or declares no socket command and no channel: `start()`
+mounts no socket there.
+
+To carry a login over, let `client()` collect the cookie and hand it on. The
+auth binding reads it from the upgrade headers; `session()` runs on HTTP only.
+
+```ts
+import { Application } from '@tundralibs/rapid';
+import { client, socket } from '@tundralibs/rapid/testing';
+
+const app = await Application.initialize({ name: 'test' });
+app.post('/login', (ctx) => {
+  ctx.setCookie('sid', 'ada', { path: '/' });
+  return { content: 'ok' };
+});
+app.socket('whoami', (ctx) => ({
+  content: { cookie: ctx.connection.headers.get('cookie') },
+}));
+
+const api = client(app, { cookies: true });
+await api.post('/login');
+const conn = await socket(app, { cookies: api.cookies });
+console.log(await conn.send('whoami'));
+```
+
+A real listener is still needed to test the `@tundralibs/rpc` `Client`'s own
+behaviour (reconnects, timeouts) against your app: `await app.start()` on
+`server: { port: 0 }` and connect it to `ws://127.0.0.1:${app.port}/ws`.
 
 ## Three runtimes
 
@@ -205,8 +278,7 @@ node --import tsx --test 'src/**/*.test.ts'
 
 ## What each kind of test should cover
 
-- **A handler or module method**: call it directly. Validation and access
-  are middleware concerns; the method's job is its meaning.
+- **Business code**: call it directly, with no app.
 - **A route**: `client()`; assert status, body shape and the headers the
   route promises. Include one failure path per error code the route can
   produce.

@@ -9,7 +9,7 @@
  * `authorize(module, permission)` — typed by the instance's catalog — is
  * the per-route guard for an extra check. Rapid adds what pact leaves to
  * the framework: a bearer cookie for browser UIs, socket frames
- * authenticating from the upgrade request, jobs passing through, and
+ * authenticating from the upgrade request, and
  * rapid's own error codes on the wire. Published as the
  * `@tundralibs/rapid/middlewares/pact` subpath — opt-in and deliberately
  * outside the `./middlewares` barrel, so importing the core middleware
@@ -18,7 +18,7 @@
  * @module
  */
 
-import { builtInHandler } from '../utils/routeResponse.ts';
+import { builtInHandler, documentBody } from '../utils/routeResponse.ts';
 import {
   type Pact,
   PACT_AUTH_FAILURE_CODES,
@@ -40,7 +40,6 @@ import {
 import type { HTTPContext } from '../context/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import type {
-  RapidAccessContext,
   RapidAuthBinding,
   RapidContext,
   RapidContextResponse,
@@ -83,24 +82,23 @@ export type PactAuthOptions = Omit<PactMiddlewareOptions, 'bearer'> & {
   /**
    * The tenant an access check runs under, for grants keyed per tenant
    * (pact's `acme::Posts`). Return the tenant code — from a route param,
-   * a subdomain, a header, or what a middleware put in `ctx.state` (the
-   * only request detail an in-process `invoke()` carries) — or `null`
-   * for none. With a tenant, `'Posts:READ'` and `authorize('Posts',
+   * a subdomain, a header, or what a middleware put in `ctx.state` — or `null` for
+   * none. With a tenant, `'Posts:READ'` and `authorize('Posts',
    * 'READ')` check `<tenant>::Posts`, where pact also counts the
    * principal's global `Posts` grant. Absent or `null`, the check is the
    * global one.
    * @default none — global grants only
    */
   tenant?: (
-    ctx: RapidAccessContext,
+    ctx: RapidContext,
   ) => string | null | undefined | Promise<string | null | undefined>;
   /**
    * Narrow what one surface accepts. `schemes` is a subset of `schemes`
    * for requests on that surface — a credential of any other scheme is
    * treated as absent there. `cookie: false` stops reading `bearer.cookie`
    * on that surface, so a browser session cannot drive the API surface
-   * (no cookie-borne requests there means no CSRF there). Sockets and
-   * jobs have no surface and use the top-level settings.
+   * (no cookie-borne requests there means no CSRF there). Sockets
+   * have no surface and use the top-level settings.
    * @default both surfaces accept everything the top level does
    */
   surfaces?: Partial<
@@ -163,8 +161,7 @@ export type PactAuthMiddlewares<B extends PermissionBits, M extends string> = {
    * extracts the credential, `pact.authenticate`s it, answers the
    * {@link PactAuthContext}. HTTP reads the request headers (and the raw
    * body, for an HMAC digest or a JWE), a socket frame the upgrade
-   * request's headers (header-only schemes), a job has no caller
-   * (anonymous). No credential → anonymous unless `optional: false`
+   * request's headers (header-only schemes). No credential → anonymous unless `optional: false`
    * (401). A credential that fails → 401, never anonymous. `authorize`
    * judges the `access` string: `'Module:PERMISSION'` → the bound
    * principal's grant (unknown module/permission → denied), `'signed-in'`
@@ -175,7 +172,7 @@ export type PactAuthMiddlewares<B extends PermissionBits, M extends string> = {
   /**
    * Require `permission` in `module` of the authenticated principal
    * (pact's bound `principal.assert`, no store round-trip). 401 (with the
-   * challenge) when `ctx.auth` is unset — so on a job it fails closed —
+   * challenge) when `ctx.auth` is unset,
    * and 403 when denied. Typed by the instance: an unknown module or
    * permission is a compile error, and a JS caller's typo is a
    * RAPID_CONFIG at the call site.
@@ -183,7 +180,8 @@ export type PactAuthMiddlewares<B extends PermissionBits, M extends string> = {
   authorize: (module: M, permission: keyof B & string) => RapidMiddleware;
   /**
    * `POST` handler: `pact.login({ identifier, password })` from the body
-   * (`session.fields` names) → `200 { token, expiresAt, refreshToken?,
+   * (`session.fields` names), declared as the route's request body in the
+   * API document → `200 { token, expiresAt, refreshToken?,
    * principal }` and the session cookie when `bearer.cookie` is set. A
    * malformed body is 400; every pact authentication failure is ONE 401
    * (`invalid credentials`) — never an account oracle; anything else is a
@@ -530,7 +528,6 @@ export function pactAuth<B extends PermissionBits, M extends string>(
       >;
     }
   > => {
-    if (ctx.type === 'JOB') return { auth: undefined };
     if (ctx.type === 'SOCKET') {
       const verdict = await socketCore.authenticate({
         method: 'GET',
@@ -594,7 +591,7 @@ export function pactAuth<B extends PermissionBits, M extends string>(
     ReturnType<typeof core.authorize>
   >();
   /** The tenant `ctx`'s checks run under, or null for global grants. */
-  const tenantOf = async (ctx: RapidAccessContext): Promise<string | null> => {
+  const tenantOf = async (ctx: RapidContext): Promise<string | null> => {
     if (tenant === undefined) return null;
     const code = await tenant(ctx);
     return typeof code === 'string' && code !== '' ? code : null;
@@ -642,7 +639,7 @@ export function pactAuth<B extends PermissionBits, M extends string>(
       if (respond !== undefined) sealers.set(ctx, respond);
       return auth;
     },
-    authorize: async (ctx: RapidAccessContext, access: string) => {
+    authorize: async (ctx: RapidContext, access: string) => {
       const auth = ctx.auth as PactAuthContext<M, B> | undefined;
       let scope: string | null | undefined;
       for (const raw of access.split('|')) {
@@ -887,7 +884,15 @@ export function pactAuth<B extends PermissionBits, M extends string>(
   return {
     binding,
     authorize,
-    login: () => builtInHandler(login()),
+    login: () =>
+      documentBody(builtInHandler(login()), {
+        type: 'object',
+        properties: {
+          [fields.identifier]: { type: 'string' },
+          [fields.password]: { type: 'string' },
+        },
+        required: [fields.identifier, fields.password],
+      }),
     logout: () => builtInHandler(logout()),
     refresh: () => builtInHandler(refresh()),
     me: () => builtInHandler(me()),

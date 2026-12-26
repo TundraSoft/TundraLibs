@@ -15,11 +15,38 @@ import { scaffold } from '../templates.ts';
 const asBool = (v: unknown): boolean | undefined =>
   v === true ? true : v === false ? false : undefined;
 
-const ask = async (q: string, def: boolean): Promise<boolean> => {
-  const a = (await prompt(`${q} (${def ? 'Y/n' : 'y/N'})`, {
-    default: def ? 'y' : 'n',
-  })).trim().toLowerCase();
+/** The answer, or `null` when stdin ends without one. */
+async function answer(question: string, def: string): Promise<string | null> {
+  // deno-lint-ignore no-explicit-any
+  const stdin = (globalThis as any).process?.stdin;
+  if (stdin?.readableEnded) return null;
+  // `prompt` never settles once stdin ends. It subscribes first, so a line
+  // that arrives with the end still wins the race.
+  const reply = prompt(question, { default: def });
+  let onEnd = (): void => {};
+  const ended = new Promise<null>((resolve) => {
+    onEnd = () => resolve(null);
+    stdin?.once('end', onEnd);
+  });
+  try {
+    return await Promise.race([reply, ended]);
+  } finally {
+    stdin?.removeListener('end', onEnd);
+  }
+}
+
+const ask = async (q: string, def: boolean): Promise<boolean | null> => {
+  const reply = await answer(`${q} (${def ? 'Y/n' : 'y/N'})`, def ? 'y' : 'n');
+  if (reply === null) return null;
+  const a = reply.trim().toLowerCase();
   return a === '' ? def : a.startsWith('y');
+};
+
+const noAnswer = (): number => {
+  console.error(
+    '✗ stdin is closed with a question unanswered. Pass --yes for the defaults, or give the name, --norm and --ui',
+  );
+  return 1;
 };
 
 // --with <css>: self-host a starter stylesheet under public/vendor/ —
@@ -84,12 +111,17 @@ export async function initCommand(
   log: (line: string) => void = console.log,
 ): Promise<number> {
   const yes = args.yes === true;
-  let name = (args._[0] as string | undefined) ??
-    (args.name as string | undefined);
-  if (name === undefined) {
-    name = yes ? 'my-rapid-app' : (await prompt('Project name', {
-      default: 'my-rapid-app',
-    })).trim() || 'my-rapid-app';
+  // The parser hands `--name 123` over as a number and a bare `--name` as true.
+  const given = args._.length > 0 ? args._[0] : args.name;
+  let name: string;
+  if (given !== undefined) {
+    name = given === true ? '' : String(given);
+  } else if (yes) {
+    name = 'my-rapid-app';
+  } else {
+    const reply = await answer('Project name', 'my-rapid-app');
+    if (reply === null) return noAnswer();
+    name = reply.trim() || 'my-rapid-app';
   }
 
   // A project name is a single non-empty directory name — reject an empty /
@@ -116,15 +148,17 @@ export async function initCommand(
     key: string,
     q: string,
     def: boolean,
-  ): Promise<boolean> => asBool(args[key]) ?? (yes ? def : await ask(q, def));
+  ): Promise<boolean | null> =>
+    asBool(args[key]) ?? (yes ? def : await ask(q, def));
 
-  const module = await pick('module', 'Include the module system?', true);
   const norm = await pick('norm', 'Include a database (norm)?', false);
+  if (norm === null) return noAnswer();
   const ui = await pick(
     'ui',
     'Include the UI layer (three-tier pages)?',
     false,
   );
+  if (ui === null) return noAnswer();
   const vendor = await resolveVendorCss(args, ui);
   if (vendor.error !== undefined) {
     console.error(vendor.error);
@@ -146,7 +180,6 @@ export async function initCommand(
   const files = scaffold(
     {
       name,
-      module,
       norm,
       ui,
       ...(vendor.css !== undefined ? { vendorCss: vendor.css.file } : {}),

@@ -18,6 +18,7 @@ export {
 export { buildExporter } from './buildExporter.ts';
 export { buildState, type StateMode } from './buildState.ts';
 export { isSwap, type SwapOptions } from './isSwap.ts';
+export { createRequestIdSequence } from './requestId.ts';
 export {
   CSRF_TOKEN,
   mark,
@@ -56,17 +57,26 @@ export {
   enforceAccess,
 } from './access.ts';
 export {
+  assertBindable,
+  assertBoundParams,
+  buildInvoker,
+  checkReturned,
   extractBind,
-  hasDecorations,
-  type ModuleMountTarget,
-  mountModule,
-} from './mountModule.ts';
+} from './bindings.ts';
+export {
+  assertAccess,
+  assertMiddlewareList,
+  joinPaths,
+  mergeOptions,
+  pathSlug,
+  splitChain,
+} from './registration.ts';
 export {
   assertRouteCache,
   cached,
   type CacheHost,
-  cachePrefix,
   describeCache,
+  invalidateRoute,
   storableReply,
 } from './cache.ts';
 export { memoryStore } from './memoryStore.ts';
@@ -106,6 +116,7 @@ export {
   resolveClientAddress,
   type ResolvedClientAddress,
 } from './resolveClientAddress.ts';
+export { runHandler } from './runHandler.ts';
 export { serializeResponse } from './serializeResponse.ts';
 export {
   frameSseEvent,
@@ -131,8 +142,8 @@ export {
   type OpenApiSecurityScheme,
   type OpenApiSecuritySchemes,
   type OpenApiServer,
+  toOpenApiPath,
 } from './buildOpenApi.ts';
-export { pinHidden } from './hiddenSlot.ts';
 export { pickEncoding } from './pickEncoding.ts';
 export { assertRedirectTarget } from './redirectTarget.ts';
 export { isSocketOriginAllowed } from './socketOrigin.ts';

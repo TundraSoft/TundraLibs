@@ -80,11 +80,10 @@ const app = await Application.initialize({
 | `mode`            | `'DEVELOPMENT' \| 'PRODUCTION'`     | `'PRODUCTION'` | either value, any casing (normalised to upper) | error disclosure, default log level and console format, DEVELOPMENT response-contract checks, OpenAPI `expose`, asset re-hashing |
 | `secret`          | `string`                            | none           | if present, at least 32 characters             | signed cookies, the `notice` flash, `session()`, `csrf()` — read when used; absent then is a 500 `RAPID_CONFIG` on that request  |
 | `stateMode`       | `'CLONE' \| 'PROTOTYPE' \| 'SHARE'` | `'CLONE'`      | one of the three                               | how `ctx.state` is built per invocation; `SHARE` + a `markStateKeyUser` middleware fails the boot                                |
-| `shutdownTimeout` | integer **seconds**                 | `25`           | 1 to 30                                        | `stop()`: the drain window handed to both transports; a hard exit is armed at 1.1× it                                            |
+| `shutdownTimeout` | integer **seconds**                 | `25`           | 1 to 30                                        | `stop()`: the drain window handed to both transports; a hard exit is armed at 1.1× it, anew for the `onStop` hooks               |
 | `shutdownSignals` | list of signal names                | `[]`           | `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGBREAK`      | a listed signal calls `stop()` on a started app; bound by `start()`, released by `stop()`; nothing on Workers or in the browser  |
 | `headers`         | group                               | see below      |                                                |                                                                                                                                  |
 | `server`          | group                               | see below      |                                                |                                                                                                                                  |
-| `jobs`            | group                               | see below      |                                                |                                                                                                                                  |
 | `uploads`         | group                               | see below      |                                                |                                                                                                                                  |
 | `logger`          | group                               | see below      |                                                |                                                                                                                                  |
 | `tracer`          | group                               | absent         |                                                |                                                                                                                                  |
@@ -108,6 +107,8 @@ custom middleware and clients share them.
 
 The id generator is `Application.requestIdGenerator` (a shared
 `sequenceID()` by default); set it once at startup for a different scheme.
+It is called once to check it, at assignment; on Workers, with the first
+request that needs an id.
 
 ## `server`
 
@@ -140,18 +141,18 @@ The id generator is `Application.requestIdGenerator` (a shared
 so it never appears in a scrape, and its recorders are one boolean check.
 With `metrics: false` no meter exists and nothing is checked at all. Every
 counter ends in `_total`; durations are millisecond histograms; labels are
-the route or command pattern, an error code, a job or channel name — never
+the route or command pattern, an error code, a channel name — never
 a raw path, message or id.
 
 | Family       | Series                                                                                                                                                                                                                                                      |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `requests`   | `rapid_requests_total{transport,action,status}`, `rapid_request_duration_ms{transport,action}` (same clock as `x-response-time` and the access line), `rapid_requests_in_flight{transport}`, `rapid_errors_total{transport,action}` (5xx)                   |
 | `errors`     | `rapid_error_codes_total{code,transport}` — every disclosed `RAPID_*` code                                                                                                                                                                                  |
-| `jobs`       | `rapid_job_runs_total{job,outcome}` (`ok`, `failed`, `skipped`, `overlap`), `rapid_job_duration_ms{job}`, `rapid_job_drift_ms{job}`                                                                                                                         |
 | `sockets`    | `rapid_socket_upgrades_total{result}`, `rapid_channel_subscriptions_total{channel,event}` (`subscribed`, `unsubscribed`, `refused`), `rapid_channel_publishes_total{channel}`                                                                               |
 | `middleware` | `rapid_middleware_events_total{middleware,event,action}` — `rateLimit rejected`, `idempotency replayed/in_flight/mismatch/released`, `session loaded/missed/saved/touched/regenerated/destroyed`, `csrf rejected`, `timeout fired`, `compress gzip/deflate` |
 | `bodies`     | `rapid_request_bytes_total{transport}` (bytes actually read), `rapid_uploads_total`                                                                                                                                                                         |
 | `ui`         | `rapid_representations_total{kind}` (`json`, `fragment`, `page`, `redirect`), `rapid_static_requests_total{event}` (`hit`, `not_modified`, `range`, `unsatisfiable`, `miss`)                                                                                |
+| `cache`      | `rapid_cache_total{action,result}` — once per request through a cached route: `hit` (from the store), `miss` (ran and stored), `uncached` (ran, not stored)                                                                                                 |
 
 Register your own metrics on `app.meter.registry` (a metro-man `MetroMan`);
 they are served by the same `metrics()` endpoint.
@@ -242,19 +243,6 @@ All four must be positive integers.
 comes off). `default` applies to requests that carry no version — it is not
 a fallback for an unrecognised one.
 
-## `jobs`
-
-| Key        | Type           | Default                 | Read by                                                                             |
-| ---------- | -------------- | ----------------------- | ----------------------------------------------------------------------------------- |
-| `enabled`  | `boolean`      | `true`                  | `start()` — whether this replica runs the cron scheduler. `triggerJob()` ignores it |
-| `timezone` | IANA zone name | the server's local zone | the scheduler — the zone schedules are read in. Validated at boot                   |
-
-There is no leader election: every replica with `jobs.enabled` runs every
-job. Schedules are evaluated once per minute, in `jobs.timezone` unless
-the job names its own (`app.job(…, { timezone })`,
-`@JOB(…, { timezone })`); a still-running job's next tick is skipped,
-never queued.
-
 ## `uploads`
 
 | Key                 | Type              | Default                              | Validated                                | Read by                                                                         |
@@ -266,8 +254,8 @@ never queued.
 
 A multipart request is read up to `max(server.maxBodySize, uploads.maxSize)`
 only when `allowedExtensions` is non-empty. On Cloudflare Workers and in the
-browser no directory exists and a file part fails with
-`RAPID_UPLOADS_UNAVAILABLE` (501); text-only forms still parse.
+browser no temp directory is created, so with `path` unset a file part fails
+with `RAPID_UPLOADS_UNAVAILABLE` (501); text-only forms still parse.
 
 ## `logger`
 
@@ -284,26 +272,27 @@ which rapid owns, plus `access`.
 
 ### `logger.access`
 
-One line per HTTP request, socket frame and job firing, written after the
+One line per HTTP request and socket frame, written after the
 response is finalised (so it reports the status actually sent).
 
 | Key       | Type               | Default | Validated                                  | Meaning                                                                                   |
 | --------- | ------------------ | ------- | ------------------------------------------ | ----------------------------------------------------------------------------------------- |
 | `enabled` | `boolean`          | `true`  | —                                          | the access line only — error disclosure logging (5xx at `error`, 4xx at `debug`) stays on |
-| `skip`    | list of paths      | `[]`    | each starts with `/`; `'/x/*'` is a prefix | routed HTTP paths never logged; sockets and jobs are never skipped                        |
+| `skip`    | list of paths      | `[]`    | each starts with `/`; `'/x/*'` is a prefix | routed HTTP paths never logged; sockets are never skipped                                 |
 | `slow`    | number **seconds** | none    | positive, fractions allowed                | past it the line is a `warn` carrying `slow: true`                                        |
 | `client`  | `boolean`          | `false` | —                                          | add `remoteAddress`, `userAgent`, `referer` — personal data, so opt in                    |
 
 Line: `GET /users 200 12ms` with fields `type`, `action`, `status`, `ms`,
-`code` (when the chain threw), `matched` and `surface` (HTTP), `drift`
-(jobs), and `requestId` from the ambient scope. Levels: 5xx → `error`, 4xx →
+`code` (when the chain threw), `matched` and `surface` (HTTP), and `requestId` from the ambient scope. Levels: 5xx → `error`, 4xx →
 `warn` (an unmatched 404 stays `info`), else `info`.
 
 ## `tracer`
 
 Opt-in. Absent means no tracer and zero overhead. Present, it wraps every
 invocation's middleware onion in a span (`SERVER` on HTTP), honours an
-inbound `traceparent`, and composes trace ids onto every log line.
+inbound `traceparent`, and composes trace ids onto every log line. Your own
+`idGenerator` is called once to check it when the app is built; on Workers,
+with the first span.
 
 | Key                      | Type                                                                                        | Default | Validated                          | Notes                                                   |
 | ------------------------ | ------------------------------------------------------------------------------------------- | ------- | ---------------------------------- | ------------------------------------------------------- |
@@ -318,29 +307,30 @@ closed key set) and a **code half** (`core`, `layout`, `view`,
 `errorTemplate` / `errorTemplates`, `assets`) that only the factory's `ui`
 option can carry. A code key in YAML fails the boot with a message naming it.
 
-| Key              | Type                 | Default            | Validated                                                     | Read by                                                                                                          |
-| ---------------- | -------------------- | ------------------ | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `enabled`        | `boolean`            | `true`             | boolean                                                       | `false` = never emit HTML: pages 404, no runtime routes, every request is `api`                                  |
-| `prefer`         | `'json' \| 'html'`   | `'json'`           | either                                                        | the default representation of a templated route without a swap header                                            |
-| `runtimePath`    | path                 | `'/__rapid/ui.js'` | starts with `/`; must not collide with the live/history paths | where the swap runtime is served                                                                                 |
-| `live`           | `boolean`            | `false`            | boolean                                                       | serve `/__rapid/live.js` (the websocket push bridge); warned on the `fetch()`-only path                          |
-| `history`        | `boolean`            | `false`            | boolean                                                       | serve `/__rapid/history.js` (push-state navigation)                                                              |
-| `csrfCookie`     | cookie name          | `'csrf'`           | token                                                         | the cookie the runtime echoes as `x-csrf-token`; also marks identity-bearing replies as `cache-control: private` |
-| `swapHeader`     | header name          | `'rapid-swap'`     | token                                                         | a request carrying it gets the fragment                                                                          |
-| `swapUnless`     | list of header names | `[]`               | each a token                                                  | headers whose presence cancels the swap (htmx's `HX-Boosted`)                                                    |
-| `redirectHeader` | header name          | `'rapid-redirect'` | token                                                         | a swap reply's redirect target (`HX-Redirect` for htmx)                                                          |
-| `noticeHeader`   | header name          | `'rapid-notice'`   | token                                                         | a swap reply's `notice`, as ASCII-escaped JSON (`rapid:notice` in the runtime)                                   |
-| `noticeCookie`   | cookie name          | `'rapid-notice'`   | token                                                         | the signed one-shot cookie carrying a `notice` across a `redirect` to the next page's `view.notice`              |
+| Key              | Type                                    | Default                                          | Validated                                                     | Read by                                                                                                          |
+| ---------------- | --------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `enabled`        | `boolean`                               | `true`                                           | boolean                                                       | `false` = never emit HTML: pages 404, no runtime routes, every request is `api`                                  |
+| `prefer`         | `'json' \| 'html'`                      | `'json'`                                         | either                                                        | the default representation of a templated route without a swap header                                            |
+| `runtimePath`    | path                                    | `'/__rapid/ui.js'`                               | starts with `/`; must not collide with the live/history paths | where the swap runtime is served                                                                                 |
+| `live`           | `boolean`                               | `false`                                          | boolean                                                       | serve `/__rapid/live.js` (the websocket push bridge); warned on the `fetch()`-only path                          |
+| `history`        | `boolean`                               | `false`                                          | boolean                                                       | serve `/__rapid/history.js` (push-state navigation)                                                              |
+| `csrfCookie`     | cookie name                             | `'csrf'`                                         | token                                                         | the cookie the runtime echoes as `x-csrf-token`; also marks identity-bearing replies as `cache-control: private` |
+| `swapHeader`     | header name                             | `'rapid-swap'`                                   | token                                                         | a request carrying it gets the fragment                                                                          |
+| `swapUnless`     | list of header names                    | `[]`                                             | each a token                                                  | headers whose presence cancels the swap (htmx's `HX-Boosted`)                                                    |
+| `redirectHeader` | header name                             | `'rapid-redirect'`                               | token                                                         | a swap reply's redirect target (`HX-Redirect` for htmx)                                                          |
+| `noticeHeader`   | header name                             | `'rapid-notice'`                                 | token                                                         | a swap reply's `notice`, as ASCII-escaped JSON (`rapid:notice` in the runtime)                                   |
+| `compose`        | `{ maxParts?, concurrency?, timeout? }` | `maxParts` `5`, `concurrency` `4`, `timeout` `2` | positive integers; `timeout` seconds > 0; no other keys       | composed pages: parts per page, parts run at once, seconds per part                                              |
+| `noticeCookie`   | cookie name                             | `'rapid-notice'`                                 | token                                                         | the signed one-shot cookie carrying a `notice` across a `redirect` to the next page's `view.notice`              |
 
 Full behaviour in [UI](./Rapid-UI.md).
 
 ## Reading configuration back
 
 - `app.option('server')` / `app.mode` / `app.port` — the resolved options.
-- `app.config` (also `ctx.config`, a module's `this.config`) — every other
+- `app.config` (also `ctx.config`) — every other
   config set: `config.get('database.pool.max')`, set name lowercased; or,
   for a programmatic app, the inline `config` record, set names as given.
-- The `config('set.key')` binder injects a value into a decorated method.
+- The `config('set.key')` binder hands a value to a bound handler.
 - `Application.yaml` is the application set; keep secrets in `.env` and
   reference them as `${VAR}`.
 
