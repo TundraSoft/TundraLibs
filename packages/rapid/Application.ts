@@ -818,11 +818,13 @@ export class Application<S extends RapidContextState = RapidContextState>
     // Tracing is opt-in: absent config = no tracer, zero overhead.
     const tracer = this.option('tracer');
     if (tracer !== undefined) {
-      this.__exporter = buildExporter(tracer.exporter);
+      const { exporter, ...rest } = tracer;
+      this.__exporter = buildExporter(exporter);
+      // The tracer refuses an `exporter` key that holds nothing.
       this._tracer = buildTracer({
         serviceName: this.option('name'),
-        ...tracer,
-        exporter: this.__exporter,
+        ...rest,
+        ...(this.__exporter !== undefined && { exporter: this.__exporter }),
       });
     }
 

@@ -2019,6 +2019,27 @@ console.log(JSON.stringify({ same, ids, refused }));
       ...extra,
     });
 
+  describe('rapid.Application tracer without an exporter', () => {
+    it('builds, and starts a span for a request', async () => {
+      let ids = 0;
+      const app = await Application.initialize({
+        name: 'no-exporter',
+        logger: { handlers: [] },
+        tracer: {
+          idGenerator: {
+            traceId: () => (ids++, 'a'.repeat(32)),
+            spanId: () => (ids++, 'b'.repeat(16)),
+          },
+        },
+      });
+      app.get('/hi', () => ({ content: 'hi' }));
+      const built = ids;
+      const res = await app.fetch(new Request('http://app/hi'));
+      asserts.assertEquals(res.status, 200);
+      asserts.assert(ids > built);
+    });
+  });
+
   describe('rapid.Application global scope (Workers)', () => {
     it('initialize() and route registration draw nothing random', async () => {
       const original = crypto.getRandomValues;

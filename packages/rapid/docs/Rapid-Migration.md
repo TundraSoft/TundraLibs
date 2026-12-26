@@ -155,6 +155,8 @@ cron.start();
 - **Every `Application.initialize()` sets doctor's container provider**, so
   `inject()` in a handler finds the app's container even where other code
   replaced the provider meanwhile. Only the first app used to set it.
+- **`tracer` without an `exporter`** builds a tracer that exports nothing. It
+  used to stop the boot with a `TracerConfigError`.
 - **`app.start()` on Cloudflare Workers** rejects with compat's
   `UnsupportedRuntimeError`, not `RAPID_UNHANDLED`, and `app.fetch()` still
   serves after it.
