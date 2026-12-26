@@ -15,7 +15,11 @@ import {
   onSignal,
   unrefTimer,
 } from '@tundralibs/compat/runtime';
-import { Tracer } from '@tundralibs/tracer';
+import {
+  randomIdGenerator,
+  Tracer,
+  type TracerOptions,
+} from '@tundralibs/tracer';
 import {
   Config,
   type ConfigType,
@@ -184,6 +188,23 @@ const UI_DATA_KEYS = new Set([
 ]);
 /** RFC 9110 token — the legal shape of a header name. */
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+/**
+ * A tracer smoke-tests its id generator as it is built, and Workers refuses
+ * random values at global scope: that one call gets fixed ids.
+ */
+const buildTracer = (options: TracerOptions): Tracer => {
+  let built = false;
+  const tracer = new Tracer({
+    idGenerator: {
+      traceId: () => built ? randomIdGenerator.traceId() : '1'.repeat(32),
+      spanId: () => built ? randomIdGenerator.spanId() : '1'.repeat(16),
+    },
+    ...options,
+  });
+  built = true;
+  return tracer;
+};
+
 /** The metric families `server.metrics` may switch (see RapidApplicationMetricsOptions). */
 const METRIC_FAMILIES = new Set([
   'requests',
@@ -316,7 +337,7 @@ export class Application<S extends RapidContextState = RapidContextState>
   private readonly __socketCommands: Map<string, RapidSocketEntry<S>> =
     new Map();
 
-  private readonly __instanceId: string = ulid();
+  private __instanceId?: string;
   private __cluster?: RapidClusterSnapshot;
   private readonly __channels = new Map<string, RapidChannelOptions>();
   private __http?: HTTPTransport<S>;
@@ -745,7 +766,7 @@ export class Application<S extends RapidContextState = RapidContextState>
     // Tracing is opt-in: absent config = no tracer, zero overhead.
     const tracer = this.option('tracer');
     if (tracer !== undefined) {
-      this._tracer = new Tracer({
+      this._tracer = buildTracer({
         serviceName: this.option('name'),
         ...tracer,
         exporter: buildExporter(tracer.exporter),
@@ -1106,12 +1127,13 @@ export class Application<S extends RapidContextState = RapidContextState>
   }
 
   /**
-   * This process's stable id — a ULID minted once at construction.
-   * Every node reports it (cluster registration, the console banner);
+   * This process's stable id — a ULID minted on first read and kept. Read
+   * it inside a request or after `start()`: Cloudflare Workers refuses
+   * random values at global scope. Every node reports it (cluster registration, the console banner);
    * distinct from the per-request id ({@link newRequestId}).
    */
   public get instanceId(): string {
-    return this.__instanceId;
+    return this.__instanceId ??= ulid();
   }
 
   /**

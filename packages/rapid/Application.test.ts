@@ -1960,6 +1960,29 @@ console.log(JSON.stringify({
       ...extra,
     });
 
+  describe('rapid.Application global scope (Workers)', () => {
+    it('initialize() and route registration draw nothing random', async () => {
+      const original = crypto.getRandomValues;
+      crypto.getRandomValues = () => {
+        throw new Error('random values drawn at global scope');
+      };
+      let app: Application;
+      try {
+        app = await Application.initialize({
+          name: 'boot',
+          logger: { handlers: [] },
+          tracer: { exporter: { type: 'CONSOLE' } },
+        });
+        app.get('/hi', () => ({ content: 'hi' }));
+      } finally {
+        crypto.getRandomValues = original;
+      }
+      asserts.assertMatch(app.instanceId, /^[0-9A-Z]{26}$/);
+      asserts.assertStrictEquals(app.instanceId, app.instanceId);
+      await app.stop();
+    });
+  });
+
   describe('rapid.Application.fetch', () => {
     it('serves routes, middleware and 404s from a Request — no port, no start()', async () => {
       const app = await make('fetch-basic');
