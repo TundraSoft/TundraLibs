@@ -67,7 +67,7 @@ mode: DEVELOPMENT
 # secret: \${APP_SECRET}
 # CLONE | PROTOTYPE | SHARE — how each invocation's ctx.state is built from app.state
 stateMode: CLONE
-# Graceful-shutdown drain window in SECONDS (1-30) before force-close — app.stop()
+# Graceful-shutdown drain window in SECONDS (1-30) — app.stop()
 shutdownTimeout: 25
 # Signals that stop the app, draining in-flight requests for shutdownTimeout
 shutdownSignals: [SIGTERM, SIGINT]

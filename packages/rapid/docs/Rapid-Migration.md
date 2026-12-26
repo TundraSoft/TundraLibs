@@ -127,7 +127,9 @@ cron.start();
   takes change with it.
 - **A handler that takes the context and returns something that is not a
   reply**, such as a bare string, is a 500 `RAPID_RESPONSE_INVALID`. It used
-  to be an empty 204 on a plain route.
+  to be an empty 204 on a plain route. So is a reply whose `content` is not a
+  string, object, array, bytes or stream, as for a handler with `bind`: a
+  number, a function, or `null`.
 - **A session destroyed or regenerated while a request runs stays gone.** That
   request's session writes are dropped and it sends no session cookie; the
   same holds for a record that expired meanwhile.
@@ -147,9 +149,6 @@ cron.start();
 - **`app.start()` on Cloudflare Workers** rejects with compat's
   `UnsupportedRuntimeError`, not `RAPID_UNHANDLED`, and `app.fetch()` still
   serves after it.
-  to be an empty 204 on a plain route. So is a reply whose `content` is not a
-  string, object, array, bytes or stream, as for a handler with `bind`: a
-  number, a function, or `null`.
 - **A reply that cannot be serialised** goes through `app.onError`, is a 500
   `RAPID_RESPONSE_INVALID` instead of `RAPID_UNHANDLED`, and is counted as 5xx.
 - **A header value with a CR, an LF or a non-Latin character** is a 500

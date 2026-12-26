@@ -635,10 +635,8 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     this.__rpc = undefined;
     if (server === undefined) return;
     // `drainMs > 0` (a configured graceful window): drain in-flight requests
-    // for up to `drainMs`, then force-close the rest. A mounted websocket
-    // never "drains" — it is held until the deadline and then force-closed,
-    // so `drainMs` also bounds how long a live socket delays shutdown.
-    // `drainMs === 0` (no window): force-close immediately, as before.
+    // for up to `drainMs`; Bun and Node then force-close the rest, Deno has
+    // no force-close and lets them run on. `drainMs === 0`: no window.
     if (drainMs > 0) await server.stop(true, drainMs);
     else await server.stop(false);
   }
