@@ -200,7 +200,8 @@ export const isReplyContent = (content: unknown): boolean =>
 /**
  * What a handler that takes the context returned: nothing, or a reply.
  *
- * @throws {RapidError} RAPID_RESPONSE_INVALID for a value that is neither.
+ * @throws {RapidError} RAPID_RESPONSE_INVALID for a value that is neither, or
+ *   for `content` no transport can send.
  */
 export const checkReturned = <S extends RapidContextState>(
   reply: RapidContextResponse | void,
@@ -209,8 +210,6 @@ export const checkReturned = <S extends RapidContextState>(
   // `null` is no reply, the same as `undefined`.
   reply === undefined || reply === null
     ? undefined
-    : typeof reply === 'object' && 'content' in reply
-    ? reply
     : assertReply(reply, ctx.action);
 
 /**

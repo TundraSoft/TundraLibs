@@ -6,6 +6,7 @@
 import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { Application } from '../Application.ts';
+import { param } from '../binders/mod.ts';
 import { html, template } from '../ui/mod.ts';
 
 const make = (mode: 'DEVELOPMENT' | 'PRODUCTION' = 'PRODUCTION') =>
@@ -245,4 +246,31 @@ describe('rapid.HTTPTransport: a handler that returns null', () => {
       }
     });
   }
+});
+
+describe('rapid.HTTPTransport: content a transport cannot send', () => {
+  const content: unknown[] = [42, true, 1n, Symbol('s'), () => 1, null];
+
+  it('is a 500 RAPID_RESPONSE_INVALID from either kind of handler', async () => {
+    const app = await make();
+    app.get('/ctx/:i:', (ctx) => ({
+      content: content[Number(ctx.params['i'])] as string,
+    }));
+    app.get('/bound/:i:', { bind: [param('i')] }, (i) => ({
+      content: content[Number(i)] as string,
+    }));
+
+    for (const kind of ['ctx', 'bound']) {
+      for (let i = 0; i < content.length; i++) {
+        const res = await get(app, `/${kind}/${i}`);
+        const label = `${kind} ${String(content[i])}`;
+        asserts.assertEquals(res.status, 500, label);
+        asserts.assertEquals(
+          (await res.json()).code,
+          'RAPID_RESPONSE_INVALID',
+          label,
+        );
+      }
+    }
+  });
 });
