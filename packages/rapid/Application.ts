@@ -227,8 +227,13 @@ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 /**
  * A tracer smoke-tests its id generator as it is built, and Workers refuses
  * random values at global scope: that one call gets fixed ids. An app's own
- * generator keeps the test, on Workers with the first span.
+ * generator keeps the test, on Workers with the first span: ids a collector
+ * would drop are refused, as the tracer refuses them.
  */
+/** A W3C trace or span id: lowercase hex of `length`, not all zero. */
+const isTraceHex = (id: unknown, length: number): boolean =>
+  typeof id === 'string' && id.length === length &&
+  /^[0-9a-f]+$/.test(id) && !/^0+$/.test(id);
 const buildTracer = (options: TracerOptions): Tracer => {
   const own = options.idGenerator;
   const callable = typeof own?.traceId === 'function' &&
@@ -238,11 +243,16 @@ const buildTracer = (options: TracerOptions): Tracer => {
   let built = false;
   let tested = own === undefined;
   const source = (): IdGenerator => {
-    // Building a tracer is the test: it throws on ids a collector would drop.
-    if (!tested) {
-      new Tracer({ serviceName: options.serviceName, idGenerator: own });
+    if (!tested && own !== undefined) {
+      if (!isTraceHex(own.traceId(), 32) || !isTraceHex(own.spanId(), 16)) {
+        throw new RapidError('RAPID_CONFIG', {
+          message:
+            'tracer.idGenerator must return 32 and 16 lowercase hex characters, not all zero',
+          details: { key: 'tracer.idGenerator' },
+        });
+      }
+      tested = true;
     }
-    tested = true;
     return own ?? randomIdGenerator;
   };
   const tracer = new Tracer({
