@@ -339,6 +339,8 @@ export class Application<S extends RapidContextState = RapidContextState>
   private __unknownKeys: string[] = [];
   /** `server.requireResponse` passed, or PRODUCTION already warned. */
   private __responsesChecked = false;
+  /** The in-progress `start()`, so a concurrent second call joins it. */
+  private __starting?: Promise<this>;
   /** The in-progress `stop()`, so a concurrent second call joins it. */
   private __stopping?: Promise<this>;
   /**
@@ -2286,14 +2288,25 @@ export class Application<S extends RapidContextState = RapidContextState>
 
   /**
    * Boot the ENABLED transports: HTTP unless `server.enabled` is
-   * false. Emits `start`; a boot failure emits `error`, tears down,
-   * and rethrows. An app without {@link onStop} hooks can be started
-   * again after `stop()`.
+   * false. Emits `start`. Concurrent calls share one boot: all of them
+   * resolve once the app is up, or all reject. An app without
+   * {@link onStop} hooks can be started again after `stop()`.
+   *
+   * A boot failure emits `error`, closes what the boot opened and rejects.
+   * The app is then not started, and `start()` may be called again. The
+   * {@link onStop} hooks have not run: call `stop()` to give the app up.
    *
    * @throws {RapidError} RAPID_CONFIG when called after `stop()` on an app
    *   whose `onStop` hooks ran: what they closed cannot be revived.
    */
-  public async start(): Promise<this> {
+  public start(): Promise<this> {
+    return this.__starting ??= this.__start().finally(() => {
+      this.__starting = undefined;
+    });
+  }
+
+  /** The single-flight body of {@link start}. */
+  private async __start(): Promise<this> {
     if (this.__started) return this;
     // The hooks closed what the routes use, and the routes are still
     // registered: serving again would answer each of them with a 500.
@@ -2303,7 +2316,8 @@ export class Application<S extends RapidContextState = RapidContextState>
           'start() after stop(): the onStop hooks of this application have run — create a new Application to serve again',
       });
     }
-    this.__started = true; // set FIRST so a boot failure can tear down
+    this.__started = true; // set FIRST: registration closes with the boot
+    const prepared = this.__http; // by an earlier fetch() or websocket()
     try {
       // A restart: stop() removed the upload dir the constructor made.
       if (this.__stopped && this.__ownedUploadPath !== undefined) {
@@ -2345,7 +2359,13 @@ export class Application<S extends RapidContextState = RapidContextState>
     } catch (error) {
       const err = RapidError.from(error);
       this._emit('error', err);
-      await this.stop().catch(() => {});
+      for (const detach of this.__signalDetach.splice(0)) detach();
+      // An external socket is another server's: this boot opened nothing.
+      if (!this.__externalSocket) {
+        await this.__http?.stop(this.option('shutdownTimeout')! * 1000)
+          .catch(() => {});
+      }
+      this.__http = prepared;
       this.__started = false;
       throw err;
     }

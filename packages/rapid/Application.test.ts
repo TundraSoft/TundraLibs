@@ -191,6 +191,69 @@ describe('rapid.Application', () => {
         await app.stop();
       }
     });
+
+    it('concurrent start() calls share one boot: each resolves with the listener up', async () => {
+      const app = await Application.initialize({
+        name: 'start-shared',
+        logger: { handlers: [] },
+        server: { port: 0, hostname: '127.0.0.1' },
+      });
+      app.get('/', () => ({ content: 'x' }));
+      let starts = 0;
+      app.on('start', () => starts++);
+      const first = app.start();
+      try {
+        await app.start();
+        const port = app.port;
+        asserts.assert(port !== null, 'resolved before the listener was up');
+        const res = await fetch(`http://127.0.0.1:${port}/`);
+        asserts.assertEquals(await res.text(), 'x');
+        asserts.assertEquals(starts, 1);
+      } finally {
+        await first;
+        await app.stop();
+      }
+    });
+
+    it('a failed boot rejects every concurrent start(), runs no onStop hook, and a later start() works', async () => {
+      const holder = new WebServer('holder', {
+        mode: 'TCP',
+        port: 0,
+        hostname: '127.0.0.1',
+        handler: () => new Response('held'),
+      });
+      await holder.start();
+      let held = true;
+      const app = await Application.initialize({
+        name: 'start-busy',
+        logger: { handlers: [] },
+        server: { port: holder.port!, hostname: '127.0.0.1' },
+      });
+      app.get('/', () => ({ content: 'x' }));
+      let closed = 0;
+      app.onStop(() => void closed++);
+      try {
+        const [first, second] = await Promise.allSettled([
+          app.start(),
+          app.start(),
+        ]);
+        asserts.assertEquals(
+          [first.status, second.status],
+          ['rejected', 'rejected'],
+        );
+        asserts.assertEquals(app.running, false);
+        asserts.assertEquals(closed, 0);
+        await holder.stop();
+        held = false;
+        await app.start();
+        const res = await fetch(`http://127.0.0.1:${app.port}/`);
+        asserts.assertEquals(await res.text(), 'x');
+      } finally {
+        if (held) await holder.stop();
+        await app.stop();
+      }
+      asserts.assertEquals(closed, 1);
+    });
   });
 
   describe('upload temp dir ownership (resource leak)', () => {

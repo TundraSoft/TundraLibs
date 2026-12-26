@@ -127,6 +127,8 @@ cron.start();
   tags, `x-tagGroups` entries and `x-compose` parts no visible operation uses.
 - **`openapi.binds` is no longer a route option.** The document takes a route's
   inputs from `bind` alone.
+- **A failed `app.start()` no longer runs the `onStop` hooks**, so the app can
+  be started again. Call `app.stop()` when you give up on it.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
 - **`server.versioning.default` is only for a request without a version.** A

@@ -853,6 +853,10 @@ process-exit backstop (`shutdownTimeout × 1.1`, unref'd) is armed for the drain
 and again when the hooks begin; it fires only if one of them wedges. A second
 `stop()` during the drain (two signal handlers) joins the first.
 
+A `start()` that fails, on a busy port for instance, closes what it opened and
+rejects. It runs no `onStop` hook, so the app can be started again; call
+`app.stop()` to give it up.
+
 ```ts
 import { Application } from '@tundralibs/rapid';
 
