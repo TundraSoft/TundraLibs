@@ -14,7 +14,13 @@
  * @module
  */
 
-export { args, argv, type ArgValue, type ParsedArgs } from './args.ts';
+export {
+  args,
+  argv,
+  type ArgValue,
+  type ArgvOptions,
+  type ParsedArgs,
+} from './args.ts';
 export { consoleSize, isTTY } from './terminal.ts';
 export {
   choose,

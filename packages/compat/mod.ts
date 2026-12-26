@@ -203,6 +203,7 @@ export {
   args,
   argv,
   type ArgValue,
+  type ArgvOptions,
   choose,
   type ChooseOptions,
   consoleSize,

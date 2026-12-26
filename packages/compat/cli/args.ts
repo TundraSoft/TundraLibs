@@ -6,7 +6,9 @@
  * - {@link args} — raw user-supplied tokens, runtime preamble stripped
  *   (Node's `argv[0]`/`argv[1]` are removed automatically).
  * - {@link argv} — Standard parser folding those tokens into an object
- *   with positional, flag, and repeated-flag handling.
+ *   with positional, flag, and repeated-flag handling. Flags listed in
+ *   {@link ArgvOptions}.boolean are switches and never take a value from the
+ *   next token.
  *
  * The parser is intentionally small: combined short flags (`-xyz`),
  * `--no-flag` negation, and `--` end-of-flags are *not* supported.
@@ -30,8 +32,9 @@ import { isBun, isDeno, isNode } from '../runtime.ts';
 const g = globalThis as any;
 
 /**
- * A single parsed flag value. Numeric and boolean literals are coerced
- * from their string form.
+ * A single parsed flag value. Numeric literals are coerced from their string
+ * form; `'true'` and `'false'` only for flags listed in
+ * {@link ArgvOptions}.boolean.
  */
 export type ArgValue = string | number | boolean;
 
@@ -43,6 +46,14 @@ export type ArgValue = string | number | boolean;
 export type ParsedArgs = {
   _: string[];
   [key: string]: ArgValue | ArgValue[];
+};
+
+/** Options for {@link argv}. */
+export type ArgvOptions = {
+  /**
+   * Names of the flags that are switches, without dashes (`'norm'`, `'y'`).
+   */
+  boolean?: readonly string[];
 };
 
 /**
@@ -111,6 +122,11 @@ const _consumeArgValue = (
  *   (`--port=5432` → `5432`; `--id=abc123` stays a string)
  * - Positional arguments collected into `_`
  *
+ * The parser cannot tell a switch from a flag that takes a value, so
+ * `--norm shop` reads `shop` as the value of `norm`. List switches in
+ * `options.boolean`: the bare form is then `true` and the next token is parsed
+ * on its own, and `--norm=true` / `--norm=false` give booleans.
+ *
  * **Not supported (out of scope for this parser):**
  * - Combined short flags (`-xyz`)
  * - `--no-flag` boolean negation
@@ -119,16 +135,24 @@ const _consumeArgValue = (
  *   pass them via `--key=-5` instead)
  *
  * @param input - Optional argument array; defaults to {@link args}()
+ * @param options - `boolean` names the flags that are switches
  * @returns Parsed arguments
  *
  * @example
  * ```ts
  * argv(['--port=8080', '--inc', 'a', '--inc', 'b', 'input.txt'])
  * // => { _: ['input.txt'], port: 8080, inc: ['a', 'b'] }
+ *
+ * argv(['init', '--norm', 'shop'], { boolean: ['norm'] })
+ * // => { _: ['init', 'shop'], norm: true }
  * ```
  */
-export const argv = (input?: readonly string[]): ParsedArgs => {
+export const argv = (
+  input?: readonly string[],
+  options?: ArgvOptions,
+): ParsedArgs => {
   const tokens = input ?? args();
+  const switches = new Set(options?.boolean);
   const out: ParsedArgs = { _: [] };
 
   for (let i = 0; i < tokens.length; i++) {
@@ -137,7 +161,12 @@ export const argv = (input?: readonly string[]): ParsedArgs => {
     // Long flag with explicit `=value`: --name=value
     if (tok.startsWith('--') && tok.length > 2 && tok.includes('=')) {
       const eq = tok.indexOf('=');
-      _setOrAppendArg(out, tok.slice(2, eq), _coerceArg(tok.slice(eq + 1)));
+      const name = tok.slice(2, eq);
+      const raw = tok.slice(eq + 1);
+      const value = switches.has(name) && (raw === 'true' || raw === 'false')
+        ? raw === 'true'
+        : _coerceArg(raw);
+      _setOrAppendArg(out, name, value);
       continue;
     }
 
@@ -146,8 +175,11 @@ export const argv = (input?: readonly string[]): ParsedArgs => {
     // recorded as a single key rather than expanded.
     if (tok.startsWith('-') && tok.length > 1 && tok !== '--') {
       const strip = tok.startsWith('--') ? 2 : 1;
-      const { value, consumed } = _consumeArgValue(tokens, i);
-      _setOrAppendArg(out, tok.slice(strip), value);
+      const name = tok.slice(strip);
+      const { value, consumed } = switches.has(name)
+        ? { value: true, consumed: false }
+        : _consumeArgValue(tokens, i);
+      _setOrAppendArg(out, name, value);
       if (consumed) i++;
       continue;
     }
