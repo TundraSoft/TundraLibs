@@ -852,7 +852,9 @@ a full `shutdownTimeout` of their own, so a stop can take twice the window. A
 process-exit backstop (`shutdownTimeout × 1.1`, unref'd) is armed for the drain
 and again when the hooks begin; it fires only if one of them wedges. A second
 `stop()` during the drain (two signal handlers) joins the first, and a `stop()`
-during the boot waits for `start()` to settle, then stops the app.
+during the boot waits for `start()` to settle, then stops the app. A `start()`
+during the drain waits for the stop to finish, then boots again; an app with
+`onStop` hooks refuses it, because what they closed is gone.
 
 A `start()` that fails, on a busy port for instance, closes what it opened and
 rejects. It runs no `onStop` hook, so the app can be started again; call

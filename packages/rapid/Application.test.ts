@@ -283,6 +283,71 @@ describe('rapid.Application', () => {
         await app.stop();
       }
     });
+
+    it('start() during a drain waits for the stop, then boots an app that takes uploads', async () => {
+      const app = await Application.initialize({
+        name: 'start-in-drain',
+        logger: { handlers: [] },
+        server: { port: 0, hostname: '127.0.0.1' },
+        uploads: { allowedExtensions: ['.txt'] },
+      });
+      const seen: string[] = [];
+      app.on('start', () => seen.push('start'));
+      app.on('stop', () => seen.push('stop'));
+      let entered!: () => void;
+      const inHandler = new Promise<void>((resolve) => entered = resolve);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => release = resolve);
+      app.get('/slow', async () => {
+        entered();
+        await gate;
+        return { content: 'done' };
+      });
+      app.post('/up', async (ctx) => ({
+        content: { files: Object.keys((await ctx.payload) ?? {}) },
+      }));
+      await app.start();
+      const inflight = fetch(`http://127.0.0.1:${app.port}/slow`);
+      await inHandler;
+      const stopping = app.stop();
+      const restarting = app.start();
+      release();
+      asserts.assertEquals(await (await inflight).text(), 'done');
+      await stopping;
+      await restarting;
+      try {
+        asserts.assertEquals(seen, ['start', 'stop', 'start']);
+        const form = new FormData();
+        form.append('f', new File(['x'], 'x.txt', { type: 'text/plain' }));
+        const reply = await fetch(`http://127.0.0.1:${app.port}/up`, {
+          method: 'POST',
+          body: form,
+        });
+        asserts.assertEquals(reply.status, 200);
+        asserts.assertEquals(await reply.json(), { files: ['f'] });
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('a start() between two stop() calls is stopped by the second', async () => {
+      const app = await Application.initialize({
+        name: 'stop-start-stop',
+        logger: { handlers: [] },
+        server: { port: 0, hostname: '127.0.0.1' },
+      });
+      const seen: string[] = [];
+      app.on('start', () => seen.push('start'));
+      app.on('stop', () => seen.push('stop'));
+      await app.start();
+      await Promise.all([app.stop(), app.start(), app.stop()]);
+      try {
+        asserts.assertEquals(seen, ['start', 'stop', 'start', 'stop']);
+        asserts.assertEquals([app.running, app.port], [false, null]);
+      } finally {
+        await app.stop();
+      }
+    });
   });
 
   describe('upload temp dir ownership (resource leak)', () => {
@@ -2584,6 +2649,25 @@ describe('rapid.Application.onStop', () => {
       asserts.assertEquals(refused.code, 'RAPID_CONFIG');
       asserts.assertStringIncludes(refused.message, 'create a new Application');
     }
+  });
+
+  it('a start() called by a hook is refused at once, not left waiting for the stop', async () => {
+    const app = await Application.initialize({
+      name: 'on-stop-starts',
+      server: { enabled: false },
+      logger: { handlers: [] },
+    });
+    let outcome: unknown;
+    app.onStop(async () => {
+      outcome = await Promise.race([
+        app.start().catch((error) => error),
+        new Promise((resolve) => setTimeout(resolve, 500, 'still waiting')),
+      ]);
+    });
+    await app.start();
+    await app.stop();
+    asserts.assertInstanceOf(outcome, RapidError);
+    asserts.assertEquals(outcome.code, 'RAPID_CONFIG');
   });
 
   it('a hook that throws rejects stop() with a RapidError, and the app is stopped all the same — listening or fetch-only', async () => {

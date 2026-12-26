@@ -339,7 +339,7 @@ export class Application<S extends RapidContextState = RapidContextState>
   private __unknownKeys: string[] = [];
   /** `server.requireResponse` passed, or PRODUCTION already warned. */
   private __responsesChecked = false;
-  /** The in-progress `start()`, so a concurrent second call joins it. */
+  /** The in-progress `start()`, unless a later `stop()` is waiting for it. */
   private __starting?: Promise<this>;
   /** The in-progress `stop()`, so a concurrent second call joins it. */
   private __stopping?: Promise<this>;
@@ -2290,7 +2290,8 @@ export class Application<S extends RapidContextState = RapidContextState>
    * Boot the ENABLED transports: HTTP unless `server.enabled` is
    * false. Emits `start`. Concurrent calls share one boot: all of them
    * resolve once the app is up, or all reject. An app without
-   * {@link onStop} hooks can be started again after `stop()`.
+   * {@link onStop} hooks can be started again after `stop()`; a call during
+   * the stop waits for it to finish, then boots.
    *
    * A boot failure emits `error`, closes what the boot opened and rejects.
    * The app is then not started, and `start()` may be called again. The
@@ -2300,13 +2301,20 @@ export class Application<S extends RapidContextState = RapidContextState>
    *   whose `onStop` hooks ran: what they closed cannot be revived.
    */
   public start(): Promise<this> {
-    return this.__starting ??= this.__start().finally(() => {
-      this.__starting = undefined;
+    if (this.__starting !== undefined) return this.__starting;
+    const starting = this.__start(this.__stopping).finally(() => {
+      if (this.__starting === starting) this.__starting = undefined;
     });
+    return this.__starting = starting;
   }
 
-  /** The single-flight body of {@link start}. */
-  private async __start(): Promise<this> {
+  /** The single-flight body of {@link start}; `teardown` is the stop() in flight. */
+  private async __start(teardown?: Promise<this>): Promise<this> {
+    // Once the hooks run the call is refused below, so an onStop hook that
+    // awaits start() must not wait for the stop that awaits the hook.
+    if (teardown !== undefined && !this.__stopHooksRan) {
+      await teardown.catch(() => {});
+    }
     if (this.__started) return this;
     // The hooks closed what the routes use, and the routes are still
     // registered: serving again would answer each of them with a 500.
@@ -2535,9 +2543,15 @@ export class Application<S extends RapidContextState = RapidContextState>
    * running the hooks under the requests still draining.
    */
   public stop(): Promise<this> {
-    return this.__stopping ??= this.__stop(this.__starting).finally(() => {
-      this.__stopping = undefined;
+    const boot = this.__starting;
+    if (this.__stopping !== undefined && boot === undefined) {
+      return this.__stopping;
+    }
+    this.__starting = undefined; // a later start() boots after this stop
+    const stopping = this.__stop(boot).finally(() => {
+      if (this.__stopping === stopping) this.__stopping = undefined;
     });
+    return this.__stopping = stopping;
   }
 
   /** Make each `shutdownSignals` entry stop the app; a signal this platform lacks is skipped with a warning. */
