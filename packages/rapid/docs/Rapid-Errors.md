@@ -102,9 +102,11 @@ be matched to the server log line.
   `content-encoding`, `content-length`, `content-range`, `etag`,
   `last-modified` and cache headers are dropped unless the replacement sets
   them. Without a `status` it keeps the error's.
+- **It may be a redirect.** Over HTTP `{ redirect: '/login' }` needs no
+  `content` and passes the same target checks as a handler's redirect.
 - **A hook that throws, or returns something else**, such as no sendable
-  `content` or status 204, 205 or 304, is logged and the default envelope is
-  used.
+  `content` or status 204, 205 or 304, or a refused redirect, is logged and the
+  default envelope is used.
 
 ## Code reference
 

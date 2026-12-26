@@ -210,6 +210,28 @@ describe('rapid.HTTPTransport: what app.onError puts in place of a reply', () =>
     asserts.assertStringIncludes(counted(app, '/x')[0]!, 'status="5xx"');
   });
 
+  it('takes a redirect with no content', async () => {
+    const app = await failing();
+    app.onError(() => ({ redirect: '/login' }) as never);
+
+    const res = await get(app, '/x');
+
+    asserts.assertEquals(res.status, 302);
+    asserts.assertEquals(res.headers.get('location'), '/login');
+    asserts.assertEquals(await res.text(), '');
+  });
+
+  it('refuses a redirect that would leave the origin', async () => {
+    const app = await failing();
+    app.onError(() => ({ redirect: '//evil.example' }) as never);
+
+    const res = await get(app, '/x');
+
+    asserts.assertEquals(res.status, 500);
+    asserts.assertEquals(res.headers.get('location'), null);
+    asserts.assertEquals((await res.json()).code, 'RAPID_UNHANDLED');
+  });
+
   it('ignores an override that is not an error reply', async () => {
     const wrong: unknown[] = [
       'sorry',

@@ -299,9 +299,11 @@ export abstract class Transport<
         const reply = override as RapidContextResponse;
         const status = reply.status ?? err.status;
         // 204, 205 and 304 carry no body: an error never answers with one.
+        // A redirect needs no content; over HTTP it sets its own status.
         if (
-          isReplyContent(reply.content) && status !== 204 && status !== 205 &&
-          status !== 304
+          (ctx.type === 'HTTP' && reply.redirect !== undefined) ||
+          (isReplyContent(reply.content) && status !== 204 && status !== 205 &&
+            status !== 304)
         ) {
           try {
             this.__dropReplaced(ctx);

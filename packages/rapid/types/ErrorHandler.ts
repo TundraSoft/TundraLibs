@@ -19,8 +19,9 @@ import type { RapidContextState } from './context/State.ts';
  * keep the default. It fires for every disclosed error on every transport.
  *
  * The override replaces the reply: the headers that described the failed one
- * are dropped, and without a `status` it keeps the error's. A value with no
- * sendable `content`, or with status 204, 205 or 304, is ignored. The hook may
+ * are dropped, and without a `status` it keeps the error's. An HTTP `redirect`
+ * needs no `content`; otherwise a value with no sendable `content`, or with
+ * status 204, 205 or 304, is ignored. The hook may
  * be async. A throw or a rejection is logged and the default envelope is used,
  * so disclosure can never fail because of the hook. One hook per application;
  * the last `onError` call wins.
