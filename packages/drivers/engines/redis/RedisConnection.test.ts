@@ -4,10 +4,12 @@ import type { Connection } from '@tundralibs/compat';
 import { RedisConnection } from './RedisConnection.ts';
 import { EngineError } from '../../errors/mod.ts';
 
-/** A socket whose write or read rejects, the way a dropped peer does. */
+/** A socket whose write or read rejects, or whose read ends, the way a dropped peer does. */
 class FailingSocket implements Connection {
-  constructor(private readonly __fails: 'write' | 'read') {}
+  closes = 0;
+  constructor(private readonly __fails: 'write' | 'read' | 'eof') {}
   read(): Promise<Uint8Array | null> {
+    if (this.__fails === 'eof') return Promise.resolve(null);
     return Promise.reject(new Error('read ECONNRESET'));
   }
   write(data: Uint8Array | string): Promise<number> {
@@ -18,7 +20,9 @@ class FailingSocket implements Connection {
     }
     return Promise.resolve(data.length);
   }
-  close(): void {}
+  close(): void {
+    this.closes++;
+  }
 }
 
 describe('drivers.redis.RedisConnection on a dropped socket', () => {
@@ -45,6 +49,18 @@ describe('drivers.redis.RedisConnection on a dropped socket', () => {
       const e = await asserts.assertRejects(() => conn.send(['HELLO', '3']));
       asserts.assertFalse(e instanceof EngineError);
       asserts.assertEquals(conn.closed, true);
+    });
+  }
+
+  for (const fails of ['write', 'read', 'eof'] as const) {
+    it(`${fails === 'eof' ? 'end-of-stream' : `a ${fails} that rejects`} closes the socket at once, and close() does not close it again`, async () => {
+      const socket = new FailingSocket(fails);
+      const conn = new RedisConnection(socket, 1024, 'R::t');
+      conn.markReady();
+      await asserts.assertRejects(() => conn.send(['GET', 'k']), EngineError);
+      asserts.assertEquals(socket.closes, 1);
+      conn.close();
+      asserts.assertEquals(socket.closes, 1);
     });
   }
 });

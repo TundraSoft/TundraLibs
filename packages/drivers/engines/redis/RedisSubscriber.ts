@@ -121,7 +121,7 @@ export class RedisSubscriber {
     try {
       const conn = await this.__open();
       if (this.__ended) {
-        _closeSocket(conn);
+        conn.close();
         throw this.__draining();
       }
       this.__conn = conn;
@@ -298,7 +298,7 @@ export class RedisSubscriber {
     const conn = this.__conn;
     if (!conn) return;
     this.__conn = undefined;
-    _closeSocket(conn);
+    conn.close();
     for (const channel of this.__channels.values()) {
       channel.confirmed = undefined;
     }
@@ -318,18 +318,5 @@ export class RedisSubscriber {
         ? cause.message
         : 'the subscriber connection closed',
     }, cause instanceof Error ? cause : undefined);
-  }
-}
-
-/**
- * Close the socket itself: `RedisConnection.close()` does nothing once the
- * server has closed its side, and Deno then keeps the socket open.
- */
-function _closeSocket(conn: RedisConnection): void {
-  conn.close();
-  try {
-    conn.conn.close();
-  } catch {
-    // already closed
   }
 }
