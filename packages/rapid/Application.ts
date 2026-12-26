@@ -205,6 +205,16 @@ const buildTracer = (options: TracerOptions): Tracer => {
   return tracer;
 };
 
+/** Whether ambient can open a request scope on this runtime. */
+const hasAsyncContext = (): boolean => {
+  try {
+    ambient.run({}, () => {});
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** The metric families `server.metrics` may switch (see RapidApplicationMetricsOptions). */
 const METRIC_FAMILIES = new Set([
   'requests',
@@ -2512,15 +2522,14 @@ export class Application<S extends RapidContextState = RapidContextState>
 
   /** Build (once) the listener-less HTTP transport behind {@link fetch}. */
   private __prepareFetch(): HTTPTransport<S> {
-    // A browser has no AsyncLocalStorage for ambient's correlation, so the
-    // invoke cycle would reject with a RAW TypeError out of ambient.run —
-    // above the disclosure try, no Response at all. Refuse here, typed,
-    // before any transport is built: the browser is what rapid serves
-    // pages TO, not a runtime it serves FROM.
-    if (isBrowser) {
+    // Without AsyncLocalStorage the invoke cycle would reject with a RAW
+    // TypeError out of ambient.run — above the disclosure try, no Response
+    // at all. Refuse here, typed, before any transport is built.
+    if (isBrowser || !hasAsyncContext()) {
       throw new RapidError('RAPID_CONFIG', {
-        message:
-          'app.fetch() cannot serve in a browser: no AsyncLocalStorage for request correlation — run rapid on Deno, Bun, Node or Cloudflare Workers',
+        message: isBrowser
+          ? 'app.fetch() cannot serve in a browser: no AsyncLocalStorage for request correlation — run rapid on Deno, Bun, Node or Cloudflare Workers'
+          : 'app.fetch() cannot serve without AsyncLocalStorage for request correlation — on Cloudflare Workers, add the nodejs_compat compatibility flag with a compatibility date of 2024-09-23 or later',
       });
     }
     if (this.__socketCommands.size > 0 && !this.__externalSocket) {

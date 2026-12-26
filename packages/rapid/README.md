@@ -930,7 +930,13 @@ capabilities:
   crashing. `app.start()` and `app.websocket()` reject with compat's
   `UnsupportedRuntimeError`, and `app.fetch()` serves all the same.
   The app needs the `nodejs_compat` flag with a compatibility date of
-  2024-09-23 or later, because request correlation needs `AsyncLocalStorage`.
+  2024-09-23 or later, because request correlation needs `AsyncLocalStorage`;
+  without it `app.fetch()` refuses with a `RAPID_CONFIG` error.
+
+  ```toml
+  compatibility_date = "2024-09-23"
+  compatibility_flags = ["nodejs_compat"]
+  ```
 - **The browser** — the package loads, but a browser has no
   `AsyncLocalStorage` for `@tundralibs/ambient`'s correlation, so
   `app.fetch()` refuses with a typed `RAPID_CONFIG` error rather than

@@ -151,6 +151,8 @@ cron.start();
   else. `rapid init` exits 1 when stdin closes with a question unanswered.
 - **`rapid health` asks the path in the URL.** `/healthz` is used only when the
   URL has no path; it used to replace one.
+- **On Workers without `nodejs_compat`, `app.fetch()` throws a `RAPID_CONFIG`
+  error** that names the flag, instead of a `TypeError`.
 
 ---
 

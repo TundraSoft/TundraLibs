@@ -23,6 +23,7 @@ import {
 import { Client, MemoryPubSubAdapter } from '@tundralibs/rpc';
 import { WebServer } from '@tundralibs/compat/webserver';
 import { Doctor, inject, label } from '@tundralibs/doctor';
+import { ambient } from '@tundralibs/ambient';
 import { sequenceID, ulid } from '@tundralibs/id';
 import { Application } from './Application.ts';
 import { onlyApi } from './middlewares/scope.ts';
@@ -1979,6 +1980,31 @@ console.log(JSON.stringify({
       }
       asserts.assertMatch(app.instanceId, /^[0-9A-Z]{26}$/);
       asserts.assertStrictEquals(app.instanceId, app.instanceId);
+      await app.stop();
+    });
+  });
+
+  describe('rapid.Application without AsyncLocalStorage', () => {
+    it('fetch() refuses with a RAPID_CONFIG naming the nodejs_compat flag', async () => {
+      const app = await Application.initialize({
+        name: 'no-als',
+        logger: { handlers: [] },
+      });
+      app.get('/hi', () => ({ content: 'hi' }));
+      const run = ambient.run;
+      ambient.run = () => {
+        throw new TypeError('requires AsyncLocalStorage');
+      };
+      try {
+        const error = asserts.assertThrows(
+          () => app.fetch(new Request('http://app/hi')),
+          RapidError,
+          'nodejs_compat',
+        );
+        asserts.assertEquals(error.code, 'RAPID_CONFIG');
+      } finally {
+        ambient.run = run;
+      }
       await app.stop();
     });
   });
