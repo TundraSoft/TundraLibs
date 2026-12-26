@@ -128,6 +128,8 @@ cron.start();
 - **`rapid upgrade` runs only in a rapid project.** Where neither `deno.json`
   nor `package.json` depends on `@tundralibs/rapid` it exits 1 and writes
   nothing.
+- **`rapid <command> --help` prints that command's usage** and does nothing
+  else. `rapid init` exits 1 when stdin closes with a question unanswered.
 
 ---
 

@@ -62,6 +62,9 @@ npx jsr add @tundralibs/rapid
 | `access <entry.ts> [--fail-on-undeclared] [--json]`                   | List every route and socket command with its `access` string; undeclared = public. `--fail-on-undeclared` exits 1 for CI.                    |
 | `sdk <entry.ts> [--out ./sdk] [--name ClientName] [--strict-servers]` | Write a typed client for the app's HTTP API ([guide](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-OpenAPI#a-typed-client-rapid-sdk)). |
 
+Every command prints its own usage for `--help` or `-h`. `init` exits 1 when
+stdin closes before it has an answer it needs.
+
 `init` has **no runtime prompt** — both `deno.json` and `package.json` are
 always written (every package in this monorepo ships both), so the scaffold
 runs on Deno, Bun, or Node unmodified; there's no Docker or CI-workflow

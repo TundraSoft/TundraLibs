@@ -5,6 +5,8 @@
  * @module
  */
 import * as asserts from '@std/asserts';
+import process from 'node:process';
+import { Readable, Writable } from 'node:stream';
 import { describe, it } from '@tundralibs/compat/test';
 import { isDeno } from '@tundralibs/compat/runtime';
 import {
@@ -1065,5 +1067,74 @@ describe('rapid.cli upgrade', () => {
     } finally {
       await removeDir(base, { recursive: true });
     }
+  });
+});
+
+/** Run `fn` with `process.stdin` ending after `input`, prompts discarded. */
+async function withStdin<T>(input: string[], fn: () => Promise<T>): Promise<T> {
+  const real = ['stdin', 'stdout'].map((name) =>
+    [name, Object.getOwnPropertyDescriptor(process, name)!] as const
+  );
+  const fakes = {
+    stdin: Readable.from(input),
+    stdout: new Writable({ write: (_chunk, _encoding, done) => done() }),
+  };
+  for (const [name, value] of Object.entries(fakes)) {
+    Object.defineProperty(process, name, { value, configurable: true });
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [name, was] of real) Object.defineProperty(process, name, was);
+  }
+}
+
+describe('rapid.cli help and missing answers', () => {
+  it('every command answers --help and -h with its own usage and does nothing else', async () => {
+    for (
+      const command of [
+        'upgrade',
+        'routes',
+        'access',
+        'sdk',
+        'health',
+        'init',
+      ]
+    ) {
+      for (const flag of ['--help', '-h']) {
+        const run = await rapid(command, flag);
+        asserts.assertEquals(run.code, 0, `${command} ${flag}`);
+        asserts.assert(run.out.startsWith(`rapid ${command}`), run.out);
+        asserts.assertEquals(run.err, '');
+      }
+    }
+  });
+
+  it('init --name takes a number, and refuses a --name with no value', async () => {
+    // `--with` without `--ui` ends the run before anything is written.
+    const numbered = await rapid(
+      'init',
+      '--name',
+      '123',
+      '--yes',
+      '--with',
+      'pico',
+    );
+    asserts.assertStringIncludes(numbered.err, '--with needs --ui');
+    const bare = await rapid('init', '--name', '--yes', '--with', 'pico');
+    asserts.assertStringIncludes(bare.err, "invalid project name ''");
+  });
+
+  it('init exits 1 when stdin closes before an answer it needs', async () => {
+    for (const tokens of [['init'], ['init', 'demo']]) {
+      const run = await withStdin([], () => rapid(...tokens));
+      asserts.assertEquals(run.code, 1);
+      asserts.assertStringIncludes(run.err, 'stdin is closed');
+    }
+  });
+
+  it('init still reads an answer piped in before stdin closes', async () => {
+    const run = await withStdin(['shop@x\n'], () => rapid('init'));
+    asserts.assertStringIncludes(run.err, "invalid project name 'shop@x'");
   });
 });

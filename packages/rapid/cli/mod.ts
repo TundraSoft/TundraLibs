@@ -18,34 +18,39 @@ import { healthCommand } from './commands/health.ts';
 import { accessCommand } from './commands/access.ts';
 import { sdkCommand } from './commands/sdk.ts';
 
-const HELP = `rapid <command>
+// One entry per command: `<command> --help` prints its own.
+const USAGE: Record<string, string> = {
+  init: `init [name] [--norm] [--ui] [--with bootstrap|pico] [--yes]
+      scaffold a new project (interactive unless --yes); both deno.json
+      and package.json are always written (no runtime prompt); always
+      writes AGENTS.md + CLAUDE.md (pointers) and rapid.agent.md +
+      rapid-pact.agent.md (the AI guide), plus rapid-ui.agent.md /
+      norm.agent.md when those layers are included`,
+  upgrade: `upgrade [--dir .]
+      bump @tundralibs/* dependencies to their latest release, and
+      refresh the generated .agent.md guide(s) + the AGENTS.md/CLAUDE.md/
+      copilot pointer sections (only what rapid itself generated —
+      everything else is left alone)`,
+  routes: `routes <entry.ts> [--json]
+      every route: verb, path, surface and access. The entry exports
+      the Application (or a factory) as default/app`,
+  health: `health [url] [--path /healthz]
+      hit a running app's health path; exit 0 on 2xx`,
+  access: `access <entry.ts> [--fail-on-undeclared] [--json]
+      the access audit: every route and socket command with the
+      \`access\` it declares; an action with none is PUBLIC.
+      The entry exports the Application as for \`routes\`.
+      --fail-on-undeclared exits 1 when any action is public`,
+  sdk: `sdk <entry.ts> [--out ./sdk] [--name ClientName] [--strict-servers]
+      write a typed client for the app's HTTP API: a @tundralibs/restler
+      class with one method per route, arguments and replies validated
+      with @tundralibs/guardian. The entry exports the Application as
+      for \`routes\`.`,
+};
 
-  init [name] [--norm] [--ui] [--with bootstrap|pico] [--yes]
-        scaffold a new project (interactive unless --yes); both deno.json
-        and package.json are always written (no runtime prompt); always
-        writes AGENTS.md + CLAUDE.md (pointers) and rapid.agent.md +
-        rapid-pact.agent.md (the AI guide), plus rapid-ui.agent.md /
-        norm.agent.md when those layers are included
-  upgrade [--dir .]
-        bump @tundralibs/* dependencies to their latest release, and
-        refresh the generated .agent.md guide(s) + the AGENTS.md/CLAUDE.md/
-        copilot pointer sections (only what rapid itself generated —
-        everything else is left alone)
-  routes <entry.ts> [--json]
-        every route: verb, path, surface and access. The entry exports
-        the Application (or a factory) as default/app
-  health [url] [--path /healthz]
-        hit a running app's health path; exit 0 on 2xx
-  access <entry.ts> [--fail-on-undeclared] [--json]
-        the access audit: every route and socket command with the
-        \`access\` it declares; an action with none is PUBLIC.
-        The entry exports the Application as for \`routes\`.
-        --fail-on-undeclared exits 1 when any action is public
-  sdk <entry.ts> [--out ./sdk] [--name ClientName] [--strict-servers]
-        write a typed client for the app's HTTP API: a @tundralibs/restler
-        class with one method per route, arguments and replies validated
-        with @tundralibs/guardian. The entry exports the Application as
-        for \`routes\`.
+const HELP = `rapid <command> [--help]
+
+${Object.values(USAGE).join('\n').replace(/^/gm, '  ')}
 `;
 
 // Every command's flags that take no value; a flag that takes one stays out.
@@ -56,6 +61,8 @@ const SWITCHES = [
   'json',
   'fail-on-undeclared',
   'strict-servers',
+  'help',
+  'h',
 ];
 
 /** Parse args and dispatch. Returns the exit code. */
@@ -64,6 +71,10 @@ export function run(
 ): Promise<number> {
   const cmd = args._[0] as string | undefined;
   const rest: ParsedArgs = { ...args, _: args._.slice(1) };
+  if ((args.help || args.h) && cmd !== undefined && Object.hasOwn(USAGE, cmd)) {
+    console.log(`rapid ${USAGE[cmd]}`);
+    return Promise.resolve(0);
+  }
   switch (cmd) {
     case 'init':
       return initCommand(rest);
