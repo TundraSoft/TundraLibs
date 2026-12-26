@@ -170,7 +170,7 @@ export const describeCache = (cache: RapidRouteCache): string =>
   `${cache.seconds}s${(cache.key ?? []).map((b) => ` +${b.source}`).join('')}`;
 
 /** Key prefix for every entry of one action — what `invalidate({ prefix })` takes. */
-export const cachePrefix = (source: string): string => `rapid:${source}:`;
+const cachePrefix = (source: string): string => `rapid:${source}:`;
 
 /** What was already reported — one warning of a kind per route per process. */
 const warned = new Set<string>();
@@ -178,11 +178,45 @@ const warned = new Set<string>();
 /** The misses being filled right now, per store: key → what gets stored. */
 const FLIGHTS = new WeakMap<RapidCacheStore, Map<string, Promise<unknown>>>();
 
+/** One running miss: `stale` once an invalidation overtook it, `writing` while its reply goes to the store. */
+type Run = { id: string; stale: boolean; writing?: Promise<void> };
+
+/** Every miss running right now, per store — a caller that runs beside a flight included. */
+const RUNS = new WeakMap<RapidCacheStore, Set<Run>>();
+
+const runsOf = (store: RapidCacheStore): Set<Run> => {
+  let runs = RUNS.get(store);
+  if (runs === undefined) RUNS.set(store, runs = new Set());
+  return runs;
+};
+
 const flightsOf = (store: RapidCacheStore): Map<string, Promise<unknown>> => {
   let flights = FLIGHTS.get(store);
   if (flights === undefined) FLIGHTS.set(store, flights = new Map());
   return flights;
 };
+
+/**
+ * Drop every entry of `action`. A miss of it still running in this process
+ * read what is being invalidated: it stores nothing, and nobody joins it any
+ * more. One already writing is waited for, so the drop comes after it.
+ */
+export async function invalidateRoute(
+  store: RapidCacheStore,
+  action: string,
+): Promise<void> {
+  const prefix = cachePrefix(action);
+  const flights = flightsOf(store);
+  const writing: Promise<void>[] = [];
+  for (const run of runsOf(store)) {
+    if (!run.id.startsWith(prefix)) continue;
+    run.stale = true;
+    flights.delete(run.id);
+    if (run.writing !== undefined) writing.push(run.writing);
+  }
+  await Promise.all(writing);
+  await store.invalidate({ prefix });
+}
 
 /** A stored reply, with the state it was built from when it read any. */
 type Stored = { state?: { keys: (string | null)[]; digest: string } };
@@ -288,7 +322,8 @@ export async function cached<T>(
   try {
     return (await filling).value;
   } finally {
-    flights.delete(id);
+    // An invalidation may have let a newer flight take the place.
+    if (flights.get(id) === flight) flights.delete(id);
   }
 
   function warnOnce(about: string, message: string): void {
@@ -307,11 +342,25 @@ export async function cached<T>(
 
   /** Run `work`; `stored` is what was written under the key, if anything. */
   async function fill(): Promise<{ value: T; stored?: unknown }> {
+    const run: Run = { id, stale: false };
+    const runs = runsOf(store!);
+    runs.add(run);
+    try {
+      const { value, stored } = await produce();
+      if (stored === undefined || run.stale) return { value };
+      run.writing = write(stored);
+      await run.writing;
+      return run.stale ? { value } : { value, stored };
+    } finally {
+      runs.delete(run);
+    }
+  }
+
+  /** Run `work`; `stored` is what may be written under the key, if anything. */
+  async function produce(): Promise<{ value: T; stored?: unknown }> {
     if (!spec.checkReads) {
       const value = await work();
-      const projection = storable(value);
-      if (projection !== undefined) await write(projection);
-      return { value, stored: projection };
+      return { value, stored: storable(value) };
     }
     ctx._resetReads();
     let value: T;
@@ -385,7 +434,6 @@ export async function cached<T>(
         digest: await digestOf(reads.map(([, v]) => v)),
       },
     } satisfies Stored;
-    await write(stored);
     return { value, stored };
   }
 }

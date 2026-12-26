@@ -988,3 +988,52 @@ describe('rapid.cache: what the handler took from ctx.memo()', () => {
     asserts.assertEquals(writes, 2);
   });
 });
+
+describe('rapid.cache: an invalidation while a miss is running', () => {
+  it('the run it overtook stores nothing, and a later caller starts its own', async () => {
+    const app = await boot();
+    let db = 'old';
+    let runs = 0;
+    const gate = Promise.withResolvers<void>();
+    app.get('/x', { cache: { seconds: 60 } }, async () => {
+      const n = ++runs;
+      const value = db;
+      if (n === 1) await gate.promise;
+      return { content: { value, n } };
+    });
+    const first = get(app, '/x');
+    await sleep(5);
+    const joined = get(app, '/x');
+    await sleep(5);
+    db = 'new';
+    await app.invalidateCache('GET /x');
+    const later = get(app, '/x');
+    await sleep(5);
+    gate.resolve();
+    asserts.assertEquals(await (await later).json(), { value: 'new', n: 2 });
+    asserts.assertEquals(await (await first).json(), { value: 'old', n: 1 });
+    asserts.assertEquals((await (await joined).json()).value, 'new');
+    asserts.assertEquals((await (await get(app, '/x')).json()).value, 'new');
+  });
+
+  it('old data already on its way to the store does not outlive it', async () => {
+    const store = memoryStore();
+    const app = await boot('PRODUCTION', {
+      ...store,
+      write: async (...args) => {
+        await sleep(20);
+        await store.write(...args);
+      },
+    });
+    let db = 'old';
+    app.get('/x', { cache: { seconds: 60 } }, () => ({
+      content: { value: db },
+    }));
+    const first = get(app, '/x');
+    await sleep(5);
+    db = 'new';
+    await app.invalidateCache('GET /x');
+    await first;
+    asserts.assertEquals(await (await get(app, '/x')).json(), { value: 'new' });
+  });
+});

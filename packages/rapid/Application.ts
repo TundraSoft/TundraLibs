@@ -55,7 +55,6 @@ import {
   buildExporter,
   buildInvoker,
   buildState,
-  cachePrefix,
   COMPOSE_DEFAULTS,
   type ComposeLimits,
   type ComposePlan,
@@ -64,6 +63,7 @@ import {
   describeCache,
   djb2,
   ifNoneMatch,
+  invalidateRoute,
   isTemplate,
   joinPaths,
   mergeOptions,
@@ -993,7 +993,8 @@ export class Application<S extends RapidContextState = RapidContextState>
   /**
    * Drop every cached reply of one route (`'GET /orgs/:code:'`), whatever
    * version, params and key values it was stored under. What a write handler calls after it
-   * changed what a cached read answers.
+   * changed what a cached read answers. A run of the handler that started
+   * before the call, in this process, is not stored.
    *
    * `action` is the route as registered, `:params:` and all. A name no
    * route with `cache` has is a mistake: refused in DEVELOPMENT, one
@@ -1025,7 +1026,7 @@ export class Application<S extends RapidContextState = RapidContextState>
         this.log.warn(message, { action });
       }
     }
-    await this.__cache.invalidate({ prefix: cachePrefix(action) });
+    await invalidateRoute(this.__cache, action);
   }
 
   /**

@@ -75,8 +75,8 @@ export {
   assertRouteCache,
   cached,
   type CacheHost,
-  cachePrefix,
   describeCache,
+  invalidateRoute,
   storableReply,
 } from './cache.ts';
 export { memoryStore } from './memoryStore.ts';
