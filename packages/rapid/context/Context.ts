@@ -40,6 +40,13 @@ export type ContextInit = {
   requestId?: string;
 };
 
+/** A copy that keeps the prototype, which holds the app's keys under `stateMode: 'PROTOTYPE'`. */
+const shallowCopy = <T extends object>(state: T): T =>
+  Object.create(
+    Object.getPrototypeOf(state),
+    Object.getOwnPropertyDescriptors(state),
+  );
+
 /**
  * The abstract per-invocation context. Constructed by the transport for
  * its type; carries the application reference — config flows through
@@ -88,7 +95,7 @@ export abstract class Context<
   private __loadState(): S {
     if (this.__state === undefined) {
       this.__state = this.app.state;
-      this.__stateBase = { ...(this.__state as Record<string, unknown>) };
+      this.__stateBase = shallowCopy(this.__state);
     }
     return this.__state;
   }
@@ -188,19 +195,14 @@ export abstract class Context<
   /**
    * This invocation as another action sees it: the same identity and marks,
    * a shallow copy of the state, a memo that falls back to this one, and a
-   * reply of its own. The copy keeps the prototype, which holds the app's
-   * keys under `stateMode: 'PROTOTYPE'`, and `__stateBase` stays this
-   * invocation's, so what its middleware set still counts as per request.
+   * reply of its own. `__stateBase` stays this invocation's, so what its middleware set still counts as per request.
    * @internal
    */
   protected _fork(action: string): this {
     const state = this.__loadState();
     return Object.assign(Object.create(this), {
       action,
-      __state: Object.create(
-        Object.getPrototypeOf(state),
-        Object.getOwnPropertyDescriptors(state),
-      ),
+      __state: shallowCopy(state),
       __memo: undefined,
       __outerMemo: this.__memo ??= new Map(),
       _status: 200,

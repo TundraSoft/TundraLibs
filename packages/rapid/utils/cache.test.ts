@@ -795,7 +795,7 @@ describe('rapid.cache: state the reply was built from', () => {
 
   it('a value written inside a default state value is never served to a caller with another one', async () => {
     for (const mode of MODES) {
-      for (const stateMode of ['CLONE', 'SHARE'] as const) {
+      for (const stateMode of ['CLONE', 'PROTOTYPE', 'SHARE'] as const) {
         const app = await stateApp(mode, stateMode);
         app.use((ctx, next) => {
           if (ctx.type === 'HTTP') {
@@ -834,6 +834,35 @@ describe('rapid.cache: state the reply was built from', () => {
         const before = runs;
         await ask(app, '/me', 'alice');
         asserts.assertEquals(runs, before);
+      }
+    }
+  });
+
+  it('a handler that reads the default state is cached in every stateMode, and a key written over it is per request', async () => {
+    for (const mode of MODES) {
+      for (const stateMode of ['CLONE', 'PROTOTYPE', 'SHARE'] as const) {
+        const app = await stateApp(mode, stateMode);
+        let runs = 0;
+        app.get('/app', { cache: { seconds: 60 } }, (ctx) => ({
+          content: { id: ctx.state.user.id, n: ctx.state.db.n(), r: ++runs },
+        }));
+        app.get('/over', { cache: { seconds: 60 } }, (ctx, next) => {
+          ctx.state.user = { id: 'own' };
+          return next();
+        }, (ctx) => ({
+          content: { id: (ctx.state as State).user.id, r: ++runs },
+        }));
+        for (const _ of [1, 2]) {
+          const reply = await ask(app, '/app');
+          asserts.assertEquals(
+            await reply.json(),
+            { id: null, n: 1, r: 1 },
+            `${mode} ${stateMode}`,
+          );
+        }
+        const over = await (await ask(app, '/over')).json();
+        if (mode === 'PRODUCTION') asserts.assertEquals(over.id, 'own');
+        else asserts.assertStringIncludes(over.message, "state('user')");
       }
     }
   });
