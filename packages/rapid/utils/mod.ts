@@ -141,6 +141,7 @@ export {
   type OpenApiSecurityScheme,
   type OpenApiSecuritySchemes,
   type OpenApiServer,
+  toOpenApiPath,
 } from './buildOpenApi.ts';
 export { pickEncoding } from './pickEncoding.ts';
 export { assertRedirectTarget } from './redirectTarget.ts';

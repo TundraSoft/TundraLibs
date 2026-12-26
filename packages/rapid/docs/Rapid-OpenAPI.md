@@ -124,7 +124,9 @@ A per-viewer reference is `openapi({ expose: 'ALL', filter: 'access' })`:
 every operation carries its route's `x-access`, the binding judges it for
 the requesting caller, and what a viewer reads is exactly what they may
 call — a public spec no longer publishes the permission catalogue, and the
-app stops cutting the document by hand.
+app stops cutting the document by hand. Either `filter` also drops the tags,
+`x-tagGroups` entries and `x-compose` parts that no remaining operation uses; a
+part whose route is not a visible `GET` operation is left out.
 
 Things the assembler decides for you:
 

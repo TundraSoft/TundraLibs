@@ -19,6 +19,7 @@ import {
   type OpenApiInfo,
   type OpenApiSecuritySchemes,
   type OpenApiServer,
+  toOpenApiPath,
 } from '../utils/mod.ts';
 import type {
   RapidContextState,
@@ -177,9 +178,10 @@ const HTTP_METHODS = new Set([
 
 /**
  * The document cut for one viewer: every operation `filter` declines is
- * dropped, a path left with no operations goes with it. A COPY — the
- * cached document is shared by every request. Shared by `openapi()` and
- * `docs()`.
+ * dropped, a path left with no operations goes with it, and so does a tag,
+ * a tag-group entry or a composed part no remaining operation uses. A
+ * COPY — the cached document is shared by every request. Shared by
+ * `openapi()` and `docs()`.
  *
  * @throws {RapidError} RAPID_CONFIG for `'access'` on an app with no
  *   auth binding.
@@ -235,7 +237,54 @@ export async function filterOpenApi<S extends RapidContextState>(
     }
     if (Object.keys(kept).some((k) => HTTP_METHODS.has(k))) paths[path] = kept;
   }
-  return { ...doc, paths };
+  return pruneUnused(doc, paths);
+}
+
+/**
+ * `doc` over the viewer's `paths`, without the tags, tag-group entries and
+ * `x-compose` parts that only a dropped operation used.
+ */
+function pruneUnused(
+  doc: Record<string, unknown>,
+  paths: Record<string, Record<string, unknown>>,
+): Record<string, unknown> {
+  const used = new Set<string>();
+  for (const item of Object.values(paths)) {
+    for (const [key, value] of Object.entries(item)) {
+      if (!HTTP_METHODS.has(key)) continue;
+      const op = value as Record<string, unknown>;
+      for (const tag of (op.tags ?? []) as string[]) used.add(tag);
+      const parts = op['x-compose'] as
+        | Record<string, { route: string }>
+        | undefined;
+      if (parts === undefined) continue;
+      const { 'x-compose': _all, ...rest } = op;
+      const visible = Object.entries(parts).filter(([, part]) =>
+        paths[toOpenApiPath(part.route).path]?.get !== undefined
+      );
+      item[key] = visible.length === 0
+        ? rest
+        : { ...rest, 'x-compose': Object.fromEntries(visible) };
+    }
+  }
+  const {
+    tags = [],
+    'x-tagGroups': groups = [],
+    ...rest
+  } = doc as {
+    tags?: { name: string }[];
+    'x-tagGroups'?: { name: string; tags: string[] }[];
+  };
+  const keptTags = tags.filter((tag) => used.has(tag.name));
+  const keptGroups = groups
+    .map((g) => ({ name: g.name, tags: g.tags.filter((t) => used.has(t)) }))
+    .filter((g) => g.tags.length > 0);
+  return {
+    ...rest,
+    ...(keptTags.length > 0 ? { tags: keptTags } : {}),
+    ...(keptGroups.length > 0 ? { 'x-tagGroups': keptGroups } : {}),
+    paths,
+  };
 }
 
 /**

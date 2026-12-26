@@ -123,6 +123,8 @@ cron.start();
   address; an IPv4-mapped address is keyed as IPv4. With `server.trustProxy`
   off, private and loopback clients are keyed by their socket peer instead of
   sharing `'unknown'`.
+- **A filtered API document** (`openapi`/`docs` with `filter`) also drops the
+  tags, `x-tagGroups` entries and `x-compose` parts no visible operation uses.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
 - **`server.versioning.default` is only for a request without a version.** A

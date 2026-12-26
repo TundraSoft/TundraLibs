@@ -189,7 +189,10 @@ export function assertSecuritySchemes(
 /** Declared when a route names it in `security`, unless the app declares its own. */
 const BEARER_AUTH = { type: 'http', scheme: 'bearer' } as const;
 
-const toOpenApiPath = (path: string): { path: string; params: string[] } => {
+/** A route path as the document spells it, with the params it names. */
+export const toOpenApiPath = (
+  path: string,
+): { path: string; params: string[] } => {
   const params: string[] = [];
   const converted = path.replace(/:([^:/]+):/g, (_, name: string) => {
     params.push(name);

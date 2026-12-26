@@ -286,6 +286,61 @@ describe('rapid.endpoints', () => {
     await unbound.stop();
   });
 
+  it('filter: drops the tags, tag groups and composed parts only hidden operations used', async () => {
+    const app = await make();
+    app.auth({
+      authenticate: () => undefined,
+      authorize: () => false,
+    });
+    const reply = () => ({ content: {} });
+    app.group('/shop', {
+      openapi: {
+        module: { name: 'shop', namespace: 'public', description: 'Shop' },
+      },
+    }).get('/items', reply);
+    app.group('/fraud', {
+      openapi: {
+        module: { name: 'fraud', namespace: 'internal', description: 'Secret' },
+      },
+    }).get('/:id:', { access: 'admin' }, reply);
+    app.get('/audit', {
+      access: 'admin',
+      openapi: { tags: ['audit'], module: { namespace: 'public' } },
+    }, reply);
+    app.get('/page/:id:', {
+      compose: { items: '/shop/items', fraud: '/fraud/:id:' },
+      openapi: { tags: [] },
+    }, reply);
+    app.get('/only/:id:', {
+      compose: { fraud: { route: '/fraud/:id:' } },
+      openapi: { tags: [] },
+    }, reply);
+    app.get('/openapi.json', openapi({ expose: 'ALL', filter: 'access' }));
+    app.get('/all.json', openapi({ expose: 'ALL' }));
+    const read = async (path: string) =>
+      await (await app.fetch(new Request(`http://app${path}`))).json();
+    try {
+      const doc = await read('/openapi.json');
+      asserts.assertEquals(doc.tags, [{ name: 'shop', description: 'Shop' }]);
+      asserts.assertEquals(doc['x-tagGroups'], [
+        { name: 'public', tags: ['shop'] },
+      ]);
+      asserts.assertEquals(doc.paths['/page/{id}'].get['x-compose'], {
+        items: { route: '/shop/items' },
+      });
+      asserts.assertEquals('x-compose' in doc.paths['/only/{id}'].get, false);
+      // The shared cached document keeps everything.
+      const all = await read('/all.json');
+      asserts.assertEquals(all.tags.length, 3);
+      asserts.assertEquals(
+        Object.keys(all.paths['/page/{id}'].get['x-compose']),
+        ['items', 'fraud'],
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('openapi(): ?version filters per version, plain serves all, cache-hit is byte-identical', async () => {
     const app = await make();
     app.route('GET', '/v1/thing', { version: 'v1' }, () => ({ content: {} }));
