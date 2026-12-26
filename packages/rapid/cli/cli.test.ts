@@ -1144,6 +1144,31 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
   });
 });
 
+describe('rapid.cli routes — through the dispatcher', () => {
+  it('prints the table of the entry it is given and exits 0', async () => {
+    const dir = await makeTempDir({ prefix: 'rapid-cli-routes-run-' });
+    const entry = `${dir}/entry.mts`;
+    const application = new URL('../Application.ts', import.meta.url).href;
+    await writeTextFile(
+      entry,
+      [
+        `import { Application } from '${application}';`,
+        `export const app = await Application.initialize({ name: 'cli-routes-run', logger: { handlers: [] } });`,
+        `app.get('/open', () => ({ content: 'o' }));`,
+      ].join('\n'),
+    );
+    try {
+      asserts.assertEquals(await rapid('routes', entry), {
+        code: 0,
+        out: 'VERB  PATH   SURFACE  ACCESS\nGET   /open  both     public',
+        err: '',
+      });
+    } finally {
+      await removeDir(dir, { recursive: true });
+    }
+  });
+});
+
 describe('rapid.cli routes — an entry that cannot be loaded', () => {
   it('prints why', async () => {
     const dir = await makeTempDir({ prefix: 'rapid-cli-routes-bad-' });
@@ -1269,5 +1294,29 @@ describe('rapid.cli help and missing answers', () => {
   it('init still reads an answer piped in before stdin closes', async () => {
     const run = await withStdin(['shop@x\n'], () => rapid('init'));
     asserts.assertStringIncludes(run.err, "invalid project name 'shop@x'");
+  });
+
+  it('init scaffolds what the typed answers chose, an empty line taking the default', async () => {
+    const tmp = await makeTempDir({ prefix: 'rapid-init-typed-' });
+    try {
+      // Asked in this order: name, norm, ui. Both layers default to no.
+      for (
+        const { typed, norm, ui } of [
+          { typed: ['one\n', 'y\n', 'n\n'], norm: true, ui: false },
+          { typed: ['two\n', '\n', 'y\n'], norm: false, ui: true },
+        ]
+      ) {
+        const code = await withStdin(
+          typed,
+          () => initCommand({ _: [] }, tmp, pinned, quiet),
+        );
+        asserts.assertEquals(code, 0);
+        const root = `${tmp}/${typed[0]!.trim()}`;
+        asserts.assertEquals(await pathExists(`${root}/db.ts`), norm);
+        asserts.assertEquals(await pathExists(`${root}/views/mod.ts`), ui);
+      }
+    } finally {
+      await removeDir(tmp, { recursive: true });
+    }
   });
 });
