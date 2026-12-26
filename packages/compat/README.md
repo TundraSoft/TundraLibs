@@ -298,6 +298,10 @@ CLI argument access and parsing, terminal info, line-based prompts, and
 in-place display widgets (progress bar, spinner). Each piece is small
 and standalone — pull just what you need.
 
+`argv` reads a plain token after a flag as that flag's value. Name your switches in
+`argv(input, { boolean: ['norm'] })` so that one placed before a positional
+argument does not swallow it.
+
 ```typescript
 import {
   argv,

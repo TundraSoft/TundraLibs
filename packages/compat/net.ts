@@ -317,6 +317,12 @@ async function _denoWriteAll(
 }
 
 /**
+ * Unread bytes a wrapped Node socket buffers before it is paused; Node's own
+ * stream default.
+ */
+const SOCKET_HIGH_WATER_MARK = 64 * 1024;
+
+/**
  * Wraps a Node.js-style socket into a Connection interface.
  * @internal
  */
@@ -331,20 +337,34 @@ function wrapNodeSocket(socket: any): Connection {
   //   2. 'data'/'end' fire once; a chunk or EOF arriving between two
   //      read() calls was dropped, so the next read() hung forever.
   // Durable listeners buffer whatever arrives and hand it to read()
-  // whether or not a read() is currently waiting.
+  // whether or not a read() is currently waiting. Past
+  // SOCKET_HIGH_WATER_MARK unread bytes the socket is paused, so a peer
+  // that outpaces the reader fills the kernel buffers, not this process.
   const chunks: Uint8Array[] = [];
+  let buffered = 0;
+  let paused = false;
   let ended = false;
   let socketError: Error | undefined;
   let waiting:
     | { resolve: (v: Uint8Array | null) => void; reject: (e: Error) => void }
     | undefined;
 
+  const take = (): Uint8Array => {
+    const chunk = chunks.shift()!;
+    buffered -= chunk.byteLength;
+    if (paused && buffered < SOCKET_HIGH_WATER_MARK) {
+      paused = false;
+      socket.resume();
+    }
+    return chunk;
+  };
+
   const deliver = () => {
     if (!waiting) return;
     const w = waiting;
     if (chunks.length > 0) {
       waiting = undefined;
-      w.resolve(chunks.shift()!);
+      w.resolve(take());
     } else if (socketError) {
       waiting = undefined;
       w.reject(socketError);
@@ -356,8 +376,14 @@ function wrapNodeSocket(socket: any): Connection {
 
   // deno-lint-ignore no-explicit-any
   socket.on('data', (data: any) => {
-    chunks.push(new Uint8Array(data));
+    const chunk = new Uint8Array(data);
+    chunks.push(chunk);
+    buffered += chunk.byteLength;
     deliver();
+    if (!paused && buffered >= SOCKET_HIGH_WATER_MARK) {
+      paused = true;
+      socket.pause();
+    }
   });
   socket.on('end', () => {
     ended = true;
@@ -375,7 +401,7 @@ function wrapNodeSocket(socket: any): Connection {
       return new Promise<Uint8Array | null>((resolve, reject) => {
         // Drain buffered state before parking — data/end/error may already
         // have arrived (before this read(), or between reads).
-        if (chunks.length > 0) return resolve(chunks.shift()!);
+        if (chunks.length > 0) return resolve(take());
         if (socketError) return reject(socketError);
         if (ended) return resolve(null);
         waiting = { resolve, reject };

@@ -97,7 +97,14 @@ type ParsedArgs = {
   [key: string]: ArgValue | ArgValue[]; // flag values; arrays for repeats
 };
 
-function argv(input?: readonly string[]): ParsedArgs;
+type ArgvOptions = {
+  boolean?: readonly string[]; // switches, named without dashes
+};
+
+function argv(
+  input?: readonly string[],
+  options?: ArgvOptions,
+): ParsedArgs;
 ```
 
 **Supported shapes:**
@@ -113,6 +120,20 @@ function argv(input?: readonly string[]): ParsedArgs;
 | `['--id=abc123']`              | `{ _: [], id: 'abc123' }` (no coerce)    |
 | `['--inc', 'a', '--inc', 'b']` | `{ _: [], inc: ['a', 'b'] }` (repeated)  |
 | `['foo', 'bar']`               | `{ _: ['foo', 'bar'] }` (positional)     |
+
+**Boolean flags:** the parser cannot tell a switch from a flag that takes a
+value, so a switch before a positional swallows it. List switches in
+`options.boolean` by name, without dashes. The bare form of a listed flag is
+`true` and the next token is parsed on its own. `--name=true` and
+`--name=false` give booleans; any other `=value` is parsed as usual.
+
+```typescript
+import { argv } from '@tundralibs/compat/cli';
+
+argv(['init', '--norm', 'shop']); // => { _: ['init'], norm: 'shop' }
+argv(['init', '--norm', 'shop'], { boolean: ['norm'] });
+// => { _: ['init', 'shop'], norm: true }
+```
 
 **Not supported (out of scope):**
 
