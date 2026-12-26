@@ -61,11 +61,10 @@ shipped in a different shape from the middleware pinned on 2026-09-08.
 
 From the 2026-11-15 review; none designed yet.
 
-- **Shared-store adapters** — the route cache, `rateLimit`, `session` and
-  `idempotency` each take hooks, and a multi-replica app writes a
-  `@tundralibs/cacher` adapter for each by hand. The in-memory defaults
-  are per replica. Ship ready-made adapters, including an invalidation by
-  prefix that does not clear the whole store.
+- **Invalidation by prefix on a shared store** — `app.invalidateCache()`
+  asks the store to drop one route's entries. `@tundralibs/cacher` cannot
+  delete by prefix, so the documented wiring clears the whole store. Needs
+  that operation in cacher.
 - **Secret rotation** — `secret` is one string, so replacing it
   invalidates every session, CSRF token and signed cookie at once. Accept
   previous secrets for verification.

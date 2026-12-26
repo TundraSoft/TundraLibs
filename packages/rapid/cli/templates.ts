@@ -771,9 +771,10 @@ using it — do not guess.
   }\`, then a translator (\`PostgresTranslator\`) renders it. Reach for \`norm\`
   first.
 - **Caching — \`@tundralibs/cacher\`.** Swappable backends: \`const cache =
-  Cacher.create('MEMORY', 'my-cache', { defaultExpiry: 300 })\` (or \`'REDIS'\`,
-  \`'MEMCACHED'\`, or \`'WORKERS_KV'\` with \`{ binding: env.KV }\` in a Cloudflare
-  Worker; the options bag is REQUIRED, \`defaultExpiry\` in seconds); \`await cache.set(key, value)\`, \`await cache.get<T>(key)\`,
+  Cacher.create('my-cache', 'memory:///', { defaultExpiry: 300 })\` (or
+  \`redis://host:6379/0\`, \`memcached://host:11211\`, or \`kv:///\` with
+  \`{ binding: env.KV }\` in a Cloudflare Worker; \`defaultExpiry\` in seconds);
+  \`await cache.set(key, value)\`, \`await cache.get<T>(key)\`,
   \`has\`, \`delete\`, \`clear\`. Same API across backends, so start in-memory and
   switch by config. rapid's \`session()\`/\`rateLimit()\`/\`idempotency()\` take
   persistence \`hooks\` (\`getSession\`/\`saveSession\`/\`deleteSession\`/

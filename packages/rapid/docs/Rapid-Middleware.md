@@ -559,6 +559,56 @@ exceeds the cap. Behind pact `encryption` the raw body is the JWE ciphertext,
 which changes on every encryption — an encrypted client's retry is a 422, not
 a replay; keep `idempotency()` off encrypted routes.
 
+## A shared store with cacher
+
+`@tundralibs/cacher` has every operation the three stateful middlewares' hooks
+ask for, so a shared backend is a few lines each. One cacher, three key
+prefixes:
+
+```ts
+import { Cacher } from '@tundralibs/cacher'; // deno add @tundralibs/cacher
+import type {
+  IdempotencyHooks,
+  IdempotencyRecord,
+  RateLimitHooks,
+  SessionHooks,
+  SessionRecord,
+} from '@tundralibs/rapid/middlewares';
+
+const store = Cacher.create('app', 'redis://cache.internal:6379/0');
+
+export const sessionHooks: SessionHooks = {
+  getSession: (id) => store.get<SessionRecord>(`sess:${id}`),
+  saveSession: (id, record, ttl) =>
+    store.set(`sess:${id}`, record, { expiry: ttl }),
+  deleteSession: (id) => store.delete(`sess:${id}`),
+};
+
+export const rateLimitHooks: RateLimitHooks = {
+  // One counter per clock-aligned window: counting is one atomic call.
+  async increment(key, window) {
+    const slot = Math.floor(Date.now() / 1000 / window);
+    const count = await store.increment(`rate:${key}:${slot}`, 1, {
+      expiry: window,
+    });
+    return { count, resetAt: (slot + 1) * window * 1000 };
+  },
+};
+
+export const idempotencyHooks: IdempotencyHooks = {
+  getRecord: (key) => store.get<IdempotencyRecord>(`idem:${key}`),
+  claim: (key, record, ttl) =>
+    store.add(`idem:${key}`, record, { expiry: ttl }),
+  saveRecord: (key, record, ttl) =>
+    store.set(`idem:${key}`, record, { expiry: ttl }),
+  release: (key) => store.delete(`idem:${key}`),
+};
+```
+
+Hand each to its factory as `hooks`. The rate window is aligned to the clock,
+so a key's first window can be shorter than `window`. The Workers KV engine has
+no `add` or `increment`: only the session hooks work there.
+
 ## timeout
 
 `timeout(seconds)` — a deadline on everything registered after it, on every

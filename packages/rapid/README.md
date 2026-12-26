@@ -380,15 +380,19 @@ header; PRODUCTION never sends it, as it tells any client what is cached.
 `x-cache`. A store bound to nothing a route needs is fine; a route with
 `cache` and no `app.cache()` is `RAPID_CACHE_UNBOUND` at boot.
 
-```ts ignore
-import { Cacher } from '@tundralibs/cacher';
+```ts
+import { Cacher } from '@tundralibs/cacher'; // deno add @tundralibs/cacher
+import type { Application } from '@tundralibs/rapid';
 
-const cacher = Cacher.create('REDIS', 'replies', { host: 'cache.internal' });
+declare const app: Application;
+
+const cacher = Cacher.create('replies', 'redis://cache.internal:6379/0');
 app.cache({
   read: (key) => cacher.get(key),
   write: (key, value, seconds) => cacher.set(key, value, { expiry: seconds }),
+  // cacher cannot delete by prefix: dropping one route's entries drops them all.
   invalidate: (target) =>
-    typeof target === 'string' ? cacher.delete(target) : cacher.clear(), // or a prefix scan
+    typeof target === 'string' ? cacher.delete(target) : cacher.clear(),
 });
 ```
 
@@ -449,7 +453,8 @@ purpose per hook — `session`'s `getSession`/`saveSession`/`deleteSession`,
 over redis/cacher the moment you scale out, and bound that store yourself
 (of the bundled defaults, `rateLimit` caps distinct keys at `maxKeys` and
 `idempotency` at `maxRecords`; `session` caps live sessions at
-`maxSessions`).
+`maxSessions`). All three over one cacher:
+[docs/Rapid-Middleware.md](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Middleware#a-shared-store-with-cacher).
 
 How the onion runs — `next()`'s contract, short-circuiting, post-processing,
 which headers survive an error, and how to write your own factory — is the
