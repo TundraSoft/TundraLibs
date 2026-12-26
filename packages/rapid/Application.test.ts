@@ -254,6 +254,35 @@ describe('rapid.Application', () => {
       }
       asserts.assertEquals(closed, 1);
     });
+
+    it('stop() during the boot waits for it, then closes the listener it opened', async () => {
+      const app = await Application.initialize({
+        name: 'stop-in-boot',
+        logger: { handlers: [] },
+        server: { port: 0, hostname: '127.0.0.1' },
+      });
+      const seen: string[] = [];
+      let port: number | null = null;
+      app.on('start', () => {
+        port = app.port;
+        seen.push('start');
+      });
+      app.on('stop', () => seen.push('stop'));
+      const starting = app.start();
+      await app.stop();
+      await starting;
+      try {
+        asserts.assertEquals(seen, ['start', 'stop']);
+        asserts.assertEquals(app.running, false);
+        asserts.assert(
+          port !== null,
+          'the listener opened after stop() had let go of it',
+        );
+        await asserts.assertRejects(() => fetch(`http://127.0.0.1:${port}/`));
+      } finally {
+        await app.stop();
+      }
+    });
   });
 
   describe('upload temp dir ownership (resource leak)', () => {

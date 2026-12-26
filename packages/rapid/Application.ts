@@ -2528,13 +2528,14 @@ export class Application<S extends RapidContextState = RapidContextState>
    * by all of them. A nuclear process-exit backstop is armed for each of the
    * two — `shutdownTimeout` plus a 10% grace, unref'd so it cannot hold the
    * loop open — to guarantee exit if the drain's own force-close or a hook
-   * itself wedges. Memoised: a second `stop()` arriving during the
+   * itself wedges. A `stop()` during the boot waits for {@link start} to
+   * settle first. Memoised: a second `stop()` arriving during the
    * drain (SIGTERM and SIGINT both bound to it, a supervisor calling twice)
    * joins the in-progress teardown instead of removing the uploads dir and
    * running the hooks under the requests still draining.
    */
   public stop(): Promise<this> {
-    return this.__stopping ??= this.__stop().finally(() => {
+    return this.__stopping ??= this.__stop(this.__starting).finally(() => {
       this.__stopping = undefined;
     });
   }
@@ -2561,8 +2562,9 @@ export class Application<S extends RapidContextState = RapidContextState>
     }
   }
 
-  /** The single-flight body of {@link stop}. */
-  private async __stop(): Promise<this> {
+  /** The single-flight body of {@link stop}; `boot` is the start() in flight. */
+  private async __stop(boot?: Promise<this>): Promise<this> {
+    if (boot !== undefined) await boot.catch(() => {});
     for (const detach of this.__signalDetach.splice(0)) detach();
     // `__stopped` is set when teardown COMPLETES, on both paths below — not
     // at entry: during the drain the app must keep answering (ready()
