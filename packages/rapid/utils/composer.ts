@@ -77,7 +77,7 @@ const configError = (
 const paramsOf = (path: string): string[] =>
   [...path.matchAll(PATH_PARAM)].map((match) => match[1]!);
 
-/** The GET route at `path`, as a request for `version` would find it. */
+/** The GET route at `path` for a page of `version`: it, `fallback`, unversioned. */
 function findPart(
   routes: readonly RapidRouteEntry[],
   path: string,

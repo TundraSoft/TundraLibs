@@ -58,7 +58,8 @@ route middleware are yours. Two consequences worth knowing:
   UI infrastructure (`uiOnly`), so it exists on the ui surface only. Prefix the probe paths the way
   your platform expects — nothing is reserved.
 - **Versioning.** A versioned app resolves these routes like any other
-  (exact → default → unversioned). Mount them unversioned unless you want
+  (exact → unversioned, with `versioning.default` as the version of a
+  request that carries none). Mount them unversioned unless you want
   `/v2/healthz` to exist.
 
 ## `health()` — liveness

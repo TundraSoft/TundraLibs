@@ -118,6 +118,9 @@ cron.start();
   to be an empty 204 on a plain route.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
+- **`server.versioning.default` is only for a request without a version.** A
+  version that is sent and has no route at the path used to be answered by the
+  default version; it is now a 404, or the unversioned route when there is one.
 
 ---
 

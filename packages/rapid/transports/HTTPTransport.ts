@@ -157,7 +157,6 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   protected override _spanKind = SpanKind.SERVER;
   private __server?: WebServer<SocketData>;
   private readonly __router = new RadRouter<PreparedRoute<S>>({
-    defaultVersion: this._app.option('server')?.versioning?.default,
     // The trailing-slash policy lives in the ROUTER (registration + lookup);
     // rapid only pre-strips the request path so path-mode versioning sees
     // the canonical form. Passing it through is what makes `false` real.

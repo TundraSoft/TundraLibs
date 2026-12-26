@@ -1,10 +1,10 @@
 /**
  * @fileoverview Extract the API version from a request per the configured
  * versioning `mode` — the ONE place the three modes (header / accept /
- * path) are read. Returns the version (or `undefined` — the router applies
- * its default → unversioned fallback) and, for `path` mode, the pathname
- * with the version segment stripped so everything downstream sees a clean
- * path.
+ * path) are read. Returns the version the request carries, or `default` when
+ * it carries none (or `undefined` — the router then takes the unversioned
+ * slot) and, for `path` mode, the pathname with the version segment stripped
+ * so everything downstream sees a clean path.
  *
  * @module
  */
@@ -59,7 +59,7 @@ export function resolveVersion(
     const match = vendor === ''
       ? null
       : compile(`vnd\\.${escapeRegExp(vendor)}\\.([^+;\\s]+)`).exec(accept);
-    return { version: match?.[1], pathname };
+    return { version: match?.[1] ?? config.default, pathname };
   }
 
   if (mode === 'path') {
@@ -74,12 +74,14 @@ export function resolveVersion(
         pathname: rest === '' ? '/' : rest.startsWith('/') ? rest : `/${rest}`,
       };
     }
-    return { version: undefined, pathname };
+    return { version: config.default, pathname };
   }
 
   // header (default)
   return {
-    version: headers.get(config.identifier ?? 'x-api-version') ?? undefined,
+    // An empty header carries no version.
+    version: headers.get(config.identifier ?? 'x-api-version') ||
+      config.default,
     pathname,
   };
 }
