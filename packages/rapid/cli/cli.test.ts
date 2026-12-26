@@ -1078,6 +1078,37 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
     },
   });
 
+  it({
+    name: 'every generated variant passes `deno fmt --check` as written',
+    bun: false,
+    node: false,
+    fn: async () => {
+      for (const answers of SCAFFOLD_VARIANTS) {
+        const dir = await makeTempDir({ prefix: 'rapid-scaffold-fmt-' });
+        try {
+          await writeScaffold(
+            dir,
+            scaffold(answers, '1.0.0'),
+            answers.vendorCss,
+          );
+          const out = await new Deno.Command(Deno.execPath(), {
+            args: ['fmt', '--check'],
+            cwd: dir,
+            stdout: 'piped',
+            stderr: 'piped',
+          }).output();
+          asserts.assertEquals(
+            out.code,
+            0,
+            `${answers.name}: ${new TextDecoder().decode(out.stderr)}`,
+          );
+        } finally {
+          await removeDir(dir, { recursive: true });
+        }
+      }
+    },
+  });
+
   it('initCommand rejects a name that would corrupt the generated YAML/JSON/TS', async () => {
     const tmp = await makeTempDir({ prefix: 'rapid-init-name-' });
     try {

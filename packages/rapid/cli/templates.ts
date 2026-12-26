@@ -337,7 +337,8 @@ const DENO_JSON = `{
   },
   "fmt": {
     "singleQuote": true,
-    "proseWrap": "preserve"
+    "proseWrap": "preserve",
+    "exclude": [{{normFmtExclude}}"public/vendor/"]
   }
 }
 `;
@@ -850,6 +851,7 @@ cookie; \`/__rapid/live.js\` (channels over \`/ws\`) and \`/__rapid/history.js\`
 \`?v=\` URLs via \`view.asset()\`).
 
 Already built — use these instead of writing your own:
+
 - **Forms:** \`const f = await formState(Schema, body, { omit: ['password']
   }); if (!f.ok) return { content: f.error };\` — per-field messages and
   re-fill values from a guardian failure (\`omit\` keeps credentials out).
@@ -1143,7 +1145,7 @@ export const CoreShell = template<RapidCoreData>((d, view) =>
   htmlDocument({
     title: d.title ?? '{{name}}',
     meta: d.meta,
-    head: html\`{{vendorLink}}<link rel="stylesheet" href="\${
+{{vendorFmt}}    head: html\`{{vendorLink}}<link rel="stylesheet" href="\${
       view.asset('/public/site.css')
     }">\${d.head}\`,
     body: html\`\${d.body}<script src="\${view.runtimePath}"></script>\`,
@@ -1224,13 +1226,18 @@ function normScaffoldVars(
   normVersions?: { norm: string | null; utils: string | null },
 ): Pick<
   Record<string, string>,
-  'checkTargets' | 'normDenoImports' | 'normPackageDeps' | 'aiNorm'
+  | 'checkTargets'
+  | 'normDenoImports'
+  | 'normPackageDeps'
+  | 'normFmtExclude'
+  | 'aiNorm'
 > {
   if (!answers.norm) {
     return {
       checkTargets: 'main.ts',
       normDenoImports: '',
       normPackageDeps: '',
+      normFmtExclude: '',
       aiNorm: '',
     };
   }
@@ -1247,6 +1254,8 @@ function normScaffoldVars(
     }",\n    "@tundralibs/utils": "npm:@jsr/tundralibs__utils${
       spec(normVersions?.utils)
     }"`,
+    // @tundralibs/norm's text, copied as it is.
+    normFmtExclude: '"norm.agent.md", ',
     aiNorm: AI_GUIDE_LINK,
   };
 }
@@ -1266,6 +1275,10 @@ function addUiFiles(
       ? `<link rel="stylesheet" href="\${
           view.asset('/public/vendor/${answers.vendorCss}')
         }">`
+      : '',
+    // Two links overflow the line, and `deno fmt` would rewrite the markup.
+    vendorFmt: answers.vendorCss !== undefined
+      ? '    // deno-fmt-ignore\n'
       : '',
   };
   files['views/core.ts'] = render(VIEWS_CORE, uiVars);
