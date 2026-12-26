@@ -2538,7 +2538,8 @@ export class Application<S extends RapidContextState = RapidContextState>
   /**
    * Stop the server. `shutdownTimeout` is the graceful-drain window:
    * the HTTP server drains in-flight requests for up to that long, then
-   * force-closes the rest (see {@link HTTPTransport.stop}). The
+   * force-closes the rest on Bun and Node. Deno has no force-close: a
+   * handler still running then carries on beside the hooks. The
    * {@link onStop} hooks then have a `shutdownTimeout` of their own, shared
    * by all of them. A nuclear process-exit backstop is armed for each of the
    * two — `shutdownTimeout` plus a 10% grace, unref'd so it cannot hold the

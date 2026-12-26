@@ -845,16 +845,24 @@ A signing feature used without a configured `secret` fails loudly with
 
 `app.stop()` drains in-flight HTTP requests before closing. `shutdownTimeout`
 (seconds, an integer from 1 to 30; default `25`) is the drain window: in-flight
-requests get up to that long to finish, then whatever is left is force-closed —
-WebSockets don't drain, so they are held to the deadline and then dropped. The
-`app.onStop(hook)` hooks run after the drain, last registered first, and share
-a full `shutdownTimeout` of their own, so a stop can take twice the window. A
-process-exit backstop (`shutdownTimeout × 1.1`, unref'd) is armed for the drain
-and again when the hooks begin; it fires only if one of them wedges. A second
-`stop()` during the drain (two signal handlers) joins the first, and a `stop()`
-during the boot waits for `start()` to settle, then stops the app. A `start()`
-during the drain waits for the stop to finish, then boots again; an app with
-`onStop` hooks refuses it, because what they closed is gone.
+requests get up to that long to finish. What happens to the rest depends on the
+runtime:
+
+- **Bun and Node.js** — the server force-closes the HTTP connections still
+  open.
+- **Deno** — nothing is force-closed. `stop()` moves on, but a handler or a
+  stream still running carries on beside the `onStop` hooks, and its client
+  still gets the reply. End the process after `await app.stop()` if that must
+  not happen. WebSockets close when the drain begins, not when it ends.
+
+The `app.onStop(hook)` hooks run after the drain, last registered first, and
+share a full `shutdownTimeout` of their own, so a stop can take twice the
+window. A process-exit backstop (`shutdownTimeout × 1.1`, unref'd) is armed for
+the drain and again when the hooks begin; it fires only if one of them wedges.
+A second `stop()` during the drain (two signal handlers) joins the first, and a
+`stop()` during the boot waits for `start()` to settle, then stops the app. A
+`start()` during the drain waits for the stop to finish, then boots again; an
+app with `onStop` hooks refuses it, because what they closed is gone.
 
 A `start()` that fails, on a busy port for instance, closes what it opened and
 rejects. It runs no `onStop` hook, so the app can be started again; call
@@ -863,7 +871,7 @@ rejects. It runs no `onStop` hook, so the app can be started again; call
 ```ts
 import { Application } from '@tundralibs/rapid';
 
-// Give in-flight requests up to 10s to finish on stop(), then force-close.
+// Give in-flight requests up to 10s to finish on stop().
 const app = await Application.initialize({
   name: 'api',
   shutdownTimeout: 10,
