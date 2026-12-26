@@ -23,7 +23,12 @@ import {
 } from '@tundralibs/compat/file';
 import { Client, MemoryPubSubAdapter } from '@tundralibs/rpc';
 import { WebServer } from '@tundralibs/compat/webserver';
-import { Doctor, inject, label } from '@tundralibs/doctor';
+import {
+  Doctor,
+  inject,
+  label,
+  setContainerProvider,
+} from '@tundralibs/doctor';
 import { ambient } from '@tundralibs/ambient';
 import { BatchSpanProcessor, MemoryExporter } from '@tundralibs/tracer';
 import { sequenceID, ulid } from '@tundralibs/id';
@@ -2581,6 +2586,14 @@ console.log(JSON.stringify({
       const a = await makeApp('gamma');
       const res = await a.fetch(new Request('http://app/hi-async'));
       asserts.assertEquals((await res.json()).word, 'gamma');
+    });
+
+    it('an app created after the doctor provider was cleared still resolves inject()', async () => {
+      await makeApp('first');
+      setContainerProvider(undefined);
+      const later = await makeApp('later');
+      const res = await later.fetch(new Request('http://app/hi-async'));
+      asserts.assertEquals((await res.json()).word, 'later');
     });
 
     it('gives each app a distinct child; a stock never leaks to a sibling or the global', async () => {

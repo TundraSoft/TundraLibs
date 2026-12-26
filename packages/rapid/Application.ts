@@ -152,14 +152,6 @@ const DEFAULT_REQUEST_ID_GENERATOR = (): string =>
 let requestIdGenerator: () => string = DEFAULT_REQUEST_ID_GENERATOR;
 
 /**
- * Installed once (first `Application`), never per instance: one global
- * doctor provider reads the app container off the current request's
- * ambient bag, so it serves EVERY app and request — a later app does not
- * overwrite an earlier one's wiring.
- */
-let __containerProviderInstalled = false;
-
-/**
  * The brand {@link Application.initialize} hands the private constructor.
  * A direct `new Application(...)` (a JS consumer reaching past the private
  * modifier) lacks it and is rejected — so `initialize` is the single,
@@ -667,11 +659,9 @@ export class Application<S extends RapidContextState = RapidContextState>
     }
     // Teach doctor's inject() to resolve against the app container that
     // the in-flight request pinned on its ambient bag. One provider
-    // serves every app (it reads per-request state), so install it once.
-    if (!__containerProviderInstalled) {
-      setContainerProvider(currentContainer);
-      __containerProviderInstalled = true;
-    }
+    // serves every app (it reads per-request state). Every app installs
+    // it, so one created after other code replaced the provider works.
+    setContainerProvider(currentContainer);
     // Created eagerly (regardless of whether the app ever registers an
     // upload route) only when the caller didn't supply their own path —
     // tracked so stop() can remove it, and so a constructor failure

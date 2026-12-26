@@ -4,8 +4,8 @@
  * even after an `await` — resolves against THIS app's container rather
  * than the process-wide global `Doctor`. Pinned non-enumerably, because the
  * logger's context spread and `ambient.child` copy only enumerable keys: the
- * slot is never logged and never inherited by a nested scope. Installed as
- * doctor's async-context provider once, from {@link Application}.
+ * slot is never logged and never inherited by a nested scope. Every
+ * {@link Application} installs it as doctor's async-context provider.
  *
  * @module
  */
@@ -38,7 +38,7 @@ export function attachContainer(container: DoctorContainer): void {
 
 /**
  * The app container pinned on the current ambient bag, or `undefined`
- * outside any rapid request. Installed once as doctor's container
+ * outside any rapid request. Installed as doctor's container
  * provider (`setContainerProvider`), so a request-time `inject()`
  * resolves against the app handling that request.
  */

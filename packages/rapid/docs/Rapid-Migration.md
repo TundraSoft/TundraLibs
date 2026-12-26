@@ -147,6 +147,9 @@ cron.start();
   waits for the stop; both used to act at once.
 - **A failed `app.start()` no longer runs the `onStop` hooks**, so the app can
   be started again. Call `app.stop()` when you give up on it.
+- **Every `Application.initialize()` sets doctor's container provider**, so
+  `inject()` in a handler finds the app's container even where other code
+  replaced the provider meanwhile. Only the first app used to set it.
 - **`app.start()` on Cloudflare Workers** rejects with compat's
   `UnsupportedRuntimeError`, not `RAPID_UNHANDLED`, and `app.fetch()` still
   serves after it.
