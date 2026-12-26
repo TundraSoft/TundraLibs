@@ -45,7 +45,13 @@ import type {
 } from '../../types/mod.ts';
 import { looksLikeTlsRuntimeError } from '../../tls.ts';
 import { RedisConnection } from './RedisConnection.ts';
-import type { RedisEngineOptions, RespValue } from './types/mod.ts';
+import { RedisSubscriber } from './RedisSubscriber.ts';
+import type { RespError } from './resp.ts';
+import type {
+  RedisEngineOptions,
+  RedisSubscription,
+  RespValue,
+} from './types/mod.ts';
 
 const REDIS_DEFAULTS: Partial<RedisEngineOptions> = {
   port: 6379,
@@ -95,6 +101,9 @@ export class RedisEngine
    */
   private readonly __connDb: WeakMap<RedisConnection, number> = new WeakMap();
 
+  /** Holds the channel subscriptions; unset until the first one. */
+  private __subscriber: RedisSubscriber | undefined;
+
   /**
    * Validates options; no socket is opened until the first command.
    *
@@ -114,6 +123,18 @@ export class RedisEngine
   }
 
   //#region BaseEngine hooks
+
+  /**
+   * End every channel subscription and close its connection, then drain the
+   * pool.
+   *
+   * @throws {@link EngineError} `DISCONNECTION_FAILED` when draining fails.
+   */
+  public override disconnect(): Promise<void> {
+    this.__subscriber?.end();
+    this.__subscriber = undefined;
+    return super.disconnect();
+  }
 
   /**
    * Open one fresh TCP (or TLS) connection and run the auth handshake.
@@ -1145,14 +1166,11 @@ export class RedisEngine
 
   //#endregion Public command API — sorted sets
 
-  //#region Public command API — pub/sub (publish only)
+  //#region Public command API — pub/sub
 
   /**
    * Publish `message` on `channel`. Returns the number of subscribers that
-   * received it.
-   *
-   * Note: subscribing requires a dedicated, mode-locked connection. That
-   * support will land in v1.x; for now this driver only publishes.
+   * received it. {@link subscribe} receives them.
    *
    * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
    *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_LOST` when the
@@ -1164,6 +1182,46 @@ export class RedisEngine
     message: string,
   ): Promise<number | bigint> {
     return _expectInteger(await this.__command(['PUBLISH', channel, message]));
+  }
+
+  /**
+   * Call `handler` with each message published on `channel`. Resolves once
+   * Redis has confirmed the subscription, so a message published after that
+   * is delivered.
+   *
+   * All of the engine's subscriptions share one connection outside the pool,
+   * opened for the first and closed after the last. {@link disconnect} ends
+   * them all.
+   *
+   * Delivery is at most once. If the connection drops, the engine emits
+   * `error`, reconnects and subscribes again, but messages published in
+   * between are lost: Redis does not replay them.
+   *
+   * A `handler` that throws or rejects is reported as an `error` event with
+   * code `OPERATION_FAILED`; the other handlers still run.
+   *
+   * @throws {@link EngineError} `OPERATION_FAILED` (or `INVALID_AUTH` /
+   *   `PERMISSION_DENIED`) on a Redis error reply, `CONNECTION_FAILED` when
+   *   the connection cannot be opened, `CONNECTION_LOST` when it died,
+   *   `QUERY_TIMEOUT` when `commandTimeoutMs` passes without a confirmation,
+   *   `POOL_DRAINING` when the engine disconnects meanwhile.
+   */
+  public async subscribe(
+    channel: string,
+    handler: (message: string) => void,
+  ): Promise<RedisSubscription> {
+    await this.connect();
+    if (this._draining) {
+      throw new EngineError('POOL_DRAINING', { instanceId: this.instanceId });
+    }
+    this.__subscriber ??= new RedisSubscriber({
+      instanceId: this.instanceId,
+      commandTimeoutMs: this._getOption('commandTimeoutMs'),
+      open: () => this._createResource(),
+      refused: (operation, reply) => this.__refused(operation, reply),
+      report: (error) => this._emit('error', this.instanceId, error),
+    });
+    return await this.__subscriber.subscribe(channel, handler);
   }
 
   //#endregion Public command API — pub/sub
@@ -1447,6 +1505,15 @@ export class RedisEngine
     if (isSlow) this._emitRaw('slowQuery', this.instanceId, result);
   }
 
+  /** The typed error for an error reply to `operation`. */
+  private __refused(operation: string, reply: RespError): EngineError {
+    return new EngineError(_redisErrorPrefixToCode(reply.prefix), {
+      instanceId: this.instanceId,
+      operation,
+      reason: reply.message,
+    });
+  }
+
   /**
    * Acquire a pooled connection, send `parts`, return the parsed reply.
    *
@@ -1470,13 +1537,7 @@ export class RedisEngine
       const reply = await conn.send(parts);
       if (reply.kind === 'error') {
         // Protocol error from server — connection is fine.
-        const err = reply.value;
-        const code = _redisErrorPrefixToCode(err.prefix);
-        throw new EngineError(code, {
-          instanceId: this.instanceId,
-          operation: String(parts[0] ?? ''),
-          reason: err.message,
-        });
+        throw this.__refused(String(parts[0] ?? ''), reply.value);
       }
       // command verb + key (never the value) — the query event payload
       // is sensitive, so keep it terse.

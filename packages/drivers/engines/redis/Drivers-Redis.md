@@ -23,8 +23,8 @@ runs on Deno, Bun, and Node.
 - Lists: `lpush` / `rpush` / `lpop` / `rpop` / `lrange` / `llen`
 - Sets: `sadd` / `srem` / `smembers` / `sismember` / `scard`
 - Sorted sets: `zadd` / `zrem` / `zrange` / `zscore` / `zcard`
-- Server / pub-sub: `info` / `select` / `flushDb` / `flushAll` /
-  `dbsize` / `echo` / `publish`
+- Server: `info` / `select` / `flushDb` / `flushAll` / `dbsize` / `echo`
+- Pub/sub: `publish` / `subscribe` (see [Pub/sub](#pubsub))
 - Scripting: `eval` (see [Scripting](#scripting))
 - Transactions: `multi` (see [Transactions](#transactions))
 - TLS / SSL support
@@ -58,6 +58,7 @@ await redis.disconnect();
   receive buffer (each pool resource is one of these).
 - `RedisEngineOptions` (type) — the constructor options shape (see
   [Configuration](#configuration)).
+- `RedisSubscription` (type) — what `subscribe` resolves to.
 - `RespValue` (type) — a parsed reply, as `eval` and `multi` return it:
   branch on `kind` (`'integer'`, `'bulk'`, `'array'`, …) and read `value`.
 - `RespError` — the error carried by a `RespValue` of kind `'error'`, with
@@ -145,6 +146,63 @@ const reply = await redis.eval(
 );
 const deleted = reply.kind === 'integer' && reply.value === 1;
 ```
+
+## Pub/sub
+
+`subscribe(channel, handler)` calls `handler` with each message published on
+`channel`, by any client.
+
+- **Signature:** `subscribe(channel: string, handler: (message: string) => void): Promise<RedisSubscription>`
+- **Returns:** once Redis has confirmed the subscription, so a message
+  published after that is delivered. The result's `unsubscribe()` ends this
+  handler's subscription; calling it again does nothing.
+- **Throws:** `CONNECTION_FAILED` when the connection cannot be opened,
+  `PERMISSION_DENIED` when an ACL refuses the channel, `QUERY_TIMEOUT` when
+  `commandTimeoutMs` passes without a confirmation.
+
+```typescript
+import { RedisEngine } from '@tundralibs/drivers/redis';
+
+const redis = new RedisEngine('events', {
+  host: 'localhost',
+  port: 6379,
+  _onerror: (id, error) => console.error(id, error.message),
+});
+
+const subscription = await redis.subscribe('orders', (message) => {
+  console.log('order', message);
+});
+await redis.publish('orders', JSON.stringify({ id: 42 }));
+
+await subscription.unsubscribe();
+await redis.disconnect();
+```
+
+**One extra connection.** All of an engine's subscriptions share one
+connection, opened by the first `subscribe` and closed after the last
+`unsubscribe()`. It is outside the pool: `pool.max` and `poolStats` do not
+count it. Handlers on the same channel share one Redis subscription.
+
+**At most once.** If that connection drops, the engine emits `error` with
+`CONNECTION_LOST`, reconnects, and subscribes every channel again. It retries
+after 100 ms, doubling to at most 10 s, and emits `error` for each failed
+attempt. Messages published while it was down are lost: Redis pub/sub does
+not replay them. A network that fails without closing the connection goes
+unnoticed until the operating system reports it. For delivery that must not
+be missed, store the data and use the message only as a signal to read it.
+
+**Handler errors.** A handler that throws, or returns a promise that rejects,
+is reported as an `error` event with code `OPERATION_FAILED` and the original
+error as `cause`. The other handlers and later messages still run.
+
+**Disconnecting.** `disconnect()` ends every subscription.
+
+**Runtimes.** `subscribe` opens the same kind of TCP connection as every
+other command. On a runtime with no socket primitive, such as Vercel Edge or
+the browser, it fails with `CONNECTION_FAILED`, with compat's
+`UnsupportedRuntimeError` as the `cause`. On Cloudflare Workers a socket
+belongs to the request that opened it, so a subscription cannot outlive its
+request.
 
 ## Transactions
 

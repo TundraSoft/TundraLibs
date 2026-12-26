@@ -29,8 +29,8 @@ Built on top of [`@tundralibs/compat/websocket`](https://github.com/TundraSoft/T
 - **Koa-style middleware** — composes around every command. Use it for
   auth, logging, rate limits, request-scoped state.
 - **Channels & pub/sub** — `subscribe` / `unsubscribe` / `publish`
-  over named channels. Default adapter is in-memory; plug in Redis or
-  another cross-process adapter when you need fan-out across instances.
+  over named channels. Default adapter is in-memory; for fan-out across
+  instances, give `BrokerPubSubAdapter` a broker client, such as one for Redis.
 
 It is transport-agnostic: the same `Server` instance can be mounted
 via `server.handlers()`, run standalone via `server.listen()`, or
@@ -66,15 +66,15 @@ cannot resolve — keep it in test files only.
 
 ## Modules
 
-| Module           | Description                                                                            | Documentation                                                                                    |
-| ---------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `Server`         | Command router + channels + middleware                                                 | This page                                                                                        |
-| Wire protocol    | JSON envelope frames, `decodeFrame` / `encodeFrame`                                    | [docs/Rpc-Protocol](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-Protocol)                  |
-| Middleware       | Koa-style middleware patterns and recipes                                              | [docs/Rpc-Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-Middleware)              |
-| Pub/Sub adapters | Adapter contract, capability flags, in-memory + Redis sketch, conformance test harness | [docs/Rpc-PubSub](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-PubSub)                      |
-| Extending        | Subclass overrides — pattern subscribe, frame inspection                               | [docs/Rpc-Extending](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-Extending)                |
-| `./pubsub`       | `PubSubAdapter` base + `MemoryPubSubAdapter`                                           | [docs/Rpc-PubSub](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-PubSub)                      |
-| `./conformance`  | `runAdapterConformance` — adapter contract test harness (test files only)              | [docs/Rpc-PubSub](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-PubSub#testing-your-adapter) |
+| Module           | Description                                                                               | Documentation                                                                                    |
+| ---------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `Server`         | Command router + channels + middleware                                                    | This page                                                                                        |
+| Wire protocol    | JSON envelope frames, `decodeFrame` / `encodeFrame`                                       | [docs/Rpc-Protocol](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-Protocol)                  |
+| Middleware       | Koa-style middleware patterns and recipes                                                 | [docs/Rpc-Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-Middleware)              |
+| Pub/Sub adapters | Adapter contract, capability flags, in-memory + broker adapters, conformance test harness | [docs/Rpc-PubSub](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-PubSub)                      |
+| Extending        | Subclass overrides — pattern subscribe, frame inspection                                  | [docs/Rpc-Extending](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-Extending)                |
+| `./pubsub`       | `PubSubAdapter` base, `MemoryPubSubAdapter`, `BrokerPubSubAdapter`                        | [docs/Rpc-PubSub](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-PubSub)                      |
+| `./conformance`  | `runAdapterConformance` — adapter contract test harness (test files only)                 | [docs/Rpc-PubSub](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-PubSub#testing-your-adapter) |
 
 ## Installation
 
@@ -865,115 +865,37 @@ server.command(
 Client sends a `cmd` frame, gets a typed `result` back with the same
 `id`. Reach for `pub` when fire-and-forget is what you actually want.
 
-### Custom pub/sub adapter (Redis sketch)
+<!-- Other docs still link to the heading this section replaced. -->
 
-The default `MemoryPubSubAdapter` is in-process only. For broadcast
-across multiple node instances, write an adapter against the same
-`PubSubAdapter` interface and pass it to the server:
+<a id="custom-pubsub-adapter-redis-sketch"></a>
+
+### Cross-process pub/sub
+
+The default `MemoryPubSubAdapter` is in-process only. For broadcast across
+multiple instances, pass `BrokerPubSubAdapter` a client that can publish and
+subscribe text:
 
 ```ts
 import {
-  type AdapterCapabilities,
-  PubSubAdapter,
+  type BrokerClient,
+  BrokerPubSubAdapter,
   Server,
-  type Subscription,
 } from '@tundralibs/rpc';
 
-// The surface your Redis client of choice has to provide — `cacher`
-// already speaks Redis, or use a direct driver.
-declare class RedisClient {
-  constructor(opts: { url: string });
-  on(event: 'message', cb: (topic: string, raw: string) => void): void;
-  subscribe(topic: string): void;
-  unsubscribe(topic: string): void;
-  publish(topic: string, payload: string): Promise<void>;
-  quit(): Promise<void>;
-}
-
-class RedisPubSubAdapter extends PubSubAdapter {
-  override readonly capabilities: AdapterCapabilities = {
-    patternSubscribe: true,
-    presence: false,
-    replay: false,
-    guaranteedOrder: true,
-    guaranteedDelivery: false, // Redis pub/sub is at-most-once
-    crossProcess: true,
-    backpressureVisibility: false,
-  };
-
-  // Two connections: a Redis connection in subscribe mode can't issue
-  // normal commands, so PUBLISH needs its own.
-  private __pub: RedisClient;
-  private __sub: RedisClient;
-  private __handlers = new Map<string, Set<(data: unknown) => void>>();
-  private __closed = false;
-
-  constructor(opts: { url: string }) {
-    super();
-    this.__pub = new RedisClient(opts);
-    this.__sub = new RedisClient(opts);
-    this.__sub.on('message', (topic, raw) => {
-      const handlers = this.__handlers.get(topic);
-      if (!handlers) return;
-      let data: unknown;
-      try {
-        data = JSON.parse(raw);
-      } catch {
-        return; // malformed — drop
-      }
-      // One throwing subscriber must not stop the rest of the fan-out.
-      for (const fn of [...handlers]) {
-        try {
-          fn(data);
-        } catch { /* swallow */ }
-      }
-    });
-  }
-
-  override subscribe(
-    topic: string,
-    handler: (data: unknown) => void,
-  ): Subscription {
-    if (this.__closed) throw new Error('adapter closed');
-    let set = this.__handlers.get(topic);
-    if (!set) {
-      set = new Set();
-      this.__handlers.set(topic, set);
-      this.__sub.subscribe(topic); // SUBSCRIBE on the first local handler
-    }
-    set.add(handler);
-    return {
-      unsubscribe: () => {
-        const current = this.__handlers.get(topic);
-        if (!current) return;
-        current.delete(handler); // idempotent
-        if (current.size === 0) {
-          this.__handlers.delete(topic);
-          this.__sub.unsubscribe(topic); // UNSUBSCRIBE on the last one
-        }
-      },
-    };
-  }
-
-  override async publish(topic: string, data: unknown): Promise<void> {
-    if (this.__closed) return; // publish after close must not deliver
-    await this.__pub.publish(topic, JSON.stringify(data));
-  }
-
-  override async close(): Promise<void> {
-    if (this.__closed) return; // idempotent
-    this.__closed = true;
-    this.__handlers.clear();
-    await Promise.all([this.__sub.quit(), this.__pub.quit()]);
-  }
-}
+// Your connection to the broker.
+declare const broker: BrokerClient;
 
 const server = new Server({
-  pubsub: new RedisPubSubAdapter({ url: 'redis://localhost:6379' }),
+  pubsub: new BrokerPubSubAdapter(broker, {
+    onError: (error) => console.error('pubsub', error),
+  }),
 });
 ```
 
-Full adapter contract and capability flags: [Rpc-PubSub](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-PubSub).
+A fully custom adapter can still extend `PubSubAdapter` and be checked with the
+conformance suite. What the client must provide, and what the adapter does not
+promise:
+[Rpc-PubSub](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-PubSub#brokerpubsubadapter).
 
 ## Error codes
 
@@ -1121,7 +1043,7 @@ never a raw `TypeError`.
 - [Middleware Patterns](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-Middleware) — auth,
   rate-limiting, timing, error-routing, heartbeat recipes
 - [Pub/Sub Adapters](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-PubSub) — adapter contract,
-  capability flags, in-memory implementation, Redis sketch,
+  capability flags, in-memory and broker implementations,
   conformance test harness
 - [Extending](https://github.com/TundraSoft/TundraLibs/wiki/Rpc-Extending) — the override surface,
   pattern subscribe via subclass, custom frame inspection
