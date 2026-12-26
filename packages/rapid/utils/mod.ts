@@ -18,6 +18,7 @@ export {
 export { buildExporter } from './buildExporter.ts';
 export { buildState, type StateMode } from './buildState.ts';
 export { isSwap, type SwapOptions } from './isSwap.ts';
+export { createRequestIdSequence } from './requestId.ts';
 export {
   CSRF_TOKEN,
   mark,

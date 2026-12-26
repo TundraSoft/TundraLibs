@@ -33,7 +33,7 @@ import type {
   WebSocketHandler,
 } from '@tundralibs/compat/webserver';
 import type { PubSubAdapter } from '@tundralibs/rpc';
-import { sequenceID, ulid } from '@tundralibs/id';
+import { ulid } from '@tundralibs/id';
 import {
   Doctor,
   type DoctorContainer,
@@ -58,6 +58,7 @@ import {
   COMPOSE_DEFAULTS,
   type ComposeLimits,
   type ComposePlan,
+  createRequestIdSequence,
   currentContainer,
   describeCache,
   djb2,
@@ -134,15 +135,16 @@ const unknownKeysMessage = (keys: readonly string[]): string =>
 const SAFE_REQUEST_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
 /**
- * The default request-id generator: ONE shared `sequenceID()` instance per
- * process, so the counter is monotonic across the whole app. Crypto-free
+ * The default request-id generator: ONE shared sequence per process or
+ * isolate, so the counter is monotonic across the whole app. No crypto per id
  * and ~10x cheaper than a ULID (a correlation id never needed a CSPRNG);
  * the format `server_id·startup_time·counter` even identifies the minting
- * instance. The factory returns bigints — stringified here, which is also
- * why the setter validates that a generator's output IS a string.
+ * instance. Built on the first id, not at import: see
+ * {@link createRequestIdSequence}.
  */
-const defaultSequence = sequenceID();
-const DEFAULT_REQUEST_ID_GENERATOR = (): string => String(defaultSequence());
+let defaultSequence: (() => string) | undefined;
+const DEFAULT_REQUEST_ID_GENERATOR = (): string =>
+  (defaultSequence ??= createRequestIdSequence())();
 
 /** The process-wide generator — see {@link Application.requestIdGenerator}. */
 let requestIdGenerator: () => string = DEFAULT_REQUEST_ID_GENERATOR;
@@ -417,7 +419,7 @@ export class Application<S extends RapidContextState = RapidContextState>
   /**
    * The request-id generator every app in this process mints correlation
    * ids with (static: the id is a process-wide concern, shared by every
-   * `Application`). Defaults to a shared `sequenceID()` — crypto-free,
+   * `Application`). Defaults to a shared `sequenceID()` — no crypto per id,
    * monotonic, ~10x cheaper than a ULID. Swap it for sortable ULIDs, nanoIDs,
    * or your own scheme:
    *

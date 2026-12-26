@@ -153,6 +153,8 @@ cron.start();
   URL has no path; it used to replace one.
 - **On Workers without `nodejs_compat`, `app.fetch()` throws a `RAPID_CONFIG`
   error** that names the flag, instead of a `TypeError`.
+- **Default request ids are longer where there is no process id**, as on
+  Workers: each isolate adds a random value to them.
 
 ---
 
