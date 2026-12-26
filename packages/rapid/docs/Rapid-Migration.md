@@ -149,6 +149,8 @@ cron.start();
   serves after it.
 - **A reply that cannot be serialised** goes through `app.onError`, is a 500
   `RAPID_RESPONSE_INVALID` instead of `RAPID_UNHANDLED`, and is counted as 5xx.
+- **A header value with a CR, an LF or a non-Latin character** is a 500
+  `RAPID_RESPONSE_INVALID`, where `app.fetch()` used to reject.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
 - **`server.versioning.default` is only for a request without a version.** A

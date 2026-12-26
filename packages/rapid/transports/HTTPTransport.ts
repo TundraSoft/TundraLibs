@@ -38,6 +38,7 @@ import {
   stripApiPrefix,
 } from '../utils/mod.ts';
 import { isStreamBody, toReadableStream } from '../utils/streams.ts';
+import { assertHeader } from '../utils/assertHeader.ts';
 import {
   bodyOf,
   isResponseKind,
@@ -898,6 +899,16 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
         },
       }
       : returned;
+    // The representer copies the reply's headers into a `Headers`, which
+    // throws a bare TypeError for what `assertHeader` names.
+    if (
+      entry.template !== undefined && reply?.headers !== undefined &&
+      !(reply.headers instanceof Headers)
+    ) {
+      for (const [name, value] of Object.entries(reply.headers)) {
+        assertHeader(name, value);
+      }
+    }
     // A templated route is represented on EITHER surface — the api
     // surface's row of the decision table is JSON, always.
     ctx.response = reply !== null && entry.template !== undefined

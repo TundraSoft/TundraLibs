@@ -20,6 +20,7 @@ import { contentTypeFor } from '@tundralibs/compat/http';
 import type { Application } from '../Application.ts';
 import { RapidError } from '../errors/mod.ts';
 import { assertRedirectTarget } from '../utils/redirectTarget.ts';
+import { assertHeader } from '../utils/assertHeader.ts';
 import {
   assertCookieAttributes,
   bodyCapFor,
@@ -321,6 +322,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
 
   /** Set a single outbound header without the `respond()` freeze check (caller checks). */
   private __putHeader(name: string, value: string): void {
+    assertHeader(name, value);
     if (this.__headersObj !== undefined) {
       this.__headersObj.set(name, value);
       return;
@@ -1033,6 +1035,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
           if (!Object.hasOwn(response.headers, name)) continue;
           const value = response.headers[name]!;
           if (name.toLowerCase() === 'set-cookie') {
+            assertHeader(name, value);
             this.__promoteHeaders().append(name, value);
           } else {
             this.__putHeader(name, value);
@@ -1147,6 +1150,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    */
   public appendHeader(name: string, value: string): void {
     this._assertNotResponded();
+    assertHeader(name, value);
     this.__promoteHeaders().append(name, value);
   }
 
