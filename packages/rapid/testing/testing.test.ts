@@ -56,6 +56,24 @@ describe('rapid/testing client', () => {
     await app.stop();
   });
 
+  it('gives an undefined body for an empty reply typed as JSON', async () => {
+    const app = await Application.initialize({
+      name: 'client-empty-test',
+      logger: { handlers: [] },
+    });
+    app.get('/empty', () => ({
+      headers: { 'content-type': 'application/json' },
+      content: '',
+    }));
+    const got = await client(app).get('/empty');
+    asserts.assertEquals([got.status, got.body, got.text], [
+      200,
+      undefined,
+      '',
+    ]);
+    await app.stop();
+  });
+
   it('view() hands a frozen bag with defaults; overrides and extras merge', () => {
     const bag = view();
     asserts.assert(Object.isFrozen(bag));

@@ -59,7 +59,8 @@ see the access lines.
 
 `client(app).get|post|put|patch|delete(path, options?)` builds a `Request`
 against `http://rapid.test` and hands it to `app.fetch()`; every middleware,
-the router, the representer and disclosure run exactly as in production.
+the router, the representer and disclosure run exactly as in production. An
+empty body typed as JSON gives an `undefined` body.
 
 | Option    | Effect                                                                                                                          |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------- |

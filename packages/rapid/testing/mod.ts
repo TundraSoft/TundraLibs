@@ -88,7 +88,10 @@ export function view(
   });
 }
 
-/** A route client over `app.fetch` — no port, JSON in/out, parsed responses. */
+/**
+ * A route client over `app.fetch` — no port, JSON in/out, parsed responses.
+ * An empty body typed as JSON gives an `undefined` body.
+ */
 export function client(app: Application): Record<
   'get' | 'post' | 'put' | 'patch' | 'delete',
   ClientMethod
@@ -120,7 +123,11 @@ export function client(app: Application): Record<
     const res = await app.fetch(new Request(url, init));
     const ct = res.headers.get('content-type') ?? '';
     const text = await res.text();
-    const body = ct.includes('json') ? JSON.parse(text) : text;
+    const body = !ct.includes('json')
+      ? text
+      : text === ''
+      ? undefined
+      : JSON.parse(text);
     return { status: res.status, headers: res.headers, body, text };
   };
   return {
