@@ -1398,3 +1398,59 @@ describe('rapid.cache: what the meter counts', () => {
     asserts.assertEquals(text.includes('rapid_cache_total'), false);
   });
 });
+
+describe('rapid.cache: the rapid-cache header', () => {
+  const boots = async (mode: 'DEVELOPMENT' | 'PRODUCTION') => {
+    const app = await Application.initialize({
+      name: 'cache-header',
+      mode,
+      ...QUIET,
+      ui: { prefer: 'html' },
+    });
+    app.auth(binding);
+    app.cache(memoryStore());
+    app.get('/a', { cache: { seconds: 60 } }, () => ({ content: {} }));
+    app.get('/c', { cache: { seconds: 60 } }, () => ({
+      content: {},
+      cookies: [{ name: 'k', value: 'v' }],
+    }));
+    stats(app);
+    return app;
+  };
+  const said = async (app: Application, paths: string[]) => {
+    const seen: (string | null)[] = [];
+    for (const path of paths) {
+      const res = await get(app, path);
+      await res.body?.cancel();
+      seen.push(res.headers.get('rapid-cache'));
+    }
+    return seen;
+  };
+
+  it('says miss, then hit, and uncached for a reply with a cookie, in DEVELOPMENT', async () => {
+    const app = await boots('DEVELOPMENT');
+    asserts.assertEquals(await said(app, ['/a', '/a', '/c']), [
+      'miss',
+      'hit',
+      'uncached',
+    ]);
+  });
+
+  it('is not sent in PRODUCTION', async () => {
+    const app = await boots('PRODUCTION');
+    asserts.assertEquals(await said(app, ['/a', '/a', '/c']), [
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it('is not added to a page by its cached part', async () => {
+    statsRuns = 0;
+    const app = await boots('DEVELOPMENT');
+    asserts.assertEquals(
+      await said(app, ['/orgs/acme', '/orgs/acme/stats']),
+      [null, 'hit'],
+    );
+  });
+});

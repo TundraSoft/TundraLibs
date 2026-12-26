@@ -373,7 +373,9 @@ inherits its route's cache, keyed by the route, so the page and a direct visit
 share one entry. Requests that miss the same key at the same moment, in one process,
 share one run of the handler; a reply that is not stored is shared with no
 one. With metrics on, `rapid_cache_total{action,result}`
-counts each request through a cache as `hit`, `miss` or `uncached`.
+counts each request through a cache as `hit`, `miss` or `uncached`. In
+DEVELOPMENT only, a cached route's HTTP reply says the same in a `rapid-cache`
+header; PRODUCTION never sends it, as it tells any client what is cached.
 `rapid access` lists every cached route's policy; OpenAPI carries
 `x-cache`. A store bound to nothing a route needs is fine; a route with
 `cache` and no `app.cache()` is `RAPID_CACHE_UNBOUND` at boot.

@@ -270,7 +270,8 @@ const digestOf = async (
  * Requests that miss one key at the same moment share one run of `work`,
  * per store and per process: the others answer from what that run stored.
  * The meter counts each call whose answer or `work` was reached, once: `hit`,
- * `miss` or `uncached`.
+ * `miss` or `uncached`. In DEVELOPMENT the same word is the reply's
+ * `rapid-cache` header.
  *
  * @throws {RapidError} RAPID_CACHE_UNBOUND when no store is bound (the
  *   boot check makes this unreachable in a started app).
@@ -383,6 +384,11 @@ export async function cached<T>(
 
   function count(result: 'hit' | 'miss' | 'uncached'): void {
     ctx.meter?.cache(meterAction(ctx), result);
+    // Set after `work`, so it is never part of what is stored. A part's
+    // headers are discarded, so a composed page never carries it.
+    if (host.mode === 'DEVELOPMENT' && !ctx.responded) {
+      ctx.setHeader('rapid-cache', result);
+    }
   }
 
   /** Run `work`; `stored` is what was written under the key, if anything. */

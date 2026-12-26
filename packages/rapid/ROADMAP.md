@@ -55,8 +55,7 @@ shipped in a different shape from the middleware pinned on 2026-09-08.
 
 - Parts of the pinned design the shipped cache does not have, none
   decided: purge by tag and a whole-cache reset (today a write names each
-  action it invalidates), an `age` and a hit/miss header on a cached
-  reply, and a hit/miss counter on the meter.
+  action it invalidates), and an `age` on a cached reply.
 
 ### Operations & hardening
 
