@@ -7,7 +7,7 @@ import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
 import { getSession, session } from '../middlewares/mod.ts';
-import { client, view } from './mod.ts';
+import { client, socket, view } from './mod.ts';
 
 describe('rapid/testing client', () => {
   it('drives routes over app.fetch with parsed responses', async () => {
@@ -259,5 +259,190 @@ describe('rapid/testing client — header precedence', () => {
     } finally {
       await app.stop();
     }
+  });
+});
+
+describe('rapid/testing socket', () => {
+  const boot = async () => {
+    const app = await Application.initialize({
+      name: 'socket-test',
+      logger: { handlers: [] },
+    });
+    app.auth({
+      authenticate(ctx) {
+        const headers = ctx.type === 'HTTP'
+          ? ctx.headers
+          : ctx.connection.headers;
+        const user = headers.get('authorization') === 'Bearer t'
+          ? 'ada'
+          : /(?:^|; )sid=([^;]+)/.exec(headers.get('cookie') ?? '')?.[1];
+        return user === undefined ? undefined : { user };
+      },
+      authorize: (ctx) => ctx.auth !== undefined,
+    });
+    app.socket('echo', (ctx) => ({
+      content: {
+        got: ctx.payload ?? null,
+        room: ctx.connection.query['room'] ?? null,
+      },
+    }));
+    app.socket('boom', () => {
+      throw new Error('boom');
+    });
+    app.socket('me', { access: 'signed-in' }, (ctx) => ({
+      content: { auth: ctx.auth },
+    }));
+    app.socket('announce', async () => {
+      await app.publish('news', 'from a command');
+      return { content: 'ok' };
+    });
+    app.channel('news');
+    return app;
+  };
+
+  it('answers a command with the reply frame', async () => {
+    const app = await boot();
+    const conn = await socket(app, { query: { room: 'a' } });
+    asserts.assertEquals(await conn.send('echo', { n: 1 }), {
+      id: '1',
+      type: 'result',
+      ok: true,
+      data: { got: { n: 1 }, room: 'a' },
+    });
+    await app.stop();
+  });
+
+  it('answers a command that throws with the error frame', async () => {
+    const app = await boot();
+    const conn = await socket(app);
+    asserts.assertObjectMatch(await conn.send('boom'), {
+      type: 'result',
+      ok: false,
+      error: { code: 'RAPID_UNHANDLED' },
+    });
+    await app.stop();
+  });
+
+  it('judges access on the upgrade headers', async () => {
+    const app = await boot();
+    const anonymous = await socket(app);
+    asserts.assertObjectMatch(await anonymous.send('me'), {
+      ok: false,
+      error: { code: 'RAPID_UNAUTHENTICATED' },
+    });
+    const ada = await socket(app, { headers: { authorization: 'Bearer t' } });
+    asserts.assertObjectMatch(await ada.send('me'), {
+      ok: true,
+      data: { auth: { user: 'ada' } },
+    });
+    await app.stop();
+  });
+
+  it('takes the cookies a client(app) login collected', async () => {
+    const app = await boot();
+    app.post('/login', (ctx) => {
+      ctx.setCookie('sid', 'grace', { path: '/' });
+      return { content: 'ok' };
+    });
+    await app.websocket(); // before the first request: see the docs
+    const api = client(app, { cookies: true });
+    await api.post('/login');
+    const conn = await socket(app, { cookies: api.cookies });
+    asserts.assertObjectMatch(await conn.send('me'), {
+      ok: true,
+      data: { auth: { user: 'grace' } },
+    });
+    await app.stop();
+  });
+
+  it('rejects an app that mounts no socket', async () => {
+    const app = await Application.initialize({
+      name: 'socket-none',
+      logger: { handlers: [] },
+    });
+    await asserts.assertRejects(
+      () => socket(app),
+      Error,
+      'mounts no socket',
+    );
+    await app.stop();
+  });
+
+  it('rejects a refused upgrade', async () => {
+    const app = await boot();
+    await asserts.assertRejects(
+      () => socket(app, { headers: { origin: 'https://evil.example' } }),
+      Error,
+      'upgrade was refused',
+    );
+    await app.stop();
+  });
+
+  it('collects what app.publish() pushes, until unsubscribed', async () => {
+    const app = await boot();
+    const conn = await socket(app);
+    asserts.assertObjectMatch(await conn.subscribe('news'), {
+      type: 'subscribed',
+      channel: 'news',
+    });
+    await app.publish('news', { n: 1 });
+    asserts.assertObjectMatch(await conn.unsubscribe('news'), {
+      type: 'unsubscribed',
+    });
+    await app.publish('news', { n: 2 });
+    asserts.assertEquals(conn.messages, [{ channel: 'news', data: { n: 1 } }]);
+    await app.stop();
+  });
+
+  it('keeps two connections apart', async () => {
+    const app = await boot();
+    const one = await socket(app);
+    const two = await socket(app);
+    await two.subscribe('news');
+    await one.send('announce');
+    asserts.assertEquals(two.messages.map((m) => m.data), ['from a command']);
+    asserts.assertEquals(one.messages, []);
+    await one.subscribe('news');
+    await two.send('announce');
+    asserts.assertEquals(one.messages.map((m) => m.data), ['from a command']);
+    await app.stop();
+  });
+
+  it('rejects, not hangs, when no reply frame comes', async () => {
+    const app = await boot();
+    const conn = await socket(app);
+    // Over rpc's frame cap: answered without an id, so never as a reply.
+    await asserts.assertRejects(
+      () => conn.send('echo', 'x'.repeat(1_100_000)),
+      Error,
+      "command 'echo' got no reply",
+    );
+    await app.stop();
+  });
+
+  it('close() drops the connection and refuses later calls', async () => {
+    const app = await boot();
+    const dropped: string[] = [];
+    app.channel('room', {
+      onUnsubscribe: (connection) => void dropped.push(connection.id),
+    });
+    const conn = await socket(app);
+    await conn.subscribe('room');
+    await conn.subscribe('news');
+    await conn.close();
+    asserts.assertEquals(dropped.length, 1);
+    await app.publish('news', 'late');
+    asserts.assertEquals(conn.messages, []);
+    for (
+      const call of [
+        () => conn.send('echo'),
+        () => conn.subscribe('news'),
+        () => conn.unsubscribe('news'),
+        () => conn.close(),
+      ]
+    ) {
+      await asserts.assertRejects(call, Error, 'closed');
+    }
+    await app.stop();
   });
 });

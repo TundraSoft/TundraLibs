@@ -1,18 +1,28 @@
 /**
  * @fileoverview `@tundralibs/rapid/testing` — the test helpers. Re-exports
  * compat/test's lifecycle so a test file imports everything from here, and
- * adds `client()` (drive routes through `app.fetch`, no port) and `view()`
- * (a view bag for template tests).
+ * adds `client()` (drive routes through `app.fetch`, no port), `socket()`
+ * (drive socket commands and channels, no port) and `view()` (a view bag for
+ * template tests).
  *
  * @example
  * ```ts ignore
- * import { afterAll, beforeAll, client, describe, it, view } from '@tundralibs/rapid/testing';
+ * import { afterAll, beforeAll, client, describe, it, socket, view } from '@tundralibs/rapid/testing';
  * ```
  * @module
  */
 
+import type { ServerWebSocket } from '@tundralibs/compat/webserver';
+import type {
+  InboundFrame,
+  MessageFrame,
+  OutboundFrame,
+  ResultFrame,
+  ServerErrorFrame,
+  SubscribedFrame,
+} from '@tundralibs/rpc';
 import type { Application } from '../Application.ts';
-import type { RapidView } from '../types/mod.ts';
+import type { RapidApplicationSocketData, RapidView } from '../types/mod.ts';
 
 export {
   afterAll,
@@ -223,6 +233,180 @@ export function client(
       return Object.freeze(
         Object.fromEntries(held().reverse().map((c) => [c.name, c.value])),
       );
+    },
+  };
+}
+
+/** Whether `start()` mounts a socket for `app`: a command or a channel. */
+const mountsSocket = (app: Application): boolean =>
+  app.socketCommands.length > 0 || app.channels.size > 0;
+
+/** What the upgrade request of a {@link socket} connection carries. */
+export type TestSocketOptions = {
+  /** Upgrade headers — a credential or an `origin` goes here. */
+  headers?: Record<string, string>;
+  /** Upgrade query pairs, read back as `ctx.connection.query`. */
+  query?: Record<string, string>;
+  /**
+   * Cookies for the `cookie` upgrade header, sent as given — pass the
+   * `cookies` of a {@link client}. A `cookie` entry in `headers` wins.
+   */
+  cookies?: Readonly<Record<string, string>>;
+};
+
+/**
+ * A connection opened by {@link socket}. Each call resolves with the server's
+ * answer frame as received — a refusal is an answer, not a rejection — and
+ * rejects when no answer came or the connection is closed.
+ */
+export type TestSocket = {
+  /** Invoke a command (`cmd` frame). */
+  send(
+    command: string,
+    payload?: unknown,
+  ): Promise<ResultFrame | ServerErrorFrame>;
+  /** Subscribe to a channel (`sub` frame). */
+  subscribe(
+    channel: string,
+  ): Promise<SubscribedFrame | ResultFrame | ServerErrorFrame>;
+  /** Leave a channel (`unsub` frame). */
+  unsubscribe(
+    channel: string,
+  ): Promise<SubscribedFrame | ResultFrame | ServerErrorFrame>;
+  /** Every message pushed to this connection so far, oldest first. */
+  readonly messages: readonly Pick<MessageFrame, 'channel' | 'data'>[];
+  /** Disconnect, as a client going away does. */
+  close(): Promise<void>;
+};
+
+/**
+ * A socket connection with no listener: it drives the handler of
+ * `app.websocket()`, so the origin check, the auth binding, `bind`, `access`,
+ * middleware and the error envelope all run as on a real connection.
+ *
+ * It mounts that handler, with the rules of `app.websocket()`: register
+ * commands first, and on an app with socket commands or channels call
+ * `socket()` or `app.websocket()` before the first `app.fetch()` (a
+ * {@link client} request).
+ *
+ * @throws {Error} When the app declares no socket command and no channel, or
+ *   refuses the upgrade.
+ * @throws {UnsupportedRuntimeError} On Cloudflare Workers and in the browser.
+ *
+ * @example
+ * ```ts
+ * import { Application } from '@tundralibs/rapid';
+ * import { socket } from '@tundralibs/rapid/testing';
+ *
+ * const app = await Application.initialize({ name: 'test' });
+ * app.socket('ping', () => ({ content: 'pong' }));
+ *
+ * const conn = await socket(app);
+ * console.log(await conn.send('ping'));
+ * await conn.close();
+ * await app.stop();
+ * ```
+ */
+export async function socket(
+  app: Application,
+  options: TestSocketOptions = {},
+): Promise<TestSocket> {
+  if (!mountsSocket(app)) {
+    throw new Error(
+      'socket(): the app mounts no socket — it declares no socket command and no channel',
+    );
+  }
+  const handler = await app.websocket();
+  const url = new URL(
+    app.option('server')?.socketPath ?? '/ws',
+    'http://rapid.test',
+  );
+  for (const [k, v] of Object.entries(options.query ?? {})) {
+    url.searchParams.set(k, v);
+  }
+  const headers = new Headers(options.headers);
+  const cookie = Object.entries(options.cookies ?? {})
+    .map(([name, value]) => `${name}=${value}`)
+    .join('; ');
+  if (cookie !== '' && !headers.has('cookie')) headers.set('cookie', cookie);
+  const request = new Request(url, { headers });
+  const peer = { remoteAddress: null, remotePort: null };
+  const decision = await handler.upgrade!(request, peer);
+  if (typeof decision !== 'object') {
+    throw new Error(
+      'socket(): the upgrade was refused — the app does not allow this origin',
+    );
+  }
+
+  let closed = false;
+  let lastId = 0;
+  const replies = new Map<string, OutboundFrame>();
+  const messages: Pick<MessageFrame, 'channel' | 'data'>[] = [];
+  const shut = async (code: number, reason: string): Promise<void> => {
+    if (closed) return;
+    closed = true;
+    await handler.close!(ws, code, reason);
+  };
+  const ws: ServerWebSocket<RapidApplicationSocketData> = {
+    data: decision.data,
+    protocol: '',
+    bufferedAmount: 0,
+    get readyState() {
+      return closed ? 3 : 1;
+    },
+    send(data) {
+      if (closed) return;
+      const frame = JSON.parse(String(data)) as OutboundFrame;
+      if (frame.type === 'msg') {
+        messages.push({ channel: frame.channel, data: frame.data });
+      } else if (frame.id !== undefined) replies.set(frame.id, frame);
+    },
+    close: (code = 1000, reason = '') => void shut(code, reason),
+    ping: () => false,
+    pong: () => false,
+  };
+  await handler.open!(ws, { request, ...peer });
+
+  const assertOpen = (what: string): void => {
+    if (closed) throw new Error(`${what}: the connection is closed`);
+  };
+  // rpc's message callback settles only after the frame's handler has, and
+  // the reply is written inside it: no reply by then means none is coming.
+  const exchange = async <F extends OutboundFrame>(
+    what: string,
+    frame: (id: string) => InboundFrame,
+  ): Promise<F> => {
+    assertOpen(what);
+    const id = String(++lastId);
+    await handler.message!(ws, JSON.stringify(frame(id)));
+    const reply = replies.get(id);
+    replies.delete(id);
+    if (reply === undefined) throw new Error(`${what} got no reply`);
+    return reply as F;
+  };
+
+  return {
+    send: (cmd, payload) =>
+      exchange(
+        `command '${cmd}'`,
+        (id) => ({ id, type: 'cmd', cmd, payload }),
+      ),
+    subscribe: (channel) =>
+      exchange(
+        `subscribe '${channel}'`,
+        (id) => ({ id, type: 'sub', channel }),
+      ),
+    unsubscribe: (channel) =>
+      exchange(
+        `unsubscribe '${channel}'`,
+        (id) => ({ id, type: 'unsub', channel }),
+      ),
+    get messages() {
+      return [...messages];
+    },
+    close: async () => {
+      assertOpen('close()');
+      await shut(1000, '');
     },
   };
 }

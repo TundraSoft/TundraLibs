@@ -10,6 +10,7 @@ and how to keep a suite green on Deno, Bun and Node at once.
 - `client(app)` drives routes through `app.fetch()` — no port, no network,
   the whole middleware onion. `{ status, headers, body, text }` back, JSON
   decoded.
+- `socket(app)` drives socket commands and channels with no port either.
 - `view(overrides)` builds the frozen view bag a template receives, for
   pure template tests.
 - One suite, three runtimes: import `describe`/`it` from
@@ -86,10 +87,10 @@ plain http), the fragment / page / JSON
 matrix of a templated route (`swap: true` vs a plain request), and the api
 surface (`host: 'api.rapid.test'` or an `/api/...` path).
 
-An app with a socket command must listen, and `app.fetch()` refuses it unless
-`app.websocket()` was mounted.
-Register commands in their own function and leave them out of a test that
-drives routes.
+On an app with a socket command, `app.fetch()` refuses to serve until the
+socket is mounted: call [`socket(app)`](#sockets) or `await app.websocket()`
+before the first request. With channels but no command the order matters too:
+`app.websocket()` is refused after the first request.
 
 ### Cookies
 
@@ -181,11 +182,79 @@ by source-string invariants, and the examples are the manual check.
 
 ## Sockets
 
-`app.fetch()` serves HTTP only, so a socket command needs a listening app:
-`await app.start()` on `server: { port: 0 }` and connect an
-`@tundralibs/rpc` `Client` to `ws://127.0.0.1:${app.port}/ws`. A command with
-`bind` is a function of its arguments: test its meaning by calling the
-function it shares with the route.
+`socket(app)` opens a connection with no listener. It drives the handler of
+`app.websocket()`, so the origin check, the auth binding, `bind`, `access`,
+middleware and the error envelope run as they do on a real connection.
+
+```ts
+import { Application } from '@tundralibs/rapid';
+import { socket } from '@tundralibs/rapid/testing';
+import * as asserts from '@std/assert';
+
+const app = await Application.initialize({ name: 'test' });
+app.socket('greet', async (ctx) => {
+  await app.publish('news', 'someone said hello');
+  return { content: { hello: ctx.connection.query['name'] } };
+});
+app.channel('news');
+
+const conn = await socket(app, {
+  query: { name: 'ada' },
+  headers: { authorization: 'Bearer test-token' }, // read by your auth binding
+});
+await conn.subscribe('news');
+
+const reply = await conn.send('greet');
+asserts.assert(reply.type === 'result' && reply.ok);
+asserts.assertEquals(reply.data, { hello: 'ada' });
+asserts.assertEquals(conn.messages, [
+  { channel: 'news', data: 'someone said hello' },
+]);
+
+await conn.close();
+await app.stop();
+```
+
+| Option    | Effect                                                                    |
+| --------- | ------------------------------------------------------------------------- |
+| `headers` | Upgrade headers: a credential, an `origin`.                               |
+| `query`   | Upgrade query, read back as `ctx.connection.query`.                       |
+| `cookies` | A `name -> value` record sent as the `cookie` header: `client().cookies`. |
+
+`send(command, payload?)`, `subscribe(channel)` and `unsubscribe(channel)`
+resolve with the server's answer frame as received; a failed command is a `result` with `ok: false` and `error.code`,
+not a rejection. A call rejects when no answer came (a payload over rpc's
+1 MB frame cap) or the connection is closed. `messages` lists what was pushed
+to this connection, `{ channel, data }`. `socket()` rejects when the app
+refuses the upgrade, or declares no socket command and no channel: `start()`
+mounts no socket there.
+
+To carry a login over, let `client()` collect the cookie and hand it on. The
+auth binding reads it from the upgrade headers; `session()` runs on HTTP only.
+
+```ts
+import { Application } from '@tundralibs/rapid';
+import { client, socket } from '@tundralibs/rapid/testing';
+
+const app = await Application.initialize({ name: 'test' });
+app.post('/login', (ctx) => {
+  ctx.setCookie('sid', 'ada', { path: '/' });
+  return { content: 'ok' };
+});
+app.socket('whoami', (ctx) => ({
+  content: { cookie: ctx.connection.headers.get('cookie') },
+}));
+
+await app.websocket(); // socket commands: mount before the first request
+const api = client(app, { cookies: true });
+await api.post('/login');
+const conn = await socket(app, { cookies: api.cookies });
+console.log(await conn.send('whoami'));
+```
+
+A real listener is still needed to test the `@tundralibs/rpc` `Client`'s own
+behaviour (reconnects, timeouts) against your app: `await app.start()` on
+`server: { port: 0 }` and connect it to `ws://127.0.0.1:${app.port}/ws`.
 
 ## Three runtimes
 

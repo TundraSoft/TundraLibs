@@ -910,10 +910,10 @@ scaffold turns it on.
 ## Testing
 
 `@tundralibs/rapid/testing` re-exports the `@tundralibs/compat/test` lifecycle
-(`describe`/`it`/`beforeAll`/…) and adds `client()` — a JSON-in/out client that
-drives routes through `app.fetch` with no port, and keeps cookies with
-`{ cookies: true }` — and `view()`, the bag a
-template test renders with.
+(`describe`/`it`/`beforeAll`/…) and adds `client()`, a JSON-in/out client that
+drives routes through `app.fetch` with no port and keeps cookies with
+`{ cookies: true }`; `socket()`, which drives socket commands and channels with
+no port either; and `view()`, the bag a template test renders with.
 
 ```ts
 import { Guardian } from '@tundralibs/guardian'; // also: deno add @tundralibs/guardian

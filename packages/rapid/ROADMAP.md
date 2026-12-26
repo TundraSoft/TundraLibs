@@ -92,9 +92,6 @@ From the 2026-11-15 review; none designed yet.
 - **Route deprecation** — a `deprecated` route option that reaches the
   OpenAPI operation (the docs page already renders `deprecated`) and sets
   `Deprecation` / `Sunset` reply headers.
-- **Test helpers** — `client()` has no cookie jar, and a socket command
-  can only be tested through a real listener and an rpc `Client`; add a
-  jar and an in-process socket driver to `@tundralibs/rapid/testing`.
 - **Upgrade notes per release** — `docs/Rapid-Migration.md` covers only
   the move off the module system. Still to do: a list like it for each
   later release, so an upgrade does not mean reading the raw changelog.
