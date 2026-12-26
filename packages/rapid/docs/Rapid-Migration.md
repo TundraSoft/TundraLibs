@@ -169,6 +169,9 @@ cron.start();
   Workers: each isolate adds a random value to them.
 - **A Worker that traces must pass `waitUntil` to `app.fetch()`**, or the
   spans a batching exporter holds are lost; rapid warns once.
+- **`rapid sdk` writes a client for one api version**: the app's
+  `server.versioning.default`, or `--api-version`. An app with versioned
+  routes and neither is refused.
 
 ---
 

@@ -105,11 +105,12 @@ export function assembleOpenApi<S extends RapidContextState>(
   options: OpenApiDocumentOptions,
   cache: Map<string, Record<string, unknown>>,
   version: string,
+  appRoutes = app.routes,
 ): Record<string, unknown> {
   const cached = cache.get(version);
   if (cached !== undefined) return cached;
   // The assembler reads only state-free route fields.
-  const routes = app.routes as unknown as readonly RapidRouteEntry[];
+  const routes = appRoutes as unknown as readonly RapidRouteEntry[];
   const doc = buildOpenApi(routes, {
     info: { title: app.option('name'), ...options.info },
     uiPrefer: app.uiPrefer,

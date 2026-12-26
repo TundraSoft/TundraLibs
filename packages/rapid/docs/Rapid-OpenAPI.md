@@ -441,6 +441,14 @@ writes a client built on [`@tundralibs/restler`](../../restler/README.md).
 The entry exports the application as `default` or `app`, as for
 `rapid access`; the app is read, never started.
 
+A client speaks one api version: `--api-version v2`, else the app's
+`server.versioning.default`. Its methods and schemas are the routes the
+server picks for that version, so a path with no route of its own there gets
+the default's, then the unversioned one. With `--api-version`, every call asks
+for the version the way the app reads it: its version header, `Accept`, or a
+`/v2` path prefix. Without it nothing is sent. An app with versioned routes
+and no default needs the flag.
+
 | File         | Holds                                                                                |
 | ------------ | ------------------------------------------------------------------------------------ |
 | `Shop.ts`    | The client class: one method per operation, named from its `operationId`.            |

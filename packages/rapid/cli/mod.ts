@@ -43,10 +43,12 @@ const USAGE: Record<string, string> = {
       The entry exports the Application as for \`routes\`.
       --fail-on-undeclared exits 1 when any action is public`,
   sdk: `sdk <entry.ts> [--out ./sdk] [--name ClientName] [--strict-servers]
+      [--api-version v2]
       write a typed client for the app's HTTP API: a @tundralibs/restler
       class with one method per route, arguments and replies validated
       with @tundralibs/guardian. The entry exports the Application as
-      for \`routes\`.`,
+      for \`routes\`. The client speaks one api version: --api-version,
+      else the app's versioning default.`,
 };
 
 const HELP = `rapid <command> [--help]
@@ -115,6 +117,9 @@ export function run(
         out: rest.out as string | undefined,
         name: rest.name as string | undefined,
         strictServers: rest['strict-servers'] === true,
+        ...(rest['api-version'] === undefined
+          ? {}
+          : { apiVersion: String(rest['api-version']) }),
       });
     }
     case undefined:

@@ -7,7 +7,12 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { isDeno } from '@tundralibs/compat/runtime';
-import { makeDir, removeDir, writeTextFile } from '@tundralibs/compat/file';
+import {
+  makeDir,
+  readTextFile,
+  removeDir,
+  writeTextFile,
+} from '@tundralibs/compat/file';
 import { Guardian } from '@tundralibs/guardian';
 import { Application } from '../../Application.ts';
 import { header, param, payload, query } from '../../binders/mod.ts';
@@ -17,6 +22,8 @@ import {
   openapi,
 } from '../../endpoints/openapi.ts';
 import { RapidError } from '../../errors/mod.ts';
+import { sdkCommand } from '../commands/sdk.ts';
+import { run as cli } from '../mod.ts';
 import { generateSdk } from './generateSdk.ts';
 
 const UUID = '6f1c2f6e-8a57-4a39-9d1b-3f6a0c9a2b11';
@@ -625,5 +632,117 @@ describe('rapid.cli sdk generateSdk', () => {
       Error,
       'give the route an operationId',
     );
+  });
+});
+
+type VersionedClient = {
+  getPostsId(id: string): Promise<unknown>;
+  getAuthors(): Promise<unknown>;
+};
+
+describe('rapid.cli sdk api version', () => {
+  const tmp = new URL('./tmp-version/', import.meta.url);
+
+  /** An entry module with one path at v1 and v2, and one at v1 only. */
+  async function entry(name: string, versioning: string): Promise<URL> {
+    await makeDir(tmp.pathname, { recursive: true });
+    const file = new URL(`${name}-${Date.now()}.mts`, tmp);
+    const application = new URL('../../Application.ts', import.meta.url).href;
+    await writeTextFile(
+      file.pathname,
+      [
+        `import { Application } from '${application}';`,
+        `import { Guardian } from '@tundralibs/guardian';`,
+        `export const app = await Application.initialize({ name: '${name}', logger: { handlers: [] }, server: { versioning: ${versioning} } });`,
+        `app.get('/posts/:id:', { version: 'v1', response: Guardian.object({ title: Guardian.string() }) }, () => ({ content: { title: 'old' } }));`,
+        `app.get('/posts/:id:', { version: 'v2', response: Guardian.object({ heading: Guardian.string() }) }, () => ({ content: { heading: 'new' } }));`,
+        `app.get('/authors', { version: 'v1' }, () => ({ content: ['ada'] }));`,
+      ].join('\n'),
+    );
+    return file;
+  }
+
+  /** Generate with `sdkCommand` or the CLI, and bind the client to the app. */
+  async function generate(file: URL, apiVersion?: string) {
+    const out = new URL(`${file.href}.${apiVersion ?? 'default'}.sdk/`);
+    const code = apiVersion === undefined
+      ? await sdkCommand(
+        file.pathname,
+        { out: out.pathname, name: 'Demo' },
+        () => {},
+      )
+      : await cli({
+        _: ['sdk', file.pathname],
+        out: out.pathname,
+        name: 'Demo',
+        'api-version': apiVersion,
+      });
+    asserts.assertEquals(code, 0);
+    const { app } = await import(file.href) as { app: Application };
+    const mod = await import(new URL('mod.ts', out).href) as {
+      Demo: new (options: Record<string, unknown>) => VersionedClient;
+    };
+    const client = new mod.Demo({ baseURL: 'http://rapid.test' });
+    (client as unknown as { _fetch: Fetch })._fetch = async (input, init) =>
+      await app.fetch(new Request(input as string, init));
+    return {
+      client,
+      source: await readTextFile(new URL('Demo.ts', out).pathname),
+    };
+  }
+
+  const dispose = () => removeDir(tmp.pathname, { recursive: true });
+
+  it("a client has one version's schemas: the app's default unheaded, or --api-version with its header", async () => {
+    try {
+      const file = await entry('header', `{ default: 'v1' }`);
+      const byDefault = await generate(file);
+      asserts.assertEquals(await byDefault.client.getPostsId('7'), {
+        title: 'old',
+      });
+      asserts.assertEquals(byDefault.source.includes('x-api-version'), false);
+
+      const v2 = await generate(file, 'v2');
+      asserts.assertEquals(await v2.client.getPostsId('7'), { heading: 'new' });
+      // v2 has no /authors of its own: the server falls back to the default.
+      asserts.assertEquals(await v2.client.getAuthors(), ['ada']);
+    } finally {
+      await dispose();
+    }
+  });
+
+  it('sends the version the way the app reads it: a named header, Accept or the path', async () => {
+    try {
+      for (
+        const [name, versioning] of [
+          ['named', `{ identifier: 'x-shop-version' }`],
+          ['accept', `{ mode: 'accept', identifier: 'shop' }`],
+          ['path', `{ mode: 'path' }`],
+        ] as const
+      ) {
+        const { client } = await generate(await entry(name, versioning), 'v2');
+        asserts.assertEquals(
+          await client.getPostsId('7'),
+          { heading: 'new' },
+          name,
+        );
+      }
+    } finally {
+      await dispose();
+    }
+  });
+
+  it('refuses a versioned app with no version to pick, and a version no route declares', async () => {
+    try {
+      const out = new URL('out/', tmp).pathname;
+      const open = await entry('open', `{}`);
+      asserts.assertEquals(await sdkCommand(open.pathname, { out }), 1);
+      asserts.assertEquals(
+        await sdkCommand(open.pathname, { out, apiVersion: 'v9' }),
+        1,
+      );
+    } finally {
+      await dispose();
+    }
   });
 });
