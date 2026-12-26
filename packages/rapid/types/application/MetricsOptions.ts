@@ -70,4 +70,12 @@ export type RapidApplicationMetricsOptions = {
    * @default true
    */
   ui?: boolean;
+  /**
+   * The route cache: `rapid_cache_total{action,result}`, once per request
+   * through a cached route or composed part — `hit` (answered from what was
+   * stored), `miss` (the handler ran and its reply was stored), `uncached`
+   * (it ran and nothing was stored).
+   * @default true
+   */
+  cache?: boolean;
 };

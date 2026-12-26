@@ -1285,3 +1285,116 @@ describe('rapid.cache: an invalidation while a miss is running', () => {
     asserts.assertEquals(await (await get(app, '/x')).json(), { value: 'new' });
   });
 });
+
+/** The `rapid_cache_total` samples of a scrape, as `action result count`. */
+const counted = (app: Application) =>
+  String(app.meter!.collect('PROMETHEUS'))
+    .split('\n')
+    .filter((line) => line.startsWith('rapid_cache_total{'))
+    .map((line) =>
+      `${/action="([^"]*)"/.exec(line)![1]} ${
+        /result="([^"]*)"/.exec(line)![1]
+      } ${line.slice(line.lastIndexOf(' ') + 1)}`
+    )
+    .sort();
+
+describe('rapid.cache: what the meter counts', () => {
+  const metered = async (
+    options: {
+      metrics?: boolean | { cache: boolean };
+      mode?: 'DEVELOPMENT' | 'PRODUCTION';
+      store?: RapidCacheStore;
+    } = {},
+  ) => {
+    const app = await Application.initialize({
+      name: 'cache-metered',
+      mode: options.mode ?? 'PRODUCTION',
+      ...QUIET,
+      server: { ...QUIET.server, metrics: options.metrics ?? true },
+      ui: { prefer: 'html' },
+    });
+    app.auth(binding);
+    app.cache(options.store ?? memoryStore());
+    return app;
+  };
+  const ok = () => ({ content: { ok: true } });
+  const hit = async (app: Application, path: string) =>
+    await (await get(app, path)).body?.cancel();
+
+  it('counts a stored reply as hit, a run that stored as miss, one that did not as uncached', async () => {
+    const app = await metered();
+    app.get('/a/:id:', { cache: { seconds: 60 } }, (ctx) => ({
+      content: {},
+      ...(ctx.params.id === 'c'
+        ? { cookies: [{ name: 'k', value: 'v' }] }
+        : {}),
+    }));
+    for (const path of ['/a/1', '/a/1', '/a/c']) await hit(app, path);
+    await app.fetch(new Request('http://app/a/1', { method: 'HEAD' }));
+    asserts.assertEquals(counted(app), [
+      'GET /a/:id: hit 1',
+      'GET /a/:id: miss 1',
+      'GET /a/:id: uncached 1',
+      'HEAD /a/:id: hit 1', // the label its request series has
+    ]);
+  });
+
+  it('counts a run that threw, was refused in DEVELOPMENT or could not be written as uncached', async () => {
+    const app = await metered({ mode: 'DEVELOPMENT' });
+    app.get('/throws', { cache: { seconds: 60 } }, () => {
+      throw new Error('boom');
+    });
+    app.get('/leaks', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { page: ctx.args.paging.page },
+    }));
+    for (const path of ['/throws', '/leaks']) await hit(app, path);
+    asserts.assertEquals(counted(app), [
+      'GET /leaks uncached 1',
+      'GET /throws uncached 1',
+    ]);
+    const unwritable = await metered({
+      store: {
+        ...memoryStore(),
+        write: () => Promise.reject(new Error('down')),
+      },
+    });
+    unwritable.get('/w', { cache: { seconds: 60 } }, ok);
+    await hit(unwritable, '/w');
+    asserts.assertEquals(counted(unwritable), ['GET /w uncached 1']);
+  });
+
+  it("counts the request that waited for another one's run as a hit", async () => {
+    const app = await metered();
+    app.get('/slow', { cache: { seconds: 60 } }, async () => {
+      await sleep(20);
+      return ok();
+    });
+    await Promise.all([hit(app, '/slow'), hit(app, '/slow')]);
+    asserts.assertEquals(counted(app), [
+      'GET /slow hit 1',
+      'GET /slow miss 1',
+    ]);
+  });
+
+  it("counts a composed part under its own route's action", async () => {
+    statsRuns = 0;
+    const app = await metered();
+    stats(app);
+    await hit(app, '/orgs/acme');
+    await hit(app, '/orgs/acme/stats');
+    asserts.assertEquals(counted(app), [
+      'GET /orgs/:code:/stats hit 1',
+      'GET /orgs/:code:/stats miss 1',
+    ]);
+  });
+
+  it('declares no rapid_cache_total series with the family off', async () => {
+    const app = await metered({ metrics: { cache: false } });
+    app.get('/a', { cache: { seconds: 60 } }, ok);
+    await hit(app, '/a');
+    await hit(app, '/a');
+    const text = String(app.meter!.collect('PROMETHEUS'));
+    asserts.assertStringIncludes(text, 'rapid_requests_total{');
+    asserts.assertEquals(text.includes('rapid_cache_total'), false);
+  });
+});

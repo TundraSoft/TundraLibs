@@ -13,6 +13,7 @@ import type { Slogger } from '@tundralibs/slogger';
 import { CTX_READ } from '../context/Context.ts';
 import type { HTTPContext } from '../context/HTTPContext.ts';
 import { RapidError } from '../errors/mod.ts';
+import { meterAction } from './Meter.ts';
 import { isStreamBody } from './streams.ts';
 import type {
   RapidBinder,
@@ -179,7 +180,7 @@ const warned = new Set<string>();
 const FLIGHTS = new WeakMap<RapidCacheStore, Map<string, Promise<unknown>>>();
 
 /** One running miss: `stale` once an invalidation overtook it, `writing` while its reply goes to the store. */
-type Run = { id: string; stale: boolean; writing?: Promise<void> };
+type Run = { id: string; stale: boolean; writing?: Promise<unknown> };
 
 /** Every miss running right now, per store — a caller that runs beside a flight included. */
 const RUNS = new WeakMap<RapidCacheStore, Set<Run>>();
@@ -207,7 +208,7 @@ export async function invalidateRoute(
 ): Promise<void> {
   const prefix = cachePrefix(action);
   const flights = flightsOf(store);
-  const writing: Promise<void>[] = [];
+  const writing: Promise<unknown>[] = [];
   for (const run of runsOf(store)) {
     if (!run.id.startsWith(prefix)) continue;
     run.stale = true;
@@ -268,6 +269,8 @@ const digestOf = async (
  * the request.
  * Requests that miss one key at the same moment share one run of `work`,
  * per store and per process: the others answer from what that run stored.
+ * The meter counts each call whose answer or `work` was reached, once: `hit`,
+ * `miss` or `uncached`.
  *
  * @throws {RapidError} RAPID_CACHE_UNBOUND when no store is bound (the
  *   boot check makes this unreachable in a started app).
@@ -313,14 +316,17 @@ export async function cached<T>(
       (_, value) => typeof value === 'bigint' ? `${value}n` : value,
     )
   }`;
-  const write = async (projection: unknown): Promise<void> => {
+  /** Whether the store took it. */
+  const write = async (projection: unknown): Promise<boolean> => {
     try {
       await store.write(id, projection, spec.cache.seconds);
+      return true;
     } catch (error) {
       host.log.warn(`cache write failed for ${spec.source}`, {
         requestId: ctx.requestId,
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   };
   let hit: unknown;
@@ -370,7 +376,13 @@ export async function cached<T>(
       await digestOf(spec.cache, ctx._sharedState(shared.keys)) !==
         shared.digest
     ) return undefined;
-    return { value: fromStore(reply) };
+    const value = fromStore(reply);
+    count('hit');
+    return { value };
+  }
+
+  function count(result: 'hit' | 'miss' | 'uncached'): void {
+    ctx.meter?.cache(meterAction(ctx), result);
   }
 
   /** Run `work`; `stored` is what was written under the key, if anything. */
@@ -378,14 +390,17 @@ export async function cached<T>(
     const run: Run = { id, stale: false };
     const runs = runsOf(store!);
     runs.add(run);
+    let written = false;
     try {
       const { value, stored } = await produce();
       if (stored === undefined || run.stale) return { value };
-      run.writing = write(stored);
-      await run.writing;
+      const writing = write(stored);
+      run.writing = writing;
+      written = await writing;
       return run.stale ? { value } : { value, stored };
     } finally {
       runs.delete(run);
+      count(written ? 'miss' : 'uncached');
     }
   }
 

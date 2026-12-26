@@ -372,7 +372,9 @@ the store, with one warning per route: load it in the handler. A composed tile
 inherits its route's cache, keyed by the route, so the page and a direct visit
 share one entry. Requests that miss the same key at the same moment, in one process,
 share one run of the handler; a reply that is not stored is shared with no
-one. `rapid access` lists every cached route's policy; OpenAPI carries
+one. With metrics on, `rapid_cache_total{action,result}`
+counts each request through a cache as `hit`, `miss` or `uncached`.
+`rapid access` lists every cached route's policy; OpenAPI carries
 `x-cache`. A store bound to nothing a route needs is fine; a route with
 `cache` and no `app.cache()` is `RAPID_CACHE_UNBOUND` at boot.
 
@@ -853,11 +855,11 @@ A signing feature used without a configured `secret` fails loudly with
 - **Metrics are opt-in.** Set `server.metrics: true` and rapid records into a
   `@tundralibs/metro-man` meter (`app.meter`) plus server counters
   (`app.metrics`, `app.socketMetrics`); serve them with the `metrics()` endpoint.
-  Six switchable families cover the invocation cycle (counts, a latency
+  Seven switchable families cover the invocation cycle (counts, a latency
   histogram on the same clock as `x-response-time`, in-flight), every
   disclosed error code, socket upgrades and channel
   subscriptions, the decisions each shipped middleware takes, request bytes
-  and uploads, and UI representations and static hits — the object form
+  and uploads, UI representations and static hits, and the route cache — the object form
   (`server.metrics: { ui: false }`) turns a family off, and an off family
   declares nothing. Register your own metrics on `app.meter.registry`.
 

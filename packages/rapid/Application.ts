@@ -284,6 +284,7 @@ const METRIC_FAMILIES = new Set([
   'middleware',
   'bodies',
   'ui',
+  'cache',
 ]);
 
 /** `logger.access`, resolved once: the skip sets built, `slow` in ms. */

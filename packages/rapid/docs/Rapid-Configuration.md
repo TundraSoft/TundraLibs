@@ -152,6 +152,7 @@ a raw path, message or id.
 | `middleware` | `rapid_middleware_events_total{middleware,event,action}` — `rateLimit rejected`, `idempotency replayed/in_flight/mismatch/released`, `session loaded/missed/saved/touched/regenerated/destroyed`, `csrf rejected`, `timeout fired`, `compress gzip/deflate` |
 | `bodies`     | `rapid_request_bytes_total{transport}` (bytes actually read), `rapid_uploads_total`                                                                                                                                                                         |
 | `ui`         | `rapid_representations_total{kind}` (`json`, `fragment`, `page`, `redirect`), `rapid_static_requests_total{event}` (`hit`, `not_modified`, `range`, `unsatisfiable`, `miss`)                                                                                |
+| `cache`      | `rapid_cache_total{action,result}` — once per request through a cached route: `hit` (from the store), `miss` (ran and stored), `uncached` (ran, not stored)                                                                                                 |
 
 Register your own metrics on `app.meter.registry` (a metro-man `MetroMan`);
 they are served by the same `metrics()` endpoint.

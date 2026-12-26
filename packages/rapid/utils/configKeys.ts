@@ -52,6 +52,7 @@ const KEYS = group<RapidApplicationOptions>({
       middleware: null,
       bodies: null,
       ui: null,
+      cache: null,
     }),
     autoHead: null,
     requireResponse: null,

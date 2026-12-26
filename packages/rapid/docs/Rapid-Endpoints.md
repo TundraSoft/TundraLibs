@@ -111,8 +111,8 @@ Prometheus text (`content-type: text/plain; version=0.0.4; charset=utf-8`) or JS
 With `server.metrics` off there is no meter, and the endpoint answers a
 plain operational `503 { status: 'disabled', message }` (not a `RAPID_*`
 error — nothing went wrong). Which series exist depends on the families
-enabled: `server.metrics: true` turns on all six (`requests`, `errors`,
-`sockets`, `middleware`, `bodies`, `ui`); the object form picks.
+enabled: `server.metrics: true` turns on all seven (`requests`, `errors`,
+`sockets`, `middleware`, `bodies`, `ui`, `cache`); the object form picks.
 Series are prefixed `rapid_` (`rapid_requests_total`,
 `rapid_request_duration_ms`, …) — the full list per
 family is in the [configuration reference](./Rapid-Configuration.md#servermetrics--metric-families).

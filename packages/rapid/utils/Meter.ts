@@ -88,6 +88,7 @@ export class Meter {
   private readonly __uploads?: Counter;
   private readonly __representations?: Counter;
   private readonly __static?: Counter;
+  private readonly __cache?: Counter;
 
   /** Build a meter; every family defaults to on. */
   constructor(options: RapidApplicationMetricsOptions = {}) {
@@ -98,6 +99,7 @@ export class Meter {
       middleware: options.middleware !== false,
       bodies: options.bodies !== false,
       ui: options.ui !== false,
+      cache: options.cache !== false,
     });
     const r = this.registry;
     if (this.families.requests) {
@@ -164,6 +166,12 @@ export class Meter {
         name: 'rapid_static_requests_total',
         help:
           'Static file requests by event (hit, not_modified, range, unsatisfiable, miss).',
+      });
+    }
+    if (this.families.cache) {
+      this.__cache = r.counter({
+        name: 'rapid_cache_total',
+        help: 'Cached routes by action and result (hit, miss, uncached).',
       });
     }
   }
@@ -300,6 +308,11 @@ export class Meter {
     event: 'hit' | 'not_modified' | 'range' | 'unsatisfiable' | 'miss',
   ): void {
     this.__static?.inc({ event });
+  }
+
+  /** Record how a cached route was answered (`action` from {@link meterAction}). */
+  public cache(action: string, result: 'hit' | 'miss' | 'uncached'): void {
+    this.__cache?.inc({ action, result });
   }
 
   /** Serialize every metric — `'PROMETHEUS'` text or a `'JSON'` object. */
