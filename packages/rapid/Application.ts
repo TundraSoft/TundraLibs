@@ -239,7 +239,9 @@ const buildTracer = (options: TracerOptions): Tracer => {
   let tested = own === undefined;
   const source = (): IdGenerator => {
     // Building a tracer is the test: it throws on ids a collector would drop.
-    if (!tested) new Tracer(options);
+    if (!tested) {
+      new Tracer({ serviceName: options.serviceName, idGenerator: own });
+    }
     tested = true;
     return own ?? randomIdGenerator;
   };
