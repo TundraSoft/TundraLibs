@@ -120,7 +120,9 @@ cron.start();
   request's session writes are dropped and it sends no session cookie; the
   same holds for a record that expired meanwhile.
 - **`rateLimit()`'s default key is an IPv6 client's /64 prefix**, not its whole
-  address; an IPv4-mapped address is keyed as IPv4.
+  address; an IPv4-mapped address is keyed as IPv4. With `server.trustProxy`
+  off, private and loopback clients are keyed by their socket peer instead of
+  sharing `'unknown'`.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
 - **`server.versioning.default` is only for a request without a version.** A

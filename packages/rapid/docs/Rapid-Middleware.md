@@ -472,7 +472,8 @@ not `ctx.state`.
 ## rateLimit
 
 Fixed-window limiting keyed per client address (HTTP; an IPv6 client by its
-/64 prefix), per connection (sockets). Counting is one hook, atomic by contract.
+/64 prefix; a private or loopback client by its socket peer while
+`server.trustProxy` is off), per connection (sockets). Counting is one hook, atomic by contract.
 
 | Option    | Type                                                                                                                        | Default                                                               |
 | --------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |

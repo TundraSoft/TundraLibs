@@ -54,12 +54,13 @@ export type RateLimitOptions = {
    *
    * ⚠ `ctx.remoteAddress` is the socket peer unless `server.trustProxy`
    * names the proxy hop count, and it is `''` for private/loopback
-   * addresses — so behind a reverse proxy without `trustProxy`, and for
-   * all in-network traffic, every client shares the single `'unknown'`
-   * bucket. Set `trustProxy`, or key on an identity of your own.
-   * @default `remoteAddress` on HTTP ('unknown' when unresolvable; an IPv6
-   *   address by its /64, an IPv4-mapped one as its IPv4), the connection id
-   *   on SOCKET (a per-connection budget)
+   * addresses. The default then uses the socket peer while `trustProxy` is
+   * off, so behind a reverse proxy every client shares the proxy's bucket;
+   * with `trustProxy` on they share `'unknown'`. Set `trustProxy`, or key on
+   * an identity of your own.
+   * @default the client address on HTTP (an IPv6 address by its /64, an
+   *   IPv4-mapped one as its IPv4; 'unknown' when there is none), the
+   *   connection id on SOCKET (a per-connection budget)
    */
   key?: (ctx: RapidContext) => string | null;
   /**
@@ -155,7 +156,11 @@ function addressKey(address: string): string {
 /** The default transport-aware key (see {@link RateLimitOptions.key}). */
 function defaultKey(ctx: RapidContext): string {
   if (ctx.type === 'HTTP') {
-    return addressKey(ctx.remoteAddress) || 'unknown';
+    // With no proxy trusted the chain holds only the socket peer. With one
+    // trusted it can start at a forwarded entry, which the client may forge.
+    const address = ctx.remoteAddress ||
+      (ctx.app.option('server')?.trustProxy ? '' : ctx.remoteAddrList[0] ?? '');
+    return addressKey(address) || 'unknown';
   }
   return ctx.connectionId;
 }

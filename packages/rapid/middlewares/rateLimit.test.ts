@@ -229,6 +229,31 @@ describe('rapid.middlewares.rateLimit — the default key', () => {
     );
   });
 
+  it('keys a private or loopback client by its peer address', async () => {
+    const app = await limited();
+    asserts.assertEquals(
+      await statuses(app, [
+        '10.0.0.1',
+        '10.0.0.2',
+        '127.0.0.1',
+        '10.0.0.1',
+        '::ffff:10.0.0.1',
+      ]),
+      [200, 200, 200, 200, 429],
+    );
+  });
+
+  it('never keys by a forwarded hop when trustProxy resolves no client', async () => {
+    const app = await limited({ trustProxy: 1 });
+    const seen: number[] = [];
+    for (const hop of ['10.0.0.1', '10.0.0.2', '10.0.0.3']) {
+      seen.push(
+        ...await statuses(app, [''], { 'x-forwarded-for': hop }),
+      );
+    }
+    asserts.assertEquals(seen, [200, 200, 429]);
+  });
+
   it('keys an IPv4-mapped address as its IPv4 address', async () => {
     const app = await limited();
     asserts.assertEquals(
