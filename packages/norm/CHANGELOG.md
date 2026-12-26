@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.19.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.18.0...norm-v1.19.0) (2026-12-26)
+
+
+### Features
+
+* **norm:** design files and norm generate ([#1301](https://github.com/TundraSoft/TundraLibs/issues/1301)) ([a9ed1f7](https://github.com/TundraSoft/TundraLibs/commit/a9ed1f7f41b0118a8e213bf8ed78fff83d4df18d))
+* **norm:** norm design, a local page to draw and edit a design file ([#1305](https://github.com/TundraSoft/TundraLibs/issues/1305)) ([1744786](https://github.com/TundraSoft/TundraLibs/commit/1744786523d94dd45b21b66813561a9e4ba55520))
+* **norm:** the audit replica keeps a source column named auditId; its version key is now _auditId ([#1300](https://github.com/TundraSoft/TundraLibs/issues/1300)) ([b10b19f](https://github.com/TundraSoft/TundraLibs/commit/b10b19f8843b3cd3b268c4b9d7154a86e573c08a))
+
+
+### Bug Fixes
+
+* **norm:** a binary column takes a Uint8Array default ([#1303](https://github.com/TundraSoft/TundraLibs/issues/1303)) ([cc81213](https://github.com/TundraSoft/TundraLibs/commit/cc81213016640760a76b200d11aa0a9d1402f859))
+* **norm:** a MongoDB rebuild copies a renamed column under its new name ([#1299](https://github.com/TundraSoft/TundraLibs/issues/1299)) ([8b811b8](https://github.com/TundraSoft/TundraLibs/commit/8b811b844a925ad2c372a72008f031c87735007c))
+
+
+### Documentation
+
+* **norm:** a column or entity comment is documentation only and never reaches the database ([#1302](https://github.com/TundraSoft/TundraLibs/issues/1302)) ([abcbc8b](https://github.com/TundraSoft/TundraLibs/commit/abcbc8bd280cbb83f925499afe45e93e441f649b))
+* **norm:** a guard may chain before or after encrypt and always checks the plaintext ([#1304](https://github.com/TundraSoft/TundraLibs/issues/1304)) ([c4c2b8a](https://github.com/TundraSoft/TundraLibs/commit/c4c2b8ac3acdf2caffc1da17954bc50e13403b69))
+* **norm:** Column.hash documents PBKDF2 and keyed digests, and __proto__ is not a column name ([#1298](https://github.com/TundraSoft/TundraLibs/issues/1298)) ([ac3a13b](https://github.com/TundraSoft/TundraLibs/commit/ac3a13b34f715e9d23c3fa5e31bc42e7658c6f34))
+
 ## [1.18.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.17.0...norm-v1.18.0) (2026-12-16)
 
 
