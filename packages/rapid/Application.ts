@@ -16,6 +16,7 @@ import {
   unrefTimer,
 } from '@tundralibs/compat/runtime';
 import {
+  type IdGenerator,
   randomIdGenerator,
   type SpanExporter,
   Tracer,
@@ -150,6 +151,45 @@ const DEFAULT_REQUEST_ID_GENERATOR = (): string =>
 
 /** The process-wide generator — see {@link Application.requestIdGenerator}. */
 let requestIdGenerator: () => string = DEFAULT_REQUEST_ID_GENERATOR;
+/** Whether an id of {@link requestIdGenerator} has passed {@link mintChecked}. */
+let requestIdChecked = true;
+
+/**
+ * One id from `fn`, held to {@link SAFE_REQUEST_ID}.
+ *
+ * @throws {RapidError} RAPID_CONFIG when `fn` throws or its id is not safe.
+ */
+const mintChecked = (fn: () => string): string => {
+  let sample: unknown;
+  try {
+    sample = fn();
+  } catch (cause) {
+    throw new RapidError('RAPID_CONFIG', {
+      message: 'requestIdGenerator threw when called',
+      details: { key: 'requestIdGenerator' },
+      cause: cause instanceof Error ? cause : undefined,
+    });
+  }
+  if (typeof sample !== 'string' || !SAFE_REQUEST_ID.test(sample)) {
+    throw new RapidError('RAPID_CONFIG', {
+      message:
+        'requestIdGenerator must return a non-empty string of at most 64 chars from [A-Za-z0-9._-]',
+      details: {
+        key: 'requestIdGenerator',
+        sample: typeof sample === 'string' ? sample : typeof sample,
+      },
+    });
+  }
+  return sample;
+};
+
+/** The next id; on Workers the first is checked here, not in the setter. */
+const mintRequestId = (): string => {
+  if (requestIdChecked) return requestIdGenerator();
+  const id = mintChecked(requestIdGenerator);
+  requestIdChecked = true;
+  return id;
+};
 
 /**
  * The brand {@link Application.initialize} hands the private constructor.
@@ -186,16 +226,29 @@ const UI_DATA_KEYS = new Set([
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 /**
  * A tracer smoke-tests its id generator as it is built, and Workers refuses
- * random values at global scope: that one call gets fixed ids.
+ * random values at global scope: that one call gets fixed ids. An app's own
+ * generator keeps the test, on Workers with the first span.
  */
 const buildTracer = (options: TracerOptions): Tracer => {
+  const own = options.idGenerator;
+  const callable = typeof own?.traceId === 'function' &&
+    typeof own.spanId === 'function';
+  // A malformed one is refused by its shape, without a call.
+  if (own !== undefined && !(isWorkers && callable)) return new Tracer(options);
   let built = false;
+  let tested = own === undefined;
+  const source = (): IdGenerator => {
+    // Building a tracer is the test: it throws on ids a collector would drop.
+    if (!tested) new Tracer(options);
+    tested = true;
+    return own ?? randomIdGenerator;
+  };
   const tracer = new Tracer({
-    idGenerator: {
-      traceId: () => built ? randomIdGenerator.traceId() : '1'.repeat(32),
-      spanId: () => built ? randomIdGenerator.spanId() : '1'.repeat(16),
-    },
     ...options,
+    idGenerator: {
+      traceId: () => built ? source().traceId() : '1'.repeat(32),
+      spanId: () => built ? source().spanId() : '1'.repeat(16),
+    },
   });
   built = true;
   return tracer;
@@ -433,8 +486,14 @@ export class Application<S extends RapidContextState = RapidContextState>
    * charset/length guard applied to inbound ids (the id is echoed as a
    * header and logged). Read by {@link newRequestId}.
    *
-   * @throws {RapidError} RAPID_CONFIG when `fn` is not a function, throws
-   *   when called, or returns something other than a safe non-empty string.
+   * On Cloudflare Workers the setter does not call it: Workers refuses
+   * random values at global scope, where it is usually set. The first id it
+   * mints for a request is checked instead, and `fetch()` throws the same
+   * error until one passes.
+   *
+   * @throws {RapidError} RAPID_CONFIG when `fn` is not a function or, except
+   *   on Workers, throws when called or returns something other than a safe
+   *   non-empty string.
    */
   public static get requestIdGenerator(): () => string {
     return requestIdGenerator;
@@ -447,26 +506,8 @@ export class Application<S extends RapidContextState = RapidContextState>
         details: { key: 'requestIdGenerator' },
       });
     }
-    let sample: unknown;
-    try {
-      sample = fn();
-    } catch (cause) {
-      throw new RapidError('RAPID_CONFIG', {
-        message: 'requestIdGenerator threw when called',
-        details: { key: 'requestIdGenerator' },
-        cause: cause instanceof Error ? cause : undefined,
-      });
-    }
-    if (typeof sample !== 'string' || !SAFE_REQUEST_ID.test(sample)) {
-      throw new RapidError('RAPID_CONFIG', {
-        message:
-          'requestIdGenerator must return a non-empty string of at most 64 chars from [A-Za-z0-9._-]',
-        details: {
-          key: 'requestIdGenerator',
-          sample: typeof sample === 'string' ? sample : typeof sample,
-        },
-      });
-    }
+    if (!isWorkers) mintChecked(fn);
+    requestIdChecked = !isWorkers;
     requestIdGenerator = fn;
   }
 
@@ -827,7 +868,7 @@ export class Application<S extends RapidContextState = RapidContextState>
     const candidate = inbound?.trim();
     return candidate !== undefined && SAFE_REQUEST_ID.test(candidate)
       ? candidate
-      : requestIdGenerator();
+      : mintRequestId();
   }
 
   /**
@@ -2437,7 +2478,8 @@ export class Application<S extends RapidContextState = RapidContextState>
    * };
    * ```
    * @throws {RapidError} RAPID_CONFIG when socket commands are registered
-   *   or a boot invariant fails (same checks as `start()`).
+   *   or a boot invariant fails (same checks as `start()`), and on Workers
+   *   when the {@link requestIdGenerator} throws or mints an unsafe id.
    */
   public fetch(
     request: Request,

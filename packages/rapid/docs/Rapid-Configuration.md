@@ -107,6 +107,8 @@ custom middleware and clients share them.
 
 The id generator is `Application.requestIdGenerator` (a shared
 `sequenceID()` by default); set it once at startup for a different scheme.
+It is called once to check it, at assignment; on Workers, with the first
+request that needs an id.
 
 ## `server`
 
@@ -287,7 +289,9 @@ Line: `GET /users 200 12ms` with fields `type`, `action`, `status`, `ms`,
 
 Opt-in. Absent means no tracer and zero overhead. Present, it wraps every
 invocation's middleware onion in a span (`SERVER` on HTTP), honours an
-inbound `traceparent`, and composes trace ids onto every log line.
+inbound `traceparent`, and composes trace ids onto every log line. Your own
+`idGenerator` is called once to check it when the app is built; on Workers,
+with the first span.
 
 | Key                      | Type                                                                                        | Default | Validated                          | Notes                                                   |
 | ------------------------ | ------------------------------------------------------------------------------------------- | ------- | ---------------------------------- | ------------------------------------------------------- |

@@ -69,6 +69,35 @@ import type { RapidClusterSnapshot } from './types/mod.ts';
 // Core
 // ==========================================================================
 
+/**
+ * Run `body` with `Application` in scope where compat sees Workers, and return
+ * the JSON it logs. compat detects the runtime once, at import: a child with
+ * forged globals stands in for workerd. `deno eval` starts it, so Deno only.
+ */
+const onWorkers = async (body: string) => {
+  const script = `
+const hooks = await import('node:async_hooks');
+const define = (name, value) =>
+  Object.defineProperty(globalThis, name, { value, configurable: true });
+delete globalThis.Deno;
+define('process', {
+  versions: { node: '22.11.0' },
+  getBuiltinModule: (id) => id === 'node:async_hooks' ? hooks : undefined,
+});
+define('navigator', { userAgent: 'Cloudflare-Workers' });
+const { Application } = await import('./mod.ts');
+${body}`;
+  const out = await new Deno.Command(Deno.execPath(), {
+    args: ['eval', '--ext=js', script],
+    cwd: import.meta.dirname,
+    stdout: 'piped',
+    stderr: 'piped',
+  }).output();
+  const stderr = new TextDecoder().decode(out.stderr);
+  asserts.assertEquals(out.code, 0, `child process failed:\n${stderr}`);
+  return JSON.parse(new TextDecoder().decode(out.stdout));
+};
+
 describe('rapid.Application', () => {
   describe('error classification (U1)', () => {
     it('a prototype-key context.code cannot leak or reclassify', () => {
@@ -359,23 +388,11 @@ describe('rapid.Application', () => {
     it({
       name:
         'where no server can listen, start() rejects with UnsupportedRuntimeError and fetch() still serves',
-      // compat detects the runtime once, at import: a child with forged
-      // globals stands in for workerd. `deno eval` starts it.
       bun: false,
       node: false,
       fn: async () => {
-        const script = `
-const hooks = await import('node:async_hooks');
-const define = (name, value) =>
-  Object.defineProperty(globalThis, name, { value, configurable: true });
-delete globalThis.Deno;
-define('process', {
-  versions: { node: '22.11.0' },
-  getBuiltinModule: (id) => id === 'node:async_hooks' ? hooks : undefined,
-});
-define('navigator', { userAgent: 'Cloudflare-Workers' });
+        const result = await onWorkers(`
 const { UnsupportedRuntimeError } = await import('@tundralibs/compat');
-const { Application } = await import('./mod.ts');
 const app = await Application.initialize({
   name: 'no-listener',
   logger: { handlers: [] },
@@ -388,16 +405,7 @@ console.log(JSON.stringify({
   message: error.message,
   body: await reply.text(),
 }));
-`;
-        const out = await new Deno.Command(Deno.execPath(), {
-          args: ['eval', '--ext=js', script],
-          cwd: import.meta.dirname,
-          stdout: 'piped',
-          stderr: 'piped',
-        }).output();
-        const stderr = new TextDecoder().decode(out.stderr);
-        asserts.assertEquals(out.code, 0, `child process failed:\n${stderr}`);
-        const result = JSON.parse(new TextDecoder().decode(out.stdout));
+`);
         asserts.assertEquals([result.typed, result.body], [true, 'served']);
         asserts.assertStringIncludes(result.message, 'WebServer.start');
       },
@@ -1941,6 +1949,50 @@ console.log(JSON.stringify({
       asserts.assertStrictEquals(Application.requestIdGenerator, prior);
     });
 
+    it({
+      name:
+        'on Workers a generator set at global scope is first called, and checked, by a request',
+      bun: false,
+      node: false,
+      fn: async () => {
+        const result = await onWorkers(`
+let serving = false;
+let minted = 0;
+const generator = () => {
+  if (!serving) throw new Error('random values at global scope');
+  return 'worker-' + ++minted;
+};
+Application.requestIdGenerator = generator;
+const same = Application.requestIdGenerator === generator;
+const app = await Application.initialize({
+  name: 'worker-ids',
+  logger: { handlers: [] },
+});
+app.get('/', () => ({ content: 'served' }));
+serving = true;
+const ask = async () => await app.fetch(new Request('http://app/'));
+const ids = [];
+for (let i = 0; i < 2; i++) ids.push((await ask()).headers.get('x-request-id'));
+const refused = [];
+for (const bad of [() => 'not safe', () => { throw new Error('boom'); }]) {
+  Application.requestIdGenerator = bad;
+  const error = await ask().catch((error) => error);
+  refused.push([error.code, error.message]);
+}
+console.log(JSON.stringify({ same, ids, refused }));
+`);
+        asserts.assertEquals(result.same, true);
+        asserts.assertEquals(result.ids, ['worker-1', 'worker-2']);
+        const [unsafe, threw] = result.refused;
+        asserts.assertEquals(
+          [unsafe[0], threw[0]],
+          ['RAPID_CONFIG', 'RAPID_CONFIG'],
+        );
+        asserts.assertStringIncludes(unsafe[1], 'non-empty string');
+        asserts.assertStringIncludes(threw[1], 'threw when called');
+      },
+    });
+
     it('a real alternative (ulid) is accepted and used', async () => {
       const prior = Application.requestIdGenerator;
       try {
@@ -1987,6 +2039,45 @@ console.log(JSON.stringify({
       asserts.assertMatch(app.instanceId, /^[0-9A-Z]{26}$/);
       asserts.assertStrictEquals(app.instanceId, app.instanceId);
       await app.stop();
+    });
+
+    it({
+      name:
+        "a tracer's own idGenerator is first called, and checked, by a request",
+      bun: false,
+      node: false,
+      fn: async () => {
+        const result = await onWorkers(`
+const { MemoryExporter } = await import('@tundralibs/tracer');
+let serving = false;
+const at = (id) => () => {
+  if (!serving) throw new Error('random values at global scope');
+  return id;
+};
+const boot = async (idGenerator) => {
+  serving = false;
+  const exporter = new MemoryExporter();
+  const app = await Application.initialize({
+    name: 'worker-spans',
+    logger: { handlers: [] },
+    tracer: { exporter, idGenerator },
+  });
+  app.get('/', () => ({ content: 'served' }));
+  serving = true;
+  const { status } = await app.fetch(new Request('http://app/'));
+  return { status, ids: exporter.spans.map((s) => [s.context.traceId, s.context.spanId]) };
+};
+console.log(JSON.stringify({
+  good: await boot({ traceId: at('a'.repeat(32)), spanId: at('b'.repeat(16)) }),
+  bad: await boot({ traceId: at('nope'), spanId: at('b'.repeat(16)) }),
+}));
+`);
+        asserts.assertEquals(result.good, {
+          status: 200,
+          ids: [['a'.repeat(32), 'b'.repeat(16)]],
+        });
+        asserts.assertEquals(result.bad, { status: 500, ids: [] });
+      },
     });
   });
 

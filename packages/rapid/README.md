@@ -835,7 +835,9 @@ A signing feature used without a configured `secret` fails loudly with
   isolate adds one random value so two isolates do not mint the same ids. Set it
   once to choose a different scheme; the setter calls the
   generator and rejects it at assignment unless it returns a safe non-empty
-  string:
+  string. On Workers, which refuses random values at global scope, the first id
+  minted for a request is checked instead, and `app.fetch()` throws
+  `RAPID_CONFIG` when it fails:
 
   ```ts
   // also: deno add @tundralibs/id

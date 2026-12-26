@@ -185,6 +185,10 @@ cron.start();
   error** that names the flag, instead of a `TypeError`.
 - **Default request ids are longer where there is no process id**, as on
   Workers: each isolate adds a random value to them.
+- **On Workers, `Application.requestIdGenerator` and `tracer.idGenerator` are
+  not called at global scope**, so `ulid` can be set there. The first id is
+  checked when a request needs it: an unsafe request id makes `app.fetch()`
+  throw `RAPID_CONFIG`, and a malformed trace or span id is a 500.
 - **A Worker that traces must pass `waitUntil` to `app.fetch()`**, or the
   spans a batching exporter holds are lost; rapid warns once.
 - **`rapid sdk` writes a client for one api version**: the app's
