@@ -675,7 +675,8 @@ org.get('/', {
   a route with another verb, one that binds the payload, one that is itself
   composed, or a set larger than `ui.compose.maxParts` is `RAPID_CONFIG`.
 - **A part has a URL.** Anyone can request it directly, so it needs the
-  `access` it would need alone; `uiOnly: true` keeps it off the api surface.
+  `access` it would need alone; `uiOnly: true` keeps it off the api surface,
+  where its slot in a page is a 404 too, deferred or not.
 - **What of a part reaches the page.** Its content or markup and its status.
   Its headers, cookies and redirect are dropped, and a part that answers
   bytes or a stream is a 500 in its slot.

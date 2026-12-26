@@ -340,6 +340,62 @@ describe('rapid.compose: the follow-up fetch', () => {
   });
 });
 
+describe('rapid.compose: a uiOnly part', () => {
+  let ran = 0;
+  const start = async () => {
+    const app = await Application.initialize({
+      name: 'compose-ui-only',
+      ...QUIET,
+      server: { api: { prefix: '/api' } },
+      ui: { prefer: 'html' },
+    });
+    const Secret = template<{ v: string }>((d) => html`<b>${d.v}</b>`);
+    const tile = () => {
+      ran++;
+      return { content: { v: 'UI-ONLY-DATA' } };
+    };
+    app.get('/tile', { uiOnly: true, template: Secret }, tile);
+    app.get('/page', {
+      template: DASH,
+      compose: { stats: '/tile', billing: { route: '/tile', defer: true } },
+    }, () => ({ content: { title: 'page' } }));
+    return app;
+  };
+
+  it('is a 404 slot on the api surface, as asked directly, and does not run', async () => {
+    const app = await start();
+    const direct = await get(app, '/api/tile');
+    asserts.assertEquals(direct.status, 404);
+    const { code, message } = await direct.json();
+    ran = 0;
+    // First paint, then the follow-up fetch.
+    for (const path of ['/api/page', '/api/page?parts=stats,billing']) {
+      const res = await get(app, path);
+      asserts.assertEquals(res.status, 200);
+      const { parts } = await res.json() as {
+        parts: Record<string, RapidComposeSlot>;
+      };
+      const slot = {
+        status: 404,
+        content: { code, message, requestId: res.headers.get('x-request-id') },
+      };
+      asserts.assertEquals(parts, { stats: slot, billing: slot });
+    }
+    asserts.assertEquals(ran, 0);
+  });
+
+  it('is served as before on the ui surface, deferred too', async () => {
+    const app = await start();
+    const page = await (await get(app, '/page')).text();
+    asserts.assertStringIncludes(page, '<b>UI-ONLY-DATA</b>');
+    asserts.assertStringIncludes(page, 'data-action="/page?parts=billing"');
+    asserts.assertStringIncludes(
+      await (await get(app, '/page?parts=billing')).text(),
+      '<b>UI-ONLY-DATA</b>',
+    );
+  });
+});
+
 describe('rapid.compose: caps', () => {
   it('a part past ui.compose.timeout is a 504 wrapper carrying ONE retry loader; the retry itself carries none', async () => {
     const app = await boot(

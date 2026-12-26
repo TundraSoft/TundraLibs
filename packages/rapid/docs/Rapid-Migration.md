@@ -101,6 +101,8 @@ cron.start();
   `RAPID_COMPOSE_UNKNOWN_ROUTE`.
 - **A part whose template throws** is a 500 in its slot of a 200 page, as a
   part whose handler throws is. It used to fail the whole page.
+- **A `uiOnly` part** is a 404 slot when the page is answered on the api
+  surface, and its handler does not run. Its data used to be served there.
 - **`app.invalidateCache()`** takes `'GET /orgs/:code:/stats'` for every
   route, never `'ns:Module:method'`.
 - **Operation ids and tags are no longer derived** from a class and method

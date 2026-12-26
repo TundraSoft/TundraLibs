@@ -319,6 +319,12 @@ function failed(
   };
 }
 
+/** A `uiOnly` part does not exist on the api surface, as asked directly. */
+const hiddenOnApi = (
+  ctx: HTTPContext<RapidContextState>,
+  part: ComposePlanPart,
+): boolean => ctx.surface === 'api' && part.route.uiOnly === true;
+
 /**
  * The part's route as a request would run it, less what already ran for the
  * page: its `access`, its own middleware, then its handler through its cache.
@@ -328,6 +334,9 @@ async function serve(
   part: ComposePlanPart,
   { app }: ComposeRun,
 ): Promise<Outcome> {
+  if (hiddenOnApi(ctx, part)) {
+    throw new RapidError('RAPID_NOT_FOUND', { message: 'Not found' });
+  }
   const { route, action } = part;
   const params = Object.fromEntries(
     Object.entries(part.params).map(([own, page]) => [own, ctx.params[page]!]),
@@ -446,8 +455,10 @@ export async function runCompose(
   // A part the handler did not choose runs nothing and gets no slot —
   // not an error slot, which would name an action the page did not show.
   const chosen = (p: ComposePlanPart) => run.chosen?.has(p.name) ?? true;
+  // A hidden part has its answer already: nothing to defer.
+  const later = (p: ComposePlanPart) => p.defer && !hiddenOnApi(ctx, p);
   const active = run.select === undefined
-    ? plan.parts.filter((p) => !p.defer && chosen(p))
+    ? plan.parts.filter((p) => !later(p) && chosen(p))
     : plan.parts.filter((p) => run.select!.has(p.name));
   if (run.asHtml && run.select !== undefined) {
     const untemplated = active.find((p) => p.route.template === undefined);
@@ -524,7 +535,7 @@ export async function runCompose(
     };
   });
   if (run.select === undefined) {
-    const deferred = plan.parts.filter((p) => p.defer && chosen(p));
+    const deferred = plan.parts.filter((p) => later(p) && chosen(p));
     const loader = deferred.length === 0
       ? undefined
       : partsUrl(ctx, deferred.map((p) => p.name));
