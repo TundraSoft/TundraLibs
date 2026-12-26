@@ -65,7 +65,7 @@ empty body typed as JSON gives an `undefined` body.
 | Option    | Effect                                                                                                                          |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `body`    | JSON-serialised; `content-type: application/json` unless `headers` names one.                                                   |
-| `headers` | Request headers; explicit entries win. Cookies go here: `{ cookie: 'sid=…' }`.                                                  |
+| `headers` | Request headers; explicit entries win.                                                                                          |
 | `query`   | Query-string pairs.                                                                                                             |
 | `swap`    | `true` sends the app's **resolved** swap header, so a UI test never hardcodes a header a later htmx config would silently miss. |
 | `host`    | The hostname (default `rapid.test`) — for `server.api.hosts` tests. An absolute `path` overrides it.                            |
@@ -79,9 +79,8 @@ manual control call `app.fetch(new Request(...))` directly — it is the same
 path.
 
 Things to test through `client()`: error envelopes (`body.code`,
-`body.requestId`), the `x-request-id` / `x-response-time` stamps, cookie
-round-trips (capture `set-cookie` from one response and send it as `cookie`
-on the next), CSRF (`client()` sees the `set-cookie` header either way;
+`body.requestId`), the `x-request-id` / `x-response-time` stamps, login and
+session flows (see below), CSRF (`client()` sees the `set-cookie` header either way;
 `csrf({ secure: false })` only when a real browser drives the test over
 plain http), the fragment / page / JSON
 matrix of a templated route (`swap: true` vs a plain request), and the api
@@ -91,6 +90,43 @@ An app with a socket command must listen, and `app.fetch()` refuses it unless
 `app.websocket()` was mounted.
 Register commands in their own function and leave them out of a test that
 drives routes.
+
+### Cookies
+
+`client(app, { cookies: true })` keeps cookies between that client's calls, so
+a login test carries nothing by hand:
+
+```ts
+import { Application } from '@tundralibs/rapid';
+import { getSession, session } from '@tundralibs/rapid/middlewares';
+import { client } from '@tundralibs/rapid/testing';
+import * as asserts from '@std/assert';
+
+const app = await Application.initialize({
+  name: 'test',
+  secret: 'a-test-secret-of-32-characters-or-more',
+});
+app.use(session());
+app.post('/login', async (ctx) => {
+  (await getSession(ctx))!.set('user', 'ada');
+  return { content: 'ok' };
+});
+app.get('/me', async (ctx) => ({
+  content: { user: (await getSession(ctx))!.get('user') },
+}));
+
+const api = client(app, { cookies: true });
+await api.post('/login');
+asserts.assertEquals((await api.get('/me')).body, { user: 'ada' });
+```
+
+- A cookie goes to the paths its `Path` covers. A `Max-Age` of zero or less,
+  or a past `Expires`, removes it; a held cookie does not age out later.
+- `Domain`, `Secure`, `SameSite` and `HttpOnly` are ignored: the client talks
+  to one app in-process.
+- A call with its own `cookie` header sends that one; the client still learns
+  from the reply.
+- `api.cookies` is a frozen `name -> value` snapshot of what it holds.
 
 ## Fakes
 

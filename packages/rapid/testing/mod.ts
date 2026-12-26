@@ -60,6 +60,20 @@ export type ClientOptions = {
   host?: string;
 };
 
+/** Options of the {@link client} itself. */
+export type TestClientOptions = {
+  /**
+   * Keep cookies between this client's calls: every reply's `set-cookie` is
+   * remembered and sent back to the paths it names (RFC 6265 path match). A
+   * `Max-Age` of zero or less, or a past `Expires`, removes the cookie;
+   * expiry is read only when the cookie arrives. `Domain`, `Secure`,
+   * `SameSite` and `HttpOnly` are ignored — the client talks to one app
+   * in-process. A call with its own `cookie` header sends that one as given.
+   * @default false
+   */
+  cookies?: boolean;
+};
+
 type ClientMethod = <B = unknown>(
   path: string,
   options?: ClientOptions,
@@ -88,14 +102,71 @@ export function view(
   });
 }
 
+type JarCookie = { name: string; value: string; path: string };
+
+/** RFC 6265 §5.1.4 path-match. */
+const pathMatches = (path: string, cookiePath: string): boolean =>
+  path === cookiePath ||
+  (path.startsWith(cookiePath) &&
+    (cookiePath.endsWith('/') || path[cookiePath.length] === '/'));
+
+/** Keep, replace or remove the cookie one `set-cookie` line describes. */
+function learn(
+  jar: Map<string, JarCookie>,
+  line: string,
+  requestPath: string,
+): void {
+  const [pair = '', ...attributes] = line.split(';');
+  const eq = pair.indexOf('=');
+  const name = pair.slice(0, eq).trim();
+  if (eq < 0 || name === '') return;
+  // The default path is the "directory" of the request path (§5.1.4).
+  let path = requestPath.slice(0, requestPath.lastIndexOf('/')) || '/';
+  let maxAge: number | undefined;
+  let expires: number | undefined;
+  for (const attribute of attributes) {
+    const [key = '', ...rest] = attribute.split('=');
+    const value = rest.join('=').trim();
+    switch (key.trim().toLowerCase()) {
+      case 'path':
+        if (value.startsWith('/')) path = value;
+        break;
+      case 'max-age':
+        if (/^-?\d+$/.test(value)) maxAge = Number(value);
+        break;
+      case 'expires':
+        expires = Date.parse(value);
+        break;
+    }
+  }
+  const key = `${name};${path}`; // neither part can hold a `;`
+  // `Max-Age` wins over `Expires`; an unparsable date compares false.
+  const expired = maxAge !== undefined
+    ? maxAge <= 0
+    : expires !== undefined && expires <= Date.now();
+  if (expired) jar.delete(key);
+  else jar.set(key, { name, value: pair.slice(eq + 1).trim(), path });
+}
+
 /**
  * A route client over `app.fetch` — no port, JSON in/out, parsed responses.
  * An empty body typed as JSON gives an `undefined` body.
+ *
+ * `cookies` on the returned object is a frozen `name -> value` snapshot of
+ * what the client holds, with values as the server sent them; of two cookies
+ * with one name, the one with the longer path. Without
+ * `{ cookies: true }` it is `{}`.
  */
-export function client(app: Application): Record<
-  'get' | 'post' | 'put' | 'patch' | 'delete',
-  ClientMethod
-> {
+export function client(
+  app: Application,
+  clientOptions: TestClientOptions = {},
+):
+  & Record<'get' | 'post' | 'put' | 'patch' | 'delete', ClientMethod>
+  & { readonly cookies: Readonly<Record<string, string>> } {
+  const jar = new Map<string, JarCookie>();
+  // Longest path first, the order a browser sends them in.
+  const held = (): JarCookie[] =>
+    [...jar.values()].sort((a, b) => b.path.length - a.path.length);
   const call = (method: string): ClientMethod =>
   async <B>(
     path: string,
@@ -119,8 +190,20 @@ export function client(app: Application): Record<
         headers.set('content-type', 'application/json');
       }
     }
+    if (!headers.has('cookie')) {
+      const cookie = held()
+        .filter((c) => pathMatches(url.pathname, c.path))
+        .map((c) => `${c.name}=${c.value}`)
+        .join('; ');
+      if (cookie !== '') headers.set('cookie', cookie);
+    }
     init.headers = headers;
     const res = await app.fetch(new Request(url, init));
+    if (clientOptions.cookies === true) {
+      for (const line of res.headers.getSetCookie()) {
+        learn(jar, line, url.pathname);
+      }
+    }
     const ct = res.headers.get('content-type') ?? '';
     const text = await res.text();
     const body = !ct.includes('json')
@@ -136,5 +219,10 @@ export function client(app: Application): Record<
     put: call('PUT'),
     patch: call('PATCH'),
     delete: call('DELETE'),
+    get cookies() {
+      return Object.freeze(
+        Object.fromEntries(held().reverse().map((c) => [c.name, c.value])),
+      );
+    },
   };
 }

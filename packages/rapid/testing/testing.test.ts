@@ -6,6 +6,7 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
+import { getSession, session } from '../middlewares/mod.ts';
 import { client, view } from './mod.ts';
 
 describe('rapid/testing client', () => {
@@ -108,6 +109,127 @@ describe('rapid/testing client', () => {
     await api.get('/probe', { swap: true });
     // The configured name, not the hardcoded default.
     asserts.assertEquals(seen, ['1', null]);
+    await app.stop();
+  });
+});
+
+describe('rapid/testing client — cookies', () => {
+  const boot = () =>
+    Application.initialize({
+      name: 'client-cookies',
+      secret: 'test-secret-that-is-at-least-32-characters',
+      logger: { handlers: [] },
+    });
+  const jarApp = async () => {
+    const app = await boot();
+    const echo = (ctx: { headers: Headers }) => ({
+      content: { cookie: ctx.headers.get('cookie') },
+    });
+    app.get('/set', (ctx) => {
+      ctx.setCookie('a', '1', { path: '/' });
+      ctx.setCookie('b', '2', { path: '/admin' });
+      return { content: 'ok' };
+    });
+    app.get('/echo', echo);
+    app.get('/admin', echo);
+    app.get('/admin/deep', echo);
+    app.get('/administrator', echo);
+    app.get('/clear', () => ({
+      status: 401,
+      headers: { 'set-cookie': 'a=; Max-Age=0; Path=/' },
+      content: 'no',
+    }));
+    app.get('/expire', () => ({
+      redirect: '/echo',
+      content: '',
+      headers: { 'set-cookie': 'a=; Expires=Thu, 01 Jan 1970 00:00:00 GMT' },
+    }));
+    app.get('/dir/set', () => ({
+      headers: { 'set-cookie': 'd=4' },
+      content: 'ok',
+    }));
+    app.get('/dir/echo', echo);
+    return app;
+  };
+
+  it('sends back what a reply set, under its path only', async () => {
+    const app = await jarApp();
+    const api = client(app, { cookies: true });
+    await api.get('/set');
+    asserts.assertEquals((await api.get('/echo')).body, { cookie: 'a=1' });
+    for (const path of ['/admin', '/admin/deep']) {
+      asserts.assertEquals((await api.get(path)).body, {
+        cookie: 'b=2; a=1',
+      });
+    }
+    asserts.assertEquals((await api.get('/administrator')).body, {
+      cookie: 'a=1',
+    });
+    asserts.assertEquals(api.cookies, { a: '1', b: '2' });
+    asserts.assert(Object.isFrozen(api.cookies));
+    await app.stop();
+  });
+
+  it('gives a cookie with no Path the directory of the request', async () => {
+    const app = await jarApp();
+    const api = client(app, { cookies: true });
+    await api.get('/dir/set');
+    asserts.assertEquals((await api.get('/dir/echo')).body, { cookie: 'd=4' });
+    asserts.assertEquals((await api.get('/echo')).body, { cookie: null });
+    await app.stop();
+  });
+
+  it('removes on Max-Age=0 and a past Expires, on error and redirect replies', async () => {
+    const app = await jarApp();
+    const api = client(app, { cookies: true });
+    for (const [path, status] of [['/clear', 401], ['/expire', 302]] as const) {
+      await api.get('/set');
+      asserts.assertEquals((await api.get(path)).status, status);
+      asserts.assertEquals(api.cookies, { b: '2' });
+    }
+    await app.stop();
+  });
+
+  it('sends an explicit cookie header as given, and still learns', async () => {
+    const app = await jarApp();
+    const api = client(app, { cookies: true });
+    await api.get('/set');
+    const own = await api.get('/echo', { headers: { Cookie: 'z=9' } });
+    asserts.assertEquals(own.body, { cookie: 'z=9' });
+    await api.get('/clear', { headers: { cookie: 'z=9' } });
+    asserts.assertEquals(api.cookies, { b: '2' });
+    await app.stop();
+  });
+
+  it('runs a session() login without a hand-carried cookie', async () => {
+    const app = await boot();
+    app.use(session());
+    app.post('/login', async (ctx) => {
+      (await getSession(ctx))!.set('user', 'ada');
+      return { content: 'ok' };
+    });
+    app.get('/me', async (ctx) => ({
+      content: { user: (await getSession(ctx))!.get('user') ?? null },
+    }));
+    app.post('/logout', async (ctx) => {
+      (await getSession(ctx))!.destroy();
+      return { content: 'ok' };
+    });
+    const api = client(app, { cookies: true });
+    await api.post('/login');
+    asserts.assertEquals((await api.get('/me')).body, { user: 'ada' });
+    await api.post('/logout');
+    asserts.assertEquals((await api.get('/me')).body, { user: null });
+    asserts.assertEquals(api.cookies, {});
+    await app.stop();
+  });
+
+  it('keeps nothing without the option', async () => {
+    const app = await jarApp();
+    const api = client(app);
+    await api.get('/set');
+    asserts.assertEquals((await api.get('/echo')).body, { cookie: null });
+    asserts.assertEquals(api.cookies, {});
     await app.stop();
   });
 });

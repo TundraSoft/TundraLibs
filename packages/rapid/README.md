@@ -911,7 +911,8 @@ scaffold turns it on.
 
 `@tundralibs/rapid/testing` re-exports the `@tundralibs/compat/test` lifecycle
 (`describe`/`it`/`beforeAll`/…) and adds `client()` — a JSON-in/out client that
-drives routes through `app.fetch` with no port — and `view()`, the bag a
+drives routes through `app.fetch` with no port, and keeps cookies with
+`{ cookies: true }` — and `view()`, the bag a
 template test renders with.
 
 ```ts

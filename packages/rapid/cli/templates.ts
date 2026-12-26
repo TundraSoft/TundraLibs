@@ -665,7 +665,8 @@ Use \`@tundralibs/rapid/testing\` — it also re-exports \`describe\` / \`it\` /
 \`app.fetch\` with no port: \`await api.get<Body>('/path', { query, headers,
 body, swap, host })\` → \`{ status, headers, body, text }\` (\`body\` is parsed
 JSON typed by the generic, \`text\` the raw body — the page for an HTML
-route); there is no cookie jar, pass \`headers: { cookie }\` yourself.
+route). \`client(app, { cookies: true })\` keeps cookies between calls, so
+a login test carries none by hand.
 \`view(overrides)\` builds a frozen view bag for
 template unit tests. A test must be able to FAIL — never assert something
 the type-checker already proves.
