@@ -18,7 +18,7 @@
  * @module
  */
 
-import { builtInHandler } from '../utils/routeResponse.ts';
+import { builtInHandler, documentBody } from '../utils/routeResponse.ts';
 import {
   type Pact,
   PACT_AUTH_FAILURE_CODES,
@@ -180,7 +180,8 @@ export type PactAuthMiddlewares<B extends PermissionBits, M extends string> = {
   authorize: (module: M, permission: keyof B & string) => RapidMiddleware;
   /**
    * `POST` handler: `pact.login({ identifier, password })` from the body
-   * (`session.fields` names) → `200 { token, expiresAt, refreshToken?,
+   * (`session.fields` names), declared as the route's request body in the
+   * API document → `200 { token, expiresAt, refreshToken?,
    * principal }` and the session cookie when `bearer.cookie` is set. A
    * malformed body is 400; every pact authentication failure is ONE 401
    * (`invalid credentials`) — never an account oracle; anything else is a
@@ -883,7 +884,15 @@ export function pactAuth<B extends PermissionBits, M extends string>(
   return {
     binding,
     authorize,
-    login: () => builtInHandler(login()),
+    login: () =>
+      documentBody(builtInHandler(login()), {
+        type: 'object',
+        properties: {
+          [fields.identifier]: { type: 'string' },
+          [fields.password]: { type: 'string' },
+        },
+        required: [fields.identifier, fields.password],
+      }),
     logout: () => builtInHandler(logout()),
     refresh: () => builtInHandler(refresh()),
     me: () => builtInHandler(me()),

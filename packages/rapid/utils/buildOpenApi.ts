@@ -14,6 +14,7 @@ import { RAPID_ERROR_CODES, RapidError } from '../errors/mod.ts';
 import type { RapidRouteEntry } from '../types/mod.ts';
 import {
   bodyOf,
+  documentedBody,
   isReply,
   isResponseKind,
   responseFor,
@@ -377,6 +378,11 @@ export function buildOpenApi(
     // a bare validator function still marks that a body exists. Both body and
     // response accept an OpenAPI OR a JSON-Schema emitter (the same fallback).
     const body = (meta?.binds ?? []).find((b) => b.source === 'payload');
+    // A shipped handler that reads a body itself records its shape.
+    const bodySchema = body === undefined
+      ? documentedBody(route.handler)
+      : body.schema?.toOpenAPI?.() ?? body.schema?.toJSONSchema?.() ??
+        { type: 'object' };
     // A DECLARED response is used verbatim — never wrapped, so the
     // documented schema is exactly what DEVELOPMENT validates the reply
     // against. Undeclared, the shape is a guess, and the only honest
@@ -455,14 +461,13 @@ export function buildOpenApi(
         ? { security: meta.security.map((name) => ({ [name]: [] })) }
         : {}),
       ...(parameters.length > 0 ? { parameters } : {}),
-      ...(body !== undefined
+      ...(bodySchema !== undefined
         ? {
           requestBody: {
             required: true,
             content: {
               'application/json': {
-                schema: body.schema?.toOpenAPI?.() ??
-                  body.schema?.toJSONSchema?.() ?? { type: 'object' },
+                schema: bodySchema,
               },
             },
           },

@@ -20,6 +20,7 @@ import {
 } from '@tundralibs/pact';
 import { contentDigest } from '@tundralibs/pact/middleware';
 import { Application } from '../Application.ts';
+import { openapi } from '../endpoints/openapi.ts';
 import { withSocket } from '../fixtures/withSocket.ts';
 import { SOCKETContext } from '../context/SOCKETContext.ts';
 import { RapidError } from '../errors/mod.ts';
@@ -815,6 +816,37 @@ describe('rapid.middlewares.pactAuth()', () => {
     asserts.assertEquals(res.status, 500);
     asserts.assertEquals((await res.json()).code, 'RAPID_CONFIG');
     await app2.stop();
+  });
+});
+
+describe('rapid.middlewares.pactAuth() — login in the API document', () => {
+  it('declares the two body fields login() reads, under their configured names', async () => {
+    const { login } = pactAuth(await makePact(), {
+      session: { fields: { identifier: 'username' } },
+    });
+    const app = await Application.initialize({
+      name: 'pact-docs',
+      logger: { handlers: [] },
+    });
+    app.post('/login', login());
+    app.get('/openapi.json', openapi({ expose: 'ALL' }));
+    const doc = await (await get(app, '/openapi.json')).json();
+    asserts.assertEquals(doc.paths['/login'].post.requestBody, {
+      required: true,
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            properties: {
+              username: { type: 'string' },
+              password: { type: 'string' },
+            },
+            required: ['username', 'password'],
+          },
+        },
+      },
+    });
+    await app.stop();
   });
 });
 

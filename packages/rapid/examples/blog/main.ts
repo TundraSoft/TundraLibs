@@ -25,6 +25,9 @@
  * deno run -A packages/rapid/examples/blog/main.ts
  * ```
  *
+ * The module exports `app` and listens only when run directly, so
+ * `rapid sdk packages/rapid/examples/blog/main.ts` can read it.
+ *
  * THE LIVE PAGE — the same routes, HTML representation: open
  * http://localhost:8001/ (→ /posts/ui). The list/detail/comments you see
  * are the very routes curl'd below; a demo timer drops
@@ -123,7 +126,7 @@ const configDir = new URL('./configs', import.meta.url).pathname;
 // reaches templates. It computes the MENU server-side from ctx.auth
 // (permission-based navigation: an author's menu gains Admin; nobody
 // else's does — templates just render what crossed).
-const app = await Application.initialize({
+export const app = await Application.initialize({
   path: configDir,
   ui: {
     core: BlogCore,
@@ -346,26 +349,29 @@ await postsRepo.delete({ '@title': 'Draft in progress' });
   }
 }
 
-await app.start();
-
-// LIVE demo loop — a timer writes a comment and broadcasts it on the
-// 'comments' channel, which the blog page's websocket subscription turns into
-// a fragment refresh. `onStop` hooks run in reverse on `app.stop()`: the timer
-// ends before the database it writes to closes.
 app.onStop(() => database.close());
-const demo = setInterval(async () => {
-  try {
-    await app.publish('comments', await store.fakeComment());
-  } catch (error) {
-    app.log.warn('fake comment failed', { error });
-  }
-}, 8000);
-app.onStop(() => clearInterval(demo));
-app.log.info(
-  `pact demo key — curl -s localhost:${app.port}/admin/summary ` +
-    `-H "x-api-key: ${demoApiKey.key}" -H "x-api-secret: ${demoApiKey.secret}"`,
-);
-app.log.info(
-  `blog example listening — the LIVE page: http://localhost:${app.port}/posts/ui ` +
-    `(same data as: curl -s localhost:${app.port}/posts | jq)`,
-);
+
+// Listen only when run directly: `rapid sdk` imports this file to read the app.
+if (import.meta.main) {
+  await app.start();
+  // LIVE demo loop — a timer writes a comment and broadcasts it on the
+  // 'comments' channel, which the blog page's websocket subscription turns into
+  // a fragment refresh. `onStop` hooks run in reverse on `app.stop()`: the timer
+  // ends before the database it writes to closes.
+  const demo = setInterval(async () => {
+    try {
+      await app.publish('comments', await store.fakeComment());
+    } catch (error) {
+      app.log.warn('fake comment failed', { error });
+    }
+  }, 8000);
+  app.onStop(() => clearInterval(demo));
+  app.log.info(
+    `pact demo key — curl -s localhost:${app.port}/admin/summary ` +
+      `-H "x-api-key: ${demoApiKey.key}" -H "x-api-secret: ${demoApiKey.secret}"`,
+  );
+  app.log.info(
+    `blog example listening — the LIVE page: http://localhost:${app.port}/posts/ui ` +
+      `(same data as: curl -s localhost:${app.port}/posts | jq)`,
+  );
+}

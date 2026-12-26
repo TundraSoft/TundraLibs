@@ -172,6 +172,8 @@ cron.start();
 - **`rapid sdk` writes a client for one api version**: the app's
   `server.versioning.default`, or `--api-version`. An app with versioned
   routes and neither is refused.
+- **A `pactAuth` `login()` route documents its body**, so a regenerated
+  client's `postLogin` takes the two fields.
 
 ---
 
