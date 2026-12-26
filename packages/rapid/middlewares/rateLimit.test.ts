@@ -188,3 +188,59 @@ describe('rapid.middlewares.rateLimit', () => {
     }
   });
 });
+
+describe('rapid.middlewares.rateLimit — the default key', () => {
+  const limited = async (server: { trustProxy?: number } = {}) => {
+    const app = await Application.initialize({
+      name: 'rl-key',
+      server,
+      logger: { handlers: [] },
+    });
+    app.use(rateLimit({ max: 2 }));
+    app.get('/', () => ({ content: {} }));
+    return app;
+  };
+  const statuses = async (
+    app: Application,
+    addresses: string[],
+    headers: Record<string, string> = {},
+  ) => {
+    const seen: number[] = [];
+    for (const remoteAddress of addresses) {
+      const res = await app.fetch(new Request('http://app/', { headers }), {
+        remoteAddress,
+      });
+      await res.body?.cancel();
+      seen.push(res.status);
+    }
+    return seen;
+  };
+
+  it('gives one IPv6 /64 a single budget', async () => {
+    const app = await limited();
+    asserts.assertEquals(
+      await statuses(app, [
+        '2606:4700:1:1::1',
+        '2606:4700:1:1:ffff::2',
+        '2606:4700:0001:0001::3',
+        '2606:4700:1:2::1',
+      ]),
+      [200, 200, 429, 200],
+    );
+  });
+
+  it('keys an IPv4-mapped address as its IPv4 address', async () => {
+    const app = await limited();
+    asserts.assertEquals(
+      await statuses(app, [
+        '8.8.8.8',
+        '::ffff:8.8.8.8',
+        '::ffff:808:808',
+        '::ffff:8.8.4.4',
+        '8.8.4.4',
+        '8.8.4.4',
+      ]),
+      [200, 200, 429, 200, 200, 429],
+    );
+  });
+});

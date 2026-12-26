@@ -119,6 +119,8 @@ cron.start();
 - **A session destroyed or regenerated while a request runs stays gone.** That
   request's session writes are dropped and it sends no session cookie; the
   same holds for a record that expired meanwhile.
+- **`rateLimit()`'s default key is an IPv6 client's /64 prefix**, not its whole
+  address; an IPv4-mapped address is keyed as IPv4.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
 - **`server.versioning.default` is only for a request without a version.** A

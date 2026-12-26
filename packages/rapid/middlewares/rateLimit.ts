@@ -9,6 +9,7 @@
  * @module
  */
 
+import { expandIPv6 } from '@tundralibs/utils';
 import { RapidError } from '../errors/mod.ts';
 import type { RapidContext, RapidMiddleware } from '../types/mod.ts';
 import { expiringMap } from '../utils/expiringMap.ts';
@@ -56,8 +57,9 @@ export type RateLimitOptions = {
    * addresses — so behind a reverse proxy without `trustProxy`, and for
    * all in-network traffic, every client shares the single `'unknown'`
    * bucket. Set `trustProxy`, or key on an identity of your own.
-   * @default `remoteAddress` on HTTP ('unknown' when unresolvable), the
-   *   connection id on SOCKET (a per-connection budget)
+   * @default `remoteAddress` on HTTP ('unknown' when unresolvable; an IPv6
+   *   address by its /64, an IPv4-mapped one as its IPv4), the connection id
+   *   on SOCKET (a per-connection budget)
    */
   key?: (ctx: RapidContext) => string | null;
   /**
@@ -136,9 +138,25 @@ export function memoryRateLimitHooks(
   };
 }
 
+/**
+ * One client's part of an address: an IPv4 address whole, an IPv6 address its
+ * /64 — a client is routinely handed all of one. IPv4-mapped is IPv4.
+ */
+function addressKey(address: string): string {
+  const expanded = expandIPv6(address);
+  if (expanded === null) return address;
+  const groups = expanded.split(':').map((group) => parseInt(group, 16));
+  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    return groups.slice(6).flatMap((g) => [g >> 8, g & 0xff]).join('.');
+  }
+  return `${groups.slice(0, 4).map((g) => g.toString(16)).join(':')}::/64`;
+}
+
 /** The default transport-aware key (see {@link RateLimitOptions.key}). */
 function defaultKey(ctx: RapidContext): string {
-  if (ctx.type === 'HTTP') return ctx.remoteAddress || 'unknown';
+  if (ctx.type === 'HTTP') {
+    return addressKey(ctx.remoteAddress) || 'unknown';
+  }
   return ctx.connectionId;
 }
 

@@ -471,8 +471,8 @@ not `ctx.state`.
 
 ## rateLimit
 
-Fixed-window limiting keyed per client address (HTTP), per connection
-(sockets). Counting is one hook, atomic by contract.
+Fixed-window limiting keyed per client address (HTTP; an IPv6 client by its
+/64 prefix), per connection (sockets). Counting is one hook, atomic by contract.
 
 | Option    | Type                                                                                                                        | Default                                                               |
 | --------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
