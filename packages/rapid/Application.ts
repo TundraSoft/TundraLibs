@@ -1004,7 +1004,10 @@ export class Application<S extends RapidContextState = RapidContextState>
    *
    * @example
    * ```ts ignore
-   * app.pubsub(new MyRedisPubSubAdapter(redis));
+   * import { BrokerPubSubAdapter } from '@tundralibs/rpc';
+   * // `redis`: any client with publish and subscribe, such as the Redis
+   * // engine of `@tundralibs/drivers`.
+   * app.pubsub(new BrokerPubSubAdapter(redis));
    * ```
    * @throws {RapidError} RAPID_CONFIG when called twice, after the app
    *   started, or with an object missing `subscribe`/`publish`/`close`.

@@ -272,9 +272,23 @@ and at `app.websocket()`. Registering after that throws
 Without an adapter, `app.publish()` reaches only this process's
 subscribers. Bind one over a shared broker and every replica's subscribers
 get it, including a broadcast from a process that mounts no socket.
-rpc ships the in-process adapter and the contract; a Redis or Valkey
-adapter is yours to write
-([rpc's sketch](../../rpc/README.md#custom-pubsub-adapter-redis-sketch)).
+rpc's `BrokerPubSubAdapter` takes any client that can publish and subscribe
+text, and the Redis engine of `@tundralibs/drivers` is one:
+
+```ts
+import { RedisEngine } from '@tundralibs/drivers/redis'; // deno add @tundralibs/drivers
+import { Application } from '@tundralibs/rapid';
+import { BrokerPubSubAdapter } from '@tundralibs/rpc'; // deno add @tundralibs/rpc
+
+const redis = new RedisEngine('live', { host: 'cache.internal', port: 6379 });
+const app = await Application.initialize({ name: 'api' });
+app.pubsub(new BrokerPubSubAdapter(redis, { onError: console.error }));
+app.onStop(() => redis.disconnect());
+```
+
+Redis pub/sub does not replay: a message published while a replica's
+subscriber connection is down is lost to that replica, so refetch when the
+page's `rapid:live` event reports it connected again.
 
 An app that runs its own compat `WebServer`, typically with
 `server.enabled: false`, mounts the socket handler beside `app.fetch()`:
