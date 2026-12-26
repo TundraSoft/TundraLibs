@@ -859,12 +859,24 @@ emits `rapid:live` `{ connected: false, paused: true }`. When the tab is
 shown again it reconnects, resubscribes and emits `{ connected: true }`.
 Broadcasts sent while paused are not replayed, so refetch on that event.
 
-**Known limit:** the bridge rides the rpc WebSocket, which mounts only
-in a listening server: `app.start()`'s, or your own with `app.websocket()`
-mounted. On a `fetch()`-only deployment without it (Cloudflare Workers included) there is no socket to dial, so
-`live: true` serves a script that can never connect, and the first
-`fetch()` logs a warning saying so. An SSE variant is on the roadmap;
-until then, live updates are a listening-server feature.
+**Where it runs.** The bridge rides the rpc WebSocket, which mounts only in
+a listening server: `app.start()`'s, or your own with `app.websocket()`
+mounted. A container host is such a server, so the bridge works there as it
+is. With more than one replica, a publish reaches only the sockets of the
+replica that made it until a broker adapter is bound: see
+[Channels across replicas](Rapid-Context.md#channels-across-replicas-and-your-own-server).
+
+**Known limit:** on a `fetch()`-only deployment (Cloudflare Workers
+included) there is no socket to dial, so `live: true` serves a script that
+can never connect, and the first `fetch()` logs a warning saying so. The
+bridge has no Server-Sent Events variant.
+
+**Server-Sent Events** are a reply, not a transport: any route can return
+`ctx.sse()`, and it streams wherever `app.fetch()` serves, Workers
+included. It carries what that one request produces. `app.publish()` does
+not feed it, and on Workers the request that publishes and the one that
+streams are different isolates that share no memory, so a stream there has
+to read its own source.
 
 ## History (`ui.history: true`)
 

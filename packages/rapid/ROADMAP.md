@@ -126,13 +126,15 @@ From the 2026-11-15 review; none designed yet.
     pipeline, a `/metrics` aggregator, and the views. **Rejected:** worker-side leader election / peer mesh /
     cacher-lease — the static master removes the need.
   - **`live: 'sse'`** — a Server-Sent-Events variant of the live bridge
-    (one `ctx.sse()` endpoint; client: `EventSource`, same
-    `rapid:push`/`rapid:live` events) so live updates work on Cloudflare
-    Workers, where the rpc WebSocket cannot listen. Waits on this item:
-    `app.publish()` reaches only the process that holds the socket, and on
-    Workers the request that publishes and the one that streams are
-    different isolates, so the endpoint needs the cross-process publish
-    chosen here. Documented as a known limit in docs/Rapid-UI.md until then.
+    (an endpoint over `ctx.sse()`; client: `EventSource`, same
+    `rapid:push`/`rapid:live` events), for hosts where a WebSocket cannot
+    be served. Not needed on a listening server, containers included: the
+    WebSocket bridge runs there, and across replicas with `app.pubsub()`
+    over rpc's `BrokerPubSubAdapter`. On Cloudflare Workers it also needs
+    a broker a Worker can subscribe to: the request that publishes and the
+    one that streams are different isolates. A Redis subscription there
+    costs one connection per open stream, and Durable Objects exist only
+    on that platform. Not decided.
   - Later: drain-aware rolling deploys, config & feature-flag broadcast, alerting webhooks, a TUI `reqId`→trace
     jump, multi-master HA via rpc's Redis `PubSubAdapter`.
 
