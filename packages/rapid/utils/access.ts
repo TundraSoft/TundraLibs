@@ -107,7 +107,9 @@ export function authPrelude(host: AccessHost): RapidMiddleware {
         }
         ctx._setAuth(identity as Record<string, unknown>);
       }
-    } catch (error) {
+    } catch (thrown) {
+      // `undefined` in `authFailed` means that nothing failed.
+      const error = thrown ?? new Error(`authenticate() threw ${thrown}`);
       if (error instanceof RapidError && error.status < 500) throw error;
       host.log.error('auth binding: authenticate() failed', {
         requestId: ctx.requestId,

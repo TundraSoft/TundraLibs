@@ -400,6 +400,7 @@ export abstract class Context<
    * thrown as the response instead): an action declaring `access` was
    * already answered 503 before its handler ran; an action without one
    * runs anonymous and may read this to say "sign-in is unavailable".
+   * An `authenticate` that threw `undefined` or `null` is an `Error` here.
    * A cached route's reply is not stored when its handler reads the error
    * here; reading `undefined` changes nothing.
    */

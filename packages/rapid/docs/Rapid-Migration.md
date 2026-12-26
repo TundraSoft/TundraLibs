@@ -113,6 +113,9 @@ cron.start();
 - **A cached route whose handler sets a cookie** with `ctx.setCookie()` or a
   `set-cookie` header is never stored; the next caller used to get the reply
   without the cookie.
+- **An `authenticate` that throws `undefined`** is an outage like any other
+  throw: a guarded route is a 503 `RAPID_AUTH_UNAVAILABLE`. It used to go on to
+  `authorize` as anonymous.
 - **A cached route whose handler read the error in `ctx.authFailed`** is not
   stored; the reply made during the outage used to be served after auth was back.
 - **`stateMode: 'PROTOTYPE'` no longer turns the cache off** for a handler

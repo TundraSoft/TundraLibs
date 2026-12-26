@@ -210,6 +210,26 @@ describe('rapid.access: authenticate() failure modes', () => {
       { auth: null, failed: 'session store down' },
     );
   });
+
+  it('a throw of undefined or null is an outage too', async () => {
+    for (const thrown of [undefined, null]) {
+      const app = await Application.initialize({ name: 'acc7', ...QUIET });
+      app.auth({
+        authenticate: () => Promise.reject(thrown),
+        authorize: () => true,
+      });
+      app.get('/read', { access: 'Posts:READ' }, () => ({ content: 'read' }));
+      app.get('/public', (ctx) => ({
+        content: { error: ctx.authFailed instanceof Error },
+      }));
+      const guarded = await get(app, '/read');
+      asserts.assertEquals(guarded.status, 503, String(thrown));
+      asserts.assertEquals(await codeOf(guarded), 'RAPID_AUTH_UNAVAILABLE');
+      asserts.assertEquals(await (await get(app, '/public')).json(), {
+        error: true,
+      });
+    }
+  });
 });
 
 describe('rapid.access: the one boot failure — access declared, nothing bound', () => {
