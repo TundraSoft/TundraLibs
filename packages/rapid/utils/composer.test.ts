@@ -1105,6 +1105,44 @@ describe('rapid.compose — what a part and its loader come out as', () => {
     );
   });
 
+  it("a part whose template throws is that part's 500 tile, logged, in a 200 page", async () => {
+    const app = await start({ ui: { prefer: 'html' } });
+    const Rows = template<{ rows: string[] }>((d) => html`${d.rows.join()}`);
+    app.get('/tile', { template: Rows }, () => ({ content: { rows: ['a'] } }));
+    app.get('/bad', { template: Rows }, () => ({ content: {} }));
+    app.get('/none', { template: Rows }, () => {});
+    app.get('/page', {
+      template: DASH,
+      compose: { stats: '/bad', billing: '/none', people: '/tile' },
+    }, () => ({ content: { title: 'page' } }));
+    const logged: unknown[] = [];
+    (app.log as unknown as Record<string, unknown>)['error'] = (msg: string) =>
+      logged.push(msg);
+    for (const path of ['/page', '/page?parts=stats,billing,people']) {
+      const res = await get(app, path);
+      const body = await res.text();
+      asserts.assertEquals(res.status, 200);
+      asserts.assertStringIncludes(body, 'data-part="stats" data-status="500"');
+      asserts.assertStringIncludes(
+        body,
+        'data-part="billing" data-status="500"',
+      );
+      asserts.assertStringIncludes(
+        body,
+        '<div data-part="people" data-status="200">a</div>',
+      );
+      asserts.assertEquals(logged.splice(0).length, 2);
+    }
+  });
+
+  it("the page's own template throwing is still the page's 500", async () => {
+    const app = await start({ ui: { prefer: 'html' } });
+    app.get('/tile', () => ({ content: {} }));
+    const Broken = template<{ rows: string[] }>((d) => html`${d.rows.join()}`);
+    app.get('/page', { template: Broken, compose: { tile: '/tile' } }, page);
+    asserts.assertEquals((await get(app, '/page')).status, 500);
+  });
+
   it('a response set on the context wins over the returned reply, in a part as on a direct visit', async () => {
     const app = await start();
     app.get('/tile', (ctx) => {

@@ -687,9 +687,10 @@ org.get('/', {
   HTML (the part's template rendered, wrapped in
   `<div data-part="name" data-status="…">`), `{ status, content }` on the
   api surface or for an untemplated target. A denied part is its 403
-  fragment, a failed one its 5xx fragment — rendered through the app's
-  `errorTemplates`, never carrying the part's content or real error — and
-  the page template decides what to show. The error template's data then
+  fragment; a failed one, whether its handler or its template threw, is its
+  5xx fragment. Both render through the app's `errorTemplates`, never
+  carrying the part's content or real error, and the page template decides
+  what to show. The error template's data then
   carries `part`, the slot name, so it can render a compact notice
   instead of a page heading; the built-in `DefaultErrorPage` does. The page's own `access` gates
   everything first.

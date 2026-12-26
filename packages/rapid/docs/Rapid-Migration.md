@@ -99,6 +99,8 @@ cron.start();
   becomes `route`. A part that had no URL needs one; give it an `access`. Its
   route middleware now runs for the part as well. The error code is
   `RAPID_COMPOSE_UNKNOWN_ROUTE`.
+- **A part whose template throws** is a 500 in its slot of a 200 page, as a
+  part whose handler throws is. It used to fail the whole page.
 - **`app.invalidateCache()`** takes `'GET /orgs/:code:/stats'` for every
   route, never `'ns:Module:method'`.
 - **Operation ids and tags are no longer derived** from a class and method

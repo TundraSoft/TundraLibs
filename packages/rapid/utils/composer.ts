@@ -470,7 +470,7 @@ export async function runCompose(
   );
   const slots: Record<string, RapidComposeSlot> = {};
   active.forEach((part, i) => {
-    const out = outcomes[i]!;
+    let out = outcomes[i]!;
     if (!run.asHtml) {
       slots[part.name] = { status: out.status, content: out.content };
       return;
@@ -480,15 +480,20 @@ export async function runCompose(
         slots[part.name] = { status: out.status, content: out.content };
         return;
       }
-      slots[part.name] = {
-        status: out.status,
-        html: wrap(
-          part.name,
-          out.status,
-          renderFragment(part.route.template, out.content, ctx, out.paging),
-        ),
-      };
-      return;
+      try {
+        slots[part.name] = {
+          status: out.status,
+          html: wrap(
+            part.name,
+            out.status,
+            renderFragment(part.route.template, out.content, ctx, out.paging),
+          ),
+        };
+        return;
+      } catch (error) {
+        // A template that throws fails its own part, as its handler would.
+        out = failed(ctx, run, part, error);
+      }
     }
     const retry = out.status === 504 && !retrying
       ? partsUrl(ctx, [part.name]) + '&retry=1'
