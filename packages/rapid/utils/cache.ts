@@ -263,7 +263,9 @@ const digestOf = async (
  * it is made. So is one that read a `state` value this request set, unless
  * the key carries it: a reply is kept only when what it read was the app's
  * default, and a request whose own value is another runs `work` instead of
- * taking it. Store failures are logged and never fail the request.
+ * taking it. A reply whose handler read the error in `ctx.authFailed` is not
+ * stored either, without a warning. Store failures are logged and never fail
+ * the request.
  * Requests that miss one key at the same moment share one run of `work`,
  * per store and per process: the others answer from what that run stored.
  *
@@ -410,7 +412,7 @@ export async function cached<T>(
     // Headers and cookies are judged by name below; every other channel by
     // whether the key carries it at all.
     const uncovered = ctx._readChannels & ~covered(key) &
-      ~(CTX_READ.HEADERS | CTX_READ.COOKIES);
+      ~(CTX_READ.HEADERS | CTX_READ.COOKIES | CTX_READ.AUTH_FAILED);
     const keyedHeaders = namesOf(key, 'header');
     const keyedCookies = namesOf(key, 'cookie');
     const unkeyedNames = [
@@ -444,6 +446,9 @@ export async function cached<T>(
       warnOnce(spec.source, message);
       return { value };
     }
+    // The reply tells of an auth outage: true for this request, not for one
+    // after auth is back. Not a mistake in the route, so nothing is reported.
+    if ((ctx._readChannels & CTX_READ.AUTH_FAILED) !== 0) return { value };
     // No binder can key it, so there is nothing to refuse the route for.
     if (earlyMemo) {
       warnOnce(

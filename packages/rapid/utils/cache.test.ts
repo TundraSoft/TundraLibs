@@ -805,6 +805,70 @@ describe('rapid.cache: what a hit does not replay', () => {
   });
 });
 
+describe('rapid.cache: a reply made while auth is down', () => {
+  const outageApp = async (mode: 'DEVELOPMENT' | 'PRODUCTION') => {
+    const auth = { down: true };
+    const app = await Application.initialize({
+      name: 'outage',
+      mode,
+      ...QUIET,
+    });
+    app.cache(memoryStore());
+    app.auth({
+      authenticate: () => {
+        if (auth.down) throw new Error('session store down');
+        return undefined;
+      },
+      authorize: () => true,
+    });
+    return { app, auth };
+  };
+
+  it('is not stored when the handler read ctx.authFailed, nor handed to a waiting request', async () => {
+    for (const mode of ['DEVELOPMENT', 'PRODUCTION'] as const) {
+      const { app, auth } = await outageApp(mode);
+      let runs = 0;
+      app.get('/x', { cache: { seconds: 60 } }, async (ctx) => {
+        const n = ++runs;
+        await sleep(5);
+        return { content: { down: ctx.authFailed !== undefined, n } };
+      });
+      const ask = async () => await (await get(app, '/x')).json();
+      const together = await Promise.all([ask(), ask()]);
+      asserts.assertEquals(together.map((reply) => reply.down), [true, true]);
+      asserts.assertEquals(runs, 2, mode);
+      auth.down = false;
+      asserts.assertEquals(await ask(), { down: false, n: 3 });
+      // Read while undefined, it keeps nothing out of the store.
+      asserts.assertEquals(await ask(), { down: false, n: 3 });
+    }
+  });
+
+  it('is not stored for a part of a composed page either', async () => {
+    const { app, auth } = await outageApp('PRODUCTION');
+    app.get('/who', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { down: ctx.authFailed !== undefined },
+    }));
+    app.get('/page', { compose: { who: '/who' } }, () => ({ content: {} }));
+    const part = async () =>
+      (await (await get(app, '/page')).json()).parts.who.content;
+    asserts.assertEquals(await part(), { down: true });
+    auth.down = false;
+    asserts.assertEquals(await part(), { down: false });
+  });
+
+  it('is stored when the handler never read ctx.authFailed', async () => {
+    const { app } = await outageApp('PRODUCTION');
+    let runs = 0;
+    app.get('/x', { cache: { seconds: 60 } }, () => ({
+      content: { runs: ++runs },
+    }));
+    for (let i = 0; i < 2; i++) {
+      asserts.assertEquals(await (await get(app, '/x')).json(), { runs: 1 });
+    }
+  });
+});
+
 describe('rapid.cache: state the reply was built from', () => {
   type State = {
     user: { id: string | null };

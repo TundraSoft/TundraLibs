@@ -113,6 +113,8 @@ cron.start();
 - **A cached route whose handler sets a cookie** with `ctx.setCookie()` or a
   `set-cookie` header is never stored; the next caller used to get the reply
   without the cookie.
+- **A cached route whose handler read the error in `ctx.authFailed`** is not
+  stored; the reply made during the outage used to be served after auth was back.
 - **`stateMode: 'PROTOTYPE'` no longer turns the cache off** for a handler
   that reads the app's default state: it was never cached in PRODUCTION and a
   500 `RAPID_CONFIG` in DEVELOPMENT.

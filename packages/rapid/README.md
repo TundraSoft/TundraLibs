@@ -347,7 +347,10 @@ replaced) by the `key` binders — `query()`, `paging()`, `header()`,
 denied caller never reaches the store and the policy's answer is not in the
 key; only a 2xx data reply is stored, with its headers, and never one that
 sets a cookie, whether through `cookies`, `ctx.setCookie()` or a `set-cookie`
-header; each request still renders its own representation. A route whose
+header. A reply whose handler read the error in `ctx.authFailed` is not stored
+either, so an auth outage is never replayed once auth is back; a handler that
+does not read it is cached as usual. Each request still renders its own
+representation. A route whose
 binders read a channel the key does not carry fails at registration, and a
 handler that does so at run time — through `ctx.url` and `ctx.request` too — is served uncached (a
 warning; a throw in DEVELOPMENT). A header or a cookie is covered by name:

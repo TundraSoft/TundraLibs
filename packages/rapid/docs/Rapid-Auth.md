@@ -70,7 +70,9 @@ What rapid does with it, in chain order:
    answered as thrown, on a public route too. Any other throw (a session
    store down) marks `ctx.authFailed`: a declared action answers 503
    `RAPID_AUTH_UNAVAILABLE`, an undeclared one serves anonymous. Never
-   downgrade a failure to anonymous yourself.
+   downgrade a failure to anonymous yourself. A cached route whose handler
+   reads that error is not stored for that request; one that never reads it is
+   cached through the outage.
 3. **`app.use(...)`** middleware runs with `ctx.auth` already set, so a
    per-user rate limit reads it.
 4. **`authorize(ctx, access)`** runs when the action declares `access`.

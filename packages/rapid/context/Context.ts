@@ -36,6 +36,8 @@ export const CTX_READ = Object.freeze({
   HEADERS: 8,
   COOKIES: 16,
   ADDRESS: 32,
+  /** `authFailed` read while it held an error: no key covers it. */
+  AUTH_FAILED: 64,
 });
 
 export type ContextInit = {
@@ -398,8 +400,11 @@ export abstract class Context<
    * thrown as the response instead): an action declaring `access` was
    * already answered 503 before its handler ran; an action without one
    * runs anonymous and may read this to say "sign-in is unavailable".
+   * A cached route's reply is not stored when its handler reads the error
+   * here; reading `undefined` changes nothing.
    */
   public get authFailed(): unknown {
+    if (this.__authFailed !== undefined) this._reads |= CTX_READ.AUTH_FAILED;
     return this.__authFailed;
   }
 
