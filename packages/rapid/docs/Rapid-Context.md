@@ -106,6 +106,10 @@ app.post('/echo', async (ctx) => {
   they are deleted after the response, so persist what you keep. Uploads are
   gated by `uploads.allowedExtensions` (empty by default — nothing accepted),
   `uploads.maxSize`, `uploads.maxFiles` and a magic-byte check.
+- An uploaded part also appears in `payload` under its field name as
+  `{ name, path, type, size }`. A JSON body can carry an object of that shape,
+  so before a handler opens or moves `path`, it checks that `ctx.files` lists
+  it: only those paths came from an upload.
 - On **SOCKET**, `ctx.payload` is the frame's value, synchronous; awaiting
   it is a no-op, which is what keeps `await ctx.payload` uniform.
 

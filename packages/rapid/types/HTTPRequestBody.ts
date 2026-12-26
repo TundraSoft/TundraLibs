@@ -5,7 +5,11 @@
  * @module
  */
 
-/** One uploaded file, as it appears under its own form-field key. */
+/**
+ * One uploaded file, as it appears under its own form-field key. A JSON body
+ * can carry an object of this shape: a `path` came from an upload only when
+ * `ctx.files` lists it.
+ */
 export type RapidUploadedFile = {
   /** The client-supplied filename (UNTRUSTED — never used on disk). */
   name: string;
