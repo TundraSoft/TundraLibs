@@ -154,6 +154,8 @@ cron.start();
 - **An `app.onError` reply** drops the failed reply's representation and cache
   headers, keeps the error's status when it names none, and is ignored when it
   has no sendable `content` or asks for 204, 205 or 304. It may be async.
+- **A handler that returns `null`** returned no reply, in both modes. It was a
+  500 in PRODUCTION.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
 - **`server.versioning.default` is only for a request without a version.** A

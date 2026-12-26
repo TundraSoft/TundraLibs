@@ -206,8 +206,10 @@ export const checkReturned = <S extends RapidContextState>(
   reply: RapidContextResponse | void,
   ctx: RapidContext<S>,
 ): RapidContextResponse | void =>
-  reply === undefined || reply === null ||
-    (typeof reply === 'object' && 'content' in reply)
+  // `null` is no reply, the same as `undefined`.
+  reply === undefined || reply === null
+    ? undefined
+    : typeof reply === 'object' && 'content' in reply
     ? reply
     : assertReply(reply, ctx.action);
 

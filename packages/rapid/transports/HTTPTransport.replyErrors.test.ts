@@ -231,3 +231,18 @@ describe('rapid.HTTPTransport: what app.onError puts in place of a reply', () =>
     }
   });
 });
+
+describe('rapid.HTTPTransport: a handler that returns null', () => {
+  for (const mode of ['PRODUCTION', 'DEVELOPMENT'] as const) {
+    it(`is a handler that returned nothing, in ${mode}`, async () => {
+      const app = await make(mode);
+      app.get('/null', () => null as unknown as void);
+      app.get('/later', () => Promise.resolve(null as unknown as void));
+
+      for (const path of ['/null', '/later']) {
+        const res = await get(app, path);
+        asserts.assertEquals(res.status, 204, path);
+      }
+    });
+  }
+});
