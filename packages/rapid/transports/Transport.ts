@@ -42,8 +42,8 @@ export abstract class Transport<
   public abstract start(): Promise<void>;
   public abstract stop(): Promise<void>;
 
-  /** Span kind for this transport's invocations (HTTP overrides). */
-  protected _spanKind: SpanKind = SpanKind.INTERNAL;
+  /** Span kind for this transport's invocations. */
+  protected abstract _spanKind: SpanKind;
 
   /**
    * Run one invocation: ambient scope (log correlation) → optional

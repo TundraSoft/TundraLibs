@@ -23,6 +23,7 @@ import { HTTPTransport } from './HTTPTransport.ts';
 // Minimal concrete transport that exposes the protected cycle.
 class TestTransport<S extends RapidContextState = RapidContextState>
   extends Transport<S> {
+  protected _spanKind = SpanKind.INTERNAL;
   start(): Promise<void> {
     return Promise.resolve();
   }
