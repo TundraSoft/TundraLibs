@@ -1787,9 +1787,9 @@ export class Application<S extends RapidContextState = RapidContextState>
    * transport), it runs during disclosure and MAY return a
    * {@link RapidContextResponse} to override the default envelope — remap the
    * status, add fields, theme the body — or return nothing to keep it. It
-   * must be SYNCHRONOUS (the disclosure path is sync-through) and never needs
-   * to throw (a throw is logged and the default envelope is used). One hook
-   * per app; the last call wins. See {@link RapidErrorHandler}.
+   * may be async, and never needs to throw (a throw is logged and the default
+   * envelope is used). One hook per app; the last call wins. See
+   * {@link RapidErrorHandler}.
    */
   public onError(handler: RapidErrorHandler<S>): this {
     this.__onError = handler;

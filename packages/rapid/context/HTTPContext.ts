@@ -212,6 +212,15 @@ const assertReplyCookie = (
   }
 };
 
+/** Headers that say how long, and for whom, a reply may be cached. */
+const CACHE_HEADERS: ReadonlySet<string> = new Set([
+  'cache-control',
+  'cdn-cache-control',
+  'cloudflare-cdn-cache-control',
+  'expires',
+  'surrogate-control',
+]);
+
 /**
  * The HTTP transport context — one per request. Adopts the inbound
  * request's correlation header, parses body/query/cookies/client-address
@@ -290,6 +299,8 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
   /** Lazy parsed inbound cookies — see {@link cookies}. */
   private __cookies: Record<string, string> | undefined = undefined;
   /** Reply `cookies` awaiting the async apply — see {@link _applyReplyCookies}. */
+  /** Cache headers a reply set, dropped with it. */
+  private __replyCacheHeaders?: string[];
   private __replyCookies: RapidContextResponse['cookies'] | undefined =
     undefined;
   /** Pre-normalized uppercase HTTP method. */
@@ -333,6 +344,17 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
       return;
     }
     (this.__rawHeaders ??= {})[key] = value;
+  }
+
+  /** Remember that a reply set this header, if it says how to cache it. */
+  private __noteCacheHeader(name: string): void {
+    const key = name.toLowerCase();
+    if (CACHE_HEADERS.has(key)) (this.__replyCacheHeaders ??= []).push(key);
+  }
+
+  /** Drop the cache headers a reply set, when that reply is replaced. @internal */
+  public _dropReplyCacheHeaders(): void {
+    for (const name of this.__replyCacheHeaders ?? []) this.deleteHeader(name);
   }
 
   /** Delete an outbound header without the `respond()` freeze check (caller checks). */
@@ -1027,6 +1049,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
       if (response.headers instanceof Headers) {
         const hdrs = this.__promoteHeaders();
         for (const [name, value] of response.headers.entries()) {
+          this.__noteCacheHeader(name);
           if (name.toLowerCase() === 'set-cookie') hdrs.append(name, value);
           else hdrs.set(name, value);
         }
@@ -1034,6 +1057,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
         for (const name in response.headers) {
           if (!Object.hasOwn(response.headers, name)) continue;
           const value = response.headers[name]!;
+          this.__noteCacheHeader(name);
           if (name.toLowerCase() === 'set-cookie') {
             assertHeader(name, value);
             this.__promoteHeaders().append(name, value);

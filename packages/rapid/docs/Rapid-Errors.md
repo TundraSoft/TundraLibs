@@ -95,10 +95,16 @@ be matched to the server log line.
   you read. Validate server data inside a `try` that rethrows a
   `RAPID_UNHANDLED`, or use a plain assertion, so a corrupt row is the 500 it is.
 - **`app.onError` runs in the request's ambient scope** and may return a
-  replacement `{ status, content }`; a hook that throws is logged and the
-  default envelope is used. It receives the FULL `RapidError` (`debug`
-  included) and its return is sent as-is — build the body from
-  `error.payload(app.mode)` unless you mean to disclose more.
+  replacement `{ status, content }`, or a promise of one. It receives the FULL
+  `RapidError` (`debug` included) and its return is sent as-is — build the body
+  from `error.payload(app.mode)` unless you mean to disclose more.
+- **The replacement replaces the reply.** The failed reply's `content-type`,
+  `content-encoding`, `content-length`, `content-range`, `etag`,
+  `last-modified` and cache headers are dropped unless the replacement sets
+  them. Without a `status` it keeps the error's.
+- **A hook that throws, or returns something else**, such as no sendable
+  `content` or status 204, 205 or 304, is logged and the default envelope is
+  used.
 
 ## Code reference
 

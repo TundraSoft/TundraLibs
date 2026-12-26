@@ -151,6 +151,9 @@ cron.start();
   `RAPID_RESPONSE_INVALID` instead of `RAPID_UNHANDLED`, and is counted as 5xx.
 - **A header value with a CR, an LF or a non-Latin character** is a 500
   `RAPID_RESPONSE_INVALID`, where `app.fetch()` used to reject.
+- **An `app.onError` reply** drops the failed reply's representation and cache
+  headers, keeps the error's status when it names none, and is ignored when it
+  has no sendable `content` or asks for 204, 205 or 304. It may be async.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
 - **`server.versioning.default` is only for a request without a version.** A

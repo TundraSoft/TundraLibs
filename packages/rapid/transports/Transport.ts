@@ -5,6 +5,7 @@ import type { Application } from '../Application.ts';
 import type { Context } from '../context/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import { isThenable } from '../utils/isThenable.ts';
+import { isReplyContent } from '../utils/bindings.ts';
 import { representError } from '../ui/represent.ts';
 import type { HTTPContext } from '../context/HTTPContext.ts';
 import { type Meter, meterAction } from '../utils/Meter.ts';
@@ -232,7 +233,7 @@ export abstract class Transport<
   protected _disclose<C extends Context<S, unknown>>(
     ctx: C,
     error: unknown,
-  ): RapidError {
+  ): RapidError | Promise<RapidError> {
     const err = RapidError.from(error);
     this._app.meter?.error(err.code, ctx.type);
     // A 5xx is the server's bug report: error level, stack, debug
@@ -253,40 +254,94 @@ export abstract class Transport<
         requestId: ctx.requestId,
       });
     }
-    // The payload carries `requestId` so it appears in the BODY
-    // too, consistent with the 404 shape (the header always has it).
+    // app.onError may override the envelope. It runs in THIS ambient scope
+    // (its logs correlate). A hook that throws or rejects never breaks
+    // disclosure — it's logged and the default envelope is used.
+    let override: unknown;
     try {
-      // app.onError may override the envelope. It runs in THIS ambient
-      // scope (its logs correlate). A hook that throws never breaks
-      // disclosure — it's logged and the default envelope is used.
-      let override: RapidContextResponse | void = undefined;
-      try {
-        override = this._app.errorHook?.(
-          err,
-          ctx as unknown as RapidContext<S>,
-        );
-      } catch (hookError) {
-        this._app.log.error(
-          'app.onError handler threw — using the default disclosure',
-          {
-            requestId: ctx.requestId,
-            error: hookError instanceof Error
-              ? hookError.message
-              : String(hookError),
-          },
-        );
-      }
+      override = this._app.errorHook?.(err, ctx as unknown as RapidContext<S>);
+    } catch (hookError) {
+      this.__hookFailed(ctx, hookError);
+    }
+    if (isThenable(override)) {
+      return Promise.resolve(override).then(
+        (value) => this.__override(ctx, err, value),
+        (hookError) => {
+          this.__hookFailed(ctx, hookError);
+          return this.__override(ctx, err, undefined);
+        },
+      );
+    }
+    return this.__override(ctx, err, override);
+  }
+
+  private __hookFailed(ctx: Context<S, unknown>, error: unknown): void {
+    this._app.log.error(
+      'app.onError handler threw — using the default disclosure',
+      {
+        requestId: ctx.requestId,
+        error: error instanceof Error ? error.message : String(error),
+      },
+    );
+  }
+
+  /**
+   * Commit what the hook returned, or the default envelope when it returned
+   * nothing or something that is not an error reply.
+   */
+  private __override<C extends Context<S, unknown>>(
+    ctx: C,
+    err: RapidError,
+    override: unknown,
+  ): RapidError {
+    try {
       if (override !== undefined && override !== null) {
-        ctx.response = override;
-      } else {
-        this._applyEnvelope(ctx, err);
+        const reply = override as RapidContextResponse;
+        const status = reply.status ?? err.status;
+        // 204, 205 and 304 carry no body: an error never answers with one.
+        if (
+          isReplyContent(reply.content) && status !== 204 && status !== 205 &&
+          status !== 304
+        ) {
+          try {
+            this.__dropReplaced(ctx);
+            ctx.response = { ...reply, status };
+            return err;
+          } catch (refused) {
+            this._app.log.error(
+              'app.onError reply was refused — using the default disclosure',
+              {
+                requestId: ctx.requestId,
+                error: refused instanceof Error
+                  ? refused.message
+                  : String(refused),
+              },
+            );
+          }
+        } else {
+          this._app.log.error(
+            'app.onError returned no error reply — using the default disclosure',
+            { requestId: ctx.requestId },
+          );
+        }
       }
+      this._applyEnvelope(ctx, err);
     } catch {
-      // The context was already finalized (a middleware called
-      // respond() early), or the override was malformed. The committed
-      // response stands; the failure is already logged above.
+      // The context was already finalized (a middleware called respond()
+      // early). The committed response stands; the failure is logged above.
     }
     return err;
+  }
+
+  /**
+   * Drop what described the reply being replaced — a file's type,
+   * compress's encoding, a range, an etag, its cache headers.
+   */
+  private __dropReplaced(ctx: Context<S, unknown>): void {
+    if (ctx.type !== 'HTTP') return;
+    const http = ctx as unknown as HTTPContext<S>;
+    for (const name of REPLACED_BODY_HEADERS) http.deleteHeader(name);
+    http._dropReplyCacheHeaders();
   }
 
   /** Commit the default error envelope for `err`; no hook, no log. */
@@ -307,6 +362,8 @@ export abstract class Transport<
     // and the JSON envelope goes out instead (the outer catch
     // would otherwise swallow it into an empty 204).
     let htmlError: RapidContextResponse | undefined;
+    // First: the error page sets its own cache headers only where none are.
+    this.__dropReplaced(ctx);
     if (
       ctx.type === 'HTTP' && typeof content === 'object' &&
       content !== null
@@ -330,15 +387,6 @@ export abstract class Transport<
         );
       }
     }
-    // The envelope replaces whatever body was committed — its
-    // representation headers (a file's type, compress's
-    // encoding, a range, an etag) describe bytes that are gone.
-    if (ctx.type === 'HTTP') {
-      const http = ctx as unknown as HTTPContext<S>;
-      for (const name of REPLACED_BODY_HEADERS) {
-        http.deleteHeader(name);
-      }
-    }
     ctx.response = htmlError ?? { status: err.status, content };
   }
 
@@ -360,6 +408,20 @@ export abstract class Transport<
     }
     this.__access(ctx, started, out, thrown);
     return out;
+  }
+
+  /** {@link __finish}, once an async `onError` hook has settled. */
+  private __finishDisclosed<C extends Context<S, unknown>, R>(
+    ctx: C,
+    started: number,
+    disclosed: RapidError | Promise<RapidError> | undefined,
+    finalize?: Finalize<C, R>,
+  ): R | Promise<R> {
+    return isThenable(disclosed)
+      ? (disclosed as Promise<RapidError>).then((err) =>
+        this.__finish(ctx, started, err, finalize)
+      )
+      : this.__finish(ctx, started, disclosed as RapidError, finalize);
   }
 
   private __runInvoke<C extends Context<S, unknown>, R = void>(
@@ -398,7 +460,7 @@ export abstract class Transport<
                 await (chain !== undefined ? chain(ctx, dispatch) : dispatch());
               });
             } catch (error) {
-              thrown = this._disclose(ctx, error);
+              thrown = await this._disclose(ctx, error);
             }
             return await this.__finish(ctx, started, thrown, finalize);
           })();
@@ -408,7 +470,7 @@ export abstract class Transport<
         // handler) actually returns a promise. A bare sync handler with
         // no middleware finalizes without allocating a single request
         // promise — the whole point of R1.
-        let thrown: RapidError | undefined;
+        let disclosed: RapidError | Promise<RapidError> | undefined;
         try {
           const ran = chain !== undefined ? chain(ctx, dispatch) : dispatch();
           if (
@@ -417,16 +479,19 @@ export abstract class Transport<
           ) {
             return (ran as Promise<void>).then(
               () => this.__finish(ctx, started, undefined, finalize),
-              (error) => {
-                const err = this._disclose(ctx, error);
-                return this.__finish(ctx, started, err, finalize);
-              },
+              (error) =>
+                this.__finishDisclosed(
+                  ctx,
+                  started,
+                  this._disclose(ctx, error),
+                  finalize,
+                ),
             );
           }
         } catch (error) {
-          thrown = this._disclose(ctx, error);
+          disclosed = this._disclose(ctx, error);
         }
-        return this.__finish(ctx, started, thrown, finalize);
+        return this.__finishDisclosed(ctx, started, disclosed, finalize);
       },
     );
   }

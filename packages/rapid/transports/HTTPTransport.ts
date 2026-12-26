@@ -1233,8 +1233,10 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
         cause: error instanceof Error ? error : undefined,
       });
     if (thrown === undefined) {
-      this._disclose(ctx, err);
-      return this.__finalize(ctx, started, err);
+      const disclosed = this._disclose(ctx, err);
+      return isThenable(disclosed)
+        ? disclosed.then(() => this.__finalize(ctx, started, err))
+        : this.__finalize(ctx, started, err);
     }
     this._app.log.error('response finalization failed', {
       requestId: ctx.requestId,

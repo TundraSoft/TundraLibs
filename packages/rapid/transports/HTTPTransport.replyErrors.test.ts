@@ -132,3 +132,102 @@ describe('rapid.HTTPTransport: a header value HTTP cannot carry', () => {
     asserts.assertEquals(await res.json(), { sorry: true });
   });
 });
+
+describe('rapid.HTTPTransport: what app.onError puts in place of a reply', () => {
+  const described = {
+    'content-type': 'text/html; charset=utf-8',
+    'content-encoding': 'gzip',
+    'content-length': '12',
+    etag: '"old"',
+    'last-modified': 'Thu, 01 Jan 2026 00:00:00 GMT',
+    'cache-control': 'public, max-age=600',
+    expires: 'Thu, 01 Jan 2027 00:00:00 GMT',
+  };
+
+  const failing = async () => {
+    const app = await make();
+    app.get('/x', async (_ctx, next) => {
+      await next();
+      throw new Error('after the reply');
+    }, () => ({ content: '<p>ok</p>', headers: described }));
+    return app;
+  };
+
+  const assertDescribes = (res: Response, type: string) => {
+    asserts.assertEquals(res.headers.get('content-type'), type);
+    for (const name of Object.keys(described).slice(1)) {
+      asserts.assertEquals(res.headers.get(name), null, name);
+    }
+  };
+
+  it('drops the headers that described the failed reply', async () => {
+    const app = await failing();
+    app.onError(() => ({ status: 503, content: { sorry: true } }));
+
+    const res = await get(app, '/x');
+
+    asserts.assertEquals(res.status, 503);
+    assertDescribes(res, 'application/json');
+    asserts.assertEquals(await res.json(), { sorry: true });
+  });
+
+  it('keeps the ones the override sets', async () => {
+    const app = await failing();
+    app.onError(() => ({
+      content: 'sorry',
+      headers: { 'content-type': 'text/x-sorry', 'cache-control': 'no-store' },
+    }));
+
+    const res = await get(app, '/x');
+
+    // No status on the override: the error's own, never the reply's 200.
+    asserts.assertEquals(res.status, 500);
+    asserts.assertEquals(res.headers.get('content-type'), 'text/x-sorry');
+    asserts.assertEquals(res.headers.get('cache-control'), 'no-store');
+    asserts.assertEquals(res.headers.get('etag'), null);
+    await res.body?.cancel();
+  });
+
+  it('drops them from the default envelope too', async () => {
+    const res = await get(await failing(), '/x');
+
+    assertDescribes(res, 'application/json');
+    await res.body?.cancel();
+  });
+
+  it('awaits an async hook', async () => {
+    const app = await failing();
+    app.onError(async () => {
+      await Promise.resolve();
+      return { status: 503, content: { later: true } };
+    });
+
+    const res = await get(app, '/x');
+
+    asserts.assertEquals(res.status, 503);
+    asserts.assertEquals(await res.json(), { later: true });
+    asserts.assertStringIncludes(counted(app, '/x')[0]!, 'status="5xx"');
+  });
+
+  it('ignores an override that is not an error reply', async () => {
+    const wrong: unknown[] = [
+      'sorry',
+      { status: 503 },
+      { content: null },
+      { content: 42 },
+      { content: 'x', status: 204 },
+      { content: 'x', headers: { 'x-name': 'a\r\nb' } },
+      Promise.reject(new Error('hook rejected')),
+    ];
+    for (const override of wrong) {
+      if (override instanceof Promise) override.catch(() => {});
+      const app = await failing();
+      app.onError(() => override as never);
+
+      const res = await get(app, '/x');
+
+      asserts.assertEquals(res.status, 500);
+      asserts.assertEquals((await res.json()).code, 'RAPID_UNHANDLED');
+    }
+  });
+});

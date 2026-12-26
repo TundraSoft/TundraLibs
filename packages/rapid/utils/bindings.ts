@@ -180,14 +180,7 @@ function assertReply(
     });
   }
   const content = (reply as RapidContextResponse).content;
-  // An ARRAY is a first-class body: a collection route answers with the
-  // collection, and its result-set metadata rides the `paging` key
-  // instead of an envelope around the rows.
-  const validContent = typeof content === 'string' ||
-    content instanceof Uint8Array ||
-    isStreamBody(content) ||
-    (typeof content === 'object' && content !== null);
-  if (!validContent) {
+  if (!isReplyContent(content)) {
     throw new RapidError('RAPID_RESPONSE_INVALID', {
       message:
         `${label} response "content" must be a string, array, plain object, Uint8Array, or a stream`,
@@ -196,6 +189,13 @@ function assertReply(
   }
   return reply as RapidContextResponse;
 }
+
+/** Whether a transport can send `content`: text, bytes, an object or array, a stream. */
+export const isReplyContent = (content: unknown): boolean =>
+  typeof content === 'string' ||
+  (typeof content === 'object' && content !== null) ||
+  // A stream may be an async iterable that is a function.
+  isStreamBody(content as RapidContextResponse['content']);
 
 /**
  * What a handler that takes the context returned: nothing, or a reply.

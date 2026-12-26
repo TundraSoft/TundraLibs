@@ -18,13 +18,15 @@ import type { RapidContextState } from './context/State.ts';
  * envelope (remap the status, add fields, theme the body); return nothing to
  * keep the default. It fires for every disclosed error on every transport.
  *
- * MUST be synchronous — the disclosure path is sync-through, so a returned
- * promise is not awaited. It also must not need to throw: a throw is logged
- * and the default envelope is used, so disclosure can never fail because of
- * the hook. One hook per application; the last `onError` call wins.
+ * The override replaces the reply: the headers that described the failed one
+ * are dropped, and without a `status` it keeps the error's. A value with no
+ * sendable `content`, or with status 204, 205 or 304, is ignored. The hook may
+ * be async. A throw or a rejection is logged and the default envelope is used,
+ * so disclosure can never fail because of the hook. One hook per application;
+ * the last `onError` call wins.
  */
 export type RapidErrorHandler<S extends RapidContextState = RapidContextState> =
   (
     error: RapidError,
     ctx: RapidContext<S>,
-  ) => RapidContextResponse | void;
+  ) => RapidContextResponse | void | Promise<RapidContextResponse | void>;
