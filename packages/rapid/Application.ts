@@ -2753,6 +2753,17 @@ export class Application<S extends RapidContextState = RapidContextState>
   public get state(): S {
     return buildState(this._state, this.option('stateMode') ?? 'CLONE');
   }
+
+  /**
+   * The default state's own value under `key`, which no invocation can
+   * replace — `undefined` under `SHARE`, where any of them can. @internal
+   */
+  public _sharedState(key: string): unknown {
+    return this.option('stateMode') === 'SHARE'
+      ? undefined
+      : (this._state as Record<string, unknown>)[key];
+  }
+
   /**
    * The framework-owned log correlation source: the ambient invocation
    * bag (requestId, name — opened per invocation by the transports)

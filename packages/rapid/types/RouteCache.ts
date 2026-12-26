@@ -14,11 +14,12 @@ export type RapidRouteCache = {
   seconds: number;
   /**
    * Binders whose values EXTEND the key — `query()`, `paging()`,
-   * `header(name)`, `cookie(name)`, `auth()`, `config(path)`. The default
+   * `header(name)`, `cookie(name)`, `state(key)`, `auth()`, `config(path)`. The default
    * key (route · surface · every path param) is never replaced. A route
    * whose binders read a channel the key does not carry fails the boot;
    * a plain handler that does so at run time is served uncached (a
-   * warning; a throw in DEVELOPMENT).
+   * warning; a throw in DEVELOPMENT). A stored reply is given only to a
+   * request whose `ctx.state` holds what the handler read from it.
    */
   key?: readonly RapidBinder[];
 };

@@ -105,6 +105,10 @@ cron.start();
   surface, and its handler does not run. Its data used to be served there.
 - **`app.invalidateCache()`** takes `'GET /orgs/:code:/stats'` for every
   route, never `'ns:Module:method'`.
+- **A cached reply is tied to the `ctx.state` values its handler read.** A
+  request in which one of them differs runs the handler; it used to get the
+  stored reply when the difference was written as `ctx.state.user.id = …` or
+  by replacing `ctx.state`.
 - **Operation ids and tags are no longer derived** from a class and method
   name. A generated client changes its method names unless each route sets
   `openapi.operationId`: `Users_find` keeps the old one. `openapi.module.name`

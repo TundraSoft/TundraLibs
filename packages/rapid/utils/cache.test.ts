@@ -766,3 +766,153 @@ describe('rapid.cache: what a hit does not replay', () => {
     }
   });
 });
+
+describe('rapid.cache: state the reply was built from', () => {
+  type State = {
+    user: { id: string | null };
+    tags: Map<string, string>;
+    db: { n: () => number };
+    org?: string;
+  };
+  const MODES = ['DEVELOPMENT', 'PRODUCTION'] as const;
+  const stateApp = async (
+    mode: 'DEVELOPMENT' | 'PRODUCTION',
+    stateMode: 'CLONE' | 'PROTOTYPE' | 'SHARE' = 'CLONE',
+  ) => {
+    const app = await Application.initialize<State>(
+      { name: 'cache-written', mode, stateMode, ...QUIET },
+      { user: { id: null }, tags: new Map(), db: { n: () => 1 } },
+    );
+    app.cache(memoryStore());
+    return app;
+  };
+  const ask = (app: Application<State>, path: string, user?: string) =>
+    app.fetch(
+      new Request(`http://app${path}`, {
+        headers: user === undefined ? {} : { 'x-user': user },
+      }),
+    );
+
+  it('a value written inside a default state value is never served to a caller with another one', async () => {
+    for (const mode of MODES) {
+      for (const stateMode of ['CLONE', 'SHARE'] as const) {
+        const app = await stateApp(mode, stateMode);
+        app.use((ctx, next) => {
+          if (ctx.type === 'HTTP') {
+            const user = ctx.headers.get('x-user') ?? 'nobody';
+            const own = ctx.state as State;
+            own.user.id = user;
+            own.tags.set('user', user);
+          }
+          return next();
+        });
+        let runs = 0;
+        app.get('/me', { cache: { seconds: 60 } }, async (ctx) => {
+          runs++;
+          const me = ctx.state.user.id;
+          await sleep(5);
+          return { content: { me } };
+        });
+        app.get('/tag', { cache: { seconds: 60 } }, (ctx) => ({
+          content: { me: ctx.state.tags.get('user') },
+        }));
+        app.get('/db', { cache: { seconds: 60 } }, (ctx) => ({
+          content: { n: ctx.state.db.n(), runs: ++runs },
+        }));
+        for (const path of ['/me', '/tag']) {
+          for (const user of ['alice', 'bob', undefined, 'alice']) {
+            asserts.assertEquals(
+              await (await ask(app, path, user)).json(),
+              { me: user ?? 'nobody' },
+              `${mode} ${stateMode} ${path}`,
+            );
+          }
+        }
+        const db = await (await ask(app, '/db', 'alice')).json();
+        asserts.assertEquals(await (await ask(app, '/db', 'bob')).json(), db);
+        // The same state is still a hit.
+        const before = runs;
+        await ask(app, '/me', 'alice');
+        asserts.assertEquals(runs, before);
+      }
+    }
+  });
+
+  it('callers that miss together share a run only when their state is the same', async () => {
+    const app = await stateApp('PRODUCTION');
+    app.use((ctx, next) => {
+      if (ctx.type === 'HTTP') {
+        (ctx.state as State).user.id = ctx.headers.get('x-user');
+      }
+      return next();
+    });
+    app.get('/me', { cache: { seconds: 60 } }, async (ctx) => {
+      const me = ctx.state.user.id;
+      await sleep(20);
+      return { content: { me } };
+    });
+    const users = ['alice', 'bob', 'alice'];
+    const replies = await Promise.all(users.map((u) => ask(app, '/me', u)));
+    asserts.assertEquals(
+      await Promise.all(replies.map(async (r) => (await r.json()).me)),
+      users,
+    );
+  });
+
+  it('a state replaced as a whole is per request like a key written on its own', async () => {
+    for (const mode of MODES) {
+      const app = await stateApp(mode);
+      app.use((ctx, next) => {
+        if (ctx.type === 'HTTP') {
+          ctx.state = { ...ctx.state, org: ctx.headers.get('x-user')! };
+        }
+        return next();
+      });
+      app.get('/org', { cache: { seconds: 60 } }, (ctx) => ({
+        content: { org: ctx.state.org },
+      }));
+      app.get(
+        '/keyed',
+        { cache: { seconds: 60, key: [state('org')] } },
+        (ctx) => ({ content: { org: ctx.state.org } }),
+      );
+      for (const org of ['alice', 'bob']) {
+        const reply = await ask(app, '/org', org);
+        if (mode === 'PRODUCTION') {
+          asserts.assertEquals(await reply.json(), { org });
+        } else {
+          asserts.assertStringIncludes(
+            (await reply.json()).message,
+            "state('org')",
+          );
+        }
+        asserts.assertEquals(await (await ask(app, '/keyed', org)).json(), {
+          org,
+        });
+      }
+    }
+  });
+
+  it('a reply built while a key was absent is not served to a caller who has it', async () => {
+    const app = await stateApp('PRODUCTION');
+    app.use((ctx, next) => {
+      const user = ctx.type === 'HTTP' ? ctx.headers.get('x-user') : null;
+      if (user !== null) ctx.state.org = user;
+      return next();
+    });
+    app.get('/org', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { org: ctx.state.org ?? 'none' },
+    }));
+    app.get('/keys', { cache: { seconds: 60 } }, (ctx) => ({
+      content: { org: Object.keys(ctx.state).includes('org') },
+    }));
+    await ask(app, '/org');
+    await ask(app, '/keys');
+    asserts.assertEquals(await (await ask(app, '/org', 'acme')).json(), {
+      org: 'acme',
+    });
+    asserts.assertEquals(await (await ask(app, '/keys', 'acme')).json(), {
+      org: true,
+    });
+  });
+});

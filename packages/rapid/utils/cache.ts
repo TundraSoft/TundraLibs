@@ -184,6 +184,16 @@ const flightsOf = (store: RapidCacheStore): Map<string, Promise<unknown>> => {
   return flights;
 };
 
+/** A stored reply, with the state it was built from when it read any. */
+type Stored = { state?: { keys: (string | null)[]; digest: string } };
+
+/** State values as one digest: the store never holds the values. */
+const digestOf = async (values: readonly string[]): Promise<string> => {
+  const bytes = new TextEncoder().encode(JSON.stringify(values));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+};
+
 /**
  * Run `work` through the cache: a stored value serves as is; otherwise
  * `work` runs, `storable` projects what to keep (`undefined` = not
@@ -193,7 +203,9 @@ const flightsOf = (store: RapidCacheStore): Map<string, Promise<unknown>> => {
  * that read a channel the key does not carry (`ctx.auth` with no
  * `auth()` key binder, …) is served uncached — a warning in PRODUCTION,
  * a `RAPID_CONFIG` throw in DEVELOPMENT, so the mistake surfaces where
- * it is made. Store failures are logged and never fail the request.
+ * it is made. The `state` values it read are kept with the reply as a
+ * digest, and a request whose own values differ runs `work` instead of
+ * taking it. Store failures are logged and never fail the request.
  * Requests that miss one key at the same moment share one run of `work`,
  * per store and per process: the others answer from what that run stored.
  *
@@ -257,7 +269,8 @@ export async function cached<T>(
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  if (hit !== undefined) return fromStore(hit);
+  const own = hit === undefined ? undefined : await serve(hit);
+  if (own !== undefined) return own.value;
   // A miss another request is already filling: wait for what that one
   // stores and answer from it, exactly as a hit a moment later would.
   // When it stores nothing (it failed, or its reply is not one to keep),
@@ -266,7 +279,8 @@ export async function cached<T>(
   const flying = flights.get(id);
   if (flying !== undefined) {
     const stored = await flying;
-    return stored !== undefined ? fromStore(stored) : (await fill()).value;
+    const shared = stored === undefined ? undefined : await serve(stored);
+    return (shared ?? await fill()).value;
   }
   const filling = fill();
   const flight = filling.then((filled) => filled.stored, () => undefined);
@@ -275,6 +289,14 @@ export async function cached<T>(
     return (await filling).value;
   } finally {
     flights.delete(id);
+  }
+
+  /** The stored reply, unless it was built from other state than this request's. */
+  async function serve(stored: unknown): Promise<{ value: T } | undefined> {
+    const { state, ...reply } = stored as Stored;
+    if (state === undefined) return { value: fromStore(stored) };
+    const digest = await digestOf(state.keys.map((k) => ctx._stateValue(k)));
+    return digest === state.digest ? { value: fromStore(reply) } : undefined;
   }
 
   /** Run `work`; `stored` is what was written under the key, if anything. */
@@ -287,12 +309,12 @@ export async function cached<T>(
     }
     ctx._resetReads();
     let value: T;
-    let stateReads: string[];
+    let state: ReturnType<typeof ctx._takeStateReads>;
     let named: { headers: string[]; cookies: string[] };
     try {
       value = await work();
     } finally {
-      stateReads = ctx._takeStateReads();
+      state = ctx._takeStateReads();
       named = ctx._takeNamedReads();
     }
     const projection = storable(value);
@@ -317,7 +339,7 @@ export async function cached<T>(
     const keyedState = new Set(
       key.filter((b) => b.source === 'state').map((b) => b.name),
     );
-    const unkeyedState = stateReads.filter((k) => !keyedState.has(k));
+    const unkeyedState = state.scoped.filter((k) => !keyedState.has(k));
     if (
       uncovered !== 0 || unkeyedState.length > 0 || unkeyedNames.length > 0
     ) {
@@ -340,8 +362,18 @@ export async function cached<T>(
       }
       return { value };
     }
-    await write(projection);
-    return { value, stored: projection };
+    const reads = [...state.reads].filter(([k]) =>
+      k === null || !keyedState.has(k)
+    );
+    const stored = reads.length === 0 ? projection : {
+      ...projection,
+      state: {
+        keys: reads.map(([k]) => k),
+        digest: await digestOf(reads.map(([, v]) => v)),
+      },
+    } satisfies Stored;
+    await write(stored);
+    return { value, stored };
   }
 }
 

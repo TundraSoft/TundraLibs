@@ -10,6 +10,7 @@ import type { Meter } from '../utils/Meter.ts';
 import type { Slogger } from '@tundralibs/slogger';
 import type { Application } from '../Application.ts';
 import { RapidError } from '../errors/mod.ts';
+import { fingerprint } from '../utils/fingerprint.ts';
 import type {
   RapidContextArgs,
   RapidContextResponse,
@@ -58,19 +59,24 @@ export abstract class Context<
    * handle in the default state). Allocated lazily on first state access.
    */
   private __stateBase?: Readonly<Record<string, unknown>>;
-  /** The keys read through {@link state} while a cached handler runs. */
-  private __stateReads?: Set<string>;
+  /**
+   * What was read through {@link state} while a cached handler runs: each
+   * key and its value at the first read, as `_stateValue` tells it.
+   */
+  private __stateReads?: Map<string | null, string>;
   /** The recording view handed out while {@link __stateReads} is live. */
   private __stateView?: S;
 
   /** The invocation's state bag, loaded from {@link Application.state}. */
   public get state(): S {
-    return this.__stateView ?? this.__loadState();
+    return this.__stateReads === undefined
+      ? this.__loadState()
+      : this.__stateView ??= this.__recordState(this.__stateReads);
   }
 
   public set state(value: S) {
+    this.__loadState(); // what the replacement is compared with
     this.__state = value;
-    this.__stateBase = { ...(value as Record<string, unknown>) };
     this.__stateView = undefined;
   }
 
@@ -80,9 +86,13 @@ export abstract class Context<
    * pays for no copy.
    */
   private __loadState(): S {
-    if (this.__state === undefined) this.state = this.app.state;
-    return this.__state!;
+    if (this.__state === undefined) {
+      this.__state = this.app.state;
+      this.__stateBase = { ...(this.__state as Record<string, unknown>) };
+    }
+    return this.__state;
   }
+
   /**
    * The invocation's correlation id — a ULID by default (sortable in
    * logs); transports MAY adopt a validated inbound value instead (HTTP
@@ -224,49 +234,76 @@ export abstract class Context<
    */
   public _resetReads(): void {
     this._reads = 0;
-    const reads = new Set<string>();
-    const record = (key: string | symbol) => {
-      if (typeof key === 'string') reads.add(key);
+    this.__stateReads = new Map();
+    this.__stateView = undefined;
+  }
+
+  /** The state bag as a view that notes in `reads` what is read through it. */
+  private __recordState(reads: Map<string | null, string>): S {
+    const note = (key: string | symbol | null) => {
+      if (typeof key !== 'symbol' && !reads.has(key)) {
+        reads.set(key, this._stateValue(key));
+      }
     };
-    this.__stateReads = reads;
-    this.__stateView = new Proxy(
-      this.__loadState() as Record<string, unknown>,
-      {
-        get(target, key) {
-          record(key);
-          return Reflect.get(target, key);
-        },
-        has(target, key) {
-          record(key);
-          return Reflect.has(target, key);
-        },
-        ownKeys(target) {
-          const keys = Reflect.ownKeys(target);
-          keys.forEach(record);
-          return keys;
-        },
-        set(target, key, value) {
-          return Reflect.set(target, key, value);
-        },
+    return new Proxy(this.__loadState() as Record<string, unknown>, {
+      get(target, key) {
+        note(key);
+        return Reflect.get(target, key);
       },
-    ) as S;
+      has(target, key) {
+        note(key);
+        return Reflect.has(target, key);
+      },
+      getOwnPropertyDescriptor(target, key) {
+        note(key);
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+      ownKeys(target) {
+        const keys = Reflect.ownKeys(target);
+        note(null);
+        keys.forEach(note);
+        return keys;
+      },
+      set(target, key, value) {
+        return Reflect.set(target, key, value);
+      },
+    }) as S;
   }
 
   /**
-   * The REQUEST-scoped `state` keys read since {@link _resetReads} — read
-   * through the view, and added or replaced since the invocation began, so
-   * a shared app-wide value is never one — and stop recording. @internal
+   * One state value as text, `null` for the list of keys. Equal text in two
+   * requests means a handler reading it sees the same. @internal
    */
-  public _takeStateReads(): string[] {
-    const reads = this.__stateReads ?? new Set<string>();
+  public _stateValue(key: string | null): string {
+    const state = this.__loadState() as Record<string, unknown>;
+    if (key === null) return JSON.stringify(Object.keys(state));
+    if (!(key in state)) return '';
+    const own = this.app._sharedState(key);
+    return fingerprint(
+      state[key],
+      own !== undefined && own === state[key] ? 'app' : undefined,
+    );
+  }
+
+  /**
+   * Stop recording and say what was read through {@link state}: every key
+   * with its value, and in `scoped` the REQUEST-scoped ones — added or
+   * replaced since the invocation began. @internal
+   */
+  public _takeStateReads(): {
+    reads: Map<string | null, string>;
+    scoped: string[];
+  } {
+    const reads = this.__stateReads ?? new Map<string | null, string>();
     this.__stateReads = undefined;
     this.__stateView = undefined;
-    const now = this.__loadState() as Record<string, unknown>;
+    const now = this.__state as Record<string, unknown> | undefined;
     const base = this.__stateBase;
-    return [...reads].filter((key) =>
-      key in now &&
+    const scoped = [...reads.keys()].filter((key): key is string =>
+      key !== null && now !== undefined && key in now &&
       (base === undefined || !(key in base) || base[key] !== now[key])
     );
+    return { reads, scoped };
   }
 
   /**

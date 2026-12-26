@@ -352,7 +352,11 @@ warning; a throw in DEVELOPMENT). A header or a cookie is covered by name:
 The same goes for a `ctx.state` key this
 request's middleware set, such as a tenant or the rows it loaded: put
 `state('key')` in the key. A value already in the app's default state is
-shared, not per request, and needs no key. A composed tile inherits its
+shared, not per request, and needs no key. A stored reply still remembers, as
+a digest, the state values its handler read: a request in which any of them
+differs, a write inside a default value included, runs the handler instead of
+taking that reply. Each such lookup reads those values, so keep large data out
+of the state a cached route reads. A composed tile inherits its
 route's cache, keyed by the route, so the page and a direct visit share one
 entry. Requests that miss the same key at the same moment, in one process,
 share one run of the handler; a reply that is not stored is shared with no
