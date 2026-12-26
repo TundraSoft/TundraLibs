@@ -304,10 +304,26 @@ class RejectingConn implements Connection {
     if (this.__mode === 'write') return Promise.reject(new Error('EPIPE'));
     return Promise.resolve(0);
   }
-  close(): void {}
+  closes = 0;
+  close(): void {
+    this.closes++;
+  }
 }
 
 describe('drivers.postgres.PgConnection transport-error handling', () => {
+  for (const mode of ['write', 'read'] as const) {
+    it(`a ${mode} that rejects during the handshake closes the socket, once`, async () => {
+      const socket = new RejectingConn(mode);
+      const conn = new PgConnection(socket, undefined, 'test-instance');
+      await asserts.assertRejects(
+        () => conn.connect({ user: 'app', database: 'app', password: 'x' }),
+      );
+      asserts.assertStrictEquals(socket.closes, 1);
+      await conn.close();
+      asserts.assertStrictEquals(socket.closes, 1);
+    });
+  }
+
   it('marks the connection closed when a write rejects', async () => {
     const conn = new PgConnection(
       new RejectingConn('write'),
@@ -723,7 +739,10 @@ class ServerClosedConn implements Connection {
       new Error('This socket has been ended by the other party'),
     );
   }
-  close(): void {}
+  closes = 0;
+  close(): void {
+    this.closes++;
+  }
 }
 
 describe('drivers.postgres.PgConnection on a connection the server closed', () => {
@@ -775,4 +794,26 @@ describe('drivers.postgres.PgConnection on a connection the server closed', () =
     asserts.assertStrictEquals(err.code, 'CONNECTION_LOST');
     asserts.assertStrictEquals((err.cause as Error).message, 'ECONNRESET');
   });
+
+  for (
+    const [fails, end] of [
+      ['read', 'eof'],
+      ['read', 'reset'],
+      ['write', 'eof'],
+      ['write', 'reset'],
+      ['write', 'silent'],
+    ] as const
+  ) {
+    it(`a ${fails} that finds the connection gone (${end}) closes the socket, once`, async () => {
+      const server = new ServerClosedConn([], end);
+      const conn = await connect(server);
+      if (fails === 'read') {
+        server.write = (data) => Promise.resolve(data.length);
+      }
+      await asserts.assertRejects(() => conn.query('SELECT 1'), EngineError);
+      asserts.assertStrictEquals(server.closes, 1);
+      await conn.close();
+      asserts.assertStrictEquals(server.closes, 1);
+    });
+  }
 });

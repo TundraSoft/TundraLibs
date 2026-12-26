@@ -5,6 +5,7 @@ import { envArgs, getFreePort } from '@tundralibs/utils';
 import { PostgresEngine } from './Engine.ts';
 import { liveAvailable } from '../../tests/liveAvailable.ts';
 import { fakeServer, until, within } from '../../tests/fakeServer.ts';
+import { halfClosingServer } from '../../tests/halfClosingServer.ts';
 import { PgServerError } from './PgServerError.ts';
 import { EngineError } from '../../errors/mod.ts';
 import type { EngineQuery, TransactionScope } from '../../types/mod.ts';
@@ -1659,5 +1660,79 @@ describe('drivers.PostgresEngine connectTimeoutMs (no DB)', () => {
       EngineError,
     );
     asserts.assertEquals(error.code, 'INVALID_CONFIG_VALUE');
+  });
+});
+
+describe('drivers.PostgresEngine releases a socket the server closed (no DB)', () => {
+  /** AuthenticationOk, then ReadyForQuery. */
+  const loggedIn = new Uint8Array([
+    ...[0x52, 0, 0, 0, 8, 0, 0, 0, 0],
+    ...[0x5a, 0, 0, 0, 5, 0x49],
+  ]);
+  const connectTo = (port: number) =>
+    new PostgresEngine('pg-eof', {
+      host: '127.0.0.1',
+      port,
+      database: 'app',
+      username: 'app',
+      pool: { min: 0, max: 1 },
+    });
+  /** Accepts a login, then ends its side on the first query. */
+  const serverThatCloses = () => {
+    let first = true;
+    return halfClosingServer(() => {
+      if (!first) return null;
+      first = false;
+      return loggedIn;
+    });
+  };
+
+  it('when the pool discards the connection', async () => {
+    const server = await serverThatCloses();
+    const engine = connectTo(server.port);
+    try {
+      const error = await asserts.assertRejects(
+        () => within(2000, engine.execute({ sql: 'SELECT 1' })),
+        EngineError,
+      );
+      asserts.assertEquals(error.code, 'CONNECTION_LOST');
+      asserts.assertEquals(engine.poolStats.total, 0);
+      asserts.assertEquals(server.ended(), 1);
+      await until(() => server.released() === 1);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+
+  it('when a failed ping returned it to the pool and the engine disconnects', async () => {
+    const server = await serverThatCloses();
+    const engine = connectTo(server.port);
+    try {
+      await engine.connect();
+      asserts.assertEquals(await within(2000, engine.ping()), false);
+      asserts.assertEquals(engine.poolStats.idle, 1);
+      await engine.disconnect();
+      asserts.assertEquals(server.ended(), 1);
+      await until(() => server.released() === 1);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+
+  it('when the server closes during the login', async () => {
+    const server = await halfClosingServer(() => null);
+    const engine = connectTo(server.port);
+    try {
+      await asserts.assertRejects(
+        () => within(2000, engine.execute({ sql: 'SELECT 1' })),
+        EngineError,
+      );
+      await until(() => server.released() === 1);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
   });
 });
