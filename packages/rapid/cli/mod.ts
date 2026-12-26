@@ -48,8 +48,20 @@ const HELP = `rapid <command>
         for \`routes\`.
 `;
 
+// Every command's flags that take no value; a flag that takes one stays out.
+const SWITCHES = [
+  'norm',
+  'ui',
+  'yes',
+  'json',
+  'fail-on-undeclared',
+  'strict-servers',
+];
+
 /** Parse args and dispatch. Returns the exit code. */
-export function run(args: ParsedArgs = argv()): Promise<number> {
+export function run(
+  args: ParsedArgs = argv(undefined, { boolean: SWITCHES }),
+): Promise<number> {
   const cmd = args._[0] as string | undefined;
   const rest: ParsedArgs = { ...args, _: args._.slice(1) };
   switch (cmd) {

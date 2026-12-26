@@ -41,6 +41,88 @@ import { MIDDLEWARE_CATALOG, PACKAGE_DOCS, scaffold } from './templates.ts';
 // ('Unable to deserialize cloned data'), failing an unrelated file.
 const quiet = (): void => {};
 
+/**
+ * `rapid <tokens>` through the CLI's own parser, with jsr.io stubbed and the
+ * console captured.
+ */
+async function rapid(
+  ...tokens: string[]
+): Promise<{ code: number; out: string; err: string }> {
+  // deno-lint-ignore no-explicit-any
+  const g = globalThis as any;
+  const out: string[] = [];
+  const err: string[] = [];
+  const { log, error } = console;
+  const fetching = globalThis.fetch;
+  console.log = (line: unknown) => void out.push(String(line));
+  console.error = (line: unknown) => void err.push(String(line));
+  globalThis.fetch = () => Promise.resolve(Response.json({ latest: '0.0.0' }));
+  try {
+    let running: Promise<number>;
+    if (isDeno) {
+      const real = Object.getOwnPropertyDescriptor(g.Deno, 'args')!;
+      Object.defineProperty(g.Deno, 'args', {
+        value: tokens,
+        configurable: true,
+      });
+      running = cli();
+      Object.defineProperty(g.Deno, 'args', real);
+    } else {
+      const real = g.process.argv;
+      g.process.argv = ['node', 'rapid', ...tokens];
+      running = cli();
+      g.process.argv = real;
+    }
+    const code = await running;
+    return { code, out: out.join('\n'), err: err.join('\n') };
+  } finally {
+    console.log = log;
+    console.error = error;
+    globalThis.fetch = fetching;
+  }
+}
+
+describe('rapid.cli switches', () => {
+  it('a switch does not take the token after it as its value', async () => {
+    // `--with` without `--ui` ends the run before anything is written.
+    const run = await rapid(
+      'init',
+      '--norm',
+      'shop@x',
+      '--yes',
+      '--with',
+      'pico',
+    );
+    asserts.assertStringIncludes(run.err, "invalid project name 'shop@x'");
+  });
+
+  it('--fail-on-undeclared=true fails the audit and =false does not', async () => {
+    const dir = await makeTempDir({ prefix: 'rapid-cli-switch-' });
+    const entry = `${dir}/entry.mts`;
+    const application = new URL('../Application.ts', import.meta.url).href;
+    await writeTextFile(
+      entry,
+      [
+        `import { Application } from '${application}';`,
+        `export const app = await Application.initialize({ name: 'cli-switch', logger: { handlers: [] } });`,
+        `app.get('/open', () => ({ content: 'o' }));`,
+      ].join('\n'),
+    );
+    try {
+      asserts.assertEquals(
+        (await rapid('access', '--fail-on-undeclared=true', entry)).code,
+        1,
+      );
+      asserts.assertEquals(
+        (await rapid('access', entry, '--fail-on-undeclared=false')).code,
+        0,
+      );
+    } finally {
+      await removeDir(dir, { recursive: true });
+    }
+  });
+});
+
 describe('rapid.cli sdk', () => {
   it("writes the client for the entry module's app, and exits 1 when the entry cannot be loaded", async () => {
     const dir = await makeTempDir({ prefix: 'rapid-cli-sdk-' });

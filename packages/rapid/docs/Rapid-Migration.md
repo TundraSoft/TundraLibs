@@ -123,6 +123,8 @@ cron.start();
   default version; it is now a 404, or the unversioned route when there is one.
 - **A socket reply that cannot be serialised**, such as one holding a BigInt, is
   answered with `RAPID_RESPONSE_INVALID`. The client used to wait out its timeout.
+- **A `rapid` CLI switch takes no value.** `rapid init --norm shop` names the
+  project `shop`, and `--fail-on-undeclared=true` fails the audit.
 
 ---
 
