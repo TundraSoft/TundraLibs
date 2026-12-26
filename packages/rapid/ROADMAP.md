@@ -96,12 +96,11 @@ From the 2026-11-15 review; none designed yet.
 - **Test helpers** — `client()` has no cookie jar, and a socket command
   can only be tested through a real listener and an rpc `Client`; add a
   jar and an in-process socket driver to `@tundralibs/rapid/testing`.
-- **Upgrade notes** — a guide page listing what each release removed or
-  changed for consumers, so an upgrade does not mean reading the raw
-  changelog.
-- **SDK generator follow-ups** — `rapid sdk` writes the client; still to
-  do: a version selector for header-versioned routes, and a token-refresh
-  hook for the `auth` option.
+- **Upgrade notes per release** — `docs/Rapid-Migration.md` covers only
+  the move off the module system. Still to do: a list like it for each
+  later release, so an upgrade does not mean reading the raw changelog.
+- **SDK generator follow-up** — `rapid sdk` writes the client for one api
+  version; still to do: a token-refresh hook for the `auth` option.
 
 ### Scaling & ops
 
