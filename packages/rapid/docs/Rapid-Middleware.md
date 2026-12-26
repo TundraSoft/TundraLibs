@@ -461,6 +461,9 @@ flips between sessions — inject shared hooks the moment you scale out. A
 read-only request slides the window through `touchSession` (or a re-save of
 the _current_ stored record when the hook is absent), never by writing back
 its own snapshot, so a page render overlapping a POST cannot erase the write.
+A request never writes back a session destroyed or regenerated while it ran:
+before writing to an existing session the middleware reads it again, and when it
+is gone nothing is saved and no cookie is sent.
 Values must be `structuredClone`-able: a function or a class instance in the
 session fails _that_ request loudly rather than poisoning the record. Under
 `stateMode: 'SHARE'` nothing changes — the session rides the request context,

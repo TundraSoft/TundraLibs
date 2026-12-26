@@ -62,6 +62,9 @@ export type SessionHooks = {
    * rewriting its value, so a read-only request never overwrites a
    * concurrent write. Optional: without it the middleware re-saves what
    * `getSession` returns now.
+   *
+   * Before it writes to an existing session the middleware calls
+   * `getSession` again: an id that is gone by then is left gone.
    */
   touchSession?(id: string, ttl: number): void | Promise<void>;
 };
@@ -250,6 +253,18 @@ export function session(options: SessionOptions = {}): RapidMiddleware {
   const absoluteMs = absoluteTtl * 1000;
   const rolling = options.rolling ?? true;
 
+  // Ids this process destroyed or rotated: covers a store whose read lags its
+  // delete.
+  const retired = expiringMap<true>({ maxEntries: 100_000 });
+  const retire = async (sid: string): Promise<void> => {
+    retired.set(sid, true, absoluteTtl);
+    await hooks.deleteSession(sid);
+  };
+  const stored = async (sid: string): Promise<SessionRecord | undefined> => {
+    const record = await hooks.getSession(sid);
+    return retired.get(sid) === undefined ? record : undefined;
+  };
+
   const middleware: RapidMiddleware = async (ctx, next) => {
     if (ctx.type !== 'HTTP') return await next();
 
@@ -402,49 +417,53 @@ export function session(options: SessionOptions = {}): RapidMiddleware {
           if (loaded && destroyed) {
             // regenerate() then destroy(): the pre-rotation record must
             // die too, or the fixation window survives the logout.
-            if (evict !== undefined) await hooks.deleteSession(evict);
-            if (id !== undefined) await hooks.deleteSession(id);
+            if (evict !== undefined) await retire(evict);
+            if (id !== undefined) await retire(id);
             ctx.deleteCookie(name, {
               path: options.path ?? '/',
               secure: options.secure ?? true,
             });
             mark(ctx, SESSION_ISSUED, '');
-          } else if (loaded && dirty) {
-            const fresh = id === undefined;
-            id ??= ulid();
-            if (evict !== undefined && evict !== id) {
-              await hooks.deleteSession(evict);
-            }
-            // CLONED at save too: (a) the in-memory hooks must hold a
-            // snapshot, not an alias of the live `data` (a post-response
-            // mutation must not persist); (b) a value no backend could
-            // serialize (a function) fails THIS request loudly instead
-            // of poisoning the record and wedging every later load.
-            ctx.meter?.middleware('session', 'saved', meterAction(ctx));
-            await hooks.saveSession(
-              id,
-              { data: structuredClone(data), createdAt },
-              idleTtl,
-            );
-            // Issue on a fresh/rotated id; re-issue to slide the rolling
-            // window.
-            if (fresh || rolling) await issue(id);
-          } else if (loaded && id !== undefined && rolling) {
-            // A READ-ONLY request slides the window WITHOUT rewriting the
-            // record: its snapshot may be older than a write that landed
-            // in parallel (a page render overlapping a POST), and saving
-            // it back would erase that write. `touchSession` when the
-            // hooks have it; else re-save whatever the backend holds NOW.
-            ctx.meter?.middleware('session', 'touched', meterAction(ctx));
-            if (hooks.touchSession !== undefined) {
-              await hooks.touchSession(id, idleTtl);
-            } else {
-              const current = await hooks.getSession(id);
-              if (current !== undefined) {
-                await hooks.saveSession(id, current, idleTtl);
+          } else if (loaded && (dirty || (id !== undefined && rolling))) {
+            // A session destroyed or regenerated while this request ran (here
+            // or on another replica) is neither written back nor re-issued.
+            const origin = evict ?? id;
+            const current = origin === undefined
+              ? undefined
+              : await stored(origin);
+            const gone = origin !== undefined && current === undefined;
+            if (!gone && dirty) {
+              const fresh = id === undefined;
+              id ??= ulid();
+              if (evict !== undefined && evict !== id) await retire(evict);
+              // CLONED at save too: (a) the in-memory hooks must hold a
+              // snapshot, not an alias of the live `data` (a post-response
+              // mutation must not persist); (b) a value no backend could
+              // serialize (a function) fails THIS request loudly instead
+              // of poisoning the record and wedging every later load.
+              ctx.meter?.middleware('session', 'saved', meterAction(ctx));
+              await hooks.saveSession(
+                id,
+                { data: structuredClone(data), createdAt },
+                idleTtl,
+              );
+              // Issue on a fresh/rotated id; re-issue to slide the rolling
+              // window.
+              if (fresh || rolling) await issue(id);
+            } else if (!gone) {
+              // A READ-ONLY request slides the window WITHOUT rewriting the
+              // record: its snapshot may be older than a write that landed
+              // in parallel (a page render overlapping a POST), and saving
+              // it back would erase that write. `touchSession` when the
+              // hooks have it; else re-save what the backend holds NOW.
+              ctx.meter?.middleware('session', 'touched', meterAction(ctx));
+              if (hooks.touchSession !== undefined) {
+                await hooks.touchSession(id!, idleTtl);
+              } else {
+                await hooks.saveSession(id!, current!, idleTtl);
               }
+              await issue(id!);
             }
-            await issue(id);
           }
         }
       } catch (error) {

@@ -116,6 +116,9 @@ cron.start();
 - **A handler that takes the context and returns something that is not a
   reply**, such as a bare string, is a 500 `RAPID_RESPONSE_INVALID`. It used
   to be an empty 204 on a plain route.
+- **A session destroyed or regenerated while a request runs stays gone.** That
+  request's session writes are dropped and it sends no session cookie; the
+  same holds for a record that expired meanwhile.
 - **Scheduled work gets no context, middleware, metrics or tracing from
   rapid.**
 - **`server.versioning.default` is only for a request without a version.** A
