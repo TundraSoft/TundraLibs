@@ -17,6 +17,7 @@ import {
 } from '@tundralibs/compat/runtime';
 import {
   randomIdGenerator,
+  type SpanExporter,
   Tracer,
   type TracerOptions,
 } from '@tundralibs/tracer';
@@ -322,6 +323,11 @@ export class Application<S extends RapidContextState = RapidContextState>
    * primarily for the transports (server spans, propagation).
    */
   protected readonly _tracer?: Tracer;
+
+  /** The tracer's exporter, flushed after each {@link fetch}. */
+  private readonly __exporter?: SpanExporter;
+  /** The missing-`waitUntil` warning is logged once. */
+  private __warnedNoWaitUntil = false;
 
   /** App-level UNIVERSAL middleware, in registration order. */
   private readonly __middleware: RapidMiddleware[] = [];
@@ -778,10 +784,11 @@ export class Application<S extends RapidContextState = RapidContextState>
     // Tracing is opt-in: absent config = no tracer, zero overhead.
     const tracer = this.option('tracer');
     if (tracer !== undefined) {
+      this.__exporter = buildExporter(tracer.exporter);
       this._tracer = buildTracer({
         serviceName: this.option('name'),
         ...tracer,
-        exporter: buildExporter(tracer.exporter),
+        exporter: this.__exporter,
       });
     }
 
@@ -2432,7 +2439,10 @@ export class Application<S extends RapidContextState = RapidContextState>
    *
    * @example
    * ```ts ignore
-   * export default { fetch: (request: Request) => app.fetch(request) };
+   * export default {
+   *   fetch: (request: Request, _env: unknown, ctx: { waitUntil(promise: Promise<unknown>): void }) =>
+   *     app.fetch(request, { waitUntil: ctx.waitUntil.bind(ctx) }),
+   * };
    * ```
    * @throws {RapidError} RAPID_CONFIG when socket commands are registered
    *   or a boot invariant fails (same checks as `start()`).
@@ -2451,7 +2461,40 @@ export class Application<S extends RapidContextState = RapidContextState>
       });
     }
     const http = this.__http ?? this.__prepareFetch();
-    return http.handle(request, info?.remoteAddress ?? null);
+    const response = http.handle(request, info?.remoteAddress ?? null);
+    if (this.__exporter !== undefined) {
+      this.__flushSpans(response, info?.waitUntil);
+    }
+    return response;
+  }
+
+  /**
+   * Hand `waitUntil` a flush of the spans this request leaves queued: a
+   * Worker's timers do not fire once the response is out.
+   */
+  private __flushSpans(
+    response: Response | Promise<Response>,
+    waitUntil: RapidApplicationFetchInfo['waitUntil'],
+  ): void {
+    if (waitUntil === undefined) {
+      if (isWorkers && !this.__warnedNoWaitUntil) {
+        this.__warnedNoWaitUntil = true;
+        this.log.warn(
+          'spans can be lost: app.fetch() got no waitUntil, so the tracer exporter cannot flush after the response — pass { waitUntil: ctx.waitUntil.bind(ctx) }',
+        );
+      }
+      return;
+    }
+    waitUntil((async () => {
+      try {
+        await response;
+        await (this.__exporter as { forceFlush?: () => Promise<void> })
+          .forceFlush?.();
+      } catch {
+        // A failed request reaches the caller through fetch() itself, and a
+        // failed export must not fail the host's background work.
+      }
+    })());
   }
 
   /**

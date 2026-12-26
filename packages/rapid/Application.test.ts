@@ -24,6 +24,7 @@ import { Client, MemoryPubSubAdapter } from '@tundralibs/rpc';
 import { WebServer } from '@tundralibs/compat/webserver';
 import { Doctor, inject, label } from '@tundralibs/doctor';
 import { ambient } from '@tundralibs/ambient';
+import { BatchSpanProcessor, MemoryExporter } from '@tundralibs/tracer';
 import { sequenceID, ulid } from '@tundralibs/id';
 import { Application } from './Application.ts';
 import { onlyApi } from './middlewares/scope.ts';
@@ -2005,6 +2006,25 @@ console.log(JSON.stringify({
       } finally {
         ambient.run = run;
       }
+      await app.stop();
+    });
+  });
+
+  describe('rapid.Application.fetch waitUntil', () => {
+    it('flushes the batching exporter through the promise it hands over', async () => {
+      const memory = new MemoryExporter();
+      const app = await Application.initialize({
+        name: 'flush',
+        logger: { handlers: [] },
+        tracer: { exporter: new BatchSpanProcessor(memory) },
+      });
+      app.get('/hi', () => ({ content: 'hi' }));
+      const pending: Promise<unknown>[] = [];
+      await app.fetch(new Request('http://app/hi'), {
+        waitUntil: (promise) => pending.push(promise),
+      });
+      await Promise.all(pending);
+      asserts.assertEquals(memory.spans.length, 1);
       await app.stop();
     });
   });

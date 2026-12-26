@@ -922,9 +922,25 @@ capabilities:
 - **Cloudflare Workers** — no listening socket or filesystem.
   Serve requests through the fetch handler instead of `start()`:
 
-  ```ts ignore
-  export default { fetch: (request: Request) => app.fetch(request) };
+  ```ts
+  import { Application } from '@tundralibs/rapid';
+
+  const app = await Application.initialize({ name: 'edge-api' });
+  app.get('/hi', () => ({ content: 'hi' }));
+
+  export default {
+    fetch: (
+      request: Request,
+      _env: unknown,
+      ctx: { waitUntil(promise: Promise<unknown>): void },
+    ) => app.fetch(request, { waitUntil: ctx.waitUntil.bind(ctx) }),
+  };
   ```
+
+  Build the app at module scope as above; `app.instanceId` draws random
+  values on first read, so read it inside a request. Pass `waitUntil`: a
+  Worker's timers do not fire after the response, so rapid flushes a tracer
+  exporter through it after each request, and warns once without it.
 
   `fetch()` serves HTTP only — socket commands need a listener (and error if
   registered), and file uploads degrade gracefully: with `uploads.path` unset

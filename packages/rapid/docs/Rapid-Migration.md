@@ -155,6 +155,8 @@ cron.start();
   error** that names the flag, instead of a `TypeError`.
 - **Default request ids are longer where there is no process id**, as on
   Workers: each isolate adds a random value to them.
+- **A Worker that traces must pass `waitUntil` to `app.fetch()`**, or the
+  spans a batching exporter holds are lost; rapid warns once.
 
 ---
 
