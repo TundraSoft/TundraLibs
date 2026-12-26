@@ -68,7 +68,8 @@ stdin closes before it has an answer it needs.
 `init` has **no runtime prompt** — both `deno.json` and `package.json` are
 always written (every package in this monorepo ships both), so the scaffold
 runs on Deno, Bun, or Node unmodified; there's no Docker or CI-workflow
-generation in this pass. The `deno.json` sets `"nodeModulesDir": "none"`:
+generation in this pass. Node must be 22.18 or later, because the entry file
+starts the app under `import.meta.main`. The `deno.json` sets `"nodeModulesDir": "none"`:
 Deno resolves npm packages from its own cache and never writes
 `node_modules`, which stays with `npm install` or `bun install`.
 Every project gets `main.test.ts`, a test of its home route that the three

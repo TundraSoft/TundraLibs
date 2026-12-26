@@ -348,6 +348,7 @@ const DENO_JSON = `{
 const PACKAGE_JSON = `{
   "name": "{{name}}",
   "type": "module",
+  "engines": { "node": ">=22.18" },
   "scripts": {
     "dev": "node --import tsx --watch main.ts",
     "start": "node --import tsx main.ts",
@@ -372,6 +373,9 @@ A [rAPId](https://jsr.io/@tundralibs/rapid) application.
 - Deno: \`deno task dev\`
 - Node: \`npm run dev\`
 - Bun: \`bun --watch main.ts\`
+
+Node must be 22.18 or later: \`main.ts\` starts the app under
+\`import.meta.main\`, which older versions do not have.
 
 ## Tasks
 

@@ -890,6 +890,15 @@ describe('rapid.cli init scaffold — installable and type-correct', () => {
     asserts.assert(!('name' in deno), 'a name without exports warns');
   });
 
+  it('package.json asks for the first Node with import.meta.main, which main.ts listens under', () => {
+    asserts.assertStringIncludes(base({})['main.ts']!, 'import.meta.main');
+    const pkg = JSON.parse(base({})['package.json']!) as Record<
+      string,
+      unknown
+    >;
+    asserts.assertEquals(pkg.engines, { node: '>=22.18' });
+  });
+
   it('--norm declares @tundralibs/norm + @tundralibs/utils in BOTH manifests', () => {
     asserts.assertStringIncludes(
       base({})['deno.json']!,
