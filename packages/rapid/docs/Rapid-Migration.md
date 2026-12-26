@@ -130,6 +130,8 @@ cron.start();
   nothing.
 - **`rapid <command> --help` prints that command's usage** and does nothing
   else. `rapid init` exits 1 when stdin closes with a question unanswered.
+- **`rapid health` asks the path in the URL.** `/healthz` is used only when the
+  URL has no path; it used to replace one.
 
 ---
 

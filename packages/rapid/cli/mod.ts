@@ -35,7 +35,8 @@ const USAGE: Record<string, string> = {
       every route: verb, path, surface and access. The entry exports
       the Application (or a factory) as default/app`,
   health: `health [url] [--path /healthz]
-      hit a running app's health path; exit 0 on 2xx`,
+      hit a running app's health path; exit 0 on 2xx. A path in the URL
+      is kept; /healthz is used when it has none`,
   access: `access <entry.ts> [--fail-on-undeclared] [--json]
       the access audit: every route and socket command with the
       \`access\` it declares; an action with none is PUBLIC.

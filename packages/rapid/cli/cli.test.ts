@@ -811,6 +811,29 @@ describe('rapid.cli health', () => {
     }
   });
 
+  it('keeps a path in the URL, and asks /healthz only when it has none', async () => {
+    const asked: string[] = [];
+    const fetching = globalThis.fetch;
+    globalThis.fetch = (input) => {
+      asked.push(String(input));
+      return Promise.resolve(new Response('ok'));
+    };
+    try {
+      await healthCommand('http://host/app/status', {}, quiet);
+      await healthCommand('http://host', {}, quiet);
+      await healthCommand('http://host/', {}, quiet);
+      await healthCommand('http://host/app/status', { path: '/ready' }, quiet);
+    } finally {
+      globalThis.fetch = fetching;
+    }
+    asserts.assertEquals(asked, [
+      'http://host/app/status',
+      'http://host/healthz',
+      'http://host/healthz',
+      'http://host/ready',
+    ]);
+  });
+
   it('returns 1 when the app is unreachable (fetch throws)', async () => {
     // Nothing listens on port 1 — the fetch rejects, hitting the catch.
     asserts.assertEquals(

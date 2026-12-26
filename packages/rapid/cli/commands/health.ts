@@ -1,6 +1,8 @@
 /**
- * @fileoverview `rapid health [url] [--path /health]` — hit a running
+ * @fileoverview `rapid health [url] [--path /healthz]` — hit a running
  * app's health path and report; exit 0 on 2xx, 1 otherwise. A CI/ops smoke.
+ * A path in the URL is the one asked; `/healthz` is used when it has none,
+ * and `--path` overrides both.
  * @module
  */
 
@@ -13,9 +15,11 @@ export async function healthCommand(
 ): Promise<number> {
   // Parsed INSIDE the try: a scheme-less `localhost:3000` is a TypeError from
   // the URL constructor, and it must print like any other probe failure.
-  let target = `${url}${opts.path ?? '/healthz'}`;
+  let target = url;
   try {
-    target = new URL(opts.path ?? '/healthz', url).href;
+    const given = new URL(url);
+    const path = opts.path ?? (given.pathname === '/' ? '/healthz' : '');
+    target = new URL(path, given).href;
     const res = await fetch(target);
     // The body is remote-controlled — collapse control characters so a
     // crafted response cannot forge extra log lines.
