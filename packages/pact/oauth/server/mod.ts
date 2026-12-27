@@ -5,10 +5,12 @@
  *
  * @module
  */
+export { clientDocuments } from './clientDocuments.ts';
 export { oauthServer } from './oauthServer.ts';
 export { resourceMetadata, resourceMetadataUrl } from './resourceMetadata.ts';
 export { serverMetadataUrl } from './serverMetadata.ts';
 export type {
+  PactOAuthClientDocumentsOptions,
   PactOAuthServer,
   PactOAuthServerClient,
   PactOAuthServerHooks,

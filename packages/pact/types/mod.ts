@@ -17,6 +17,7 @@ export type { PactLoginResult } from './PactLoginResult.ts';
 export type { PactMfaAttempt } from './PactMfaAttempt.ts';
 export type { PactOAuthCallbackParams } from './PactOAuthCallbackParams.ts';
 export type { PactOAuthClientAuth } from './PactOAuthClientAuth.ts';
+export type { PactOAuthClientDocumentsOptions } from './PactOAuthClientDocumentsOptions.ts';
 export type { PactOAuthDiscoveryEndpointKind } from './PactOAuthDiscoveryEndpointKind.ts';
 export type { PactOAuthEndpoints } from './PactOAuthEndpoints.ts';
 export type { PactOAuthFetch } from './PactOAuthFetch.ts';

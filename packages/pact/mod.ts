@@ -23,6 +23,7 @@ export type {
   PactMfaAttempt,
   PactOAuthCallbackParams,
   PactOAuthClientAuth,
+  PactOAuthClientDocumentsOptions,
   PactOAuthDiscoveryEndpointKind,
   PactOAuthEndpoints,
   PactOAuthFetch,
