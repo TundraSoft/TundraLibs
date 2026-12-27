@@ -60,6 +60,7 @@ offers and shows the model `create_link` with its description and schema.
 | `access`       | none             | Guards the whole address, before any message is read.                                 |
 | `filter`       | none             | `'access'` lists only what the caller may run. See [Filtered lists](#filtered-lists). |
 | `ttl`          | `300`            | Seconds a client may keep a list before asking again.                                 |
+| `mapError`     | none             | Turns your own errors into rapid's. See [Errors](#errors).                            |
 | `origins`      | `[]`             | Web origins whose pages may call. See [Calls from a browser](#calls-from-a-browser).  |
 
 Middleware after the options runs for this address only, inside its `access`:
@@ -113,9 +114,9 @@ The handler returns the data itself, with no `{ content }` around it:
 | anything else        | a failed call: bytes, a stream, a function or a `bigint` cannot be sent as JSON  |
 
 Keep the handler thin. When business code lives in modules, call the method the
-route calls, `(input) => modules.call('Links', 'create', input)`, and let the
-module's own errors through: they are disclosed by the rule under
-[Errors](#errors). The tool's `access` stays the one check of who may run it.
+route calls, `(input) => modules.call('Links', 'create', input)`, and turn the
+module's own errors into rapid's once, with [`mapError`](#errors). The tool's
+`access` stays the one check of who may run it.
 
 ## Prompts
 
@@ -235,8 +236,23 @@ The error envelope is the one a route sends and follows the same
 details, and a 5xx says only "Internal server error". Throw a 4xx `RapidError`
 whose message tells the model what to change.
 
-An error a tool throws is logged with its cause and counted in the metrics, and
-does not reach `app.onError`, since the request itself succeeded. An error that
+Any other error is a 500, so the model learns nothing from one your business code
+defines. `mapError` turns those into a `RapidError`, for every tool and prompt of
+the server:
+
+```ts ignore
+mcp(app, {
+  path: '/mcp',
+  mapError: (error) =>
+    error instanceof ShopError
+      ? new RapidError('RAPID_CONFLICT', { message: error.message })
+      : error,
+});
+```
+
+An error a tool throws is logged with its cause and counted in the metrics. It
+reaches neither the `catch` of an `app.use()` middleware nor `app.onError`, since
+the request itself succeeded. An error that
 is the request's own does reach it, and a reply returned there replaces the
 JSON-RPC body.
 
