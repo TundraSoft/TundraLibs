@@ -19,10 +19,15 @@ export type PactMiddlewareCore<
    * challenge per accepted scheme. `challengeFor` knows the request.
    */
   readonly challenge: string;
-  /** The `url` of the `oauth` resource a request belongs to, if any. */
+  /**
+   * The `url` of the `oauth` resource a request belongs to: `undefined` when
+   * none has its path, `null` when one does but the request cannot be placed,
+   * by its host or for a dot segment. A bearer token is refused on `null`, so
+   * an adapter that reads a session cookie must not read it there either.
+   */
   resourceOf(
     req: Pick<PactMiddlewareRequest, 'authority' | 'path'>,
-  ): string | undefined;
+  ): string | null | undefined;
   /**
    * The `WWW-Authenticate` value for one request, whether or not
    * `options.challenge` sends it: `challenge`, except at an `oauth`

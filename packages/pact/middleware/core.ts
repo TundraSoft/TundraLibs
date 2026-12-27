@@ -286,7 +286,10 @@ export function createPactMiddleware<
   return {
     challenge,
     challengeFor,
-    resourceOf: (req) => resourceAt(req, config.oauth)?.url,
+    resourceOf: (req) => {
+      const resource = resourceAt(req, config.oauth);
+      return resource && resource.url;
+    },
     async authenticate(incoming) {
       const req = memoBody(incoming);
       const carrier = readCarrier(req, config);

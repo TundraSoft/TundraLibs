@@ -959,7 +959,7 @@ describe('createPactMiddleware — oauth', () => {
         '/mcp/..\\x',
       ]
     ) {
-      asserts.assertStrictEquals(core.resourceOf({ path }), undefined, path);
+      asserts.assertStrictEquals(core.resourceOf({ path }), null, path);
       for (const token of [MCP, 'session']) {
         asserts.assertStrictEquals(
           await outcome(core, token, path),
@@ -978,14 +978,14 @@ describe('createPactMiddleware — oauth', () => {
   it('tells resources with one path apart by authority, and refuses a bearer token when none matches', async () => {
     const [A, B] = ['https://a.dev/mcp', 'https://b.dev:8443/mcp'];
     const core = make([A, B]);
-    const cases: [string | undefined, string | undefined][] = [
+    const cases: [string | undefined, string | null][] = [
       ['a.dev', A],
       ['A.dev:443', A],
       ['b.dev:8443', B],
-      ['b.dev', undefined],
-      ['a.dev:8443', undefined],
-      ['evil.dev', undefined],
-      [undefined, undefined],
+      ['b.dev', null],
+      ['a.dev:8443', null],
+      ['evil.dev', null],
+      [undefined, null],
     ];
     for (const [authority, resource] of cases) {
       asserts.assertStrictEquals(
