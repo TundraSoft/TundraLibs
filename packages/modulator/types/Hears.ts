@@ -5,13 +5,13 @@ import type { ModuleEvent } from './ModuleEvent.ts';
 
 /** The events of `C` that `F` can take, and `*` when it can take any event. */
 type Heard<F, C extends ModuleClass> = F extends (event: ModuleEvent) => unknown
-  ? keyof EventsOf<C> | '*'
+  ? (keyof EventsOf<C> & string) | '*'
   // Only a method that can take some event is compared with each event of `C`,
   // which every method of every module otherwise is in a larger application.
   // deno-lint-ignore no-explicit-any
   : F extends (event: ModuleEvent<any, any>) => unknown ? {
-      [E in keyof EventsOf<C>]: F extends EventsOf<C>[E] ? E : never;
-    }[keyof EventsOf<C>]
+      [E in keyof EventsOf<C> & string]: F extends EventsOf<C>[E] ? E : never;
+    }[keyof EventsOf<C> & string]
   : never;
 
 /**

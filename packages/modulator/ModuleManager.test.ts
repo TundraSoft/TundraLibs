@@ -2517,6 +2517,26 @@ describe('modulator.ModuleManager hears', () => {
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
+
+  it('keeps the types of the other classes beside one with a broken import', () => {
+    // Never called: only the compiler reads it.
+    const typeOnly = () => {
+      class Broken extends BaseModule {
+        public static readonly module = 'demo:Broken';
+        public static readonly hears: Hears<
+          Broken,
+          // @ts-expect-error: no such name, as after a wrong import path
+          typeof Unresolved
+        > = { any: 'demo:Gone:added' };
+        public any(_event: ModuleEvent): void {}
+      }
+      const app = ModuleManager.from([Broken, Cart]);
+      app.on('demo:Cart:added', ({ data }) => data.id.toUpperCase());
+      // @ts-expect-error: names are still checked
+      return app.getModule('demo:Carts');
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
 });
 
 describe('modulator.ModuleManager.wrapHearers', () => {
