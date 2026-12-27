@@ -207,4 +207,186 @@ describe('guardian.toJSONSchema (Draft 2020-12)', () => {
       );
     });
   });
+
+  describe('names and data are not read as keywords', () => {
+    it('keeps a field named like a keyword the adapter rewrites', () => {
+      const names = [
+        'nullable',
+        'discriminator',
+        'xml',
+        'externalDocs',
+        'example',
+      ];
+      const s = Guardian.object(
+        Object.fromEntries(names.map((name) => [name, Guardian.string()])),
+      ).toJSONSchema();
+      asserts.assertEquals(
+        s.properties,
+        Object.fromEntries(names.map((name) => [name, { type: 'string' }])),
+      );
+    });
+
+    it('copies examples, defaults and custom keys untouched', () => {
+      const data = {
+        nullable: true,
+        type: 'string',
+        format: 'integer',
+        xml: 1,
+        enum: ['a'],
+        exclusiveMinimum: true,
+        example: 'e',
+        items: [1],
+      };
+      const described = {
+        examples: [data],
+        default: data,
+        'x-hint': data,
+        const: data,
+      };
+      const s = Guardian.object({ a: Guardian.string() })
+        .describe(described)
+        .toJSONSchema();
+      for (const [key, value] of Object.entries(described)) {
+        asserts.assertEquals(s[key], value, key);
+      }
+    });
+  });
+
+  describe('every place a schema can be is converted', () => {
+    const openapi = {
+      type: 'number',
+      minimum: 0,
+      exclusiveMinimum: true,
+      nullable: true,
+    };
+    const converted = { type: ['number', 'null'], exclusiveMinimum: 0 };
+    const places: Array<[string, (schema: unknown) => unknown]> = [
+      ['properties', (x) => ({ p: x })],
+      ['$defs', (x) => ({ p: x })],
+      ['patternProperties', (x) => ({ p: x })],
+      ['items', (x) => x],
+      ['additionalProperties', (x) => x],
+      ['propertyNames', (x) => x],
+      ['not', (x) => x],
+      ['additionalItems', (x) => x],
+      ['allOf', (x) => [x]],
+      ['anyOf', (x) => [x]],
+      ['oneOf', (x) => [x]],
+      ['prefixItems', (x) => [x]],
+    ];
+    for (const [key, wrap] of places) {
+      it(key, () => {
+        const s = Guardian.string().describe({ [key]: wrap(openapi) })
+          .toJSONSchema();
+        asserts.assertEquals(s[key], wrap(converted));
+      });
+    }
+  });
+
+  describe('a tuple or map below the root', () => {
+    const pair = () => Guardian.tuple([Guardian.string(), Guardian.number()]);
+    const expected = {
+      type: 'array',
+      prefixItems: [{ type: 'string' }, { type: 'number' }],
+      items: false,
+      minItems: 2,
+      maxItems: 2,
+    };
+
+    it('uses prefixItems inside an object, array and record', () => {
+      asserts.assertEquals(
+        Guardian.object({ p: pair() }).toJSONSchema().properties,
+        { p: expected },
+      );
+      asserts.assertEquals(
+        Guardian.array(pair()).toJSONSchema().items,
+        expected,
+      );
+      asserts.assertEquals(
+        Guardian.record(pair()).toJSONSchema().additionalProperties,
+        expected,
+      );
+      asserts.assertEquals(
+        Guardian.array(Guardian.map(Guardian.string(), Guardian.number()))
+          .toJSONSchema().items,
+        { type: 'array', items: expected },
+      );
+    });
+
+    it('puts a rest schema in items', () => {
+      const s = Guardian.object({
+        p: Guardian.tuple([Guardian.string()]).rest(Guardian.number()),
+      }).toJSONSchema();
+      asserts.assertEquals(s.properties, {
+        p: {
+          type: 'array',
+          prefixItems: [{ type: 'string' }],
+          items: { type: 'number' },
+          minItems: 1,
+        },
+      });
+    });
+
+    it('leaves no $schema or dangling $ref inside a tuple or map', () => {
+      const union = Guardian.discriminatedUnion('t', [
+        Guardian.object({ t: Guardian.literal('x') }),
+      ]);
+      for (
+        const g of [
+          Guardian.tuple([union]),
+          Guardian.map(Guardian.string(), union),
+        ]
+      ) {
+        const { $schema: _outer, ...body } = g.toJSONSchema();
+        asserts.assertNotMatch(
+          JSON.stringify(body),
+          /"\$(schema|ref)"/,
+        );
+      }
+    });
+
+    it('writes no empty prefixItems', () => {
+      const s = Guardian.tuple([]).toJSONSchema();
+      asserts.assertEquals(s.prefixItems, undefined);
+      asserts.assertEquals(s.items, false);
+    });
+
+    it('keeps a nullable map nullable', () => {
+      const s = Guardian.map(Guardian.string(), Guardian.number()).nullable()
+        .toJSONSchema();
+      asserts.assertEquals(s.type, ['array', 'null']);
+    });
+  });
+
+  describe('a nullable enum', () => {
+    const both = () => Guardian.enum(['a', 'b']);
+    const chains = [
+      ['nullable', both().nullable()],
+      ['nullable.optional', both().nullable().optional()],
+      ['optional.nullable', both().optional().nullable()],
+      ['nullable.describe', both().nullable().describe({ title: 't' })],
+      ['nullable.clone', both().nullable().clone()],
+    ] as const;
+    for (const [name, guardian] of chains) {
+      it(`lists null after ${name}`, () => {
+        asserts.assertEquals(guardian.toOpenAPI().enum, ['a', 'b', null]);
+        const s = guardian.toJSONSchema();
+        asserts.assertEquals(s.enum, ['a', 'b', null]);
+        asserts.assertEquals(s.type, ['string', 'null']);
+      });
+    }
+
+    it('is an enum of two, not a const, for a single value', () => {
+      const s = Guardian.literal('a').nullable().toJSONSchema();
+      asserts.assertEquals(s.enum, ['a', null]);
+      asserts.assertEquals(s.const, undefined);
+    });
+
+    it('lists null once', () => {
+      asserts.assertEquals(
+        Guardian.enum(['a', null]).nullable().toOpenAPI().enum,
+        ['a', null],
+      );
+    });
+  });
 });

@@ -252,39 +252,6 @@ export class MapGuardian<K, V> extends BaseGuardian<Map<K, V>> {
   }
 
   /**
-   * JSON Schema 2020-12 form: an array of two-element
-   * `[key, value]` pairs, matching what `[...map]` serialises to. Uses
-   * `prefixItems` where {@link toOpenAPI} uses the 3.0 `items` array.
-   */
-  override toJSONSchema(): Record<string, unknown> {
-    return {
-      $schema: 'https://json-schema.org/draft/2020-12/schema',
-      type: 'array',
-      items: {
-        type: 'array',
-        prefixItems: [
-          (() => {
-            const { $schema: _drop, ...rest } = this.__keyGuardian
-              .toJSONSchema();
-            return rest;
-          })(),
-          (() => {
-            const { $schema: _drop, ...rest } = this.__valueGuardian
-              .toJSONSchema();
-            return rest;
-          })(),
-        ],
-        items: false,
-        minItems: 2,
-        maxItems: 2,
-      },
-      ...(this._metaData?.title && { title: this._metaData.title }),
-      ...(this._metaData?.description &&
-        { description: this._metaData.description }),
-    };
-  }
-
-  /**
    * Subclass hook for immutable chain operations — preserves the
    * `__keyGuardian` / `__valueGuardian` references required by the
    * constructor signature.

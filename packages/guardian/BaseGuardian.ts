@@ -1888,10 +1888,31 @@ export abstract class BaseGuardian<T> {
   //#endregion
 }
 
+/** Keywords whose value maps names to schemas. */
+const SCHEMA_MAP_KEYS = new Set([
+  'properties',
+  '$defs',
+  'patternProperties',
+]);
+
+/** Keywords whose value is a schema or a list of schemas. */
+const SCHEMA_KEYS = new Set([
+  'items',
+  'additionalItems',
+  'additionalProperties',
+  'propertyNames',
+  'not',
+  'allOf',
+  'anyOf',
+  'oneOf',
+  'prefixItems',
+]);
+
 /**
  * Recursively rewrites an OpenAPI 3.0 schema fragment into JSON Schema
- * 2020-12 vocabulary. Walks the object tree, fixing up the small set
- * of incompatibilities — see the JSDoc on `toJSONSchema` for the
+ * 2020-12 vocabulary. Visits only the places a schema can be — names and
+ * data are copied untouched — fixing up the small set of
+ * incompatibilities — see the JSDoc on `toJSONSchema` for the
  * carryover contract.
  *
  * @internal
@@ -1909,9 +1930,17 @@ function adaptOpenAPIToJSONSchema2020(node: unknown): unknown {
     if (!_jsonSchemaKeepsKey(key, src)) continue;
     if (key === 'example' && src.examples === undefined) {
       out.examples = [value];
-      continue;
+    } else if (SCHEMA_KEYS.has(key)) {
+      out[key] = adaptOpenAPIToJSONSchema2020(value);
+    } else if (SCHEMA_MAP_KEYS.has(key)) {
+      out[key] = Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).map((
+          [name, schema],
+        ) => [name, adaptOpenAPIToJSONSchema2020(schema)]),
+      );
+    } else {
+      out[key] = value;
     }
-    out[key] = adaptOpenAPIToJSONSchema2020(value);
   }
 
   _applyIntegerFix(src, out);
@@ -1919,6 +1948,7 @@ function adaptOpenAPIToJSONSchema2020(node: unknown): unknown {
   _applyExclusiveFix(out, 'exclusiveMaximum', 'maximum');
   _applyNullableFix(src, out);
   _applyConstFix(src, out);
+  _applyTupleFix(out);
 
   return out;
 }
@@ -2000,6 +2030,20 @@ function _applyExclusiveFix(
     out[exclusive] = out[inclusive];
     delete out[inclusive];
   }
+}
+
+/**
+ * A 3.0 tuple lists its schemas in `items`; 2020-12 lists them in
+ * `prefixItems` and keeps `items` for what follows.
+ *
+ * @internal
+ */
+function _applyTupleFix(out: Record<string, unknown>): void {
+  if (!Array.isArray(out.items)) return;
+  // `prefixItems` may not be empty.
+  if (out.items.length > 0) out.prefixItems = out.items;
+  out.items = out.additionalItems;
+  delete out.additionalItems;
 }
 
 /**

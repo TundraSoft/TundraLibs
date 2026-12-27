@@ -240,8 +240,11 @@ export class EnumGuardian<const T> extends BaseGuardian<T> {
   override toOpenAPI(): Record<string, unknown> {
     const schema = super.toOpenAPI();
 
-    // Add enum values
-    schema.enum = [...this.__allowedValues];
+    // Add enum values. OpenAPI 3.0.3: `nullable` alone does not admit
+    // null past an `enum`, so the list has to hold it.
+    const values: unknown[] = [...this.__allowedValues];
+    if (this._metaData?.isNullable && !values.includes(null)) values.push(null);
+    schema.enum = values;
 
     // Infer type from values
     const types = new Set(this.__allowedValues.map((v) => typeof v));
