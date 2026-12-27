@@ -948,6 +948,74 @@ describe('rapid.mcp', () => {
       );
     });
 
+    it('mapError turns an error rapid does not know into one the model can read, for tools and prompts alike', async () => {
+      class DomainError extends Error {}
+      const seen: unknown[] = [];
+      const app = await boot({ mode: 'PRODUCTION' });
+      const failing =
+        (message: string, error: Error = new Error(message)) => () => {
+          throw error;
+        };
+      mcp(app, {
+        path: '/mcp',
+        mapError: async (error) => {
+          seen.push(error);
+          await Promise.resolve();
+          if (error instanceof DomainError) {
+            return new RapidError('RAPID_CONFLICT', { message: error.message });
+          }
+          if (String(error).includes('mapper')) throw new Error('mapper broke');
+          if (String(error).includes('returned')) return error;
+        },
+      })
+        .tool(
+          'taken',
+          { description: 'x' },
+          failing('', new DomainError('Slug is taken')),
+        )
+        .tool('returned', { description: 'x' }, failing('returned 10.0.0.1'))
+        .tool('forgotten', { description: 'x' }, failing('forgotten 10.0.0.1'))
+        .tool('mapper', { description: 'x' }, failing('mapper 10.0.0.1'))
+        .tool('fine', { description: 'x' }, () => 'ok')
+        .prompt(
+          'gone',
+          { description: 'x' },
+          failing('', new DomainError('No such team')),
+        );
+      const lines = captureLog(app);
+      const taken = failureOf(
+        await modern(app, 'tools/call', { name: 'taken' }),
+      );
+      asserts.assertEquals(
+        [taken.code, taken.message],
+        ['RAPID_CONFLICT', 'Slug is taken'],
+      );
+      const gone = errorOf(await modern(app, 'prompts/get', { name: 'gone' }));
+      asserts.assertEquals([gone.code, gone.message], [-32602, 'No such team']);
+      for (const name of ['returned', 'forgotten', 'mapper']) {
+        const reply = await modern(app, 'tools/call', { name });
+        asserts.assertEquals(failureOf(reply).message, 'Internal server error');
+        asserts.assertEquals(reply.text.includes('10.0.0.1'), false);
+      }
+      await modern(app, 'tools/call', { name: 'fine' });
+      asserts.assertEquals(seen.length, 5);
+      asserts.assertEquals(
+        lines.filter((line) => line.level === 'error')
+          .map((line) => line.meta.message),
+        ['returned 10.0.0.1', 'forgotten 10.0.0.1', 'mapper broke'],
+      );
+    });
+
+    it('mapError does not see a refused access, which stays an HTTP status', async () => {
+      const app = await boot();
+      app.auth({ authenticate: () => undefined, authorize: () => false });
+      let calls = 0;
+      mcp(app, { path: '/mcp', mapError: () => calls++ })
+        .tool('guarded', { description: 'x', access: 'Links:READ' }, () => 1);
+      const reply = await modern(app, 'tools/call', { name: 'guarded' });
+      asserts.assertEquals([reply.status, calls], [401, 0]);
+    });
+
     it('an error from outside the tool keeps its HTTP status and takes the JSON-RPC body, never an error page', async () => {
       const app = await boot();
       app.ui({ prefer: 'html' });

@@ -137,7 +137,7 @@ export function mcp<S extends RapidContextState = RapidContextState>(
   ...middlewares: RapidHTTPMiddleware[]
 ): McpServer<S> {
   if (typeof options?.path !== 'string') fail('mcp() needs a path');
-  const { instructions, access, filter, ttl = 300 } = options;
+  const { instructions, access, filter, ttl = 300, mapError } = options;
   if (filter !== undefined && filter !== 'access') {
     fail("mcp() filter must be 'access'", { filter });
   }
@@ -186,6 +186,15 @@ export function mcp<S extends RapidContextState = RapidContextState>(
     return all.filter((_, i) => shown[i]).map((entry) => entry.definition);
   };
 
+  /** What `mapError` makes of an error, which stands when it returns nothing. */
+  const mapped = async (thrown: unknown): Promise<unknown> => {
+    try {
+      return await mapError?.(thrown) ?? thrown;
+    } catch (error) {
+      return error;
+    }
+  };
+
   /**
    * Run a registered action as one: named on everything the request records,
    * judged by its `access`, then run. A refused `access` is the request's own
@@ -219,7 +228,7 @@ export function mcp<S extends RapidContextState = RapidContextState>(
         : app.tracer.startActiveSpan(action, judged));
     } catch (thrown) {
       if (!admitted) throw thrown;
-      const error = RapidError.from(thrown);
+      const error = RapidError.from(await mapped(thrown));
       const server = error.status >= 500;
       app.meter?.error(error.code, ctx.type);
       app.log[server ? 'error' : 'warn'](
