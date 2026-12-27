@@ -54,6 +54,7 @@ import type {
   PactPrincipal,
   PactRequestSigningAlgorithm,
   PactSessionSigningAlgorithm,
+  PactStoredAccessToken,
   PactStoredApiKey,
   PactStoredPasskey,
   PactStoredSession,
@@ -99,6 +100,9 @@ const TOTP_PERIOD_MS = 30_000;
  */
 const PACT_ID = /^\S(.*\S)?$/s;
 
+/** Seconds an uncached bound principal is trusted before it re-resolves. */
+const UNCACHED_FRESHNESS = 60;
+
 /** Guesses a verification code allows; the last wrong one burns it. */
 const CODE_ATTEMPTS = 5;
 
@@ -127,7 +131,7 @@ const PBKDF2_HASHES: ReadonlySet<string> = new Set([
 
 /**
  * The auth engine: bitmask authorization, login and sessions (opaque or
- * JWT with refresh rotation), five credential schemes, TOTP MFA, OAuth
+ * JWT with refresh rotation), six credential schemes, TOTP MFA, OAuth
  * sign-in, and content signing — all over the app's own storage via
  * {@link PactHooks}. Construct through {@link Pact.create}; transport
  * (headers, cookies, routes) stays with the framework, storage with the
@@ -363,7 +367,8 @@ export class Pact<B extends PermissionBits, M extends string>
     // deployment already accepted for cached principals; uncached
     // deployments declared "always hit the store", so they get a tight
     // default no HTTP request outlives.
-    this.__principalFreshnessMs = (ttl.get('principal') ?? 60) * 1000;
+    this.__principalFreshnessMs = (ttl.get('principal') ?? UNCACHED_FRESHNESS) *
+      1000;
     const oauth = new Map<string, OAuthClient>();
     for (
       const [name, cfg] of Object.entries(this._getOption('oauth') ?? {})
@@ -495,10 +500,11 @@ export class Pact<B extends PermissionBits, M extends string>
    * Resolve `id` and mint a bound principal: the plain principal data
    * plus `hasPermission`/`assert` that check against the resolved
    * grants with no further store round-trips while fresh (the freshness
-   * budget is `cache.ttl.principal`, or 60s uncached; revocation APIs
-   * force re-resolution at the next check). The out-of-request mint
-   * point — WebSocket upgrades, background jobs, admin tooling;
-   * request handlers get one for free on `authenticate`'s context.
+   * budget is `cache.ttl.principal`, or 60s uncached, which an access
+   * token always is; revocation APIs force re-resolution at the next
+   * check). The out-of-request mint point — WebSocket upgrades, background
+   * jobs, admin tooling; request handlers get one for free on
+   * `authenticate`'s context.
    *
    * Bound principals cannot be forged (hand-built objects have no
    * working methods) and do not survive serialization or structured
@@ -519,8 +525,8 @@ export class Pact<B extends PermissionBits, M extends string>
    * actors on its rows. Cached principals are served first; the rest go
    * to the `getPrincipals` hook in one call when it exists, else one
    * lookup each. An id the user side does not return is still tried as
-   * an API key, then a signing key. Every distinct requested id is a key
-   * of the result, `null` when it does not resolve.
+   * an API key, a signing key, then an access token. Every distinct
+   * requested id is a key of the result, `null` when it does not resolve.
    *
    * @throws {PactError} `MISSING_HOOK` as in {@link hasPermission}.
    */
@@ -569,7 +575,9 @@ export class Pact<B extends PermissionBits, M extends string>
       if (this.__revocationEpoch === epoch) {
         await Promise.all(
           [...found].map(([id, principal]) =>
-            this._cacheSet('principal', id, principal)
+            principal.kind === 'TOKEN'
+              ? undefined
+              : this._cacheSet('principal', id, principal)
           ),
         );
       }
@@ -606,7 +614,10 @@ export class Pact<B extends PermissionBits, M extends string>
           this.__check(module, permission, grants),
         resolve: (id) => this._resolvePrincipal(id),
         epoch: () => this.__revocationEpoch,
-        freshnessMs: this.__principalFreshnessMs,
+        // An access token is never cached, whatever the principal TTL.
+        freshnessMs: principal.kind === 'TOKEN'
+          ? UNCACHED_FRESHNESS * 1000
+          : this.__principalFreshnessMs,
       },
       epoch,
     ) as unknown as PactBoundPrincipal<M, B>;
@@ -1123,7 +1134,8 @@ export class Pact<B extends PermissionBits, M extends string>
    * `NOT_ACTIVE` gates statuses post-verification. A bearer session
    * whose user vanished or went inactive collapses into
    * `INVALID_CREDENTIALS` — the re-login then reports the precise
-   * reason.
+   * reason. An access token (`OAUTH`) presented at an address it was not
+   * issued for is `INVALID_CREDENTIALS` too.
    *
    * @throws {PactError} auth failures as above; `MISSING_HOOK` /
    *   `INVALID_GRANTS` for config/storage problems, and `INVALID_OPTION`
@@ -1171,6 +1183,12 @@ export class Pact<B extends PermissionBits, M extends string>
             credential.payload,
           );
           return await this.__authSignature(credential);
+        case 'OAUTH':
+          this.__requireCredentialStrings(
+            credential.token,
+            credential.resource,
+          );
+          return await this.__authAccessToken(credential);
         default:
           throw new PactError('INVALID_CREDENTIALS');
       }
@@ -2580,13 +2598,16 @@ export class Pact<B extends PermissionBits, M extends string>
   ): Promise<PactPrincipal<M> | null> {
     // Fail closed on junk ids — see PACT_ID.
     if (typeof id !== 'string' || !PACT_ID.test(id)) return null;
-    const { getApiKey, getPrincipal, getSigningKey, getUser } = this._hooks;
+    const { getAccessToken, getApiKey, getPrincipal, getSigningKey, getUser } =
+      this._hooks;
     if (
       getPrincipal === undefined && getUser === undefined &&
-      getApiKey === undefined && getSigningKey === undefined
+      getApiKey === undefined && getSigningKey === undefined &&
+      getAccessToken === undefined
     ) {
       throw new PactError('MISSING_HOOK', {
-        hook: 'getPrincipal, getUser, getApiKey, or getSigningKey',
+        hook:
+          'getPrincipal, getUser, getApiKey, getSigningKey, or getAccessToken',
       });
     }
     const cached = await this._cacheGet<PactPrincipal<M>>('principal', id);
@@ -2595,23 +2616,25 @@ export class Pact<B extends PermissionBits, M extends string>
     }
     const epoch = this.__revocationEpoch;
     // Actor ids share one namespace, so an id that is not a user may be
-    // an API key or a signing key — without this fallback, id-based authz
-    // would silently be user-only and every key-authenticated request
-    // would 403.
+    // an API key, a signing key or an access token — without this fallback,
+    // id-based authz would silently be user-only and every
+    // key-authenticated request would 403.
     const principal = await this.__resolveUserActor(id) ??
       await this.__resolveKeyActor(id);
     if (principal === null) return null;
-    if (this.__revocationEpoch === epoch) {
+    // A cached access token would outlive its revocation.
+    if (principal.kind !== 'TOKEN' && this.__revocationEpoch === epoch) {
       await this._cacheSet('principal', id, principal);
     }
     return principal;
   }
 
   /**
-   * API-key, then signing-key resolution — no cache read. Owner linkage: a
-   * key owned by a user who can no longer authorize must not authorize
-   * either. The owner is resolved WITHOUT the key fallback, so a crafted
-   * userId-points-at-a-key cycle fails closed instead of recursing.
+   * API-key, then signing-key, then access-token resolution — no cache
+   * read. Owner linkage: a key owned by a user who can no longer authorize
+   * must not authorize either. The owner is resolved WITHOUT the key
+   * fallback, so a crafted userId-points-at-a-key cycle fails closed
+   * instead of recursing.
    */
   private async __resolveKeyActor(
     id: string,
@@ -2619,7 +2642,7 @@ export class Pact<B extends PermissionBits, M extends string>
     const { getApiKey, getPrincipal, getSigningKey, getUser } = this._hooks;
     const key = (getApiKey === undefined ? null : await this.__getApiKey(id)) ??
       (getSigningKey === undefined ? null : await this.__getSigningKey(id));
-    if (key === null) return null;
+    if (key === null) return await this.__resolveTokenActor(id);
     const principal = this.__keyToPrincipal(key);
     if (
       principal !== null && key.userId !== undefined &&
@@ -2629,6 +2652,22 @@ export class Pact<B extends PermissionBits, M extends string>
       return null;
     }
     return principal;
+  }
+
+  /**
+   * Access-token resolution by record id: `null` once the token is gone or
+   * expired, its grants are corrupt, or its person cannot authorize.
+   */
+  private async __resolveTokenActor(
+    id: string,
+  ): Promise<PactPrincipal<M> | null> {
+    if (this._hooks.getAccessToken === undefined) return null;
+    const token = await this.__getAccessToken(id);
+    if (token === null || this.__sessionExpired(token)) return null;
+    const principal = this.__tokenToPrincipal(token);
+    return principal !== null && await this.__isKeyOwnerActive(principal)
+      ? principal
+      : null;
   }
 
   /**
@@ -2663,9 +2702,9 @@ export class Pact<B extends PermissionBits, M extends string>
   }
 
   /**
-   * Gate a key on its OWNER: when the key carries a userId and a user
-   * hook exists, an inactive or vanished owner denies — suspending a
-   * user must suspend their keys. Without user hooks the linkage is
+   * Gate a key or access token on its OWNER: when it carries a userId and
+   * a user hook exists, an inactive or vanished owner denies — suspending
+   * a user must suspend their keys. Without user hooks the linkage is
    * informational (there is nothing to check it against).
    *
    * @throws {PactError} `NOT_ACTIVE` with the owner's actual status;
@@ -2674,7 +2713,7 @@ export class Pact<B extends PermissionBits, M extends string>
    *   corrupt grants.
    */
   private async __requireActiveOwner(
-    key: PactStoredApiKey | PactStoredSigningKey,
+    key: PactStoredAccessToken | PactStoredApiKey | PactStoredSigningKey,
   ): Promise<void> {
     const { getPrincipal, getUser } = this._hooks;
     if (
@@ -3225,6 +3264,69 @@ export class Pact<B extends PermissionBits, M extends string>
     return { principal: this.__bind(principal, epoch), via: 'SIGNATURE' };
   }
 
+  /** OAUTH scheme: sha-256 lookup through the hook on every request, then
+   * the address, the expiry, and the owner gate. */
+  private async __authAccessToken(
+    credential: Extract<PactCredential, { scheme: 'OAUTH' }>,
+  ): Promise<PactAuthContext<M, B>> {
+    const epoch = this.__revocationEpoch;
+    const token = await this.__getAccessToken(await sha256(credential.token));
+    if (token === null || token.resource !== credential.resource) {
+      throw new PactError('INVALID_CREDENTIALS');
+    }
+    const expiresAt = this.__parseDate(token.expiresAt);
+    if (expiresAt === null) throw new PactError('INVALID_CREDENTIALS');
+    if (expiresAt.getTime() <= Date.now()) {
+      throw new PactError('SESSION_EXPIRED');
+    }
+    const principal = this.__tokenToPrincipal(token);
+    if (principal === null) {
+      throw new PactError('INVALID_GRANTS', {
+        reason: `stored grants for access token '${token.id}' are malformed`,
+      });
+    }
+    await this.__requireActiveOwner(token);
+    return { principal: this.__bind(principal, epoch), via: 'OAUTH', token };
+  }
+
+  /**
+   * Access-token lookup by id, uncached. A record for another id is no
+   * match: its principal would re-resolve by that id, which may be the
+   * person's.
+   */
+  private async __getAccessToken(
+    id: string,
+  ): Promise<PactStoredAccessToken | null> {
+    const hook = this._hooks.getAccessToken;
+    if (hook === undefined) {
+      throw new PactError('MISSING_HOOK', { hook: 'getAccessToken' });
+    }
+    const token = await hook(id);
+    return token?.id === id ? token : null;
+  }
+
+  /** Whitelist an access-token record into its principal — null on corrupt
+   * grants, no grants at all when the record has none. */
+  private __tokenToPrincipal(
+    token: PactStoredAccessToken,
+  ): PactPrincipal<M> | null {
+    try {
+      const grants =
+        (token.grants ? deserializeGrants(token.grants) : {}) as Readonly<
+          Partial<Record<PactGrantKey<M>, bigint>>
+        >;
+      return {
+        kind: 'TOKEN',
+        id: token.id,
+        userId: token.userId,
+        grants,
+        metadata: token.metadata,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Read-through session lookup: cache first, then the getSession hook
    * (caching the hit). Cache-only mode treats the session engine as the
@@ -3450,14 +3552,15 @@ export class Pact<B extends PermissionBits, M extends string>
   }
 
   /**
-   * Re-check owner liveness for a cached API-key principal so suspending
-   * a user (`invalidatePrincipal(ownerId)`) immediately revokes their
-   * keys even while the key's own principal cache entry is still warm.
+   * Check owner liveness for an access-token principal, and re-check it for
+   * a cached API-key principal so suspending a user
+   * (`invalidatePrincipal(ownerId)`) immediately revokes their keys even
+   * while the key's own principal cache entry is still warm.
    */
   private async __isKeyOwnerActive(
     principal: PactPrincipal<M>,
   ): Promise<boolean> {
-    if (principal.kind !== 'APIKEY' || principal.userId === undefined) {
+    if (principal.kind === 'USER' || principal.userId === undefined) {
       return true;
     }
     const { getPrincipal, getUser } = this._hooks;

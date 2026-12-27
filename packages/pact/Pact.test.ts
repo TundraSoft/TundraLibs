@@ -1,8 +1,9 @@
 /**
  * @fileoverview Tests for the Pact engine: definition validation, id-based
  * authorization, opt-in caching, register/API-key sugar, login/sessions,
- * the credential seam, the five authenticate schemes, public-key signing
- * keys, JWT refresh rotation, events, MFA, and content signing.
+ * the credential seam, the six authenticate schemes, public-key signing
+ * keys, OAuth access tokens, JWT refresh rotation, events, MFA, and content
+ * signing.
  * @module
  */
 import * as asserts from '@std/asserts';
@@ -26,6 +27,7 @@ import type {
   PactPasskeyConfig,
   PactPrincipal,
   PactRequestSigningAlgorithm,
+  PactStoredAccessToken,
   PactStoredApiKey,
   PactStoredMagicLink,
   PactStoredPasskey,
@@ -2441,6 +2443,221 @@ describe('Pact signing keys', () => {
       }),
       'MISSING_HOOK',
     );
+  });
+});
+
+// =============================================================================
+// OAuth access tokens
+// =============================================================================
+
+describe('Pact access tokens', () => {
+  const RESOURCE = 'https://api.example.dev/mcp';
+  const store = makeStore();
+  store.seed('at-owner', 'at-owner@example.dev');
+  store.seed('at-locked', 'at-locked@example.dev', { status: 'LOCKED' });
+  const tokens = new Map<string, PactStoredAccessToken>();
+  const asked: string[] = [];
+  const hooks = {
+    ...store.hooks,
+    getAccessToken: (id: string) => {
+      asked.push(id);
+      return tokens.get(id) ?? null;
+    },
+  };
+  const pact = Pact.create({ ...BASE, hooks });
+  /** Every cache on: nothing about a token may come from one. */
+  const cached = Pact.create({
+    ...BASE,
+    hooks,
+    options: {
+      cache: { ttl: { principal: 60, apiKey: 60, session: 60 } },
+    },
+  });
+  /** Store a live token for `at-owner`, whose own grant is `{ Post: 1n }`. */
+  const issue = async (
+    token: string,
+    extra: Partial<PactStoredAccessToken> = {},
+  ): Promise<PactStoredAccessToken> => {
+    const id = await sha256(token);
+    const record: PactStoredAccessToken = {
+      id,
+      connectionId: 'connection-1',
+      userId: 'at-owner',
+      clientId: 'client-1',
+      resource: RESOURCE,
+      scopes: ['posts:read'],
+      expiresAt: new Date(Date.now() + 60_000),
+      grants: serializeGrants({ Post: 1n }),
+      ...extra,
+    };
+    tokens.set(id, record);
+    return record;
+  };
+  const present = (token: string, resource = RESOURCE, on = pact) =>
+    on.authenticate({ scheme: 'OAUTH', token, resource });
+
+  it('finds a token by its sha-256 and acts as the token, with the grants the hook gave it', async () => {
+    // EDIT is more than the owner holds: capping is the hook's job.
+    const record = await issue('at-hash', {
+      grants: serializeGrants({ Post: 2n }),
+      metadata: { label: 'laptop' },
+    });
+    asked.length = 0;
+    const ctx = await present('at-hash');
+    asserts.assertEquals(asked, [await sha256('at-hash')]);
+    asserts.assertStrictEquals(ctx.via, 'OAUTH');
+    asserts.assertEquals(ctx.token, record);
+    asserts.assertStrictEquals(ctx.session, undefined);
+    asserts.assertStrictEquals(ctx.principal.kind, 'TOKEN');
+    asserts.assertStrictEquals(ctx.principal.id, record.id);
+    asserts.assertStrictEquals(ctx.principal.userId, 'at-owner');
+    asserts.assertEquals(ctx.principal.metadata, { label: 'laptop' });
+    asserts.assert(await ctx.principal.hasPermission('Post', 'EDIT'));
+    asserts.assertFalse(await ctx.principal.hasPermission('Post', 'READ'));
+  });
+
+  it('refuses a token for any address but its own, compared exactly', async () => {
+    await issue('at-address');
+    asserts.assertStrictEquals((await present('at-address')).via, 'OAUTH');
+    for (
+      const resource of [
+        'https://api.example.dev/mcp/',
+        'https://api.example.dev/MCP',
+        'https://API.example.dev/mcp',
+        'https://api.example.dev',
+        'https://other.example.dev/mcp',
+        '',
+      ]
+    ) {
+      await expectCode(present('at-address', resource), 'INVALID_CREDENTIALS');
+    }
+  });
+
+  it('reports an expired token as SESSION_EXPIRED and refuses an unreadable expiry', async () => {
+    await issue('at-expired', { expiresAt: new Date(Date.now() - 1) });
+    await expectCode(present('at-expired'), 'SESSION_EXPIRED');
+    for (const junk of [new Date(NaN), '2099-01-01 00:00:00', undefined]) {
+      await issue('at-junk', { expiresAt: junk as Date });
+      await expectCode(present('at-junk'), 'INVALID_CREDENTIALS');
+    }
+    // A record that went through JSON still reads.
+    await issue('at-iso', { expiresAt: '2099-01-01T00:00:00Z' as never });
+    asserts.assertStrictEquals((await present('at-iso')).via, 'OAUTH');
+  });
+
+  it('allows nothing when the record has no grants, and fails loudly on malformed ones', async () => {
+    for (const grants of [undefined, '', null]) {
+      await issue('at-none', { grants: grants as string | undefined });
+      const { principal } = await present('at-none');
+      asserts.assertEquals(principal.grants, {});
+      asserts.assertFalse(await principal.hasPermission('Post', 'READ'));
+    }
+    await issue('at-corrupt', { grants: '{"Post":-1}' });
+    const error = await expectCode(present('at-corrupt'), 'INVALID_GRANTS');
+    asserts.assertStringIncludes(error.message, 'access token');
+  });
+
+  it('refuses a token whose person is inactive or gone', async () => {
+    await issue('at-locked', { userId: 'at-locked' });
+    const locked = await expectCode(present('at-locked'), 'NOT_ACTIVE');
+    asserts.assertStringIncludes(locked.message, "'LOCKED'");
+    await issue('at-orphan', { userId: 'nobody' });
+    await expectCode(present('at-orphan'), 'INVALID_CREDENTIALS');
+  });
+
+  it('asks the hook on every request, so a revoked token fails on the next one whatever is cached', async () => {
+    const { id } = await issue('at-revoked');
+    asked.length = 0;
+    await present('at-revoked', RESOURCE, cached);
+    await present('at-revoked', RESOURCE, cached);
+    asserts.assertEquals(asked, [id, id]);
+    tokens.delete(id);
+    await expectCode(
+      present('at-revoked', RESOURCE, cached),
+      'INVALID_CREDENTIALS',
+    );
+  });
+
+  it('never takes a session token for an access token, nor the reverse', async () => {
+    await issue('at-crossed');
+    const { session } = await cached.createSession('at-owner');
+    // Both warm in whatever cache could confuse them.
+    await present('at-crossed', RESOURCE, cached);
+    await cached.authenticate({ scheme: 'BEARER', token: session.token });
+    await expectCode(
+      present(session.token, RESOURCE, cached),
+      'INVALID_CREDENTIALS',
+    );
+    await expectCode(
+      cached.authenticate({ scheme: 'BEARER', token: 'at-crossed' }),
+      'INVALID_CREDENTIALS',
+    );
+  });
+
+  it('refuses a record the hook returned for another id', async () => {
+    // Its principal would re-resolve by that id: here, as the person.
+    const record = await issue('at-mixed-up');
+    const wrong = Pact.create({
+      ...BASE,
+      hooks: {
+        ...store.hooks,
+        getAccessToken: () => ({ ...record, id: 'at-owner' }),
+      },
+    });
+    await expectCode(
+      present('at-mixed-up', RESOURCE, wrong),
+      'INVALID_CREDENTIALS',
+    );
+  });
+
+  it('needs the hook, refuses an empty token or address, and reports a refusal as OAUTH', async () => {
+    const bare = Pact.create({ ...BASE, hooks: store.hooks });
+    await expectCode(present('at-x', RESOURCE, bare), 'MISSING_HOOK');
+    const refused: string[][] = [];
+    const watched = Pact.create({
+      ...BASE,
+      hooks,
+      options: {
+        _onauthenticateFailed: (scheme: string, code: string) => {
+          refused.push([scheme, code]);
+        },
+      },
+    });
+    await issue('at-no-address', { resource: '' });
+    const cases = [['', RESOURCE], ['at-no-address', ''], ['at-x', RESOURCE]];
+    for (const [token, resource] of cases) {
+      await expectCode(
+        present(token!, resource, watched),
+        'INVALID_CREDENTIALS',
+      );
+    }
+    asserts.assertEquals(refused, [
+      ['OAUTH', 'INVALID_CREDENTIALS'],
+      ['OAUTH', 'INVALID_CREDENTIALS'],
+      ['OAUTH', 'INVALID_CREDENTIALS'],
+    ]);
+  });
+
+  it('resolves a token by id through the hook each time, never from the principal cache', async () => {
+    const batched = Pact.create({
+      ...BASE,
+      hooks: {
+        ...hooks,
+        getPrincipal: (id: string): PactPrincipal<'Post'> | null =>
+          id === 'at-owner' ? { kind: 'USER', id, grants: {} } : null,
+        getPrincipals: () => [],
+      },
+      options: { cache: { ttl: { principal: 60 } } },
+    });
+    const { id } = await issue('at-by-id');
+    const batch = async () => (await batched.principalsOf([id])).get(id);
+    asserts.assertStrictEquals((await cached.principalOf(id))?.kind, 'TOKEN');
+    asserts.assertStrictEquals((await batch())?.kind, 'TOKEN');
+    asserts.assert(await cached.hasPermission(id, 'Post', 'READ'));
+    tokens.delete(id);
+    asserts.assertStrictEquals(await cached.principalOf(id), null);
+    asserts.assertStrictEquals(await batch(), null);
+    asserts.assertFalse(await cached.hasPermission(id, 'Post', 'READ'));
   });
 });
 

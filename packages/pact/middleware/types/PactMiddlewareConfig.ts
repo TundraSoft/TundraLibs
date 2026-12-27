@@ -34,4 +34,13 @@ export type PactMiddlewareConfig = {
     maxSkew: number;
   };
   readonly encryption: { enc: PactJweEncryption; required: boolean } | null;
+  /** The `oauth` resources, longest path first; empty when it is off. */
+  readonly oauth: readonly {
+    url: string;
+    path: string;
+    /** `host[:port]` values that name it, lowercase. */
+    authorities: readonly string[];
+    scopes: readonly string[];
+    metadataUrl: string;
+  }[];
 };

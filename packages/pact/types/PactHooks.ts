@@ -1,6 +1,7 @@
 import type { PactCreateUserInput } from './PactCreateUserInput.ts';
 import type { PactOAuthProfile } from './PactOAuthProfile.ts';
 import type { PactPrincipal } from './PactPrincipal.ts';
+import type { PactStoredAccessToken } from './PactStoredAccessToken.ts';
 import type { PactStoredApiKey } from './PactStoredApiKey.ts';
 import type { PactStoredMagicLink } from './PactStoredMagicLink.ts';
 import type { PactStoredPasskey } from './PactStoredPasskey.ts';
@@ -17,8 +18,8 @@ import type { PactUserQuery } from './PactUserQuery.ts';
  * rest — as the application's concern.
  *
  * Actor ids share ONE namespace across principal kinds (user, API-key,
- * and signing-key ids must not collide — prefix them if needed); pact
- * uses the id verbatim as the principal cache key.
+ * signing-key and access-token ids must not collide — prefix them if
+ * needed); pact uses the id verbatim as the principal cache key.
  */
 export type PactHooks<M extends string = string> = {
   /**
@@ -125,6 +126,21 @@ export type PactHooks<M extends string = string> = {
   getSigningKey?: (
     keyId: string,
   ) => PactStoredSigningKey | null | Promise<PactStoredSigningKey | null>;
+  /**
+   * Fetch an OAuth access token by id (the token's sha-256). Return `null`
+   * for an unknown or revoked one — never throw for absence. Called on
+   * every request and never cached, so a revoked token fails on the next
+   * request.
+   *
+   * Compute `grants` here, from the token's scopes and what the person
+   * holds now: pact does not compare them with the person's, so without
+   * that cap a token can do more than the person who approved it. The
+   * person's status is checked by pact. A record whose `id` is not the one
+   * asked for is refused.
+   */
+  getAccessToken?: (
+    id: string,
+  ) => PactStoredAccessToken | null | Promise<PactStoredAccessToken | null>;
   /** Delete one session by id (logout). Absence is not an error. */
   deleteSession?: (sessionId: string) => void | Promise<void>;
   /** Delete every session of a user (logout-all, password change). */

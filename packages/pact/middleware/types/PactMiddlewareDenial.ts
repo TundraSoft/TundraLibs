@@ -8,7 +8,8 @@
 /**
  * A refusal the framework adapter turns into a response: the status, the
  * JSON body with the stable error code, and the headers to set —
- * `www-authenticate` on a 401 (unless challenges are off). Codes are
+ * `www-authenticate` on a 401, and on a 403 that tells an OAuth client
+ * which scopes to ask for (unless challenges are off). Codes are
  * pact's, plus the middleware's own `NO_CREDENTIALS`, `STALE_TIMESTAMP`,
  * `INVALID_NONCE` and `NONCE_REUSED` (all 401).
  */

@@ -5,10 +5,15 @@
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
+import { sha256 } from '@tundralibs/crypt/digest';
 import { Pact } from './mod.ts';
 import { PactError } from './errors/mod.ts';
 import { serializeGrants } from './grants.ts';
-import type { PactBoundPrincipal, PactPrincipal } from './types/mod.ts';
+import type {
+  PactBoundPrincipal,
+  PactPrincipal,
+  PactStoredAccessToken,
+} from './types/mod.ts';
 
 type Mods = 'Post';
 let resolves = 0;
@@ -37,9 +42,9 @@ const pact = Pact.create({
   },
 });
 
-function forceStale(bound: PactBoundPrincipal<Mods>): void {
+function forceStale(bound: PactBoundPrincipal<Mods>, mintedAt = 0): void {
   // deno-lint-ignore no-explicit-any
-  (bound as any).__mintedAt = 0;
+  (bound as any).__mintedAt = mintedAt;
 }
 
 describe('BoundPrincipal', () => {
@@ -229,6 +234,78 @@ describe('BoundPrincipal', () => {
       asserts.assertFalse(
         await freshAfterRefresh.hasPermission('Post', 'EDIT'),
       );
+    });
+  });
+
+  describe('access tokens', () => {
+    const people = new Map<string, bigint>([['ada', 3n]]);
+    const tokens = new Map<string, PactStoredAccessToken>();
+    const tokenPact = Pact.create({
+      bits: { READ: 1n, EDIT: 2n },
+      modulePermissions: { Post: ['READ', 'EDIT'] },
+      hooks: {
+        getPrincipal: (id): PactPrincipal<Mods> | null => {
+          const mask = people.get(id);
+          return mask === undefined
+            ? null
+            : { kind: 'USER', id, grants: { Post: mask } };
+        },
+        getAccessToken: (id) => tokens.get(id) ?? null,
+      },
+      options: { cache: { ttl: { principal: 60 } } },
+    });
+    const resource = 'https://api.example.dev/mcp';
+    /** A principal held past its request, as a WebSocket holds one. */
+    const hold = async (token: string) => {
+      const record: PactStoredAccessToken = {
+        id: await sha256(token),
+        connectionId: 'c1',
+        userId: 'ada',
+        clientId: 'client-1',
+        resource,
+        scopes: ['posts:write'],
+        expiresAt: new Date(Date.now() + 60_000),
+        grants: serializeGrants({ Post: 3n }),
+      };
+      tokens.set(record.id, record);
+      const { principal } = await tokenPact.authenticate({
+        scheme: 'OAUTH',
+        token,
+        resource,
+      });
+      return { record, principal };
+    };
+
+    it('should re-resolve a held token through the hook each minute, whatever the principal TTL: new grants, then nothing once it expires', async () => {
+      const { record, principal } = await hold('t-held');
+      const age = () => forceStale(principal, Date.now() - 61_000);
+      asserts.assert(await principal.hasPermission('Post', 'EDIT'));
+      tokens.set(record.id, {
+        ...record,
+        grants: serializeGrants({ Post: 1n }),
+      });
+      age();
+      asserts.assertFalse(await principal.hasPermission('Post', 'EDIT'));
+      asserts.assert(await principal.hasPermission('Post', 'READ'));
+      tokens.set(record.id, { ...record, expiresAt: new Date(Date.now() - 1) });
+      age();
+      asserts.assertFalse(await principal.hasPermission('Post', 'READ'));
+    });
+
+    it('should drop a held token at the next check when it is revoked, or its person suspended, and the id invalidated', async () => {
+      const revoked = await hold('t-revoked');
+      tokens.delete(revoked.record.id);
+      await tokenPact.invalidatePrincipal(revoked.record.id);
+      asserts.assertFalse(
+        await revoked.principal.hasPermission('Post', 'READ'),
+      );
+      const suspended = await hold('t-suspended');
+      people.delete('ada');
+      await tokenPact.invalidatePrincipal('ada');
+      asserts.assertFalse(
+        await suspended.principal.hasPermission('Post', 'READ'),
+      );
+      people.set('ada', 3n);
     });
   });
 

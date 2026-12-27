@@ -2,12 +2,13 @@
  * @fileoverview The neutral core: verdict shapes, the shared challenge
  * (realm, off), the never-anonymous rule, the call-site catalog check on
  * the typed guard, the signed HMAC exchange (freshness, response
- * signature, nonce echo), public-key SIGNATURE requests, and key-bound
- * payload encryption both ways.
+ * signature, nonce echo), public-key SIGNATURE requests, key-bound
+ * payload encryption both ways, and OAuth access tokens at a resource.
  * @module
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
+import { sha256 } from '@tundralibs/crypt/digest';
 import { signEd25519, signHMAC, verifyHMAC } from '@tundralibs/crypt/sign';
 import { createPactMiddleware } from './core.ts';
 import { contentDigest } from './template.ts';
@@ -15,7 +16,11 @@ import { decryptJwe, encryptJwe } from '../jwe.ts';
 import { Pact, PactError } from '../mod.ts';
 import { serializeGrants } from '../grants.ts';
 import type { PactStoredSigningKey } from '../types/mod.ts';
-import type { PactMiddlewareRequest } from './types/mod.ts';
+import type {
+  PactMiddlewareOptions,
+  PactMiddlewareRequest,
+  PactProtectedResource,
+} from './types/mod.ts';
 
 const pact = Pact.create({
   bits: { READ: 1n, EDIT: 2n },
@@ -760,5 +765,375 @@ describe('createPactMiddleware — encryption', () => {
     );
     asserts.assert(!unauthenticated.ok);
     asserts.assertEquals(unauthenticated.denial.status, 401);
+  });
+});
+
+describe('createPactMiddleware — oauth', () => {
+  const MCP = 'https://api.dev/mcp';
+  const ADMIN = 'https://api.dev/mcp/admin';
+  const META =
+    'resource_metadata="https://api.dev/.well-known/oauth-protected-resource/mcp"';
+  const inAnHour = () => new Date(Date.now() + 3_600_000);
+  /** Tokens are named after the address they are for; `session` is one. */
+  const oauthPact = Pact.create({
+    bits: { READ: 1n, EDIT: 2n },
+    modulePermissions: { Post: ['READ', 'EDIT'] },
+    hooks: {
+      getUser: (query) =>
+        'id' in query && query.id === 'u1'
+          ? {
+            id: 'u1',
+            status: 'ACTIVE',
+            grants: serializeGrants({ Post: 3n }),
+          }
+          : null,
+      getSession: async (id) =>
+        id === await sha256('session')
+          ? { id, userId: 'u1', expiresAt: inAnHour() }
+          : null,
+      getApiKey: (id) =>
+        id === 'k1'
+          ? {
+            id,
+            status: 'ACTIVE',
+            secret: 's1',
+            grants: serializeGrants({ Post: 1n }),
+          }
+          : null,
+      getAccessToken: async (id) => {
+        for (
+          const resource of [
+            MCP,
+            ADMIN,
+            'https://a.dev/mcp',
+            'https://b.dev:8443/mcp',
+            'https://api.dev/',
+          ]
+        ) {
+          if (await sha256(resource) !== id) continue;
+          return {
+            id,
+            connectionId: 'c1',
+            userId: 'u1',
+            clientId: 'app',
+            resource,
+            scopes: ['posts:read'],
+            expiresAt: inAnHour(),
+            grants: serializeGrants({ Post: 1n }),
+          };
+        }
+        return null;
+      },
+    },
+  });
+  const make = (
+    resources: readonly (string | PactProtectedResource)[],
+    options: PactMiddlewareOptions = {},
+  ) =>
+    createPactMiddleware(oauthPact, {
+      ...options,
+      oauth: { ...options.oauth, resources },
+    });
+  /** `via` when `token` gets in at `path`, else the error code. */
+  const outcome = async (
+    core: ReturnType<typeof make>,
+    token: string,
+    path: string,
+    authority?: string,
+  ): Promise<string | undefined> => {
+    const verdict = await core.authenticate(
+      req({ authorization: `Bearer ${token}` }, { path, authority }),
+    );
+    return verdict.ok ? verdict.auth?.via : verdict.denial.body.error;
+  };
+  const challengeOf = async (
+    core: ReturnType<typeof make>,
+    headers: Record<string, string>,
+    path = '/mcp',
+  ): Promise<string | undefined> => {
+    const verdict = await core.authenticate(req(headers, { path }));
+    asserts.assert(!verdict.ok);
+    asserts.assertStrictEquals(verdict.denial.status, 401);
+    return verdict.denial.headers['www-authenticate'];
+  };
+
+  it('reads the bearer carrier as an access token at a resource and as a session everywhere else', async () => {
+    const core = make([MCP]);
+    asserts.assertStrictEquals(await outcome(core, MCP, '/mcp'), 'OAUTH');
+    asserts.assertStrictEquals(
+      await outcome(core, 'session', '/mcp'),
+      'INVALID_CREDENTIALS',
+    );
+    asserts.assertStrictEquals(await outcome(core, 'session', '/x'), 'SESSION');
+    asserts.assertStrictEquals(
+      await outcome(core, MCP, '/x'),
+      'INVALID_CREDENTIALS',
+    );
+    // Not listed as a scheme: read at the resource, ignored elsewhere.
+    const keysOnly = make([MCP], { schemes: ['APIKEY'] });
+    asserts.assertStrictEquals(await outcome(keysOnly, MCP, '/mcp'), 'OAUTH');
+    asserts.assertStrictEquals(
+      await outcome(keysOnly, 'session', '/x'),
+      'NO_CREDENTIALS',
+    );
+    // The other carriers are the same on both sides.
+    for (const path of ['/mcp', '/x']) {
+      const key = await keysOnly.authenticate(
+        req({ authorization: 'ApiKey k1:s1' }, { path }),
+      );
+      asserts.assert(key.ok && key.auth?.via === 'APIKEY');
+    }
+  });
+
+  it('gives a request to the longest resource its path is at or below', async () => {
+    const core = make([MCP, ADMIN]);
+    const cases: [string, string | undefined][] = [
+      ['/mcp', MCP],
+      ['/mcp/', MCP],
+      ['/mcp/tools', MCP],
+      ['/mcp/administrator', MCP],
+      ['/mcp/admin', ADMIN],
+      ['/mcp/admin/users', ADMIN],
+      ['/mcpx', undefined],
+      ['/MCP', undefined],
+      ['//mcp', undefined],
+      ['/x/mcp', undefined],
+      ['/', undefined],
+    ];
+    for (const [path, resource] of cases) {
+      asserts.assertStrictEquals(core.resourceOf({ path }), resource, path);
+      for (const token of [MCP, ADMIN]) {
+        asserts.assertStrictEquals(
+          await outcome(core, token, path),
+          token === resource ? 'OAUTH' : 'INVALID_CREDENTIALS',
+          `${token} at ${path}`,
+        );
+      }
+    }
+    // A resource at the root has every path.
+    const root = make(['https://api.dev/']);
+    asserts.assertStrictEquals(
+      await outcome(root, 'https://api.dev/', '/any/path'),
+      'OAUTH',
+    );
+  });
+
+  it('refuses any bearer token under a resource when the path has a dot segment', async () => {
+    const core = make([MCP]);
+    for (
+      const path of [
+        '/mcp/../x',
+        '/mcp/..',
+        '/mcp/./x',
+        '/mcp/%2e%2E/x',
+        '/mcp/.%2e/x',
+        '/mcp/..%2fx',
+        '/mcp/a%2F../x',
+        '/mcp/..\\x',
+      ]
+    ) {
+      asserts.assertStrictEquals(core.resourceOf({ path }), undefined, path);
+      for (const token of [MCP, 'session']) {
+        asserts.assertStrictEquals(
+          await outcome(core, token, path),
+          'INVALID_CREDENTIALS',
+          `${token} at ${path}`,
+        );
+      }
+    }
+    // Dots inside a name are not a segment.
+    asserts.assertStrictEquals(
+      await outcome(core, MCP, '/mcp/..a/b..'),
+      'OAUTH',
+    );
+  });
+
+  it('tells resources with one path apart by authority, and refuses a bearer token when none matches', async () => {
+    const [A, B] = ['https://a.dev/mcp', 'https://b.dev:8443/mcp'];
+    const core = make([A, B]);
+    const cases: [string | undefined, string | undefined][] = [
+      ['a.dev', A],
+      ['A.dev:443', A],
+      ['b.dev:8443', B],
+      ['b.dev', undefined],
+      ['a.dev:8443', undefined],
+      ['evil.dev', undefined],
+      [undefined, undefined],
+    ];
+    for (const [authority, resource] of cases) {
+      asserts.assertStrictEquals(
+        core.resourceOf({ path: '/mcp', authority }),
+        resource,
+        authority,
+      );
+      for (const token of [A, B, 'session']) {
+        asserts.assertStrictEquals(
+          await outcome(core, token, '/mcp', authority),
+          token === resource ? 'OAUTH' : 'INVALID_CREDENTIALS',
+          `${token} at ${authority}`,
+        );
+      }
+    }
+    // Alone on its path, a resource does not care what a proxy sends.
+    asserts.assertStrictEquals(
+      await outcome(make([MCP]), MCP, '/mcp', 'internal:3000'),
+      'OAUTH',
+    );
+  });
+
+  it('challenges a 401 with the metadata address first, then scopes, then invalid_token when a bearer token was refused', async () => {
+    const core = make([{ url: MCP, scopes: ['posts:read', 'posts:write'] }]);
+    const scoped = `Bearer ${META}, scope="posts:read posts:write"`;
+    asserts.assertStrictEquals(
+      await challengeOf(core, {}),
+      `${scoped}, Basic, ApiKey`,
+    );
+    asserts.assertStrictEquals(
+      await challengeOf(core, { authorization: 'Bearer nope' }),
+      `${scoped}, error="invalid_token", Basic, ApiKey`,
+    );
+    asserts.assertStrictEquals(
+      await challengeOf(core, { authorization: 'ApiKey k1:nope' }),
+      `${scoped}, Basic, ApiKey`,
+    );
+    asserts.assertStrictEquals(
+      await challengeOf(core, {}, '/x'),
+      'Bearer, Basic, ApiKey',
+    );
+    asserts.assertStrictEquals(core.challenge, 'Bearer, Basic, ApiKey');
+
+    asserts.assertStrictEquals(
+      await challengeOf(
+        make(
+          [{ url: MCP, metadataUrl: 'https://api.dev/meta' }],
+          { schemes: ['APIKEY'], realm: 'r' },
+        ),
+        {},
+      ),
+      'Bearer realm="r", resource_metadata="https://api.dev/meta", ApiKey realm="r"',
+    );
+    const off = make([MCP], { challenge: false });
+    asserts.assertStrictEquals(await challengeOf(off, {}), undefined);
+    // Nothing to offer off the resource: no header rather than an empty one.
+    const only = make([MCP], { schemes: [] });
+    asserts.assertStrictEquals(await challengeOf(only, {}), `Bearer ${META}`);
+    asserts.assertStrictEquals(await challengeOf(only, {}, '/x'), undefined);
+  });
+
+  it('the guard 401 carries the challenge of the resource when it is given the request', async () => {
+    const guard = make([MCP]).authorize('Post', 'READ');
+    asserts.assertEquals((await guard(undefined, { path: '/mcp' }))?.headers, {
+      'www-authenticate': `Bearer ${META}, Basic, ApiKey`,
+    });
+    asserts.assertEquals((await guard(undefined))?.headers, {
+      'www-authenticate': 'Bearer, Basic, ApiKey',
+    });
+  });
+
+  it('names the missing scopes on a 403 for an access token, and only then', async () => {
+    const asked: unknown[] = [];
+    let answer: readonly string[] | undefined = ['posts:write'];
+    const options: PactMiddlewareOptions = {
+      oauth: {
+        resources: [],
+        scopesFor: (auth, module, permission) => {
+          asked.push([auth.token?.clientId, module, permission]);
+          return Promise.resolve(answer);
+        },
+      },
+    };
+    const core = make([{ url: MCP, scopes: ['posts:read'] }], options);
+    const enter = async (authorization: string, path = '/mcp') => {
+      const verdict = await core.authenticate(req({ authorization }, { path }));
+      asserts.assert(verdict.ok);
+      return verdict.auth;
+    };
+    const token = await enter(`Bearer ${MCP}`);
+    asserts.assertStrictEquals(
+      await core.authorize('Post', 'READ')(token),
+      undefined,
+    );
+    asserts.assertEquals(asked, []);
+    const edit = core.authorize('Post', 'EDIT');
+    asserts.assertEquals(await edit(token), {
+      status: 403,
+      body: { error: 'PERMISSION_DENIED' },
+      headers: {
+        'www-authenticate':
+          `Bearer error="insufficient_scope", scope="posts:write", ${META}`,
+      },
+    });
+    asserts.assertEquals(asked, [['app', 'Post', 'EDIT']]);
+    for (answer of [undefined, []]) {
+      asserts.assertEquals((await edit(token))?.headers, {});
+    }
+    // A key without the grant cannot ask for a scope.
+    asked.length = 0;
+    asserts.assertEquals(
+      (await edit(await enter('ApiKey k1:s1')))?.headers,
+      {},
+    );
+    asserts.assertEquals(asked, []);
+    // Without the function, or with challenges off, a 403 stays bare.
+    answer = ['posts:write'];
+    for (const quiet of [{}, { ...options, challenge: false }]) {
+      const guard = make([MCP], quiet).authorize('Post', 'EDIT');
+      asserts.assertEquals((await guard(token))?.headers, {});
+    }
+  });
+
+  it('never quotes a scope that could end the quoted string', async () => {
+    const hostile = [
+      'x", error="none',
+      'a\\',
+      'a b',
+      'a\r\nset-cookie: s=1',
+      'é',
+      '',
+    ];
+    const core = make([MCP], {
+      oauth: { resources: [], scopesFor: () => [...hostile, 'posts:write'] },
+    });
+    const verdict = await core.authenticate(
+      req({ authorization: `Bearer ${MCP}` }, { path: '/mcp' }),
+    );
+    asserts.assert(verdict.ok);
+    const denial = await core.authorize('Post', 'EDIT')(verdict.auth);
+    asserts.assertEquals(denial?.headers, {
+      'www-authenticate':
+        `Bearer error="insufficient_scope", scope="posts:write", ${META}`,
+    });
+    const at = { path: '/mcp' };
+    asserts.assertStrictEquals(
+      core.challengeFor(at, { scopes: hostile }),
+      `Bearer ${META}, Basic, ApiKey`,
+    );
+    const allHostile = make([MCP], {
+      oauth: { resources: [], scopesFor: () => hostile },
+    });
+    asserts.assertEquals(
+      (await allHostile.authorize('Post', 'EDIT')(verdict.auth))?.headers,
+      {},
+    );
+  });
+
+  it('challengeFor builds each form for a framework of your own', () => {
+    const core = make([{ url: MCP, scopes: ['posts:read'] }]);
+    const at = { path: '/mcp/tools' };
+    asserts.assertStrictEquals(
+      core.challengeFor(at, { error: 'invalid_token' }),
+      `Bearer ${META}, scope="posts:read", error="invalid_token", Basic, ApiKey`,
+    );
+    asserts.assertStrictEquals(
+      core.challengeFor(at, {
+        error: 'insufficient_scope',
+        scopes: ['posts:write'],
+      }),
+      `Bearer error="insufficient_scope", scope="posts:write", ${META}`,
+    );
+    asserts.assertStrictEquals(
+      core.challengeFor({ path: '/x' }, { error: 'invalid_token' }),
+      core.challenge,
+    );
   });
 });

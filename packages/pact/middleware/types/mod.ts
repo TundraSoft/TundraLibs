@@ -11,4 +11,5 @@ export type { PactMiddlewareResponder } from './PactMiddlewareResponder.ts';
 export type { PactMiddlewareResponse } from './PactMiddlewareResponse.ts';
 export type { PactMiddlewareResponsePatch } from './PactMiddlewareResponsePatch.ts';
 export type { PactMiddlewareVerdict } from './PactMiddlewareVerdict.ts';
+export type { PactProtectedResource } from './PactProtectedResource.ts';
 export type { SignatureTemplate } from './SignatureTemplate.ts';

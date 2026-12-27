@@ -6,10 +6,12 @@
  * @module
  */
 import type {
+  PactAuthContext,
   PactCredential,
   PactHmacAlgorithm,
   PactJweEncryption,
 } from '../../types/mod.ts';
+import type { PactProtectedResource } from './PactProtectedResource.ts';
 
 /**
  * Behavior switches shared by every framework adapter. Every carrier
@@ -22,7 +24,8 @@ export type PactMiddlewareOptions = {
    * of a scheme not listed here is treated as absent. Scheme names refer
    * to the carrier: `'BASIC'` with `basic.credential: 'apiKey'` still
    * authenticates as an API key. `'SIGNATURE'` (public-key request
-   * signatures) is accepted only when listed here.
+   * signatures) is accepted only when listed here. `'OAUTH'` is refused
+   * here: the `oauth` option turns it on.
    *
    * @default ['BEARER', 'BASIC', 'APIKEY'] (plus 'HMAC' when `hmac` is set)
    */
@@ -38,7 +41,8 @@ export type PactMiddlewareOptions = {
   readonly optional?: boolean;
   /**
    * Send a `WWW-Authenticate` header (one challenge per accepted scheme)
-   * with every 401 the two handlers raise.
+   * with every 401 the two handlers raise, and with the 403 `oauth`
+   * describes.
    *
    * @default true
    */
@@ -163,5 +167,39 @@ export type PactMiddlewareOptions = {
      * @default false
      */
     readonly required?: boolean;
+  };
+  /**
+   * Accept OAuth access tokens at these addresses. On a request whose path
+   * is a resource's path or below it, the bearer carrier holds an access
+   * token for that resource, whether or not `'BEARER'` is in `schemes`: it
+   * authenticates as `via: 'OAUTH'`, and a session token is refused. Every
+   * other carrier, and every other path, works as without this option.
+   *
+   * The longest matching path wins. Resources that share a path are told
+   * apart by the request's `authority`, and a bearer token is refused when
+   * none matches; a path only one resource has ignores the authority, since
+   * proxies rewrite it. Paths are compared as received, and a bearer token
+   * under a resource whose path has a `.` or `..` segment is refused.
+   *
+   * Needs the `getAccessToken` hook.
+   */
+  readonly oauth?: {
+    /** At least one; no two with the same host and path. */
+    readonly resources: readonly (string | PactProtectedResource)[];
+    /**
+     * The scopes that would allow `permission` in `module`. Called by
+     * `authorize` when an access token lacks the grant; a non-empty answer
+     * is sent in the 403 so the client can ask the person for more.
+     *
+     * @default none — the 403 has no header
+     */
+    readonly scopesFor?: (
+      auth: PactAuthContext,
+      module: string,
+      permission: string,
+    ) =>
+      | readonly string[]
+      | undefined
+      | Promise<readonly string[] | undefined>;
   };
 };

@@ -124,9 +124,9 @@ export const PactErrorCodes = {
     "${kind} '${principal}' does not hold '${permission}' in module '${module}'",
 
   /**
-   * A bearer session exists but its window has closed. Distinct from
-   * INVALID_CREDENTIALS because it carries distinct UX value (prompt a
-   * re-login) and is post-lookup — no enumeration risk.
+   * A bearer session or an OAuth access token exists but its window has
+   * closed. Distinct from INVALID_CREDENTIALS because it carries distinct
+   * UX value (prompt a re-login) and is post-lookup — no enumeration risk.
    * Variables: none
    */
   SESSION_EXPIRED: 'Session has expired',

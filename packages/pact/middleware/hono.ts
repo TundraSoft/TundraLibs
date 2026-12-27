@@ -43,6 +43,23 @@ export type PactHonoMiddleware = (
   next: () => Promise<void>,
 ) => Promise<Response | void>;
 
+/** What the request asked for, from its URL when hono has one. */
+function targetOf(c: PactHonoContext): {
+  path: string;
+  query?: string;
+  authority?: string;
+  scheme?: string;
+} {
+  if (c.req.url === undefined) return { path: c.req.path };
+  const url = new URL(c.req.url);
+  return {
+    path: url.pathname,
+    query: url.search,
+    authority: url.host,
+    scheme: url.protocol.replace(/:$/, ''),
+  };
+}
+
 /**
  * Replace `c.res` with its signed/encrypted form. A `Response` body is
  * always a stream, so the whole body is read here; `text/event-stream`
@@ -108,14 +125,10 @@ export function honoPact<B extends PermissionBits, M extends string>(
   const core = createPactMiddleware(pact, options);
   return {
     authenticate: async (c, next) => {
-      const url = c.req.url === undefined ? undefined : new URL(c.req.url);
       const read = c.req.arrayBuffer;
       const verdict = await core.authenticate({
+        ...targetOf(c),
         method: c.req.method,
-        path: url?.pathname ?? c.req.path,
-        query: url?.search,
-        authority: url?.host,
-        scheme: url?.protocol.replace(/:$/, ''),
         header: (name) => c.req.header(name) ?? null,
         body: read === undefined
           ? undefined
@@ -135,6 +148,7 @@ export function honoPact<B extends PermissionBits, M extends string>(
       return async (c, next) => {
         const denial = await guard(
           c.get('pact') as Parameters<typeof guard>[0],
+          targetOf(c),
         );
         if (denial !== undefined) {
           return c.json(denial.body, denial.status, { ...denial.headers });

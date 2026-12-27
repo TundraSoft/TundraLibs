@@ -48,4 +48,14 @@ export type PactCredential =
     readonly signature: string;
     /** The canonicalized content the signature covers, as for `HMAC`. */
     readonly payload: string;
+  }
+  | {
+    readonly scheme: 'OAUTH';
+    /** The OAuth access token as presented. */
+    readonly token: string;
+    /**
+     * The address of the resource being called, from your configuration,
+     * never from the request: a token issued for another one is refused.
+     */
+    readonly resource: string;
   };

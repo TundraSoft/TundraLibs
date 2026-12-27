@@ -94,10 +94,17 @@ function rawBodyOf(request: PactFastifyRequest): Uint8Array | string | null {
   return typeof raw === 'string' || raw instanceof Uint8Array ? raw : null;
 }
 
-/** Path and raw query (with `?`) of a request target. */
-function splitTarget(target: string): [string, string] {
+/** What the request asked for: path, raw query (with `?`), and host. */
+function targetOf(
+  request: PactFastifyRequest,
+): { path: string; query: string; authority: string | undefined } {
+  const target = request.url;
   const at = target.indexOf('?');
-  return at === -1 ? [target, ''] : [target.slice(0, at), target.slice(at)];
+  return {
+    path: at === -1 ? target : target.slice(0, at),
+    query: at === -1 ? '' : target.slice(at),
+    authority: headerOf(request, 'host') ?? undefined,
+  };
 }
 
 /**
@@ -138,12 +145,9 @@ export function fastifyPact<B extends PermissionBits, M extends string>(
   const core = createPactMiddleware(pact, options);
   return {
     authenticate: async (request, reply) => {
-      const [path, query] = splitTarget(request.url);
       const verdict = await core.authenticate({
+        ...targetOf(request),
         method: request.method,
-        path,
-        query,
-        authority: headerOf(request, 'host') ?? undefined,
         scheme: request.protocol,
         header: (name) => headerOf(request, name),
         body: () => Promise.resolve(rawBodyOf(request)),
@@ -156,7 +160,7 @@ export function fastifyPact<B extends PermissionBits, M extends string>(
     authorize: (module, permission) => {
       const guard = core.authorize(module, permission);
       return async (request, reply) => {
-        const denial = await guard(request.pact);
+        const denial = await guard(request.pact, targetOf(request));
         if (denial !== undefined) send(reply, denial);
       };
     },

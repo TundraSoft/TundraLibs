@@ -6,6 +6,7 @@ import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { fastifyPact } from './fastify.ts';
 import type { PactFastifyReply, PactFastifyRequest } from './fastify.ts';
+import { sha256 } from '@tundralibs/crypt/digest';
 import { signHMAC, verifyHMAC } from '@tundralibs/crypt/sign';
 import { contentDigest } from './template.ts';
 import { decryptJwe, encryptJwe } from '../jwe.ts';
@@ -27,8 +28,31 @@ const pact = Pact.create({
         }
         : null;
     },
+    getAccessToken: async (id) =>
+      id === await sha256('a-token')
+        ? {
+          id,
+          connectionId: 'c1',
+          userId: 'u1',
+          clientId: 'app',
+          resource: 'https://b.dev/mcp',
+          scopes: ['posts:read'],
+          expiresAt: new Date(Date.now() + 60_000),
+          grants: serializeGrants({ Post: 1n }),
+        }
+        : null,
   },
 });
+
+/** Two resources on one path, so the adapter must pass the host too. */
+const OAUTH = {
+  oauth: {
+    resources: ['https://a.dev/mcp', 'https://b.dev/mcp'],
+    scopesFor: () => ['posts:write'],
+  },
+};
+const METADATA =
+  'resource_metadata="https://b.dev/.well-known/oauth-protected-resource/mcp"';
 
 function run(
   headers: Record<string, string | string[]> = {},
@@ -204,5 +228,28 @@ describe('fastifyPact().authorize', () => {
     const m = run();
     await fastifyPact(pact).authorize('Post', 'READ')(m.request, m.reply);
     asserts.assertStrictEquals(m.sent.status, 401);
+  });
+});
+
+describe('fastifyPact() with oauth', () => {
+  it('should accept an access token for the host and path called, and challenge for that resource', async () => {
+    const auth = fastifyPact(pact, OAUTH);
+    const at = (headers: Record<string, string> = {}) =>
+      run({ host: 'b.dev', ...headers }, { url: '/mcp/tools?q=1' });
+    const m = at({ authorization: 'Bearer a-token' });
+    await auth.authenticate(m.request, m.reply);
+    asserts.assertStrictEquals(m.request.pact?.via, 'OAUTH');
+    await auth.authorize('Post', 'EDIT')(m.request, m.reply);
+    asserts.assertStrictEquals(m.sent.status, 403);
+    asserts.assertStrictEquals(
+      m.sentHeaders.get('www-authenticate'),
+      `Bearer error="insufficient_scope", scope="posts:write", ${METADATA}`,
+    );
+    const anonymous = at();
+    await auth.authorize('Post', 'READ')(anonymous.request, anonymous.reply);
+    asserts.assertStrictEquals(
+      anonymous.sentHeaders.get('www-authenticate'),
+      `Bearer ${METADATA}, Basic, ApiKey`,
+    );
   });
 });

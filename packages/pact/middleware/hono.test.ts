@@ -6,6 +6,7 @@ import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { honoPact } from './hono.ts';
 import type { PactHonoContext } from './hono.ts';
+import { sha256 } from '@tundralibs/crypt/digest';
 import { signHMAC, verifyHMAC } from '@tundralibs/crypt/sign';
 import { contentDigest } from './template.ts';
 import { decryptJwe, encryptJwe } from '../jwe.ts';
@@ -27,8 +28,31 @@ const pact = Pact.create({
         }
         : null;
     },
+    getAccessToken: async (id) =>
+      id === await sha256('a-token')
+        ? {
+          id,
+          connectionId: 'c1',
+          userId: 'u1',
+          clientId: 'app',
+          resource: 'https://b.dev/mcp',
+          scopes: ['posts:read'],
+          expiresAt: new Date(Date.now() + 60_000),
+          grants: serializeGrants({ Post: 1n }),
+        }
+        : null,
   },
 });
+
+/** Two resources on one path, so the adapter must pass the host too. */
+const OAUTH = {
+  oauth: {
+    resources: ['https://a.dev/mcp', 'https://b.dev/mcp'],
+    scopesFor: () => ['posts:write'],
+  },
+};
+const METADATA =
+  'resource_metadata="https://b.dev/.well-known/oauth-protected-resource/mcp"';
 
 function run(
   headers: Record<string, string> = {},
@@ -225,5 +249,40 @@ describe('honoPact().authorize', () => {
     const m = run();
     await honoPact(pact).authorize('Post', 'READ')(m.c, m.next);
     asserts.assertStrictEquals(m.sent.status, 401);
+  });
+});
+
+describe('honoPact() with oauth', () => {
+  it('should accept an access token for the host and path called, and challenge for that resource', async () => {
+    const auth = honoPact(pact, OAUTH);
+    const at = (headers: Record<string, string> = {}) => {
+      const m = run(headers);
+      const challenges: (string | undefined)[] = [];
+      const c: PactHonoContext = {
+        ...m.c,
+        req: { ...m.c.req, path: '/mcp', url: 'https://b.dev/mcp?q=1' },
+        json: (body, status, headers) => {
+          challenges.push(headers?.['www-authenticate']);
+          return m.c.json(body, status, headers);
+        },
+      };
+      return { ...m, c, challenges };
+    };
+    const m = at({ authorization: 'Bearer a-token' });
+    await auth.authenticate(m.c, m.next);
+    asserts.assertStrictEquals(
+      (m.vars.get('pact') as { via: string }).via,
+      'OAUTH',
+    );
+    await auth.authorize('Post', 'EDIT')(m.c, m.next);
+    asserts.assertStrictEquals(m.sent.status, 403);
+    asserts.assertEquals(m.challenges, [
+      `Bearer error="insufficient_scope", scope="posts:write", ${METADATA}`,
+    ]);
+    const anonymous = at();
+    await auth.authorize('Post', 'READ')(anonymous.c, anonymous.next);
+    asserts.assertEquals(anonymous.challenges, [
+      `Bearer ${METADATA}, Basic, ApiKey`,
+    ]);
   });
 });
