@@ -939,7 +939,9 @@ the \`tenant: (ctx) => code | null\` option makes \`access\` and
 code for every query. \`surfaces: { api: { cookie: false, schemes } }\`
 narrows what one surface accepts. Options are pact's own
 middleware options: carriers per scheme, \`hmac: {}\` (RFC 9421 template
-signing, requests AND responses), \`encryption: {}\` (JWE payloads). Sockets
+signing, requests AND responses), \`encryption: {}\` (JWE payloads),
+\`oauth: { resources, scopesFor? }\` (access tokens at the addresses listed,
+where sessions are then refused; principal kind \`'TOKEN'\`). Sockets
 authenticate from the upgrade request's headers/cookies. A stale bearer
 COOKIE is cleared and treated as anonymous (a browser keeps sending it; a 401
 would lock the user out of /login). The session handlers wrap the instance:

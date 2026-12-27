@@ -1021,12 +1021,13 @@ Guides:
   under concurrency and pool limits.
 - [Authentication & authorization](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Auth) — the generic
   `ctx.auth` seam for bring-your-own auth, and the opt-in `@tundralibs/pact`
-  adapter (five credential schemes, permission checks, response signing).
+  adapter (six credential schemes, permission checks, response signing).
 - [Endpoints](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Endpoints) — `health()`, `ready()`,
   `metrics()`, `openapi()`, `docs()`: what each answers, its options, and
   wiring the platform's probes and scrape target.
 - [Serving AI clients over MCP](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-MCP) — `mcp()`: tools
-  and prompts as actions of the app, public and guarded side by side.
+  and prompts as actions of the app, public and guarded side by side, and how
+  a client signs in.
 - [OpenAPI and the API reference](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-OpenAPI) — where the
   document comes from, declaring security schemes, the `docs()` page with its
   credential box and try-it forms, and the two ways to customize it.
