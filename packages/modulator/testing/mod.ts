@@ -1,7 +1,8 @@
 /**
  * @fileoverview `@tundralibs/modulator/testing` — {@link harness}, a manager
  * for a test that records its modules' events and can make one emit, and
- * {@link stub}, a stand-in for a module.
+ * {@link stub}, a stand-in for a module, which its `replace` option puts in the
+ * place of the real one.
  *
  * @example
  * ```ts
@@ -24,10 +25,9 @@
  *   }
  * }
  *
- * const h = harness([
- *   Notes,
- *   stub<typeof Quota>('demo:Quota', { allows: () => true }),
- * ]);
+ * const h = harness([Notes, Quota], {
+ *   replace: [stub<typeof Quota>('demo:Quota', { allows: () => true })],
+ * });
  * h.app.getModule('demo:Notes').add('1');
  * h.events; // [{ name: 'demo:Notes:added', data: { id: '1' }, timestamp }]
  * await h.emit('demo:Notes:added', { id: '2' }); // as if Notes had emitted it
@@ -40,6 +40,7 @@ export { harness } from './harness.ts';
 export { stub } from './stub.ts';
 export type {
   Harness,
+  HarnessOptions,
   StubClass,
   StubEvent,
   StubMethods,

@@ -387,13 +387,47 @@ class Notes extends AppModule {
 
 `harness(classes)` from `@tundralibs/modulator/testing` gives a new manager,
 `app`, and the `events` its modules emit, as the objects listeners get.
-`stub<typeof Quota>('demo:Quota', { allows: () => true }, ['refused'])` stands in
-for a module: its name, the methods the test needs, and the events the test emits
-or subscribes to. An event left out throws `EVENT_NOT_FOUND`.
-`await h.emit('demo:Notes:added', { id: '1', text: 'bread' })` has the module emit, to test its
-subscribers, and waits for them. Await `h.app.idle()` before asserting on async
-listeners of anything else. To replace a
-shared item, stock it in a child container for the test.
+`await h.emit('demo:Notes:added', { id: '1', text: 'bread' })` has the module
+emit, to test its subscribers, and waits for them. Await `h.app.idle()` before
+asserting on async listeners of anything else.
+
+Pass every module of the app, for a barrel `Object.values(modules)`: nothing is
+built until it is used. `replace` puts a stand-in in the place of the module with
+its name.
+
+```ts
+import { BaseModule } from '@tundralibs/modulator';
+import { harness, stub } from '@tundralibs/modulator/testing';
+
+class Quota extends BaseModule<{ refused: number }> {
+  public static readonly module = 'demo:Quota';
+  public static readonly events = { refused: 'There was no room' };
+  public allows(): boolean {
+    return false;
+  }
+}
+const MODULES = [Quota]; // and the others
+const h = harness(MODULES, {
+  replace: [stub<typeof Quota>('demo:Quota', { allows: () => true })],
+});
+console.log(h.app.getModule('demo:Quota').allows()); // true
+```
+
+- A replacement is a `stub`, with the methods the test needs, or any module
+  class, such as a fake that extends the real one.
+- It keeps the events of the class it replaces, beside its own.
+- What the replaced class hears is not kept: a `stub` hears nothing, and a fake
+  hears what its own `static hears`, inherited or not, lists.
+- A name that no class has throws `MODULE_NOT_FOUND`, and two replacements of one
+  name `DUPLICATE_MODULE_NAME`.
+
+A test can also pass only the modules it needs. What a `static hears` says of a
+module that is not there is then left out, while a wrong method, or a wrong
+event of a module that is there, still throws. A `stub` in such a list has only
+the events it is given, as in `stub<typeof Quota>('demo:Quota', {}, ['refused'])`;
+any other throws `EVENT_NOT_FOUND`.
+
+To replace a shared item, stock it in a child container for the test.
 
 ```ts
 import { Doctor, label, setContainerProvider } from '@tundralibs/doctor';

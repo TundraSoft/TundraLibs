@@ -3,7 +3,7 @@ import { describe, it } from '@tundralibs/compat/test';
 import { BaseModule } from '../BaseModule.ts';
 import { ModuleError } from '../errors/mod.ts';
 import type { ModuleManager } from '../ModuleManager.ts';
-import type { ModuleClass, ModuleEvent } from '../types/mod.ts';
+import type { Hears, ModuleClass, ModuleEvent } from '../types/mod.ts';
 import { type Harness, harness, stub } from './mod.ts';
 
 class Quota extends BaseModule<{ refused: number }> {
@@ -201,6 +201,165 @@ describe('modulator.testing.harness emit', () => {
       return [loose.emit(name), loose.emit(name, 1)];
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+});
+
+const code = (action: () => unknown): [string, string] => {
+  const error = asserts.assertThrows(action, ModuleError);
+  return [error.code, error.module];
+};
+
+/** Hears both modules above and keeps the names. */
+class Stats extends BaseModule {
+  public static readonly module = 'demo:Stats';
+  public static readonly hears: Hears<Stats, typeof Notes | typeof Quota> = {
+    audit: ['demo:Notes:added', 'demo:Quota:refused'],
+  };
+  public readonly heard: string[] = [];
+
+  public audit({ name }: ModuleEvent): void {
+    this.heard.push(name);
+  }
+}
+
+describe('modulator.testing.harness replace', () => {
+  it('puts a stand-in in the place of the class with its name', () => {
+    const h = harness([Notes, Quota], { replace: [roomy()] });
+    asserts.assert(h.app.getModule('demo:Notes').add('1', 'bread'));
+    asserts.assertEquals(recorded(h), [added('1', 'bread')]);
+    asserts.assertFalse(h.app.getModule('demo:Quota') instanceof Quota);
+  });
+
+  it('keeps the events of the replaced class beside its own', async () => {
+    class Fake extends BaseModule {
+      public static readonly module = 'demo:Quota';
+      public static readonly events = { REFUSED: '', reset: '' };
+    }
+    const quiet = roomy();
+    for (const fake of [quiet, Fake]) {
+      const h = harness([Quota, Stats], { replace: [fake] });
+      const loose: ModuleManager<ModuleClass> = h.app;
+      const heard: string[] = [];
+      loose.on('demo:Quota:*', ({ name }) => heard.push(name));
+      await h.emit('demo:Quota:refused', 1);
+      asserts.assertEquals(heard, ['demo:Quota:refused']);
+      asserts.assertEquals(h.app.getModule('demo:Stats').heard, heard);
+      if (fake === Fake) loose.on('demo:Quota:reset', () => {});
+    }
+    // The classes themselves are as they were.
+    asserts.assertEquals(Object.keys(Fake.events), ['REFUSED', 'reset']);
+    asserts.assertEquals(Quota.events, { refused: '' });
+    asserts.assertEquals(
+      code(() => harness([quiet]).app.on('demo:Quota:refused', () => {})),
+      ['EVENT_NOT_FOUND', 'demo:Quota'],
+    );
+  });
+
+  it('takes only what the replacement itself hears', async () => {
+    class LoudStats extends Stats {
+      public override audit(): void {
+        this.heard.push('loud');
+      }
+    }
+    const list = [Notes, Quota, Stats];
+    const fake = harness(list, { replace: [LoudStats] });
+    await fake.emit('demo:Quota:refused', 1);
+    const stats = fake.app.getModule('demo:Stats');
+    asserts.assertInstanceOf(stats, LoudStats);
+    asserts.assertEquals(stats.heard, ['loud']);
+
+    const heard: unknown[] = [];
+    const quiet = harness(list, {
+      replace: [
+        stub<typeof Stats>('demo:Stats', { audit: (e) => heard.push(e) }),
+      ],
+    });
+    await quiet.emit('demo:Quota:refused', 1);
+    asserts.assertEquals(heard, []);
+  });
+
+  it('matches names ignoring case and keeps the one replaced', async () => {
+    const list: ModuleClass[] = [Quota];
+    const h = harness(list, { replace: [stub<ModuleClass>('DEMO:quota', {})] });
+    const quota = h.app.getModule('demo:QUOTA');
+    asserts.assertFalse(quota instanceof Quota);
+    asserts.assertStrictEquals(quota.name, 'demo:Quota');
+    await h.emit('demo:quota:refused', 1);
+    asserts.assertEquals(recorded(h), [['demo:Quota:refused', 1]]);
+  });
+
+  it('refuses a name it does not find, or finds twice', () => {
+    class Copy extends BaseModule {
+      public static readonly module = 'demo:Quota';
+    }
+    const list: ModuleClass[] = [Notes, Quota];
+    const upper = stub<ModuleClass>('DEMO:QUOTA', {});
+    for (
+      const [classes, replace, expected] of [
+        [[Notes], [roomy()], ['MODULE_NOT_FOUND', 'demo:Quota']],
+        [list, [roomy(), upper], ['DUPLICATE_MODULE_NAME', 'DEMO:QUOTA']],
+        [[...list, Copy], [roomy()], ['DUPLICATE_MODULE_NAME', 'demo:Quota']],
+      ] as [ModuleClass[], ModuleClass[], [string, string]][]
+    ) {
+      asserts.assertEquals(code(() => harness(classes, { replace })), expected);
+    }
+    // One class listed twice is one module, as in `ModuleManager.from`.
+    asserts.assert(
+      harness([...list, Quota], { replace: [roomy()] }).app
+        .call('demo:Quota', 'allows', 1),
+    );
+  });
+
+  it('takes only names of its classes, whose types it keeps', () => {
+    // Never called: only the compiler reads it.
+    const typeOnly = (list: readonly ModuleClass[]) => {
+      class Fake extends Quota {
+        public extra(): void {}
+      }
+      const h = harness([Notes, Quota], { replace: [Fake] });
+      const quota: Quota = h.app.getModule('demo:Quota');
+      // @ts-expect-error: typed as the class replaced
+      h.app.getModule('demo:Quota').extra();
+      // @ts-expect-error: no class of that name
+      harness([Notes], { replace: [roomy()] });
+      // @ts-expect-error: no class of that name
+      harness([Notes, Quota], { replace: [Stats] });
+      // @ts-expect-error: not a module class
+      harness([Notes, Quota], { replace: [{ module: 'demo:Quota' }] });
+      harness(list, { replace: [Fake, ...list] });
+      return quota;
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+});
+
+describe('modulator.testing.harness hears', () => {
+  it('leaves out the events of a module that is not there', async () => {
+    harness([Stats]).app.getModule('demo:Stats');
+    const h = harness([Stats, Quota]);
+    await h.emit('demo:Quota:refused', 1);
+    h.app.wrapHearers(() => Promise.resolve());
+    await h.emit('demo:Quota:refused', 2);
+    asserts.assertEquals(h.app.getModule('demo:Stats').heard, [
+      'demo:Quota:refused',
+    ]);
+  });
+
+  it('still refuses a wrong event, name or method', () => {
+    for (
+      const [hears, expected] of [
+        [{ audit: 'demo:Quota:gone' }, ['EVENT_NOT_FOUND', 'demo:Quota']],
+        [{ audit: 'refused' }, ['INVALID_EVENT_NAME', '']],
+        [{ audited: 'demo:Nope:gone' }, ['METHOD_NOT_FOUND', 'demo:Ears']],
+      ] as const
+    ) {
+      class Ears extends BaseModule {
+        public static readonly module = 'demo:Ears';
+        public static readonly hears: ModuleClass['hears'] = hears;
+        public audit(): void {}
+      }
+      asserts.assertEquals(code(() => harness([Ears, Quota])), [...expected]);
+    }
   });
 });
 

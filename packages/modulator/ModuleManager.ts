@@ -106,6 +106,15 @@ const cannotHear = (
   });
 
 /**
+ * A manager of some of an app's classes, for `testing/`: a `static hears` may
+ * name a module that is not among them, and what it says of that one is left
+ * out. Not in `mod.ts`.
+ */
+export let fromSome: <C extends ModuleClass>(
+  classes: readonly C[],
+) => ModuleManager<C>;
+
+/**
  * An app's modules by name, created with {@link ModuleManager.from}. Each is
  * built on first use, with the manager as its constructor argument, and that
  * instance is kept as long as the manager.
@@ -178,12 +187,16 @@ export class ModuleManager<C extends ModuleClass> {
     return new ModuleManager(source);
   }
 
+  static {
+    fromSome = (classes) => new ModuleManager(classes, true);
+  }
+
   /** Read with `find`. */
   private readonly __modules = new Map<string, Registered>();
   private readonly __built = new Map<string, BaseModule>();
   private readonly __building = new Set<string>();
 
-  private constructor(source: object) {
+  private constructor(source: object, partial = false) {
     addEmitter(this);
     for (const found of Object.values(source)) {
       if (!(found?.prototype instanceof BaseModule)) continue;
@@ -202,7 +215,9 @@ export class ModuleManager<C extends ModuleClass> {
       const entry = register(found, name);
       this.__modules.set(name, entry).set(lower, entry);
     }
-    for (const entry of new Set(this.__modules.values())) this.__hear(entry);
+    for (const entry of new Set(this.__modules.values())) {
+      this.__hear(entry, partial);
+    }
   }
 
   /**
@@ -398,8 +413,11 @@ export class ModuleManager<C extends ModuleClass> {
     return declared;
   }
 
-  /** Subscribes the methods that the class of `hearer` lists in `hears`. */
-  private __hear(hearer: Registered): void {
+  /**
+   * Subscribes the methods that the class of `hearer` lists in `hears`; when
+   * `partial`, not to a module that is not registered.
+   */
+  private __hear(hearer: Registered, partial: boolean): void {
     const { name, type } = hearer;
     const emitter = emitterOf(this);
     for (const [method, listed] of Object.entries(type.hears ?? {})) {
@@ -426,8 +444,10 @@ export class ModuleManager<C extends ModuleClass> {
           for (const full of this.__expand(event, hearer)) {
             emitter.on(full, listener);
           }
-        } catch (error) {
-          throw cannotHear(name, method, String(event), error as ModuleError);
+        } catch (thrown) {
+          const error = thrown as ModuleError;
+          if (partial && error.code === 'MODULE_NOT_FOUND') continue;
+          throw cannotHear(name, method, String(event), error);
         }
       }
     }
