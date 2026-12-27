@@ -474,6 +474,9 @@ With `oauth` on, two more members help a stack that answers by itself:
 `core.resourceOf({ path, authority })` is the `url` of the resource a request
 belongs to, and `core.challengeFor({ path, authority }, { error?, scopes? })`
 is the `WWW-Authenticate` value for it, whether or not `challenge` is off.
+`resourceOf` is `undefined` away from every resource and `null` when the path
+is a resource's but the request cannot be placed. Read a session cookie only
+on `undefined`.
 
 The lower-level pieces remain exported: `resolveOptions` fills the
 defaults and compiles the templates; `extractCredential` (async — the

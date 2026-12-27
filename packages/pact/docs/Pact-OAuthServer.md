@@ -118,7 +118,10 @@ an access token is refused as an unknown session.
   must equal it, character for character. It is `https`, or `http` on
   `localhost`, `127.0.0.1` and `[::1]`.
 - **The longest path wins.** With `/mcp` and `/mcp/admin` both listed, a
-  token for `/mcp` is refused at `/mcp/admin`.
+  token for `/mcp` is refused at `/mcp/admin`. A resource with no path, such
+  as `https://mcp.example.com`, has every path this middleware serves, on
+  every host, so sessions stop working there. Give it a path when one app
+  serves both.
 - **Two resources on one path** are told apart by the request's host. When
   it matches neither, a bearer token is refused. A path that only one
   resource has ignores the host, since proxies rewrite it.
