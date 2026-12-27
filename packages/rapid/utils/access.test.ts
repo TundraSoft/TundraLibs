@@ -137,6 +137,23 @@ describe('rapid.access: the binding identifies, access strings gate', () => {
     asserts.assertEquals((await get(app, '/either')).status, 401);
   });
 
+  it('onDenied is awaited, so a header it sets after a look-up reaches the refusal', async () => {
+    const app = await Application.initialize({ name: 'acc3', ...QUIET });
+    app.auth({
+      ...binding,
+      onDenied: async (ctx, access) => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        if (ctx.type === 'HTTP') ctx.setHeader('x-needs', access);
+      },
+    });
+    app.get('/edit', { access: 'Posts:EDIT' }, () => ({ content: 'edit' }));
+    const res = await get(app, '/edit', { 'x-user': 'member' });
+    asserts.assertEquals([res.status, res.headers.get('x-needs')], [
+      403,
+      'Posts:EDIT',
+    ]);
+  });
+
   it('the pre-auth phase runs before authenticate, use() after it, the guard after that', async () => {
     const order: string[] = [];
     const app = await Application.initialize({ name: 'acc3', ...QUIET });

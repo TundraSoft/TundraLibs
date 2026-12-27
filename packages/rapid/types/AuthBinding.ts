@@ -41,6 +41,11 @@ export type RapidAuthBinding = {
    * encrypted body). A thrown invocation is answered as is.
    */
   finish?(ctx: RapidContext): void | Promise<void>;
-  /** Observes every denial — an audit hook. */
-  onDenied?(ctx: RapidContext, access: string): void;
+  /**
+   * Runs on every denial, before the 401 or 403 is thrown and awaited: an
+   * audit hook, and the place to set a header the refusal should carry,
+   * such as `www-authenticate`. It cannot allow the call. Never runs for
+   * an `authorize` that only asks, such as the `openapi()` filter.
+   */
+  onDenied?(ctx: RapidContext, access: string): void | Promise<void>;
 };

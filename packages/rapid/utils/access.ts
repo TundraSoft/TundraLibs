@@ -59,7 +59,7 @@ export async function enforceAccess(
   }
   const allowed = await binding.authorize(ctx, access);
   if (allowed === true) return;
-  binding.onDenied?.(ctx, access);
+  await binding.onDenied?.(ctx, access);
   throw new RapidError(
     ctx.auth === undefined ? 'RAPID_UNAUTHENTICATED' : 'RAPID_ACCESS_DENIED',
     // The action is the route pattern — server-side, never a 4xx's public `details`.

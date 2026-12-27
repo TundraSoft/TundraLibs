@@ -252,6 +252,12 @@ function checkSurfaces(
   }
 }
 
+/** Whether the route answers this request with a page or a fragment. */
+const answersHtml = (ctx: HTTPContext<RapidContextState>): boolean =>
+  ctx.isSwap ||
+  (ctx.surface === 'ui' && ctx.routeTemplate !== undefined &&
+    (ctx.routeTemplate.prefer ?? ctx.app.uiPrefer) === 'html');
+
 /**
  * Build the auth binding, the `authorize` guard and the session handlers
  * over one instance and one options bag. Create the instance and call
@@ -652,6 +658,18 @@ export function pactAuth<B extends PermissionBits, M extends string>(
         if (await holds(auth, clause, scope)) return true;
       }
       return false;
+    },
+    onDenied: (ctx) => {
+      // A browser answers a Basic challenge on a page with its own password
+      // box, over the app's sign-in page.
+      if (
+        ctx.type !== 'HTTP' || options.challenge === false ||
+        ctx.auth !== undefined || answersHtml(ctx)
+      ) return;
+      ctx.setHeader(
+        'www-authenticate',
+        (surfaceCores.get(ctx.surface) ?? core).challenge,
+      );
     },
     finish: async (ctx) => {
       const respond = sealers.get(ctx);
