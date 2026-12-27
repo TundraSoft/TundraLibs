@@ -244,12 +244,13 @@ export type PactHooks<M extends string = string> = {
   getPasskey?: (
     id: string,
   ) => PactStoredPasskey | null | Promise<PactStoredPasskey | null>;
-  /** Every passkey of one user — feeds excludeCredentials on
-   * registration and allowCredentials on identifier-first login. */
+  /** Every passkey of one user, whichever site registered it — feeds
+   * excludeCredentials on registration and allowCredentials on
+   * identifier-first login. pact leaves out those with another `rpId`. */
   getPasskeys?: (
     userId: string,
   ) => readonly PactStoredPasskey[] | Promise<readonly PactStoredPasskey[]>;
-  /** Persist a newly registered passkey. */
+  /** Persist a newly registered passkey, `rpId` included when set. */
   savePasskey?: (record: PactStoredPasskey) => void | Promise<void>;
   /**
    * Store an advanced signature counter after a verified assertion — a

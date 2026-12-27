@@ -79,6 +79,7 @@ CREATE TABLE passkeys (
   public_key     TEXT NOT NULL,             -- JWK JSON from registration; not secret
   algorithm      TEXT NOT NULL,             -- 'ES256', 'RS256', ... (6 values)
   sign_count     INTEGER NOT NULL,
+  rp_id          TEXT,                      -- rpId it was registered under; needed for several sites
   transports     JSON,                      -- ['internal', 'hybrid', ...]
   metadata       JSON,                      -- device label etc.
   created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -169,15 +170,16 @@ both directions. `created_at` columns are app-only; pact never reads them.
 
 ### passkeys
 
-| Column       | Type    | Null     | Hook field · TS type                     | Requirement                                                                    |
-| ------------ | ------- | -------- | ---------------------------------------- | ------------------------------------------------------------------------------ |
-| `id`         | TEXT    | NOT NULL | `PactStoredPasskey.id` · `string`        | Primary key; base64url WebAuthn credential id, at most 1364 chars (1023 bytes) |
-| `user_id`    | TEXT    | NOT NULL | `.userId` · `string`                     | FK; index required — `getPasskeys(userId)` selects by it                       |
-| `public_key` | TEXT    | NOT NULL | `.publicKey` · `string`                  | JSON-serialized JWK, stored verbatim; verification key, not a secret           |
-| `algorithm`  | TEXT    | NOT NULL | `.algorithm` · `PactPasskeyAlgorithm`    | One of `ES256`, `ES384`, `ES512`, `RS256`, `RS384`, `RS512`                    |
-| `sign_count` | INTEGER | NOT NULL | `.signCount` · `number`                  | 0 to 2^32-1; write via `updatePasskeyCounter` guarded `WHERE sign_count < ?`   |
-| `transports` | JSON    | NULL     | `.transports?` · `readonly string[]`     | Echoed into `allowCredentials`; store what registration reported               |
-| `metadata`   | JSON    | NULL     | `.metadata?` · `Record<string, unknown>` | App-owned (device label etc.)                                                  |
+| Column       | Type    | Null     | Hook field · TS type                     | Requirement                                                                                                                            |
+| ------------ | ------- | -------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | TEXT    | NOT NULL | `PactStoredPasskey.id` · `string`        | Primary key; base64url WebAuthn credential id, at most 1364 chars (1023 bytes)                                                         |
+| `user_id`    | TEXT    | NOT NULL | `.userId` · `string`                     | FK; index required — `getPasskeys(userId)` selects by it                                                                               |
+| `public_key` | TEXT    | NOT NULL | `.publicKey` · `string`                  | JSON-serialized JWK, stored verbatim; verification key, not a secret                                                                   |
+| `algorithm`  | TEXT    | NOT NULL | `.algorithm` · `PactPasskeyAlgorithm`    | One of `ES256`, `ES384`, `ES512`, `RS256`, `RS384`, `RS512`                                                                            |
+| `sign_count` | INTEGER | NOT NULL | `.signCount` · `number`                  | 0 to 2^32-1; write via `updatePasskeyCounter` guarded `WHERE sign_count < ?`                                                           |
+| `rp_id`      | TEXT    | NULL     | `.rpId?` · `string`                      | Set when `options.passkeys` is a map of sites; there a row without it cannot sign in ([Several sites](Pact-Passkeys.md#several-sites)) |
+| `transports` | JSON    | NULL     | `.transports?` · `readonly string[]`     | Echoed into `allowCredentials`; store what registration reported                                                                       |
+| `metadata`   | JSON    | NULL     | `.metadata?` · `Record<string, unknown>` | App-owned (device label etc.)                                                                                                          |
 
 ### reset_tokens
 

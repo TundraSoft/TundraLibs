@@ -243,7 +243,8 @@ See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
 - **Passkeys** — WebAuthn registration and login (identifier-first or
   usernameless), verified server-side with attestation policy 'none' and
   counter-based clone detection; the minted session is an ordinary
-  bearer. See [Passkeys](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Passkeys).
+  bearer. One `Pact` can serve several sites, each with its own `rpId` and
+  origins. See [Passkeys](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Passkeys).
 - **TOTP as plain secondary verification** — `generateMFASecret()` /
   `generateMFAAuthURL()` for enrollment, `verifyMFA()` or `attemptMFA()`
   to check; the app

@@ -59,7 +59,7 @@ All shapes are exported from `@tundralibs/pact/types`.
 | `PactStoredResetToken`  | `id` (token sha-256), `userId`, `purpose` (`PASSWORD_RESET` \| `EMAIL_VERIFICATION`), `expiresAt`, `code?`, `attempts?` |
 | `PactStoredMagicLink`   | `id` (token sha-256), `identifier`, `expiresAt`, `code?`, `attempts?`, `metadata?`                                      |
 | `PactVerifiedMagicLink` | `{ identifier, metadata? }` returned by `verifyMagicLink` / `verifyMagicLinkCode`                                       |
-| `PactStoredPasskey`     | `id` (credential id), `userId`, `publicKey` (JWK string), `algorithm`, `signCount`, `transports?`, `metadata?`          |
+| `PactStoredPasskey`     | `id` (credential id), `userId`, `publicKey` (JWK string), `algorithm`, `signCount`, `rpId?`, `transports?`, `metadata?` |
 | `PactUserQuery`         | `{by:'ID'}` \| `{by:'IDENTIFIER'}` \| `{by:'OAUTH', provider, subject}`                                                 |
 | `PactCreateUserInput`   | What `createUser` receives, including the OAuth link on JIT provisioning                                                |
 | `PactPrincipal`         | What `getPrincipal` returns: `kind`, `id`, per-module bigint `grants` (keys may be tenant-scoped)                       |
@@ -138,6 +138,11 @@ points:
   count in the live window, starting a `window`-second one when none is
   live (redis `INCR` + `EXPIRE NX`); **`resetMfaAttempts(userId)`** clears
   it after a success.
+- **`savePasskey(record)`, `getPasskey(id)` and `getPasskeys(userId)`** must
+  store and return `rpId` when `options.passkeys` is a map of sites.
+  `getPasskeys` returns the user's passkeys of every site; pact leaves out
+  those with another `rpId`. See
+  [Several sites](Pact-Passkeys.md#several-sites).
 - **`claimNonce(keyId, nonce, ttl)`** records the nonce for that key for
   `ttl` seconds only if it is not already recorded, and returns whether it
   did: redis `SET <keyId>:<nonce> 1 NX EX <ttl>`, true on `OK`. The HMAC

@@ -22,6 +22,8 @@ import { PactError } from './errors/mod.ts';
 import { deserializeGrants, serializeGrants } from './grants.ts';
 import type {
   PactOptions,
+  PactPasskeyAlgorithm,
+  PactPasskeyConfig,
   PactPrincipal,
   PactRequestSigningAlgorithm,
   PactStoredApiKey,
@@ -3021,6 +3023,777 @@ describe('Pact passkeys multi-device', () => {
       PactError,
     );
     asserts.assertStrictEquals(error.code, 'INVALID_CREDENTIALS');
+  });
+});
+
+describe('Pact passkey sites', () => {
+  type SiteName = 'console' | 'admin';
+  type Sites = Record<SiteName, PactPasskeyConfig>;
+  const ORIGINS = {
+    console: 'https://console.example.com',
+    admin: 'https://admin.example.com',
+  } as const;
+  const SEPARATE: Sites = {
+    console: {
+      rpId: 'console.example.com',
+      rpName: 'Console',
+      origins: [ORIGINS.console],
+      timeout: 30_000,
+    },
+    admin: {
+      rpId: 'admin.example.com',
+      rpName: 'Admin',
+      origins: [ORIGINS.admin],
+    },
+  };
+  /** One parent rpId: only the origin tells the two sites apart. */
+  const SHARED: Sites = {
+    console: { ...SEPARATE.console, rpId: 'example.com' },
+    admin: { ...SEPARATE.admin, rpId: 'example.com' },
+  };
+  const LAYOUTS: [string, Sites][] = [
+    ['separate rpIds', SEPARATE],
+    ['a shared rpId', SHARED],
+  ];
+  const SITE_NAMES: SiteName[] = ['console', 'admin'];
+  type Authenticator = Awaited<ReturnType<typeof createAuthenticator>>;
+
+  /** A Pact over an in-memory store that records every hook and event. */
+  function open(passkeys: PactOptions['passkeys']) {
+    const store = makeStore();
+    store.seed('ada', 'ada@example.com');
+    const rows = new Map<string, PactStoredPasskey>();
+    const calls: string[] = [];
+    const events: unknown[][] = [];
+    const pact = Pact.create({
+      ...BASE,
+      hooks: {
+        getUser: (query) => {
+          calls.push('getUser');
+          return store.hooks.getUser(query);
+        },
+        getPasskey: (id) => {
+          calls.push('getPasskey');
+          return rows.get(id) ?? null;
+        },
+        getPasskeys: (userId) => {
+          calls.push('getPasskeys');
+          return [...rows.values()].filter((p) => p.userId === userId);
+        },
+        savePasskey: (record) => {
+          calls.push('savePasskey');
+          rows.set(record.id, record);
+        },
+        updatePasskeyCounter: (id, signCount) => {
+          calls.push('updatePasskeyCounter');
+          rows.set(id, { ...rows.get(id)!, signCount });
+        },
+        saveSession: (session) => {
+          calls.push('saveSession');
+          store.hooks.saveSession(session);
+        },
+        getSession: store.hooks.getSession,
+        deleteSession: store.hooks.deleteSession,
+      },
+      options: { passkeys },
+    });
+    pact.on('login', (principal, method) => {
+      events.push(['login', principal.id, method]);
+    });
+    pact.on('loginFailed', (identifier, code) => {
+      events.push(['loginFailed', identifier, code]);
+    });
+    pact.on('passkeyCloneSuspected', (credentialId) => {
+      events.push(['passkeyCloneSuspected', credentialId]);
+    });
+    return {
+      pact,
+      rows,
+      calls,
+      events,
+      sessions: store.sessions,
+      /** Forget what setup recorded. */
+      reset: () => {
+        calls.length = 0;
+        events.length = 0;
+      },
+    };
+  }
+  type Kit = ReturnType<typeof open>;
+
+  /** Register a fresh passkey for ada on one site, the way a browser would. */
+  async function register(
+    kit: Kit,
+    sites: Sites,
+    site: SiteName,
+    algorithm: PactPasskeyAlgorithm = 'ES256',
+  ): Promise<{ key: Authenticator; record: PactStoredPasskey }> {
+    const key = await createAuthenticator(sites[site].rpId, algorithm);
+    const begin = await kit.pact.beginPasskeyRegistration('ada', 'Ada', {
+      site,
+    });
+    const record = await kit.pact.finishPasskeyRegistration(
+      'ada',
+      await key.registrationResponse({
+        challenge: begin.challenge,
+        origin: ORIGINS[site],
+      }),
+      { challenge: begin.challenge, site },
+    );
+    return { key, record };
+  }
+
+  /** Remove `rpId` from a stored row, as a table from before it existed. */
+  function dropRpId(kit: Kit, id: string): void {
+    const { rpId: _rpId, ...row } = kit.rows.get(id)!;
+    kit.rows.set(id, row);
+  }
+
+  it('should register and sign in on each site as its own relying party', async () => {
+    const kit = open(SEPARATE);
+    for (const site of SITE_NAMES) {
+      const { rpId, rpName, timeout = 60_000 } = SEPARATE[site];
+      const creation = await kit.pact.beginPasskeyRegistration('ada', 'Ada', {
+        site,
+      });
+      asserts.assertEquals(creation.options.rp, { id: rpId, name: rpName });
+      asserts.assertStrictEquals(creation.options.timeout, timeout);
+      const { key, record } = await register(kit, SEPARATE, site);
+      asserts.assertStrictEquals(record.rpId, rpId);
+      asserts.assertEquals(kit.rows.get(record.id), record);
+
+      const login = await kit.pact.beginPasskeyLogin('ada@example.com', {
+        site,
+      });
+      asserts.assertStrictEquals(login.options.rpId, rpId);
+      asserts.assertStrictEquals(login.options.timeout, timeout);
+      kit.reset();
+      const result = await kit.pact.finishPasskeyLogin(
+        await key.assertionResponse({
+          challenge: login.challenge,
+          origin: ORIGINS[site],
+          signCount: 1,
+          userHandle: 'ada',
+        }),
+        { challenge: login.challenge, site },
+      );
+      asserts.assertEquals(kit.events, [['login', 'ada', 'PASSKEY']]);
+      const ctx = await kit.pact.authenticate({
+        scheme: 'BEARER',
+        token: result.session.token,
+      });
+      asserts.assertStrictEquals(ctx.principal.id, 'ada');
+      asserts.assertStrictEquals(kit.rows.get(record.id)?.signCount, 1);
+    }
+  });
+
+  for (const [layout, sites] of LAYOUTS) {
+    it(`should refuse an assertion made on one site and finished as the other, with ${layout}`, async () => {
+      for (const made of SITE_NAMES) {
+        const finished = made === 'console' ? 'admin' : 'console';
+        for (const begun of SITE_NAMES) {
+          const label = `made on ${made}, begun for ${begun}`;
+          const kit = open(sites);
+          const { key } = await register(kit, sites, made);
+          const { challenge } = await kit.pact.beginPasskeyLogin(undefined, {
+            site: begun,
+          });
+          const response = await key.assertionResponse({
+            challenge,
+            origin: ORIGINS[made],
+            signCount: 1,
+          });
+          kit.reset();
+          for (
+            const finish of [
+              'finishPasskeyLogin',
+              'verifyPasskeyLogin',
+            ] as const
+          ) {
+            await expectCode(
+              kit.pact[finish](response, { challenge, site: finished }),
+              'INVALID_CREDENTIALS',
+            );
+            asserts.assertEquals(kit.events.at(-1), [
+              'loginFailed',
+              `passkey:${key.credentialId}`,
+              'INVALID_CREDENTIALS',
+            ], label);
+          }
+          asserts.assertStrictEquals(kit.sessions.size, 0, label);
+          // The response itself is genuine: only the site refused it.
+          const { principal } = await kit.pact.finishPasskeyLogin(response, {
+            challenge,
+            site: made,
+          });
+          asserts.assertStrictEquals(principal.id, 'ada', label);
+        }
+      }
+    });
+
+    it(`should refuse a registration made on one site and finished as the other, with ${layout}`, async () => {
+      for (const made of SITE_NAMES) {
+        const finished = made === 'console' ? 'admin' : 'console';
+        for (const begun of SITE_NAMES) {
+          const kit = open(sites);
+          const { challenge } = await kit.pact.beginPasskeyRegistration(
+            'ada',
+            undefined,
+            { site: begun },
+          );
+          const key = await createAuthenticator(sites[made].rpId);
+          const response = await key.registrationResponse({
+            challenge,
+            origin: ORIGINS[made],
+          });
+          const error = await expectCode(
+            kit.pact.finishPasskeyRegistration('ada', response, {
+              challenge,
+              site: finished,
+            }),
+            'PASSKEY_REGISTRATION_FAILED',
+          );
+          asserts.assertStrictEquals(
+            error.context.reason,
+            `origin '${ORIGINS[made]}' is not allowed`,
+          );
+          asserts.assertStrictEquals(kit.rows.size, 0);
+          await kit.pact.finishPasskeyRegistration('ada', response, {
+            challenge,
+            site: made,
+          });
+          asserts.assertStrictEquals(kit.rows.size, 1);
+        }
+      }
+    });
+  }
+
+  it('should refuse a passkey registered on another rpId, even when its key signs for this one', async () => {
+    // The key holder signs the rpIdHash, so a software key can claim any
+    // rpId. Only the rpId stored at registration tells where it belongs.
+    const kit = open(SEPARATE);
+    const { key, record } = await register(kit, SEPARATE, 'console');
+    kit.rows.set(record.id, { ...record, signCount: 9 });
+    const { challenge } = await kit.pact.beginPasskeyLogin(undefined, {
+      site: 'admin',
+    });
+    for (const rpId of [SEPARATE.console.rpId, SEPARATE.admin.rpId]) {
+      for (
+        const finish of ['finishPasskeyLogin', 'verifyPasskeyLogin'] as const
+      ) {
+        for (const signCount of [1, 10]) {
+          kit.reset();
+          await expectCode(
+            kit.pact[finish](
+              await key.assertionResponse({
+                challenge,
+                origin: ORIGINS.admin,
+                rpId,
+                signCount,
+              }),
+              { challenge, site: 'admin' },
+            ),
+            'INVALID_CREDENTIALS',
+          );
+          // No clone alert at signCount 1: refused before the ceremony ran.
+          asserts.assertEquals(kit.events, [[
+            'loginFailed',
+            `passkey:${key.credentialId}`,
+            'INVALID_CREDENTIALS',
+          ]]);
+          asserts.assertEquals(kit.calls, ['getPasskey']);
+        }
+      }
+    }
+    asserts.assertStrictEquals(kit.sessions.size, 0);
+  });
+
+  it('should report a stored passkey without an rpId only to its key holder, and never sign it in', async () => {
+    const kit = open(SEPARATE);
+    const { key, record } = await register(kit, SEPARATE, 'console');
+    dropRpId(kit, record.id);
+    for (const site of SITE_NAMES) {
+      const { challenge } = await kit.pact.beginPasskeyLogin(undefined, {
+        site,
+      });
+      const sign = (tamper: boolean) =>
+        key.assertionResponse({
+          challenge,
+          origin: ORIGINS[site],
+          rpId: SEPARATE[site].rpId,
+          signCount: 1,
+          tamper,
+        });
+      for (
+        const finish of ['finishPasskeyLogin', 'verifyPasskeyLogin'] as const
+      ) {
+        kit.reset();
+        await expectCode(
+          kit.pact[finish](await sign(true), { challenge, site }),
+          'INVALID_CREDENTIALS',
+        );
+        asserts.assertStrictEquals(kit.events.at(-1)?.[0], 'loginFailed');
+
+        kit.reset();
+        const error = await expectCode(
+          kit.pact[finish](await sign(false), { challenge, site }),
+          'INVALID_OPTION',
+        );
+        asserts.assertEquals(error.context, {
+          option: 'passkeys',
+          reason: `the stored passkey '${record.id}' has no rpId: ` +
+            'backfill the one it was registered under',
+        });
+        asserts.assertEquals(kit.events, []);
+        asserts.assertEquals(kit.calls, ['getPasskey'], 'no write, no user');
+      }
+    }
+    asserts.assertStrictEquals(kit.sessions.size, 0);
+  });
+
+  it("should leave other rpIds' passkeys out of both credential lists, keeping rows without one", async () => {
+    const kit = open(SEPARATE);
+    const onConsole = (await register(kit, SEPARATE, 'console')).record.id;
+    const onAdmin = (await register(kit, SEPARATE, 'admin')).record.id;
+    const old = (await register(kit, SEPARATE, 'admin')).record.id;
+    dropRpId(kit, old);
+    for (
+      const [site, expected] of [
+        ['console', [onConsole, old]],
+        ['admin', [onAdmin, old]],
+      ] as const
+    ) {
+      const login = await kit.pact.beginPasskeyLogin('ada@example.com', {
+        site,
+      });
+      asserts.assertEquals(
+        login.options.allowCredentials.map((c) => c.id),
+        [...expected],
+      );
+      const creation = await kit.pact.beginPasskeyRegistration(
+        'ada',
+        undefined,
+        { site },
+      );
+      asserts.assertEquals(
+        creation.options.excludeCredentials.map((c) => c.id),
+        [...expected],
+      );
+    }
+  });
+
+  it('should accept a passkey on every site that shares its rpId', async () => {
+    const kit = open(SHARED);
+    const { key, record } = await register(kit, SHARED, 'console');
+    const login = await kit.pact.beginPasskeyLogin('ada@example.com', {
+      site: 'admin',
+    });
+    asserts.assertEquals(
+      login.options.allowCredentials.map((c) => c.id),
+      [record.id],
+    );
+    const { principal } = await kit.pact.finishPasskeyLogin(
+      await key.assertionResponse({
+        challenge: login.challenge,
+        origin: ORIGINS.admin,
+        signCount: 1,
+      }),
+      { challenge: login.challenge, site: 'admin' },
+    );
+    asserts.assertStrictEquals(principal.id, 'ada');
+  });
+
+  it('should apply userVerification per site, and algorithms per site at registration only', async () => {
+    const sites: Sites = {
+      console: {
+        ...SHARED.console,
+        userVerification: 'PREFERRED',
+        algorithms: ['RS256'],
+      },
+      admin: { ...SHARED.admin, algorithms: ['ES256'] },
+    };
+    const kit = open(sites);
+    for (
+      const [site, stance, alg] of [
+        ['console', 'preferred', -257],
+        ['admin', 'required', -7],
+      ] as const
+    ) {
+      const creation = await kit.pact.beginPasskeyRegistration(
+        'ada',
+        undefined,
+        { site },
+      );
+      asserts.assertStrictEquals(
+        creation.options.authenticatorSelection.userVerification,
+        stance,
+      );
+      asserts.assertEquals(
+        creation.options.pubKeyCredParams.map((p) => p.alg),
+        [alg],
+      );
+      const login = await kit.pact.beginPasskeyLogin(undefined, { site });
+      asserts.assertStrictEquals(login.options.userVerification, stance);
+    }
+
+    const refused = await expectCode(
+      register(kit, sites, 'admin', 'RS256'),
+      'PASSKEY_REGISTRATION_FAILED',
+    );
+    asserts.assertStrictEquals(
+      refused.context.reason,
+      "algorithm 'RS256' is not enabled",
+    );
+
+    const { key } = await register(kit, sites, 'console', 'RS256');
+    const signIn = async (site: SiteName, flags: number, signCount: number) => {
+      const { challenge } = await kit.pact.beginPasskeyLogin(undefined, {
+        site,
+      });
+      return await kit.pact.verifyPasskeyLogin(
+        await key.assertionResponse({
+          challenge,
+          origin: ORIGINS[site],
+          flags,
+          signCount,
+        }),
+        { challenge, site },
+      );
+    };
+    const PRESENT = 0x01;
+    const VERIFIED = 0x05;
+    asserts.assertStrictEquals((await signIn('console', PRESENT, 1)).id, 'ada');
+    await expectCode(signIn('admin', PRESENT, 2), 'INVALID_CREDENTIALS');
+    // An RS256 passkey signs in on admin, which registers ES256 only.
+    asserts.assertStrictEquals((await signIn('admin', VERIFIED, 2)).id, 'ada');
+  });
+
+  /**
+   * The five ceremony calls on `origin`, each valid except perhaps for
+   * the `named` site. The responses are made before the calls are, so
+   * nothing but the call under test reaches a hook.
+   */
+  async function ceremonies(
+    kit: Kit,
+    rpId: string,
+    origin: string,
+    site?: string,
+  ) {
+    const right = site === undefined ? {} : { site };
+    const signUp = async () => {
+      const key = await createAuthenticator(rpId);
+      const { challenge } = await kit.pact.beginPasskeyRegistration(
+        'ada',
+        undefined,
+        right,
+      );
+      const response = await key.registrationResponse({ challenge, origin });
+      return { key, challenge, response };
+    };
+    const known = await signUp();
+    await kit.pact.finishPasskeyRegistration('ada', known.response, {
+      challenge: known.challenge,
+      ...right,
+    });
+    const fresh = await signUp();
+    const { challenge } = await kit.pact.beginPasskeyLogin(undefined, right);
+    const assertion = (signCount: number) =>
+      known.key.assertionResponse({ challenge, origin, signCount });
+    const first = await assertion(1);
+    const second = await assertion(2);
+    kit.reset();
+    return (named: { site?: string }): [string, () => Promise<unknown>][] => [
+      [
+        'beginPasskeyRegistration',
+        () => kit.pact.beginPasskeyRegistration('ada', 'Ada', named),
+      ],
+      [
+        'beginPasskeyLogin',
+        () => kit.pact.beginPasskeyLogin('ada@example.com', named),
+      ],
+      [
+        'finishPasskeyRegistration',
+        () =>
+          kit.pact.finishPasskeyRegistration('ada', fresh.response, {
+            challenge: fresh.challenge,
+            ...named,
+          }),
+      ],
+      [
+        'verifyPasskeyLogin',
+        () => kit.pact.verifyPasskeyLogin(first, { challenge, ...named }),
+      ],
+      [
+        'finishPasskeyLogin',
+        () => kit.pact.finishPasskeyLogin(second, { challenge, ...named }),
+      ],
+    ];
+  }
+
+  it('should refuse a missing or unknown site on every method before anything runs', async () => {
+    const kit = open(SEPARATE);
+    const calls = await ceremonies(
+      kit,
+      SEPARATE.console.rpId,
+      ORIGINS.console,
+      'console',
+    );
+    const unnamed =
+      'options.passkeys is a map of sites, so the ceremony must name one';
+    const wrong: [unknown, string][] = [
+      [undefined, unnamed],
+      [null, unnamed],
+      [0, unnamed],
+      [['console'], unnamed],
+      [Object.create(null), unnamed],
+      [Symbol('console'), unnamed],
+      ...[
+        'billing',
+        '',
+        'Console',
+        'console ',
+        '__proto__',
+        'constructor',
+        'toString',
+      ]
+        .map((site): [string, string] => [
+          site,
+          `options.passkeys has no site named '${site}'`,
+        ]),
+    ];
+    for (const [site, reason] of wrong) {
+      for (const [method, call] of calls({ site: site as string })) {
+        const error = await expectCode(call(), 'INVALID_OPTION');
+        asserts.assertEquals(
+          error.context,
+          { option: 'site', reason },
+          method,
+        );
+        asserts.assertEquals(kit.calls, [], method);
+        asserts.assertEquals(kit.events, [], method);
+      }
+    }
+    for (const [method, call] of calls({})) {
+      const error = await expectCode(call(), 'INVALID_OPTION');
+      asserts.assertStrictEquals(error.context.reason, unnamed, method);
+    }
+    await expectCode(kit.pact.beginPasskeyLogin(), 'INVALID_OPTION');
+    await expectCode(
+      kit.pact.beginPasskeyRegistration('ada'),
+      'INVALID_OPTION',
+    );
+    asserts.assertEquals(kit.calls, []);
+    // The same calls pass once they name the site.
+    for (const [method, call] of calls({ site: 'console' })) {
+      kit.reset();
+      await call();
+      asserts.assertNotEquals(kit.calls, [], method);
+    }
+  });
+
+  it('should refuse a site on every method when one config is set', async () => {
+    const kit = open(SEPARATE.console);
+    const calls = await ceremonies(
+      kit,
+      SEPARATE.console.rpId,
+      ORIGINS.console,
+    );
+    for (const site of ['console', '', '__proto__', null]) {
+      for (const [method, call] of calls({ site: site as string })) {
+        const error = await expectCode(call(), 'INVALID_OPTION');
+        asserts.assertEquals(error.context, {
+          option: 'site',
+          reason: 'options.passkeys is one config, so a ceremony takes no site',
+        }, method);
+        asserts.assertEquals(kit.calls, [], method);
+        asserts.assertEquals(kit.events, [], method);
+      }
+    }
+    for (const [, call] of calls({ site: undefined })) await call();
+  });
+
+  it('should save no rpId under one config, and refuse a row that carries another', async () => {
+    const kit = open(SEPARATE.console);
+    const key = await createAuthenticator(SEPARATE.console.rpId);
+    const begin = await kit.pact.beginPasskeyRegistration('ada');
+    const record = await kit.pact.finishPasskeyRegistration(
+      'ada',
+      await key.registrationResponse({
+        challenge: begin.challenge,
+        origin: ORIGINS.console,
+      }),
+      { challenge: begin.challenge },
+    );
+    asserts.assertFalse('rpId' in record);
+    asserts.assertStrictEquals(kit.rows.get(record.id), record);
+
+    const signIn = async (rpId: unknown, signCount: number) => {
+      const row = kit.rows.get(record.id)!;
+      kit.rows.set(record.id, { ...row, rpId: rpId as string });
+      const login = await kit.pact.beginPasskeyLogin('ada@example.com');
+      const listed = login.options.allowCredentials.map((c) => c.id);
+      const response = await key.assertionResponse({
+        challenge: login.challenge,
+        origin: ORIGINS.console,
+        signCount,
+      });
+      return {
+        listed,
+        verify: () => kit.pact.verifyPasskeyLogin(response, login),
+      };
+    };
+    // A NULL column that reaches pact as null counts as no rpId.
+    let signCount = 0;
+    for (const rpId of [undefined, null, SEPARATE.console.rpId]) {
+      const { listed, verify } = await signIn(rpId, ++signCount);
+      asserts.assertEquals(listed, [record.id]);
+      asserts.assertStrictEquals((await verify()).id, 'ada');
+    }
+    kit.reset();
+    const foreign = await signIn(SEPARATE.admin.rpId, ++signCount);
+    asserts.assertEquals(foreign.listed, []);
+    await expectCode(foreign.verify(), 'INVALID_CREDENTIALS');
+    asserts.assertStrictEquals(kit.events.at(-1)?.[0], 'loginFailed');
+    const creation = await kit.pact.beginPasskeyRegistration('ada');
+    asserts.assertEquals(creation.options.excludeCredentials, []);
+  });
+
+  it('should refuse a malformed passkeys option at construction, naming the site', () => {
+    const good = SEPARATE.console;
+    const bad: [Partial<Record<keyof PactPasskeyConfig, unknown>>, string][] = [
+      [{ rpId: undefined }, 'rpId must be a non-empty domain'],
+      [{ rpId: 'https://a.example.com' }, 'rpId is a bare domain, not a URL'],
+      [{ rpName: '' }, 'rpName must be a non-empty string'],
+      [{ origins: [] }, 'origins must list at least one origin'],
+      [
+        { origins: [ORIGINS.admin] },
+        `origin '${ORIGINS.admin}' is outside the rpId 'console.example.com' scope`,
+      ],
+      [
+        { userVerification: 'required' },
+        "userVerification must be 'REQUIRED', 'PREFERRED', or 'DISCOURAGED'",
+      ],
+      [{ algorithms: ['EdDSA'] }, "unsupported algorithm 'EdDSA'"],
+      [{ algorithms: 5 }, 'algorithms must list at least one algorithm'],
+      [
+        { timeout: 0 },
+        'timeout must be a positive integer of at most 600000 ms',
+      ],
+    ];
+    const cases: [unknown, string][] = [
+      ...bad.flatMap(([change, reason]): [unknown, string][] => [
+        [{ ...good, ...change }, reason],
+        [
+          { admin: SEPARATE.admin, console: { ...good, ...change } },
+          `site 'console': ${reason}`,
+        ],
+      ]),
+      // Any config field at the top makes it one config, not a map.
+      [
+        { rpName: 'X', origins: good.origins },
+        'rpId must be a non-empty domain',
+      ],
+      [{ origins: good.origins }, 'rpId must be a non-empty domain'],
+      [{ algorithms: ['ES256'] }, 'rpId must be a non-empty domain'],
+      [null, 'must be a PactPasskeyConfig object'],
+      ['console', 'must be a PactPasskeyConfig object'],
+      [[good], 'must be a PactPasskeyConfig object'],
+      [{}, 'must be a PactPasskeyConfig, or a map with at least one site'],
+      [
+        new Map([['console', good]]),
+        'must be a PactPasskeyConfig, or a map with at least one site',
+      ],
+      [{ console: null }, "site 'console': must be a PactPasskeyConfig object"],
+      [
+        { console: good, admin: 'admin.example.com' },
+        "site 'admin': must be a PactPasskeyConfig object",
+      ],
+      [{ console: {} }, "site 'console': rpId must be a non-empty domain"],
+    ];
+    for (const [passkeys, reason] of cases) {
+      const error = expectThrowCode(
+        () => open(passkeys as PactOptions['passkeys']),
+        'INVALID_OPTION',
+      );
+      asserts.assertEquals(error.context, { option: 'passkeys', reason });
+      asserts.assertStrictEquals(
+        error.message,
+        `Invalid value for option 'passkeys': ${reason}`,
+      );
+    }
+  });
+
+  it('should require all five passkey hooks for a map of sites', () => {
+    const hooks = {
+      getUser: () => null,
+      getPasskey: () => null,
+      getPasskeys: () => [],
+      savePasskey: () => {},
+      updatePasskeyCounter: () => {},
+    };
+    for (const hook of Object.keys(hooks)) {
+      const error = expectThrowCode(
+        () =>
+          Pact.create({
+            ...BASE,
+            hooks: { ...hooks, [hook]: undefined },
+            options: { passkeys: SEPARATE },
+          }),
+        'MISSING_HOOK',
+      );
+      asserts.assertStrictEquals(
+        error.context.hook,
+        `${hook} (required when passkeys are configured)`,
+      );
+    }
+  });
+
+  it("should keep the sites it was built with when the caller's object changes", async () => {
+    const origins: string[] = [ORIGINS.console];
+    const sites: Record<string, PactPasskeyConfig> = {
+      console: { ...SEPARATE.console, origins },
+      admin: { ...SEPARATE.admin },
+    };
+    const kit = open(sites);
+    const evil = 'https://evil.console.example.com';
+    origins.push(evil);
+    sites.admin!.rpId = 'evil.example.com';
+    sites.billing = SEPARATE.console;
+    delete sites.console;
+
+    const { options } = await kit.pact.beginPasskeyLogin(undefined, {
+      site: 'admin',
+    });
+    asserts.assertStrictEquals(options.rpId, SEPARATE.admin.rpId);
+    await expectCode(
+      kit.pact.beginPasskeyLogin(undefined, { site: 'billing' }),
+      'INVALID_OPTION',
+    );
+    const { key } = await register(kit, SEPARATE, 'console');
+    const { challenge } = await kit.pact.beginPasskeyLogin(undefined, {
+      site: 'console',
+    });
+    await expectCode(
+      kit.pact.verifyPasskeyLogin(
+        await key.assertionResponse({ challenge, origin: evil, signCount: 1 }),
+        { challenge, site: 'console' },
+      ),
+      'INVALID_CREDENTIALS',
+    );
+  });
+
+  it('should resolve a site named __proto__ only when the map really has one', async () => {
+    const kit = open(
+      JSON.parse(`{"__proto__":${JSON.stringify(SEPARATE.admin)}}`),
+    );
+    const { options } = await kit.pact.beginPasskeyLogin(undefined, {
+      site: '__proto__',
+    });
+    asserts.assertStrictEquals(options.rpId, SEPARATE.admin.rpId);
+    await expectCode(
+      kit.pact.beginPasskeyLogin(undefined, { site: 'constructor' }),
+      'INVALID_OPTION',
+    );
   });
 });
 

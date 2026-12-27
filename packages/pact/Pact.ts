@@ -74,7 +74,7 @@ import { normalizeSigningKey, verifyRequestSignature } from './signingKeys.ts';
 import {
   COSE_BY_ALGORITHM,
   type NormalizedPasskeyConfig,
-  normalizePasskeyConfig,
+  normalizePasskeySites,
   verifyAssertionCeremony,
   verifyRegistrationCeremony,
 } from './passkeys/mod.ts';
@@ -207,8 +207,12 @@ export class Pact<B extends PermissionBits, M extends string>
    * the session cache. */
   private __sessionEpoch = 0;
 
-  /** Validated passkey configuration; undefined = feature off. */
-  private readonly __passkeys?: NormalizedPasskeyConfig;
+  /** Validated passkey configuration by site, one config under
+   * `undefined`; the field itself undefined = feature off. */
+  private readonly __passkeys?: ReadonlyMap<
+    string | undefined,
+    NormalizedPasskeyConfig
+  >;
   /** In-process replay and attempt tracking when the MFA hooks are absent. */
   private readonly __mfaGuard = new MemoryMfaGuard();
   /** In-process nonce tracking when the `claimNonce` hook is absent. */
@@ -377,7 +381,7 @@ export class Pact<B extends PermissionBits, M extends string>
     // MISSING_HOOK mid-request.
     const passkeys = this._getOption('passkeys');
     if (passkeys !== undefined) {
-      this.__passkeys = normalizePasskeyConfig(passkeys);
+      this.__passkeys = normalizePasskeySites(passkeys);
       const required = [
         'getPasskey',
         'getPasskeys',
@@ -1901,15 +1905,20 @@ export class Pact<B extends PermissionBits, M extends string>
    * {@link finishPasskeyRegistration} — pact holds no state between the
    * two calls.
    *
+   * @param options - `site` names the relying party when
+   *   `options.passkeys` is a map. It is the app serving the request;
+   *   never read it from the request.
    * @throws {PactError} `INVALID_OPTION` when passkeys are not
-   *   configured; `PASSKEY_REGISTRATION_FAILED` for an unknown or
-   *   inactive user.
+   *   configured, or when `site` is missing or unknown under a map, or
+   *   given under one config; `PASSKEY_REGISTRATION_FAILED` for an
+   *   unknown or inactive user.
    */
   public async beginPasskeyRegistration(
     userId: string,
     displayName?: string,
+    options?: { site?: string },
   ): Promise<{ options: PactPasskeyCreationOptions; challenge: string }> {
-    const cfg = this.__requirePasskeys();
+    const cfg = this.__requirePasskeys(options?.site);
     await this.__requireActivePasskeyUser(userId);
     const handle = new TextEncoder().encode(userId);
     // WebAuthn caps user handles at 64 bytes; over it the browser fails
@@ -1919,7 +1928,8 @@ export class Pact<B extends PermissionBits, M extends string>
         reason: 'userId exceeds the 64-byte WebAuthn user-handle limit',
       });
     }
-    const existing = await this._hooks.getPasskeys!(userId);
+    const existing = (await this._hooks.getPasskeys!(userId))
+      .filter((passkey) => this.__rpIdMatches(passkey, cfg));
     const challenge = this.__passkeyChallenge();
     const name = displayName ?? userId;
     return {
@@ -1969,18 +1979,23 @@ export class Pact<B extends PermissionBits, M extends string>
    * authenticator, so an unbound finish endpoint would let anyone
    * attach their passkey to any account.
    *
+   * @param expected - `challenge` from the begin call, and the same `site`
+   *   as there when `options.passkeys` is a map. The record then carries
+   *   that site's `rpId`, which `savePasskey` must store.
    * @throws {PactError} `PASSKEY_REGISTRATION_FAILED` with a diagnostic
    *   reason on any ceremony failure (challenge/origin/rpId mismatch,
    *   malformed attestation, disabled algorithm, duplicate credential,
    *   unknown or inactive user); `INVALID_OPTION` when passkeys are not
-   *   configured.
+   *   configured, or for a wrong `site` as in
+   *   {@link beginPasskeyRegistration}.
    */
   public async finishPasskeyRegistration(
     userId: string,
     response: PactPasskeyRegistrationResponse,
-    expected: { challenge: string },
+    expected: { challenge: string; site?: string },
   ): Promise<PactStoredPasskey> {
-    const cfg = this.__requirePasskeys();
+    const site = expected?.site;
+    const cfg = this.__requirePasskeys(site);
     // Re-checked here, not only at begin: the user may have been
     // deactivated between the two calls, and a finish for a nonexistent
     // id must not persist a credential.
@@ -1995,7 +2010,11 @@ export class Pact<B extends PermissionBits, M extends string>
         reason: 'credential is already registered',
       });
     }
-    const record: PactStoredPasskey = { ...verified, userId };
+    const record: PactStoredPasskey = {
+      ...verified,
+      userId,
+      ...(site === undefined ? {} : { rpId: cfg.rpId }),
+    };
     await this._hooks.savePasskey!(record);
     return record;
   }
@@ -2011,26 +2030,29 @@ export class Pact<B extends PermissionBits, M extends string>
    * usernameless form to avoid it. Stash the challenge and hand it to
    * {@link finishPasskeyLogin}.
    *
+   * @param options - `site`, as in {@link beginPasskeyRegistration}.
    * @throws {PactError} `INVALID_OPTION` when passkeys are not
-   *   configured.
+   *   configured, or for a wrong `site` as in
+   *   {@link beginPasskeyRegistration}.
    */
   public async beginPasskeyLogin(
     identifier?: string,
+    options?: { site?: string },
   ): Promise<{ options: PactPasskeyRequestOptions; challenge: string }> {
-    const cfg = this.__requirePasskeys();
+    const cfg = this.__requirePasskeys(options?.site);
     let allowCredentials: PactPasskeyRequestOptions['allowCredentials'] = [];
     if (identifier !== undefined) {
       const user = await this._hooks.getUser!({ by: 'IDENTIFIER', identifier });
       if (user !== null && this.__activeStatusSet.has(user.status)) {
-        allowCredentials = (await this._hooks.getPasskeys!(user.id)).map(
-          (passkey) => ({
+        allowCredentials = (await this._hooks.getPasskeys!(user.id))
+          .filter((passkey) => this.__rpIdMatches(passkey, cfg))
+          .map((passkey) => ({
             type: 'public-key',
             id: passkey.id,
             ...(passkey.transports === undefined
               ? {}
               : { transports: passkey.transports }),
-          }),
-        );
+          }));
       }
     }
     const challenge = this.__passkeyChallenge();
@@ -2053,15 +2075,17 @@ export class Pact<B extends PermissionBits, M extends string>
    * Verify a passkey assertion and mint a session for the credential's
    * owner (through {@link createSession}; the `login` event fires with
    * method `'PASSKEY'`). Failures are {@link verifyPasskeyLogin}'s.
+   * The session is not tied to the `site` it was minted for.
    *
+   * @param expected - As in {@link verifyPasskeyLogin}.
    * @throws {PactError} `INVALID_CREDENTIALS` as in
-   *   {@link verifyPasskeyLogin} (a 401); `INVALID_OPTION` when passkeys
-   *   are not configured or a `session.signing` key fails to load;
-   *   `MISSING_HOOK` when no session store exists.
+   *   {@link verifyPasskeyLogin} (a 401); `INVALID_OPTION` as there, or
+   *   when a `session.signing` key fails to load; `MISSING_HOOK` when no
+   *   session store exists.
    */
   public async finishPasskeyLogin(
     response: PactPasskeyAssertionResponse,
-    expected: { challenge: string },
+    expected: { challenge: string; site?: string },
   ): Promise<PactLoginResult<M>> {
     const principal = await this.verifyPasskeyLogin(response, expected);
     return await this.createSession(principal.id, { method: 'PASSKEY' });
@@ -2073,19 +2097,25 @@ export class Pact<B extends PermissionBits, M extends string>
    * minting a session — for a flow that mints its own
    * ({@link createSession} with metadata or a `ttl`) or uses the
    * passkey as a step-up. Every verification failure — unknown
-   * credential, challenge/origin mismatch, bad signature, suspected
-   * clone, an owner who can no longer sign in — collapses into the same
-   * `INVALID_CREDENTIALS` and emits `loginFailed`; a counter regression
-   * additionally emits `passkeyCloneSuspected` server-side.
+   * credential, one registered under another `rpId`, challenge/origin
+   * mismatch, bad signature, suspected clone, an owner who can no longer
+   * sign in — collapses into the same `INVALID_CREDENTIALS` and emits
+   * `loginFailed`; a counter regression additionally emits
+   * `passkeyCloneSuspected` server-side.
    *
+   * @param expected - `challenge` from {@link beginPasskeyLogin}, and the
+   *   same `site` as there when `options.passkeys` is a map.
    * @throws {PactError} `INVALID_CREDENTIALS` as above (a 401);
-   *   `INVALID_OPTION` when passkeys are not configured.
+   *   `INVALID_OPTION` when passkeys are not configured, for a wrong
+   *   `site` as in {@link beginPasskeyRegistration}, or when a valid
+   *   assertion uses a passkey stored without the `rpId` a map needs.
    */
   public async verifyPasskeyLogin(
     response: PactPasskeyAssertionResponse,
-    expected: { challenge: string },
+    expected: { challenge: string; site?: string },
   ): Promise<PactBoundPrincipal<M, B>> {
-    const cfg = this.__requirePasskeys();
+    const site = expected?.site;
+    const cfg = this.__requirePasskeys(site);
     // Credential ids are at most 1023 bytes (1364 base64url chars) —
     // anything longer is junk and must not reach store hooks or event
     // listeners as an unbounded attacker-controlled string.
@@ -2098,7 +2128,10 @@ export class Pact<B extends PermissionBits, M extends string>
         ? null
         : await this._hooks.getPasskey!(credentialId);
       if (passkey === null) throw new PactError('INVALID_CREDENTIALS');
-      if (!this.__userHandleMatches(response, passkey.userId)) {
+      if (
+        !this.__rpIdMatches(passkey, cfg) ||
+        !this.__userHandleMatches(response, passkey.userId)
+      ) {
         throw new PactError('INVALID_CREDENTIALS');
       }
       const verdict = await verifyAssertionCeremony(
@@ -2112,6 +2145,15 @@ export class Pact<B extends PermissionBits, M extends string>
           this._emit('passkeyCloneSuspected', passkey.id, passkey.userId);
         }
         throw new PactError('INVALID_CREDENTIALS');
+      }
+      // Reported only past a valid signature: a missing backfill must be
+      // loud, but an outsider must not learn which credentials exist.
+      if (site !== undefined && passkey.rpId !== cfg.rpId) {
+        throw new PactError('INVALID_OPTION', {
+          option: 'passkeys',
+          reason: `the stored passkey '${passkey.id}' has no rpId: ` +
+            'backfill the one it was registered under',
+        });
       }
       if (verdict.signCount > passkey.signCount) {
         await this._hooks.updatePasskeyCounter!(passkey.id, verdict.signCount);
@@ -2142,15 +2184,35 @@ export class Pact<B extends PermissionBits, M extends string>
     }
   }
 
-  /** The passkey feature gate: configured settings or a loud refusal. */
-  private __requirePasskeys(): NormalizedPasskeyConfig {
+  /** The passkey feature gate: the settings of the named site (or of the
+   * one config, which takes no name) or a loud refusal. */
+  private __requirePasskeys(site: string | undefined): NormalizedPasskeyConfig {
     if (this.__passkeys === undefined) {
       throw new PactError('INVALID_OPTION', {
         option: 'passkeys',
         reason: 'passkey ceremonies require the passkeys option block',
       });
     }
-    return this.__passkeys;
+    const cfg = this.__passkeys.get(site);
+    if (cfg !== undefined) return cfg;
+    let reason =
+      'options.passkeys is a map of sites, so the ceremony must name one';
+    if (this.__passkeys.has(undefined)) {
+      reason = 'options.passkeys is one config, so a ceremony takes no site';
+    } else if (typeof site === 'string') {
+      reason = `options.passkeys has no site named '${site}'`;
+    }
+    throw new PactError('INVALID_OPTION', { option: 'site', reason });
+  }
+
+  /** Whether a stored passkey may belong to this relying party: false only
+   * when it records another `rpId`. The assertion's own `rpIdHash` cannot
+   * tell, because the key holder signs whichever one they like. */
+  private __rpIdMatches(
+    passkey: PactStoredPasskey,
+    cfg: NormalizedPasskeyConfig,
+  ): boolean {
+    return (passkey.rpId ?? cfg.rpId) === cfg.rpId;
   }
 
   /** 32 random bytes as an unpadded base64url challenge. */

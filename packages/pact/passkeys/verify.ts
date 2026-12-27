@@ -23,6 +23,7 @@ import {
 } from '@tundralibs/crypt/sign';
 import { PactError } from '../errors/mod.ts';
 import type {
+  PactOptions,
   PactPasskeyAlgorithm,
   PactPasskeyAssertionResponse,
   PactPasskeyConfig,
@@ -30,7 +31,7 @@ import type {
   PactStoredPasskey,
 } from '../types/mod.ts';
 
-/** `options.passkeys` after validation: sets built, defaults applied. */
+/** One relying party's config after validation: sets built, defaults applied. */
 export type NormalizedPasskeyConfig = {
   readonly rpId: string;
   readonly rpName: string;
@@ -78,20 +79,65 @@ const RSA_HASHES: Readonly<Record<string, RSAHashAlgorithm>> = {
   RS512: 'SHA-512',
 };
 
-function invalid(reason: string): PactError {
+function invalidOption(reason: string): PactError {
   return new PactError('INVALID_OPTION', { option: 'passkeys', reason });
 }
 
+/** Any of these at the top of `options.passkeys` makes it one config
+ * rather than a map of sites, so none of them can name a site. */
+const CONFIG_FIELDS: readonly (keyof PactPasskeyConfig)[] = [
+  'rpId',
+  'rpName',
+  'origins',
+  'userVerification',
+  'algorithms',
+  'timeout',
+];
+
 /**
- * Validate and normalize the `passkeys` option block: caps enums
+ * Validate and normalize the whole `passkeys` option. A map of sites is
+ * keyed by site name; one config is keyed by `undefined`, so a single
+ * exact lookup serves both forms and neither can stand in for the other.
+ *
+ * @throws {PactError} `INVALID_OPTION` on an empty map or any malformed
+ *   config, naming the site it belongs to.
+ */
+export function normalizePasskeySites(
+  passkeys: NonNullable<PactOptions['passkeys']>,
+): ReadonlyMap<string | undefined, NormalizedPasskeyConfig> {
+  if (
+    passkeys === null || typeof passkeys !== 'object' ||
+    Array.isArray(passkeys) || CONFIG_FIELDS.some((field) => field in passkeys)
+  ) {
+    return new Map([
+      [undefined, normalizePasskeyConfig(passkeys as PactPasskeyConfig)],
+    ]);
+  }
+  const sites = new Map<string | undefined, NormalizedPasskeyConfig>();
+  for (const [site, config] of Object.entries(passkeys)) {
+    sites.set(site, normalizePasskeyConfig(config, site));
+  }
+  if (sites.size === 0) {
+    throw invalidOption(
+      'must be a PactPasskeyConfig, or a map with at least one site',
+    );
+  }
+  return sites;
+}
+
+/**
+ * Validate and normalize one relying party's config: caps enums
  * checked, origins parsed and canonicalized, the rpId proven to be a
- * registrable suffix of every origin.
+ * registrable suffix of every origin. `site` only labels the errors.
  *
  * @throws {PactError} `INVALID_OPTION` on any malformed field.
  */
 export function normalizePasskeyConfig(
   config: PactPasskeyConfig,
+  site?: string,
 ): NormalizedPasskeyConfig {
+  const invalid = (reason: string) =>
+    invalidOption(site === undefined ? reason : `site '${site}': ${reason}`);
   if (config === null || typeof config !== 'object' || Array.isArray(config)) {
     throw invalid('must be a PactPasskeyConfig object');
   }
@@ -132,7 +178,10 @@ export function normalizePasskeyConfig(
       "userVerification must be 'REQUIRED', 'PREFERRED', or 'DISCOURAGED'",
     );
   }
-  const algorithms = new Set(config.algorithms ?? ['ES256', 'RS256']);
+  // Array.from makes a non-iterable value an empty list, refused below.
+  const algorithms = new Set(
+    Array.from(config.algorithms ?? ['ES256', 'RS256']),
+  );
   if (algorithms.size === 0) {
     throw invalid('algorithms must list at least one algorithm');
   }
@@ -293,7 +342,7 @@ export async function verifyRegistrationCeremony(
   response: PactPasskeyRegistrationResponse,
   expectedChallenge: string,
   config: NormalizedPasskeyConfig,
-): Promise<Omit<PactStoredPasskey, 'userId' | 'metadata'>> {
+): Promise<Omit<PactStoredPasskey, 'userId' | 'rpId' | 'metadata'>> {
   if (
     response === null || typeof response !== 'object' ||
     typeof response.id !== 'string' || response.id === '' ||
