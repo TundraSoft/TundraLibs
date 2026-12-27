@@ -32,7 +32,7 @@ the shipped [middleware](../middleware/Pact-Middleware.md) does via
 | `PACT_AUTH_FAILURE_CODES`: `INVALID_CREDENTIALS`, `NOT_ACTIVE`, `SESSION_EXPIRED`, `REFRESH_REUSED` | 401                                              |
 | `PERMISSION_DENIED`, `GRANTS_EXCEED_OWNER`                                                          | 403                                              |
 | `USER_EXISTS`                                                                                       | 409                                              |
-| `ENCRYPTION_INVALID`                                                                                | 400                                              |
+| `ENCRYPTION_INVALID`, `OAUTH_REQUEST_INVALID`                                                       | 400                                              |
 | `MFA_LOCKED`                                                                                        | 429                                              |
 | Everything else (`MISSING_HOOK`, `INVALID_GRANTS`, ...)                                             | 500 — config/storage faults, never auth verdicts |
 

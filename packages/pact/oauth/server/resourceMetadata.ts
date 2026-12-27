@@ -7,7 +7,7 @@
 import { PactError } from '../../errors/mod.ts';
 
 /** Hosts that may be reached over plain `http`. */
-const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
   'localhost',
   '127.0.0.1',
   '[::1]',
@@ -75,6 +75,15 @@ export function parseAddress(option: string, address: string): URL {
     throw invalid('must not carry credentials');
   }
   return url;
+}
+
+/** {@link parseAddress} for an address a client sent: `null` when refused. */
+export function readAddress(address: string): URL | null {
+  try {
+    return parseAddress('address', address);
+  } catch {
+    return null;
+  }
 }
 
 /**
