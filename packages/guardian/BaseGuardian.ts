@@ -11,9 +11,11 @@ import { GuardianError } from './errors/Base.ts';
 import {
   equals,
   gateAsyncStepResult,
+  hoistLazy,
   isAdoptableThenable,
   isIn,
   isNotIn,
+  mapSchemas,
   notEquals,
   refuseTypeMessages,
   test,
@@ -1874,39 +1876,30 @@ export abstract class BaseGuardian<T> {
    * ```
    */
   toJSONSchema(): Record<string, unknown> {
-    const schema = this.toOpenAPI();
-    const adapted = adaptOpenAPIToJSONSchema2020(schema) as Record<
-      string,
-      unknown
-    >;
+    return this._toJSONSchemaDocument(this.toOpenAPI());
+  }
+
+  /**
+   * Turn a whole OpenAPI fragment into a JSON Schema 2020-12 document.
+   *
+   * @internal
+   */
+  protected _toJSONSchemaDocument(
+    openapi: Record<string, unknown>,
+  ): Record<string, unknown> {
+    // `$defs` is adapted apart, so a `null` union at the root cannot take it.
+    const { $defs, ...root } = hoistLazy(openapi);
     return {
       $schema: 'https://json-schema.org/draft/2020-12/schema',
-      ...adapted,
+      ...adaptOpenAPIToJSONSchema2020(root) as Record<string, unknown>,
+      ...($defs === undefined
+        ? {}
+        : adaptOpenAPIToJSONSchema2020({ $defs }) as Record<string, unknown>),
     };
   }
 
   //#endregion
 }
-
-/** Keywords whose value maps names to schemas. */
-const SCHEMA_MAP_KEYS = new Set([
-  'properties',
-  '$defs',
-  'patternProperties',
-]);
-
-/** Keywords whose value is a schema or a list of schemas. */
-const SCHEMA_KEYS = new Set([
-  'items',
-  'additionalItems',
-  'additionalProperties',
-  'propertyNames',
-  'not',
-  'allOf',
-  'anyOf',
-  'oneOf',
-  'prefixItems',
-]);
 
 /**
  * Recursively rewrites an OpenAPI 3.0 schema fragment into JSON Schema
@@ -1918,9 +1911,6 @@ const SCHEMA_KEYS = new Set([
  * @internal
  */
 function adaptOpenAPIToJSONSchema2020(node: unknown): unknown {
-  if (Array.isArray(node)) {
-    return node.map(adaptOpenAPIToJSONSchema2020);
-  }
   if (node === null || typeof node !== 'object') return node;
 
   const src = node as Record<string, unknown>;
@@ -1930,27 +1920,19 @@ function adaptOpenAPIToJSONSchema2020(node: unknown): unknown {
     if (!_jsonSchemaKeepsKey(key, src)) continue;
     if (key === 'example' && src.examples === undefined) {
       out.examples = [value];
-    } else if (SCHEMA_KEYS.has(key)) {
-      out[key] = adaptOpenAPIToJSONSchema2020(value);
-    } else if (SCHEMA_MAP_KEYS.has(key)) {
-      out[key] = Object.fromEntries(
-        Object.entries(value as Record<string, unknown>).map((
-          [name, schema],
-        ) => [name, adaptOpenAPIToJSONSchema2020(schema)]),
-      );
     } else {
-      out[key] = value;
+      out[key] = mapSchemas(key, value, adaptOpenAPIToJSONSchema2020);
     }
   }
 
   _applyIntegerFix(src, out);
   _applyExclusiveFix(out, 'exclusiveMinimum', 'minimum');
   _applyExclusiveFix(out, 'exclusiveMaximum', 'maximum');
-  _applyNullableFix(src, out);
   _applyConstFix(src, out);
   _applyTupleFix(out);
 
-  return out;
+  // Last: it may wrap the finished schema.
+  return _applyNullableFix(src, out);
 }
 
 /**
@@ -2046,22 +2028,29 @@ function _applyTupleFix(out: Record<string, unknown>): void {
   delete out.additionalItems;
 }
 
+/** Keywords that can refuse `null` however `type` is widened. */
+const NULL_REFUSING_KEYS = ['const', 'allOf', 'anyOf', 'oneOf', 'not', '$ref'];
+
 /**
- * Rewrite OpenAPI 3.0's `nullable: true` into JSON Schema's
- * `type: [originalType, 'null']` union. If `type` is already a
- * union (an array), append `'null'`.
+ * Rewrite OpenAPI 3.0's `nullable: true`: widen `type` to take `'null'`, or
+ * where that would not be enough, offer `null` beside the whole schema.
  *
  * @internal
  */
 function _applyNullableFix(
   src: Record<string, unknown>,
   out: Record<string, unknown>,
-): void {
-  if (src.nullable !== true) return;
-  const t = out.type ?? src.type;
-  if (typeof t === 'string') {
-    out.type = [t, 'null'];
-  } else if (Array.isArray(t)) {
-    out.type = [...t as string[], 'null'];
+): Record<string, unknown> {
+  if (src.nullable !== true) return out;
+  const { type } = out;
+  // An `enum` needs no check here: a nullable one already lists `null`.
+  if (NULL_REFUSING_KEYS.some((key) => key in out)) {
+    return { anyOf: [out, { type: 'null' }] };
   }
+  if (typeof type === 'string') {
+    out.type = [type, 'null'];
+  } else if (Array.isArray(type)) {
+    out.type = [...type as string[], 'null'];
+  }
+  return out;
 }
