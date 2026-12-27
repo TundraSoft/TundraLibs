@@ -7,44 +7,19 @@
 import { failure, isRecord, RPC_CODES } from './jsonRpc.ts';
 import type {
   McpHost,
-  McpPrompt,
   McpReply,
   McpRequest,
   McpTool,
   McpToolResult,
 } from './types/mod.ts';
-import {
-  MODERN_VERSION,
-  SUPPORTED_VERSIONS,
-  UNNAMED_VERSION,
-} from './versions.ts';
+import { MODERN_VERSION, SUPPORTED_VERSIONS } from './versions.ts';
 
-/** A tool as `version` knows it: titles and output schemas came after 2025-03-26. */
-function publishTool(tool: McpTool, version: string): Record<string, unknown> {
-  if (version === MODERN_VERSION) return tool;
-  const { title, outputSchema, ...rest } = tool;
-  if (version === UNNAMED_VERSION) return rest;
-  return {
-    ...rest,
-    ...(title === undefined ? {} : { title }),
-    // Before 2026-07-28 structured content is an object, so its schema is one.
-    ...(outputSchema?.type === 'object' ? { outputSchema } : {}),
-  };
-}
-
-/** A prompt as `version` knows it. */
-function publishPrompt(
-  prompt: McpPrompt,
-  version: string,
-): Record<string, unknown> {
-  if (version !== UNNAMED_VERSION) return prompt;
-  const { title: _, arguments: args, ...rest } = prompt;
-  return {
-    ...rest,
-    ...(args === undefined ? {} : {
-      arguments: args.map(({ title: _, ...argument }) => argument),
-    }),
-  };
+/** A tool as `version` knows it. */
+function publishTool(tool: McpTool, version: string): McpTool {
+  // Before 2026-07-28 structured content is an object, so its schema is one.
+  return version === MODERN_VERSION || tool.outputSchema?.type === 'object'
+    ? tool
+    : { ...tool, outputSchema: undefined };
 }
 
 /** The `tools/call` result of `outcome` in `version`. */
@@ -52,7 +27,7 @@ function toolResult(
   { text, data, isError }: McpToolResult,
   version: string,
 ): Record<string, unknown> {
-  const structured = data !== undefined && version !== UNNAMED_VERSION &&
+  const structured = data !== undefined &&
     (version === MODERN_VERSION ||
       (typeof data === 'object' && text?.startsWith('{') === true));
   return {
@@ -101,7 +76,7 @@ export async function answer(
   // Every list is one page, so no cursor was ever handed out.
   const listed = async (
     key: string,
-    entries: () => Promise<Record<string, unknown>[]>,
+    entries: () => Promise<unknown[]>,
   ) =>
     params.cursor === undefined
       ? reply({ [key]: await entries(), ...kept })
@@ -142,11 +117,7 @@ export async function answer(
     });
   }
   if (prompts !== undefined && method === 'prompts/list') {
-    return await listed(
-      'prompts',
-      async () =>
-        (await prompts.list()).map((prompt) => publishPrompt(prompt, version)),
-    );
+    return await listed('prompts', () => prompts.list());
   }
   if (prompts !== undefined && method === 'prompts/get') {
     return await called(async (name, args) => {

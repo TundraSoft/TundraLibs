@@ -10,7 +10,6 @@ import {
   LEGACY_VERSIONS,
   MODERN_VERSION,
   SUPPORTED_VERSIONS,
-  UNNAMED_VERSION,
 } from './versions.ts';
 
 const META_VERSION = 'io.modelcontextprotocol/protocolVersion';
@@ -116,6 +115,8 @@ export function readRequest(
   }
   const invalid = (text: string) =>
     failure(400, id, RPC_CODES.INVALID_PARAMS, text);
+  const mismatched = (reason: string) =>
+    failure(400, id, RPC_CODES.HEADER_MISMATCH, reason);
   if (!isRecord(params)) return invalid('params must be an object');
 
   const meta = isRecord(params._meta) ? params._meta : {};
@@ -124,19 +125,19 @@ export function readRequest(
     if (method === 'initialize') {
       return { id, method, params, version: agreed(params.protocolVersion) };
     }
-    const version = named ?? UNNAMED_VERSION;
-    if (version === MODERN_VERSION) {
+    if (named === null) {
+      return mismatched('MCP-Protocol-Version header is required');
+    }
+    if (named === MODERN_VERSION) {
       return invalid(`params._meta['${META_VERSION}'] is required`);
     }
-    return LEGACY_VERSIONS.includes(version)
-      ? { id, method, params, version }
-      : unsupported(id, version);
+    return LEGACY_VERSIONS.includes(named)
+      ? { id, method, params, version: named }
+      : unsupported(id, named);
   }
   if (typeof asked !== 'string') {
     return invalid(`params._meta['${META_VERSION}'] must be a string`);
   }
-  const mismatched = (reason: string) =>
-    failure(400, id, RPC_CODES.HEADER_MISMATCH, reason);
   const wrongVersion = mismatch('MCP-Protocol-Version', named, asked);
   if (wrongVersion !== undefined) return mismatched(wrongVersion);
   if (!SUPPORTED_VERSIONS.includes(asked)) return unsupported(id, asked);

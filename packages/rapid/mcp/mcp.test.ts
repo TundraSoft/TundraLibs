@@ -187,7 +187,6 @@ describe('rapid.mcp', () => {
             '2026-07-28',
             '2025-11-25',
             '2025-06-18',
-            '2025-03-26',
           ],
           capabilities: { tools: {}, prompts: {} },
           instructions: 'Short links.',
@@ -378,7 +377,6 @@ describe('rapid.mcp', () => {
               '2026-07-28',
               '2025-11-25',
               '2025-06-18',
-              '2025-03-26',
             ],
             requested: asked,
           },
@@ -521,32 +519,19 @@ describe('rapid.mcp', () => {
       );
     });
 
-    it('a request without a version header is 2025-03-26: no titles, no structured content', async () => {
+    it('refuses 2025-03-26, which would oblige it to take batches', async () => {
       const app = await linksApp();
-      const ask = (method: string, params?: Json) =>
-        post(app, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), {
-          headers: { 'x-user': 'ada' },
-        });
-      const [tool] = resultOf(await ask('tools/list')).tools as Json[];
-      asserts.assertEquals(Object.keys(tool!), [
-        'name',
-        'description',
-        'inputSchema',
-        'annotations',
-      ]);
-      asserts.assertEquals(resultOf(await ask('prompts/list')).prompts, [{
-        name: 'weekly_report',
-        description: 'The weekly report',
-        arguments: [{ name: 'team', required: true }],
-      }]);
-      asserts.assertEquals(
-        resultOf(
-          await ask('tools/call', {
-            name: 'create_link',
-            arguments: { slug: 'docs' },
-          }),
-        ),
-        { content: [{ type: 'text', text: '{"slug":"docs","by":"ada"}' }] },
+      const old = await legacy(app, 'tools/list', {}, '2025-03-26');
+      asserts.assertEquals([old.status, errorOf(old).code], [400, -32022]);
+      // Its clients send no version header, and 2026-07-28 has them refused.
+      const bare = await post(
+        app,
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      );
+      asserts.assertEquals([bare.status, errorOf(bare).code], [400, -32020]);
+      asserts.assertStringIncludes(
+        errorOf(bare).message as string,
+        'MCP-Protocol-Version',
       );
     });
 

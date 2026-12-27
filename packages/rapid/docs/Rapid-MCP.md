@@ -221,14 +221,14 @@ address on the api surface.
 
 ## Errors
 
-| What happened                                                         | What the client gets                                                      |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| Input the schema refuses, or an error the tool throws                 | HTTP 200 and a result with `isError`, its text the error envelope as JSON |
-| An unknown tool or prompt, bad prompt arguments, an error in a prompt | HTTP 200 and a JSON-RPC error                                             |
-| `access` refuses                                                      | 401 or 403 and a JSON-RPC error                                           |
-| A middleware refuses, a body over the cap, a type other than JSON     | the status a route would send, and a JSON-RPC error                       |
-| A malformed message, a batch, a version that is not served            | 400 and a JSON-RPC error                                                  |
-| A method other than `POST`                                            | 405                                                                       |
+| What happened                                                           | What the client gets                                                      |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Input the schema refuses, or an error the tool throws                   | HTTP 200 and a result with `isError`, its text the error envelope as JSON |
+| An unknown tool or prompt, bad prompt arguments, an error in a prompt   | HTTP 200 and a JSON-RPC error                                             |
+| `access` refuses                                                        | 401 or 403 and a JSON-RPC error                                           |
+| A middleware refuses, a body over the cap, a type other than JSON       | the status a route would send, and a JSON-RPC error                       |
+| A malformed message, a batch, a missing version, one that is not served | 400 and a JSON-RPC error                                                  |
+| A method other than `POST`                                              | 405                                                                       |
 
 The error envelope is the one a route sends and follows the same
 [disclosure rule](./Rapid-Errors.md): in PRODUCTION a 4xx keeps its message and
@@ -246,13 +246,13 @@ the one of `POST /mcp`. A name nobody registered stays `POST /mcp`.
 
 ## What it speaks
 
-Protocol versions `2026-07-28`, `2025-11-25`, `2025-06-18` and `2025-03-26`, on
-one address. A client picks one, and the reply has the form that version
+Protocol versions `2026-07-28`, `2025-11-25` and `2025-06-18`, on one address. A client picks one, and the reply has the form that version
 defines. Every reply is a single JSON message.
 
 Not included: resources, completion, subscriptions, sampling, roots, logging,
 requests for more input, tools that read headers of their own (`x-mcp-header`,
-refused at registration) and batches. The server does not claim them.
+refused at registration) and batches. The server does not claim them, and
+version `2025-03-26` is refused because it requires batches.
 
 ---
 
