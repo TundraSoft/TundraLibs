@@ -89,8 +89,8 @@ What rapid does with it, in chain order:
 
 ### The audit
 
-`app.accessReport()` returns every route and socket command with
-its declared string; the CLI prints it:
+`app.accessReport()` returns every route, socket command and
+[MCP](./Rapid-MCP.md) tool or prompt with its declared string; the CLI prints it:
 
 ```ts ignore
 rapid access ./main.ts                       # entry exports the app as `default` or `app`

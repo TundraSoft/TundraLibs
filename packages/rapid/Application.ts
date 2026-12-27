@@ -411,6 +411,8 @@ export class Application<S extends RapidContextState = RapidContextState>
   >();
   /** Registered routes (express-style paths), in registration order. */
   private readonly __routes: RapidRouteEntry<S>[] = [];
+  /** Actions served inside a route; see {@link _declareAction}. */
+  private readonly __innerActions: RapidAccessReportRow[] = [];
   private readonly __socketCommands: Map<string, RapidSocketEntry<S>> =
     new Map();
 
@@ -1106,8 +1108,19 @@ export class Application<S extends RapidContextState = RapidContextState>
   }
 
   /**
-   * Every action the app serves and the `access` it declares — routes
-   * and socket commands.
+   * Record an action served inside a route, for {@link accessReport} and the
+   * boot check of its `access`.
+   *
+   * @internal What `mcp()` calls for a tool or a prompt.
+   */
+  public _declareAction(what: string, row: RapidAccessReportRow): void {
+    this.__assertRegistrable(what);
+    this.__innerActions.push(row);
+  }
+
+  /**
+   * Every action the app serves and the `access` it declares — routes,
+   * socket commands, and the tools and prompts of an `mcp()` address.
    * What the `rapid access` audit prints; an absent `access` is a public
    * action.
    */
@@ -1128,6 +1141,7 @@ export class Application<S extends RapidContextState = RapidContextState>
         ...(c.access !== undefined ? { access: c.access } : {}),
       });
     }
+    rows.push(...this.__innerActions);
     return rows;
   }
 

@@ -411,7 +411,9 @@ the test client (\`@tundralibs/rapid/testing\`).
 factories, binders, \`validated\`). The rest by concern:
 \`@tundralibs/rapid/context\` (\`HTTPContext\` / \`SOCKETContext\`
 and their init types), \`@tundralibs/rapid/binders\` (\`param\`, \`payload\`, … for
-\`bind\`), \`@tundralibs/rapid/middlewares\` (+ \`/pact\`), \`@tundralibs/rapid/endpoints\`, \`@tundralibs/rapid/errors\`
+\`bind\`), \`@tundralibs/rapid/middlewares\` (+ \`/pact\`), \`@tundralibs/rapid/endpoints\`,
+\`@tundralibs/rapid/mcp\` (\`mcp(app, { path })\`: tools and prompts for AI
+clients, each an action with its own \`access\`), \`@tundralibs/rapid/errors\`
 (\`RapidError\`, \`RAPID_ERROR_CODES\`, \`asValidationError\`),
 \`@tundralibs/rapid/testing\`, \`@tundralibs/rapid/types\` (every public type),
 \`@tundralibs/rapid/ui\` (\`html\`, \`raw\`, \`template\`, \`when\`, \`each\`, the form
@@ -1528,6 +1530,10 @@ export const PACKAGE_DOCS: readonly (readonly [file: string, title: string])[] =
     [
       'docs/Rapid-Endpoints.md',
       'Endpoints — health(), ready(), metrics(), openapi(), docs(): replies, options, probes and scrape target',
+    ],
+    [
+      'docs/Rapid-MCP.md',
+      'MCP — mcp(): tools and prompts for AI clients, access per tool, filtered lists, errors',
     ],
     [
       'docs/Rapid-OpenAPI.md',

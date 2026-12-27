@@ -370,6 +370,14 @@ export abstract class Transport<
       ctx.type === 'HTTP' && typeof content === 'object' &&
       content !== null
     ) {
+      const shape = (ctx as unknown as HTTPContext<S>)._errorBody;
+      if (shape !== undefined) {
+        ctx.response = {
+          status: err.status,
+          content: shape(err.status, content),
+        };
+        return;
+      }
       try {
         htmlError = representError(
           err.status,
