@@ -215,8 +215,8 @@ export function oauthServer<B extends PermissionBits, M extends string>(
   );
   const refreshTtl = wholeNumber(
     'refreshTtl',
-    options.refreshTtl ?? 43_200,
-    1,
+    options.refreshTtl ?? Math.max(43_200, accessTtl),
+    accessTtl,
     MAX_TTL_MINUTES,
   );
   const refreshGrace = wholeNumber(

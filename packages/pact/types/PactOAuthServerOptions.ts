@@ -27,7 +27,11 @@ export type PactOAuthServerOptions = {
   };
   /** Minutes an access token lives. @default 60 */
   readonly accessTtl?: number;
-  /** Minutes a connection lives after its last refresh. @default 43200 */
+  /**
+   * Minutes a connection lives after its last refresh, at least `accessTtl`.
+   *
+   * @default 43200, or `accessTtl` when that is longer
+   */
   readonly refreshTtl?: number;
   /**
    * Seconds the previous refresh token is still accepted. With 0 a client

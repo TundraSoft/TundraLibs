@@ -253,7 +253,7 @@ To accept these tokens with the same pact:
 | `scopes`          | —                            | Listed in the metadata; a client may still ask for others                    |
 | `endpoints`       | `<issuer>/oauth/authorize` … | `authorize`, `token` and `revoke`, when your routes are elsewhere            |
 | `accessTtl`       | 60 minutes                   | How long an access token works                                               |
-| `refreshTtl`      | 30 days                      | How long a connection lasts after its last refresh                           |
+| `refreshTtl`      | 30 days                      | How long a connection lasts after its last refresh; at least `accessTtl`     |
 | `refreshGrace`    | 0 seconds                    | How long the previous [refresh token](#refresh-tokens) still works           |
 | `clientDocuments` | `false`                      | Tells clients that `getClient` understands ids that are `https://` addresses |
 

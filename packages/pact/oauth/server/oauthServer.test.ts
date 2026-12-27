@@ -291,6 +291,8 @@ describe('oauthServer', () => {
       [{ accessTtl: 0 }, 'accessTtl'],
       [{ accessTtl: 1.5 }, 'accessTtl'],
       [{ refreshTtl: Infinity }, 'refreshTtl'],
+      // An access token would outlive the connection that can end it.
+      [{ accessTtl: 10, refreshTtl: 9 }, 'refreshTtl'],
       [{ refreshTtl: 525_601 }, 'refreshTtl'],
       [{ refreshGrace: -1 }, 'refreshGrace'],
       [{ refreshGrace: 3601 }, 'refreshGrace'],
