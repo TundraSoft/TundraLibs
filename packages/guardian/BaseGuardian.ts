@@ -1830,10 +1830,10 @@ export abstract class BaseGuardian<T> {
    * header.
    *
    * Note on what carries over:
-   * - Static constraints (`minLength`, `pattern`, `minimum`,
-   *   `enum`, `format`, `additionalProperties`, etc.) are emitted
-   *   faithfully — downstream validators (AJV, Pydantic, rjsf)
-   *   enforce them the same way Guardian does.
+   * - Bounds, sizes and multiples are emitted where a keyword states
+   *   them exactly, the tightest one when rules combine. Others, such
+   *   as a regex with the `i`, `m`, `s` or `v` flag, are omitted. A
+   *   rule chained before a transform is still emitted.
    * - **Procedural validation** (`.refine()`, `.test()`, custom
    *   predicates) is NOT expressible in JSON Schema and is omitted.
    *   The runtime Guardian remains stricter than the emitted schema.
@@ -1865,7 +1865,7 @@ export abstract class BaseGuardian<T> {
    * //   $schema: 'https://json-schema.org/draft/2020-12/schema',
    * //   type: 'object',
    * //   properties: {
-   * //     id:   { type: 'integer', minimum: 1 },
+   * //     id:   { type: 'integer', exclusiveMinimum: 0 },
    * //     name: { type: 'string', minLength: 1 },
    * //   },
    * //   required: ['id', 'name'],
@@ -1915,6 +1915,8 @@ function adaptOpenAPIToJSONSchema2020(node: unknown): unknown {
   }
 
   _applyIntegerFix(src, out);
+  _applyExclusiveFix(out, 'exclusiveMinimum', 'minimum');
+  _applyExclusiveFix(out, 'exclusiveMaximum', 'maximum');
   _applyNullableFix(src, out);
   _applyConstFix(src, out);
 
@@ -1978,6 +1980,26 @@ function _applyIntegerFix(
   if (!looksLikeInteger) return;
   out.type = 'integer';
   delete out.format;
+}
+
+/**
+ * OpenAPI 3.0 marks a bound exclusive with a boolean; in 2020-12
+ * `exclusiveMinimum` / `exclusiveMaximum` holds the number itself.
+ *
+ * @internal
+ */
+function _applyExclusiveFix(
+  out: Record<string, unknown>,
+  exclusive: 'exclusiveMinimum' | 'exclusiveMaximum',
+  inclusive: 'minimum' | 'maximum',
+): void {
+  const flag = out[exclusive];
+  if (typeof flag !== 'boolean') return;
+  delete out[exclusive];
+  if (flag && typeof out[inclusive] === 'number') {
+    out[exclusive] = out[inclusive];
+    delete out[inclusive];
+  }
 }
 
 /**

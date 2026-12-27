@@ -58,7 +58,7 @@ User.toJSONSchema();
 //   $schema: 'https://json-schema.org/draft/2020-12/schema',
 //   type: 'object',
 //   properties: {
-//     id:   { type: 'integer', minimum: 0, exclusiveMinimum: true },
+//     id:   { type: 'integer', exclusiveMinimum: 0 },
 //     name: { type: 'string', minLength: 1, maxLength: 50 },
 //     role: { enum: ['admin', 'user'], type: 'string' },
 //   },
@@ -226,6 +226,8 @@ The emitted schemas describe **statically-knowable structure**. Some Guardian fe
 | Guardian feature                                                                                    | OpenAPI                               | JSON Schema 2020-12             | Notes                                                                                                                                   |
 | --------------------------------------------------------------------------------------------------- | ------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | Static constraints (`minLength`, `pattern`, `minimum`, `enum`, `format`, `additionalProperties`, …) | ✅                                    | ✅                              | One-to-one                                                                                                                              |
+| Exclusive bounds (`.positive()`, `.greaterThan()`)                                                  | ✅ `exclusiveMinimum: true`           | ✅ `exclusiveMinimum: <n>`      |                                                                                                                                         |
+| `isIn`, `equals`, `true()` / `false()`, `hasKeys`, `nonZero`, `odd`, `prime`, `startsWith` & co.    | ❌                                    | ❌                              | Runtime-only, as are date limits and `bigDecimal` scale / precision                                                                     |
 | `.optional()`                                                                                       | ✅                                    | ✅                              | Omission from `required`                                                                                                                |
 | `.nullable()`                                                                                       | ✅ `nullable: true`                   | ✅ `type: ["x", "null"]`        |                                                                                                                                         |
 | `.passthrough()` / `.strict()` / `.strip()`                                                         | ✅                                    | ✅                              | `additionalProperties: true/false/false`                                                                                                |
@@ -246,6 +248,8 @@ The emitted schemas describe **statically-knowable structure**. Some Guardian fe
 | `.process()` / `.transform()` reshaping logic                                                       | ❌                                    | ❌                              | Only the resulting shape is emitted, not the transformation                                                                             |
 | Coerce-by-default semantics                                                                         | ❌                                    | ❌                              | Schema is stricter than runtime (`type: 'number'` rejects `'42'`)                                                                       |
 | Custom error messages                                                                               | ❌                                    | ❌                              | Neither spec has an error-message vocabulary                                                                                            |
+
+Where rules combine, the tightest bound, size or multiple is emitted. A limit a schema cannot state exactly is omitted: a bigint no number holds, a regex with the `i`, `m`, `s` or `v` flag, or all but the last of two patterns. A rule chained before a step that changes the value is still emitted. `parse()` counts string length in UTF-16 units and JSON Schema in code points, so the two differ for characters such as emoji.
 
 The first list is the 80% that carries over faithfully — everything you'd typically describe in a request-body schema. The bottom list is what stays runtime-only.
 
