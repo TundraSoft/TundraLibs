@@ -69,8 +69,9 @@ export function harness<C extends ModuleClass>(
   options: HarnessOptions<NoInfer<C>> = {},
 ): Harness<C> {
   // A replacement has the name of the class it stands for, and its type.
+  const { replace } = options;
   const app = fromSome(
-    withReplaced(classes, options.replace ?? []) as C[],
+    replace === undefined ? classes : withReplaced(classes, replace) as C[],
   );
   const events: ModuleEvent[] = [];
   emitterOf(app).tap = (event) => events.push(event);

@@ -826,6 +826,16 @@ describe('modulator.ModuleManager.onListenerError', () => {
     asserts.assertEquals(log, []);
   });
 
+  it('is not handed the emitter as `this`', () => {
+    const app = eventful();
+    const seen: unknown[] = [];
+    app.onListenerError(function (this: unknown) {
+      seen.push(this);
+    }).on('demo:Tags:added', thrower(new Error('boom')));
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(seen, [undefined]);
+  });
+
   it('leaves a catch-all error on console.error without one', async () => {
     const app = eventful();
     const boom = new Error('boom');

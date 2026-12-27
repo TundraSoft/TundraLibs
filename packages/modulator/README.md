@@ -321,6 +321,8 @@ those classes and the payloads. Import the classes with `import type`.
   listeners.
 - A subclass inherits the table. One with a table of its own lists every event,
   its parent's too.
+- The method is public, so other modules can call it too: its argument does not
+  prove that the event happened.
 
 `app.wrapHearers(wrap)` runs all these methods, and no other listener, through
 one function of the application, for example to give them a context of their own.

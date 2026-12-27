@@ -257,7 +257,9 @@ export class Emitter {
    */
   private __report(event: string, error: unknown): Promise<void> | undefined {
     const log = () => print(`[events] '${event}' listener error:`, error);
-    if (this.onError === undefined) {
+    // Called without `this`, which would hand the application this emitter.
+    const { onError } = this;
+    if (onError === undefined) {
       log();
       return;
     }
@@ -266,7 +268,7 @@ export class Emitter {
       print('[modulator] onListenerError handler failed:', fault);
     };
     try {
-      const out = this.onError(event, error) as unknown;
+      const out = onError(event, error) as unknown;
       if (isThenable(out)) return Promise.resolve(out).then(() => {}, failed);
     } catch (fault) {
       failed(fault);
