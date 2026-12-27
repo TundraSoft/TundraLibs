@@ -42,6 +42,7 @@ const pact = Pact.create({
         }
         : null,
   },
+  options: { ownerLimit: { tokens: false } },
 });
 
 /** Two resources on one path, so the adapter must pass the host too. */

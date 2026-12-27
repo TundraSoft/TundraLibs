@@ -323,10 +323,10 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
   refresh racing a logout cannot resurrect a deleted row — see [Hooks](Pact-Hooks.md). An `expires_at` sweep
   (cron `DELETE WHERE expires_at < now()`) keeps the table bounded; expiry
   is enforced by pact regardless.
-- **access_tokens** — grants are left out on purpose: computed per request
-  from `scopes` and the user's current grants, they follow the user. Deleting
-  a row revokes the token at the next request. The expiry sweep applies here
-  too.
+- **access_tokens** — grants are left out on purpose: `getAccessToken`
+  computes them from `scopes`, and pact limits them to what the user holds
+  now. Deleting a row revokes the token at the next request. The expiry
+  sweep applies here too.
 - **passkeys** — one row per registered authenticator; a user may hold
   several. `public_key` is a verification key, so this table needs no
   encryption. Deleting a row revokes the passkey (app management UI).

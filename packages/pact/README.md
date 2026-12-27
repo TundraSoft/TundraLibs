@@ -200,6 +200,11 @@ See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
   where to sign in and which scopes to ask for (RFC 6750, RFC 9728). The
   `getAccessToken` hook decides what each token may do. See
   [Accepting access tokens](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuthServer).
+- **Never more than the owner** — an access token can do only what its
+  person can do now, and `ownerLimit.keys` applies the same limit to API keys
+  and signing keys. An app that does not keep its users' permissions in pact
+  must set `ownerLimit.tokens` to `false`, or every token is allowed nothing.
+  See [Owner limit](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Security#owner-limit).
 - **Bound principals** — `authenticate` and `principalOf(id)` return a
   principal whose `hasPermission`/`assert` evaluate in memory, re-resolving
   only when stale or after a revocation call. Hand-built objects have no

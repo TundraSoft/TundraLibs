@@ -3,7 +3,8 @@
 Let an OAuth client, such as an MCP client, call your API for a person.
 pact finds the access token by its hash, checks that it was issued for the
 address being called, that it has not expired, and that the person is still
-active. What the token may do is the `grants` your hook returns.
+active. The token may do what the `grants` your hook returns allow, and never
+more than the person may do now.
 
 ![Deno](https://img.shields.io/badge/Deno-000000?logo=deno)
 ![Bun](https://img.shields.io/badge/Bun-f9f1e1?logo=bun)
@@ -21,12 +22,11 @@ active. What the token may do is the `grants` your hook returns.
 ## The hook
 
 `getAccessToken(id)` returns the stored record for the token's sha-256, with
-its `grants` computed there: from the scopes the person approved, and from
-what the person holds now. The [Storage](Pact-Storage.md) table keeps
-everything else.
+its `grants` computed there from the scopes the person approved. The
+[Storage](Pact-Storage.md) table keeps everything else.
 
 ```ts
-import { deserializeGrants, Pact, serializeGrants } from '@tundralibs/pact';
+import { Pact, serializeGrants } from '@tundralibs/pact';
 import type {
   PactStoredAccessToken,
   PactStoredUser,
@@ -52,15 +52,11 @@ export const pact = Pact.create({
     getUser: (query) => query.by === 'ID' ? db.userById(query.id) : null,
     getAccessToken: async (id) => {
       const token = await db.accessToken(id);
-      const person = token && await db.userById(token.userId);
-      if (!token || !person) return null;
-      const held = deserializeGrants(person.grants);
+      if (!token) return null;
       const grants: Record<string, bigint> = {};
       for (const scope of token.scopes) {
         for (const [module, mask] of Object.entries(SCOPES[scope] ?? {})) {
-          // The cap: never more than the person holds now.
-          grants[module] = (grants[module] ?? 0n) |
-            (mask & (held[module] ?? 0n));
+          grants[module] = (grants[module] ?? 0n) | mask;
         }
       }
       return { ...token, grants: serializeGrants(grants) };
@@ -69,17 +65,23 @@ export const pact = Pact.create({
 });
 ```
 
-> **Without that cap a token can do more than the person who approved it.**
-> pact does not read `scopes` and does not compare the token's grants with
-> the person's. A person who loses a permission keeps it through every
-> token whose grants you do not cap here.
+The hook does not look at the person's permissions. pact reads them through
+`getUser` or `getPrincipal` and limits the token to them on every use, so a
+person who loses a permission loses it through every token too. See
+[Owner limit](Pact-Security.md#owner-limit).
+
+> **If you do not keep people's permissions in pact, set
+> `options.ownerLimit.tokens` to `false`**, or every token is allowed nothing.
+> If you switch the limit off, a token can do more than the person who
+> approved it: pact does not read `scopes`, so limit `grants` in this hook.
 
 The rest of the contract:
 
 - Return `null` for an unknown or revoked token.
 - Leave `grants` out, or empty, and the token is allowed nothing. Grants
   that cannot be read throw `INVALID_GRANTS`.
-- Return the record's own `id`. A record with another id is refused.
+- Return the record's own `id` and its `userId`. A record with another id, or
+  with no person, is refused.
 - The hook runs on every request, and its answer is never cached.
 
 A token authenticates as itself, not as the person: `auth.via` is `'OAUTH'`,

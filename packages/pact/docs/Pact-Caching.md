@@ -75,6 +75,11 @@ is immediate; forget it and the change lands within the TTL. All four
 calls also bump the epoch that forces
 [bound principals](Pact-Security.md) to re-resolve at their next check.
 
+The [owner limit](Pact-Security.md#owner-limit) is worked out after the cache
+is read. A change to an owner's grants therefore reaches their keys and
+access tokens when the owner's `principal` entry expires, or at once with
+`invalidatePrincipal(ownerId)`; the keys' own entries can stay warm.
+
 ## What lands in the cache
 
 Values are encoded through a JSON-safe carrier (bigint masks and dates

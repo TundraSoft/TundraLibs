@@ -34,10 +34,11 @@ immediate.
 | `authenticate` `BASIC`                     | `getUser`                                                                                                                                                              |
 | `authenticate` `APIKEY` / `HMAC`           | `getApiKey`                                                                                                                                                            |
 | `authenticate` `SIGNATURE`                 | `getSigningKey`                                                                                                                                                        |
-| `authenticate` `OAUTH`                     | `getAccessToken`                                                                                                                                                       |
+| `authenticate` `OAUTH`                     | `getAccessToken`, and `getUser` or `getPrincipal` unless `ownerLimit.tokens` is `false` — checked at construction                                                      |
 | HMAC / SIGNATURE middleware, nonce signed  | `claimNonce` when more than one process runs (otherwise tracked per process)                                                                                           |
 | `issueApiKey` / `revokeApiKey`             | `saveApiKey` / `revokeApiKey`                                                                                                                                          |
 | `registerSigningKey` / `revokeSigningKey`  | `saveSigningKey` / `revokeSigningKey`                                                                                                                                  |
+| `assertWithinOwner`, `ownerLimit.keys`     | `getUser` or `getPrincipal`; for `ownerLimit.keys` checked at construction ([Security](Pact-Security.md#owner-limit))                                                  |
 | `logoutAll`                                | `deleteSessions`                                                                                                                                                       |
 | `setPassword` / password reset             | `setPassword` (+ `saveResetToken` / `consumeResetToken` for the reset flow)                                                                                            |
 | Custom password hashing (not PBKDF2)       | `hashPassword` + `verifyPassword`, together — checked at construction ([Security](Pact-Security.md#password-hashing))                                                  |
@@ -94,18 +95,19 @@ points:
 - **`getApiKey(keyId)`** returns the record with `secret` decrypted — see
   [How secrets are stored](#how-secrets-are-stored).
   The `grants` it returns are what the key may do. pact refuses a key whose
-  owner is inactive, but does not compare the key's grants with the
-  owner's: to cap a key at its owner's current grants, or suspend it with
-  its tenant, compute `grants` and `status` here. With an `apiKey` cache
-  TTL, changes apply when the cached entry expires.
+  owner is inactive, and with `ownerLimit.keys` on it also limits the key to
+  what its owner holds now ([Owner limit](Pact-Security.md#owner-limit)). To
+  suspend a key with its tenant, compute `status` here. With an `apiKey`
+  cache TTL, changes apply when the cached entry expires.
 - **`getSigningKey(keyId)`** returns the record `saveSigningKey` stored;
   `grants` and `status` work as for `getApiKey`, under the `signingKey`
   cache TTL. pact verifies with the stored `algorithm`, never one the
   request names.
 - **`getAccessToken(id)`** returns the OAuth access token whose sha-256 is
   `id`, or `null` for an unknown or revoked one. Compute `grants` here from
-  the token's scopes and the person's current grants: pact does not compare
-  the two. It is called on every request and never cached. See
+  the token's scopes; pact limits them to what the person holds now, unless
+  `ownerLimit.tokens` is off. It is called on every request and never cached.
+  See
   [Accepting access tokens](Pact-OAuthServer.md#the-hook).
 - **`revokeSigningKey(keyId)`** deletes the record or flips its status to
   an inactive one, as `revokeApiKey` does for API keys.

@@ -106,10 +106,10 @@ export type PactHooks<M extends string = string> = {
   /**
    * Fetch a stored API key by id with `secret` DECRYPTED (see
    * `PactStoredApiKey`). Return `null` for no match — never throw for
-   * absence. The returned `grants` are what the key may do; pact does not
-   * compare them with the owner's. A key whose owner is inactive is
-   * already refused, but to bound a key by its owner's current grants
-   * (or its tenant's status), compute `grants` / `status` here.
+   * absence. The returned `grants` are what the key may do. pact refuses a
+   * key whose owner is inactive, and with `ownerLimit.keys` on limits the
+   * rest to what the owner holds now. To suspend a key with its tenant,
+   * compute `status` here.
    */
   getApiKey?: (
     keyId: string,
@@ -120,8 +120,8 @@ export type PactHooks<M extends string = string> = {
   revokeSigningKey?: (keyId: string) => void | Promise<void>;
   /**
    * Fetch a stored signing key by id. Return `null` for no match — never
-   * throw for absence. As with {@link getApiKey}, the returned `grants`
-   * are what the key may do, and its owner's status is checked by pact.
+   * throw for absence. `grants`, `status` and the owner work as for
+   * {@link getApiKey}.
    */
   getSigningKey?: (
     keyId: string,
@@ -132,11 +132,11 @@ export type PactHooks<M extends string = string> = {
    * every request and never cached, so a revoked token fails on the next
    * request.
    *
-   * Compute `grants` here, from the token's scopes and what the person
-   * holds now: pact does not compare them with the person's, so without
-   * that cap a token can do more than the person who approved it. The
-   * person's status is checked by pact. A record whose `id` is not the one
-   * asked for is refused.
+   * Compute `grants` here from the token's scopes. pact checks the
+   * person's status and limits the token to what the person holds now; with
+   * `ownerLimit.tokens` off, limit `grants` here or a token can do more than
+   * the person who approved it. A record whose `id` is not the one asked
+   * for, or that has no `userId`, is refused.
    */
   getAccessToken?: (
     id: string,

@@ -11,6 +11,7 @@ where the trust boundaries sit.
 - [Bound principals](#bound-principals)
 - [HMAC requests](#hmac-requests)
 - [Public-key signed requests](#public-key-signed-requests)
+- [Owner limit](#owner-limit)
 - [OAuth access tokens](#oauth-access-tokens)
 - [TOTP](#totp)
 - [Magic links & email OTP](#magic-links--email-otp)
@@ -29,7 +30,7 @@ the shipped [middleware](../middleware/Pact-Middleware.md) does via
 | Codes                                                                                               | Response                                         |
 | --------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
 | `PACT_AUTH_FAILURE_CODES`: `INVALID_CREDENTIALS`, `NOT_ACTIVE`, `SESSION_EXPIRED`, `REFRESH_REUSED` | 401                                              |
-| `PERMISSION_DENIED`                                                                                 | 403                                              |
+| `PERMISSION_DENIED`, `GRANTS_EXCEED_OWNER`                                                          | 403                                              |
 | `USER_EXISTS`                                                                                       | 409                                              |
 | `ENCRYPTION_INVALID`                                                                                | 400                                              |
 | `MFA_LOCKED`                                                                                        | 429                                              |
@@ -126,6 +127,62 @@ unchanged; the differences:
 - **No response signature or JWE**: both need a secret shared with the
   server, and a signing key has none. Rely on TLS for the response.
 
+## Owner limit
+
+A key or access token acts for the user it belongs to. Under the owner limit
+it never does more than that user can: a check passes only when its own
+grants pass it and the owner's current grants do too. `principal.grants`
+shows what is left.
+
+| `options.ownerLimit` | Covers                    | Default |
+| -------------------- | ------------------------- | ------- |
+| `tokens`             | OAuth access tokens       | `true`  |
+| `keys`               | API keys and signing keys | `false` |
+
+- **If your users' permissions are not in pact, set `tokens: false`.** To
+  pact those users hold nothing, so every token would be allowed nothing.
+- **A key without a `userId` is a service key** and is never limited.
+- **The owner is read through `getPrincipal` or `getUser`.** Construction
+  throws `MISSING_HOOK` when a limit applies and neither exists. The status
+  check already loads the owner, so there is no extra hook call. The one
+  exception is a key your own `getPrincipal` answers for.
+- **A change to the owner** counts from the next request, or as
+  [Caching](Pact-Caching.md#invalidation-is-freshness) describes when
+  principals are cached.
+
+With `keys` on, `issueApiKey` and `registerSigningKey` throw
+`GRANTS_EXCEED_OWNER` for grants the owner does not hold, and save nothing.
+When you change a key's grants in your own storage, make the same check with
+`assertWithinOwner`, which works whatever `ownerLimit` says:
+
+```ts
+import { Pact, PactError } from '@tundralibs/pact';
+import type { PactStoredUser } from '@tundralibs/pact/types';
+
+declare const db: { userById(id: string): Promise<PactStoredUser | null> };
+
+const pact = Pact.create({
+  bits: { READ: 1n, EDIT: 2n },
+  modulePermissions: { Post: ['READ', 'EDIT'] },
+  hooks: {
+    getUser: (query) => query.by === 'ID' ? db.userById(query.id) : null,
+  },
+  options: { ownerLimit: { keys: true } },
+});
+
+try {
+  await pact.assertWithinOwner('user-1', { Post: 1n | 2n });
+} catch (error) {
+  if (error instanceof PactError && error.code === 'GRANTS_EXCEED_OWNER') {
+    console.log(error.context.excess); // { Post: ['EDIT'] } for a reader
+  }
+}
+```
+
+It reads the owner from your storage, never from the cache. A user who is
+missing or inactive holds nothing. A global grant covers every tenant, and a
+tenant's grant covers only that tenant.
+
 ## OAuth access tokens
 
 The OAUTH scheme looks an access token up by its sha-256 on every request
@@ -136,9 +193,9 @@ The OAUTH scheme looks an access token up by its sha-256 on every request
   resource of yours, is `INVALID_CREDENTIALS`.
 - **No mixing with sessions**: a session token never passes as an access
   token, nor the reverse. They come from different hooks.
-- **The cap is yours**: pact checks that the person is active, not that the
-  token's grants are within the person's. Compute them capped in
-  `getAccessToken`, or a token can do more than the person.
+- **Never more than the person**: the [owner limit](#owner-limit) is on for
+  tokens. If you switch it off, `getAccessToken` has to limit `grants`, or a
+  token can do more than the person.
 - **Expiry**: a request with an expired token is `SESSION_EXPIRED`. A
   principal held across requests can outlive the token by up to 60 seconds.
 

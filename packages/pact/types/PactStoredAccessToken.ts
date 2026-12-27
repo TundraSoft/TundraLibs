@@ -20,7 +20,8 @@ export type PactStoredAccessToken = {
   readonly expiresAt: Date;
   /**
    * Serialized per-module grants (see `serializeGrants`): what this token
-   * may do. Absent or empty means nothing is allowed.
+   * may do, within what the person may do (see `PactOptions.ownerLimit`).
+   * Absent or empty means nothing is allowed.
    */
   readonly grants?: string;
   /** App-owned bag, copied onto the principal. */

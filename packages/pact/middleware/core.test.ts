@@ -213,6 +213,33 @@ describe('createPactMiddleware', () => {
     });
   });
 
+  it('an API key on the Basic carrier is limited to its owner like any other', async () => {
+    const limited = Pact.create({
+      bits: { READ: 1n, EDIT: 2n },
+      modulePermissions: { Post: ['READ', 'EDIT'] },
+      hooks: {
+        getPrincipal: (id) =>
+          id === 'u1' ? { kind: 'USER', id, grants: { Post: 1n } } : null,
+        getApiKey: (id) => ({
+          id,
+          userId: 'u1',
+          status: 'ACTIVE',
+          secret: 's1',
+          grants: serializeGrants({ Post: 3n }),
+        }),
+      },
+      options: { ownerLimit: { keys: true } },
+    });
+    const core = createPactMiddleware(limited, {
+      basic: { credential: 'apiKey' },
+    });
+    const ok = await core.authenticate(
+      req({ authorization: `Basic ${btoa('k1:s1')}` }),
+    );
+    asserts.assert(ok.ok && ok.auth?.via === 'APIKEY');
+    asserts.assertEquals(ok.auth.principal.grants, { Post: 1n });
+  });
+
   it('schemes listing HMAC without an hmac block uses the defaults end to end', async () => {
     const core = createPactMiddleware(pact, { schemes: ['HMAC'] });
     asserts.assertStrictEquals(core.challenge, 'HMAC');

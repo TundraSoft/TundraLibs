@@ -448,6 +448,7 @@ describe('failureResponse', () => {
       ['SESSION_EXPIRED', 401, 'SESSION_EXPIRED'],
       ['REFRESH_REUSED', 401, 'REFRESH_REUSED'],
       ['PERMISSION_DENIED', 403, 'PERMISSION_DENIED'],
+      ['GRANTS_EXCEED_OWNER', 403, 'GRANTS_EXCEED_OWNER'],
       ['USER_EXISTS', 409, 'USER_EXISTS'],
       ['ENCRYPTION_INVALID', 400, 'ENCRYPTION_INVALID'],
       // Config/storage failures are 500 with the code hidden.

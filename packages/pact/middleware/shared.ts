@@ -466,10 +466,10 @@ export function signedCredential(
 /**
  * Map a thrown error to the HTTP response an auth boundary should send:
  * authentication failures (`PACT_AUTH_FAILURE_CODES`) are 401,
- * `PERMISSION_DENIED` is 403, `USER_EXISTS` is 409, `ENCRYPTION_INVALID`
- * is 400, `MFA_LOCKED` is 429, any other PactError is 500 with the code
- * hidden. Returns null for non-pact errors — the adapter rethrows those
- * to the framework's own error handling.
+ * `PERMISSION_DENIED` and `GRANTS_EXCEED_OWNER` are 403, `USER_EXISTS` is
+ * 409, `ENCRYPTION_INVALID` is 400, `MFA_LOCKED` is 429, any other PactError
+ * is 500 with the code hidden. Returns null for non-pact errors — the
+ * adapter rethrows those to the framework's own error handling.
  */
 export function failureResponse(
   error: unknown,
@@ -478,7 +478,9 @@ export function failureResponse(
   if (PACT_AUTH_FAILURE_CODES.has(error.code)) {
     return { status: 401, body: { error: error.code } };
   }
-  if (error.code === 'PERMISSION_DENIED') {
+  if (
+    error.code === 'PERMISSION_DENIED' || error.code === 'GRANTS_EXCEED_OWNER'
+  ) {
     return { status: 403, body: { error: error.code } };
   }
   if (error.code === 'USER_EXISTS') {

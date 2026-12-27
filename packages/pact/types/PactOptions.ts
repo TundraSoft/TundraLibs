@@ -81,6 +81,23 @@ export type PactOptions = {
    */
   passkeys?: PactPasskeyConfig | Readonly<Record<string, PactPasskeyConfig>>;
   /**
+   * Never let a key or token do more than the user it belongs to: a check
+   * passes only when its own grants and the owner's current grants both
+   * pass it. `tokens` covers OAuth access tokens, `keys` API keys and
+   * signing keys. A key without a `userId` is a service key and is not
+   * limited.
+   *
+   * The owner is read through `getPrincipal` or `getUser`, and one of them
+   * is required at construction where a limit applies. An app that does not
+   * keep its users' permissions in pact must set `tokens: false`, or every
+   * token is allowed nothing.
+   *
+   * With `keys` on, `issueApiKey` and `registerSigningKey` refuse grants
+   * the owner does not hold, as `Pact.assertWithinOwner` does.
+   * @default { keys: false, tokens: true }
+   */
+  ownerLimit?: { keys?: boolean; tokens?: boolean };
+  /**
    * PBKDF2 settings for new password hashes (register, `setPassword`,
    * reset, and the dummy hash that equalizes unknown-user timing).
    * Stored hashes record their own count, so changing this never breaks
