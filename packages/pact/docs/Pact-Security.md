@@ -186,7 +186,7 @@ tenant's grant covers only that tenant.
 ## OAuth access tokens
 
 The OAUTH scheme looks an access token up by its sha-256 on every request
-([Accepting access tokens](Pact-OAuthServer.md)):
+([Accepting access tokens](Pact-OAuthServer.md#accepting-access-tokens)):
 
 - **Audience**: a token is accepted only at the address it was issued for,
   compared exactly. One stolen from another service, or from another
@@ -198,6 +198,12 @@ The OAUTH scheme looks an access token up by its sha-256 on every request
   token can do more than the person.
 - **Expiry**: a request with an expired token is `SESSION_EXPIRED`. A
   principal held across requests can outlive the token by up to 60 seconds.
+
+Your own [sign-in server](Pact-OAuthServer.md#issuing-access-tokens) can be
+called by strangers. It accepts PKCE with S256 only, ends a connection when a
+used code or an old refresh token comes back, and answers only at addresses the
+client is known to have. The [consent page](Pact-OAuthServer.md#the-consent-page)
+is yours, and so is limiting how often its routes are called.
 
 ## TOTP
 
