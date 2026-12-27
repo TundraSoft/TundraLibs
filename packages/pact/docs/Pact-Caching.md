@@ -36,7 +36,8 @@ Four cache types exist — `principal` (resolved actors with grants),
 `apiKey` (API-key records), `signingKey` (signing-key records, public keys
 only), `session` (session records). A type without a TTL
 (or with `0`) gets no cache instance and always hits the hook; TTLs are
-minutes, fixed per entry, capped at 30 days.
+minutes, fixed per entry, capped at 30 days. OAuth access tokens are never
+cached: `getAccessToken` runs on every request.
 
 ## The instance name is the namespace
 

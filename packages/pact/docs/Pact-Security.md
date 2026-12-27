@@ -11,6 +11,7 @@ where the trust boundaries sit.
 - [Bound principals](#bound-principals)
 - [HMAC requests](#hmac-requests)
 - [Public-key signed requests](#public-key-signed-requests)
+- [OAuth access tokens](#oauth-access-tokens)
 - [TOTP](#totp)
 - [Magic links & email OTP](#magic-links--email-otp)
 - [Password hashing](#password-hashing)
@@ -69,7 +70,7 @@ than the day-long `verification.ttl`.
 model is "an object is a proof with a shelf life":
 
 - **Fresh** (within the freshness budget — the `principal` cache TTL, or
-  60 seconds uncached) a check is pure bit math, no I/O.
+  60 seconds uncached, which an access token always is) a check is pure bit math, no I/O.
 - **Stale**, or after `invalidatePrincipal`/`revokeApiKey`/
   `revokeSigningKey`/`clearCache` bump the revocation epoch, the object transparently re-resolves by its
   id and swaps its grants — a long-held reference (a WebSocket
@@ -124,6 +125,22 @@ unchanged; the differences:
   pact stores only the public key members.
 - **No response signature or JWE**: both need a secret shared with the
   server, and a signing key has none. Rely on TLS for the response.
+
+## OAuth access tokens
+
+The OAUTH scheme looks an access token up by its sha-256 on every request
+([Accepting access tokens](Pact-OAuthServer.md)):
+
+- **Audience**: a token is accepted only at the address it was issued for,
+  compared exactly. One stolen from another service, or from another
+  resource of yours, is `INVALID_CREDENTIALS`.
+- **No mixing with sessions**: a session token never passes as an access
+  token, nor the reverse. They come from different hooks.
+- **The cap is yours**: pact checks that the person is active, not that the
+  token's grants are within the person's. Compute them capped in
+  `getAccessToken`, or a token can do more than the person.
+- **Expiry**: a request with an expired token is `SESSION_EXPIRED`. A
+  principal held across requests can outlive the token by up to 60 seconds.
 
 ## TOTP
 
