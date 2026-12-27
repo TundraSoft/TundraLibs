@@ -14,6 +14,7 @@
     "jwt",
     "oauth2",
     "oidc",
+    "mcp",
     "rbac",
     "permissions",
     "sessions",
@@ -39,6 +40,7 @@
     "./middleware/hono": "./middleware/hono.ts",
     "./middleware/oak": "./middleware/oak.ts",
     "./oauth": "./oauth/mod.ts",
+    "./oauth/server": "./oauth/server/mod.ts",
     "./types": "./types/mod.ts"
   },
   "engines": {
