@@ -9,6 +9,7 @@ import { RedisConnection } from './RedisConnection.ts';
 import { EngineError } from '../../errors/mod.ts';
 import type { Connection } from '@tundralibs/compat';
 import { fakeServer, until, within } from '../../tests/fakeServer.ts';
+import { halfClosingServer } from '../../tests/halfClosingServer.ts';
 
 // Wave-note: emission/option accessors are protected now — tests reach
 // them through deliberate casts.
@@ -1913,5 +1914,70 @@ describe('drivers.RedisEngine - subscribe (offline)', () => {
       asserts.assertEquals(error.code, 'QUERY_TIMEOUT');
       await until(() => server.hungUp() === 1);
     }, { commandTimeoutMs: 100 });
+  });
+});
+
+describe('drivers.RedisEngine - releases a socket the server closed (offline)', () => {
+  /** Accepts HELLO, then ends its side on the first command. */
+  const serverThatCloses = () =>
+    halfClosingServer((chunk) =>
+      new TextDecoder().decode(chunk).includes('HELLO') ? '+OK\r\n' : null
+    );
+  const connectTo = (port: number) =>
+    new RedisEngine('redis-eof', {
+      host: '127.0.0.1',
+      port,
+      pool: { min: 0, max: 1 },
+    });
+
+  it('when the pool discards the connection', async () => {
+    const server = await serverThatCloses();
+    const engine = connectTo(server.port);
+    try {
+      const error = await asserts.assertRejects(
+        () => within(2000, engine.get('k')),
+        EngineError,
+      );
+      asserts.assertEquals(error.code, 'CONNECTION_LOST');
+      asserts.assertEquals(engine.poolStats.total, 0);
+      asserts.assertEquals(server.ended(), 1);
+      await until(() => server.released() === 1);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+
+  it('when a failed ping returned it to the pool and the engine disconnects', async () => {
+    const server = await serverThatCloses();
+    const engine = connectTo(server.port);
+    try {
+      await engine.connect();
+      asserts.assertEquals(await within(2000, engine.ping()), false);
+      asserts.assertEquals(engine.poolStats.idle, 1);
+      await engine.disconnect();
+      asserts.assertEquals(server.ended(), 1);
+      await until(() => server.released() === 1);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+
+  it('when the subscriber connection ends', async () => {
+    const server = await serverThatCloses();
+    const engine = connectTo(server.port);
+    try {
+      const error = await asserts.assertRejects(
+        () => within(2000, engine.subscribe('news', () => {})),
+        EngineError,
+      );
+      asserts.assertEquals(error.code, 'CONNECTION_LOST');
+      asserts.assertEquals(server.ended(), 1);
+      await until(() => server.released() === 1);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
   });
 });

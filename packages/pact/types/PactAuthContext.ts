@@ -1,4 +1,5 @@
 import type { PactBoundPrincipal } from './PactBoundPrincipal.ts';
+import type { PactStoredAccessToken } from './PactStoredAccessToken.ts';
 import type { PactStoredSession } from './PactStoredSession.ts';
 import type { PermissionBits } from './PermissionBits.ts';
 
@@ -16,7 +17,13 @@ export type PactAuthContext<
   B extends PermissionBits = PermissionBits,
 > = {
   readonly principal: PactBoundPrincipal<M, B>;
-  readonly via: 'APIKEY' | 'BASIC' | 'HMAC' | 'SESSION' | 'SIGNATURE';
+  readonly via:
+    | 'APIKEY'
+    | 'BASIC'
+    | 'HMAC'
+    | 'OAUTH'
+    | 'SESSION'
+    | 'SIGNATURE';
   /** The session id (token sha-256); present when `via` is 'SESSION'. */
   readonly sessionId?: string;
   /**
@@ -28,4 +35,6 @@ export type PactAuthContext<
    * stored by the hooks.
    */
   readonly session?: PactStoredSession;
+  /** The stored access-token record; present when `via` is 'OAUTH'. */
+  readonly token?: PactStoredAccessToken;
 };

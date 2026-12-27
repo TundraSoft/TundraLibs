@@ -2,10 +2,10 @@
 
 A suggested table structure that supports every pact capability — login,
 sessions and refresh families, API keys, HMAC, public-key request signing
-keys, password reset, MFA, OAuth sign-in, and grants. pact never reads your database directly; these tables
-are one proven way to back the [hooks](Pact-Hooks.md), sized so each hook
-is a single indexed query. Rename anything; the hook shapes are the only
-contract.
+keys, password reset, MFA, OAuth sign-in, OAuth access tokens, and grants.
+pact never reads your database directly; these tables are one proven way to
+back the [hooks](Pact-Hooks.md), sized so each hook is a single indexed
+query. Rename anything; the hook shapes are the only contract.
 
 ## Table of Contents
 
@@ -73,12 +73,26 @@ CREATE TABLE sessions (
 );
 CREATE INDEX sessions_user_id ON sessions (user_id);  -- deleteSessions(userId)
 
+CREATE TABLE access_tokens (                -- optional: OAuth clients calling your API
+  id             TEXT PRIMARY KEY,          -- sha-256 of the token
+  connection_id  TEXT NOT NULL,             -- the sign-in it came from
+  user_id        TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  client_id      TEXT NOT NULL,             -- the OAuth client that holds it
+  resource       TEXT NOT NULL,             -- the address it is for
+  scopes         JSON NOT NULL,             -- ['posts:read', ...]
+  expires_at     TIMESTAMP NOT NULL,
+  metadata       JSON,
+  created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX access_tokens_connection_id ON access_tokens (connection_id);  -- end one connection
+
 CREATE TABLE passkeys (
   id             TEXT PRIMARY KEY,          -- WebAuthn credential id, base64url
   user_id        TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   public_key     TEXT NOT NULL,             -- JWK JSON from registration; not secret
   algorithm      TEXT NOT NULL,             -- 'ES256', 'RS256', ... (6 values)
   sign_count     INTEGER NOT NULL,
+  rp_id          TEXT,                      -- rpId it was registered under; needed for several sites
   transports     JSON,                      -- ['internal', 'hybrid', ...]
   metadata       JSON,                      -- device label etc.
   created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -167,17 +181,32 @@ both directions. `created_at` columns are app-only; pact never reads them.
 | `rotated_at` | TIMESTAMP | NULL     | `.rotatedAt?` · `Date`                   | JWT strategy only; timestamps the last rotation for the grace window                                   |
 | `metadata`   | JSON      | NULL     | `.metadata?` · `Record<string, unknown>` | From `createSession(..., { metadata })`                                                                |
 
+### access_tokens
+
+| Column          | Type      | Null     | Hook field · TS type                     | Requirement                                                                           |
+| --------------- | --------- | -------- | ---------------------------------------- | ------------------------------------------------------------------------------------- |
+| `id`            | TEXT      | NOT NULL | `PactStoredAccessToken.id` · `string`    | Primary key; 64 hex chars (sha-256 of the token)                                      |
+| `connection_id` | TEXT      | NOT NULL | `.connectionId` · `string`               | Index it to end one connection; pact does not read it                                 |
+| `user_id`       | TEXT      | NOT NULL | `.userId` · `string`                     | FK; the token stops working while this user is inactive                               |
+| `client_id`     | TEXT      | NOT NULL | `.clientId` · `string`                   | App-owned; pact does not read it                                                      |
+| `resource`      | TEXT      | NOT NULL | `.resource` · `string`                   | Compared exactly with the address being called                                        |
+| `scopes`        | JSON      | NOT NULL | `.scopes` · `readonly string[]`          | What `getAccessToken` computes `grants` from; pact does not read it                   |
+| `expires_at`    | TIMESTAMP | NOT NULL | `.expiresAt` · `Date`                    | Absolute expiry; must round-trip as a `Date`                                          |
+| —               | —         | —        | `.grants?` · `string`                    | Not a column: `getAccessToken` computes it ([The hook](Pact-OAuthServer.md#the-hook)) |
+| `metadata`      | JSON      | NULL     | `.metadata?` · `Record<string, unknown>` | Copied onto the TOKEN principal                                                       |
+
 ### passkeys
 
-| Column       | Type    | Null     | Hook field · TS type                     | Requirement                                                                    |
-| ------------ | ------- | -------- | ---------------------------------------- | ------------------------------------------------------------------------------ |
-| `id`         | TEXT    | NOT NULL | `PactStoredPasskey.id` · `string`        | Primary key; base64url WebAuthn credential id, at most 1364 chars (1023 bytes) |
-| `user_id`    | TEXT    | NOT NULL | `.userId` · `string`                     | FK; index required — `getPasskeys(userId)` selects by it                       |
-| `public_key` | TEXT    | NOT NULL | `.publicKey` · `string`                  | JSON-serialized JWK, stored verbatim; verification key, not a secret           |
-| `algorithm`  | TEXT    | NOT NULL | `.algorithm` · `PactPasskeyAlgorithm`    | One of `ES256`, `ES384`, `ES512`, `RS256`, `RS384`, `RS512`                    |
-| `sign_count` | INTEGER | NOT NULL | `.signCount` · `number`                  | 0 to 2^32-1; write via `updatePasskeyCounter` guarded `WHERE sign_count < ?`   |
-| `transports` | JSON    | NULL     | `.transports?` · `readonly string[]`     | Echoed into `allowCredentials`; store what registration reported               |
-| `metadata`   | JSON    | NULL     | `.metadata?` · `Record<string, unknown>` | App-owned (device label etc.)                                                  |
+| Column       | Type    | Null     | Hook field · TS type                     | Requirement                                                                                                                            |
+| ------------ | ------- | -------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | TEXT    | NOT NULL | `PactStoredPasskey.id` · `string`        | Primary key; base64url WebAuthn credential id, at most 1364 chars (1023 bytes)                                                         |
+| `user_id`    | TEXT    | NOT NULL | `.userId` · `string`                     | FK; index required — `getPasskeys(userId)` selects by it                                                                               |
+| `public_key` | TEXT    | NOT NULL | `.publicKey` · `string`                  | JSON-serialized JWK, stored verbatim; verification key, not a secret                                                                   |
+| `algorithm`  | TEXT    | NOT NULL | `.algorithm` · `PactPasskeyAlgorithm`    | One of `ES256`, `ES384`, `ES512`, `RS256`, `RS384`, `RS512`                                                                            |
+| `sign_count` | INTEGER | NOT NULL | `.signCount` · `number`                  | 0 to 2^32-1; write via `updatePasskeyCounter` guarded `WHERE sign_count < ?`                                                           |
+| `rp_id`      | TEXT    | NULL     | `.rpId?` · `string`                      | Set when `options.passkeys` is a map of sites; there a row without it cannot sign in ([Several sites](Pact-Passkeys.md#several-sites)) |
+| `transports` | JSON    | NULL     | `.transports?` · `readonly string[]`     | Echoed into `allowCredentials`; store what registration reported                                                                       |
+| `metadata`   | JSON    | NULL     | `.metadata?` · `Record<string, unknown>` | App-owned (device label etc.)                                                                                                          |
 
 ### reset_tokens
 
@@ -258,6 +287,7 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
   deleteSessions: (userId) =>
     db.run('DELETE FROM sessions WHERE user_id = $1', [userId]),
   // getSigningKey: getApiKey over signing_keys, with nothing to decrypt.
+  // getAccessToken: worked out in "Accepting access tokens".
   // createUser, saveApiKey, revokeApiKey, saveSigningKey,
   // revokeSigningKey, setPassword,
   // saveResetToken, consumeResetToken, saveMagicLink, consumeMagicLink:
@@ -293,6 +323,10 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
   refresh racing a logout cannot resurrect a deleted row — see [Hooks](Pact-Hooks.md). An `expires_at` sweep
   (cron `DELETE WHERE expires_at < now()`) keeps the table bounded; expiry
   is enforced by pact regardless.
+- **access_tokens** — grants are left out on purpose: `getAccessToken`
+  computes them from `scopes`, and pact limits them to what the user holds
+  now. Deleting a row revokes the token at the next request. The expiry
+  sweep applies here too.
 - **passkeys** — one row per registered authenticator; a user may hold
   several. `public_key` is a verification key, so this table needs no
   encryption. Deleting a row revokes the passkey (app management UI).

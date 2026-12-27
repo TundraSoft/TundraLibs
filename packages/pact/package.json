@@ -1,7 +1,7 @@
 {
   "name": "@tundralibs/pact",
   "version": "0.16.0",
-  "description": "Permissions, Authentication, Control & Tokens — a transport-agnostic authentication & authorization toolkit: RBAC BigInt-bitmask permissions, JWT & opaque sessions with refresh-token rotation, passkeys (WebAuthn/FIDO2), four credential schemes (password, bearer, API keys, HMAC), TOTP MFA, an OAuth2/OIDC client, and drop-in middleware for express/fastify/oak/hono — all over flat bring-your-own-storage hooks",
+  "description": "Permissions, Authentication, Control & Tokens — a transport-agnostic authentication & authorization toolkit: RBAC BigInt-bitmask permissions, JWT & opaque sessions with refresh-token rotation, passkeys (WebAuthn/FIDO2), six credential schemes (password, bearer, API keys, HMAC, public-key signatures, OAuth access tokens), TOTP MFA, an OAuth2/OIDC client, and drop-in middleware for express/fastify/oak/hono — all over flat bring-your-own-storage hooks",
   "keywords": [
     "typescript",
     "deno",
@@ -14,6 +14,7 @@
     "jwt",
     "oauth2",
     "oidc",
+    "mcp",
     "rbac",
     "permissions",
     "sessions",
@@ -39,6 +40,7 @@
     "./middleware/hono": "./middleware/hono.ts",
     "./middleware/oak": "./middleware/oak.ts",
     "./oauth": "./oauth/mod.ts",
+    "./oauth/server": "./oauth/server/mod.ts",
     "./types": "./types/mod.ts"
   },
   "engines": {

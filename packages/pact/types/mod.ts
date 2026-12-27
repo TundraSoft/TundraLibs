@@ -38,6 +38,7 @@ export type { PactPasskeyRequestOptions } from './PactPasskeyRequestOptions.ts';
 export type { PactPrincipal } from './PactPrincipal.ts';
 export type { PactRequestSigningAlgorithm } from './PactRequestSigningAlgorithm.ts';
 export type { PactSessionSigningAlgorithm } from './PactSessionSigningAlgorithm.ts';
+export type { PactStoredAccessToken } from './PactStoredAccessToken.ts';
 export type { PactStoredApiKey } from './PactStoredApiKey.ts';
 export type { PactStoredMagicLink } from './PactStoredMagicLink.ts';
 export type { PactStoredPasskey } from './PactStoredPasskey.ts';

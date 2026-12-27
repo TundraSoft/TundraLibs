@@ -44,6 +44,7 @@ export type {
   PactPrincipal,
   PactRequestSigningAlgorithm,
   PactSessionSigningAlgorithm,
+  PactStoredAccessToken,
   PactStoredApiKey,
   PactStoredMagicLink,
   PactStoredPasskey,

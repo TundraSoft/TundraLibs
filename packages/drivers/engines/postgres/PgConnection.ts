@@ -101,7 +101,10 @@ export class PgConnection {
   private __buffer = new Uint8Array(8192);
   private __readOff = 0;
   private __writeOff = 0;
+  /** No further use of this connection. */
   private __closed = false;
+  /** The socket itself is closed; see {@link __release}. */
+  private __released = false;
   /** Set once the handshake reaches ReadyForQuery. */
   private __ready = false;
   /** Server-supplied parameters captured during startup. */
@@ -587,10 +590,22 @@ export class PgConnection {
     } catch {
       // socket may already be gone
     }
+    this.__release();
+  }
+
+  /**
+   * Mark the connection unusable and close its socket, once. A server that
+   * closed its side leaves this side open on Deno, so a connection found
+   * dead must be closed too, not only marked.
+   */
+  private __release(): void {
+    this.__closed = true;
+    if (this.__released) return;
+    this.__released = true;
     try {
       this.__conn.close();
     } catch {
-      // already closed
+      // already closed at the socket level
     }
   }
 
@@ -616,7 +631,10 @@ export class PgConnection {
       // clean EOF (null read below) and a transport error would silently
       // permanently poison the pool.
       this.__closed = true;
-      if (!this.__ready) throw e;
+      if (!this.__ready) {
+        this.__release();
+        throw e;
+      }
       // Bun and Node fail the write once the server has closed its end, so
       // its reason, usually already received, is still unread.
       const reason = await withDeadline(
@@ -624,11 +642,7 @@ export class PgConnection {
         this.__readCloseReason(),
         () => new Error('no close reason'),
       ).catch(() => undefined);
-      try {
-        this.__conn.close();
-      } catch {
-        // already closed
-      }
+      this.__release();
       throw reason ?? this.__lost(e);
     }
   }
@@ -673,16 +687,16 @@ export class PgConnection {
         chunk = await this.__conn.read();
       } catch (e) {
         // A rejected read (transport reset, timeout abort) — same reasoning as
-        // `__write`: mark closed so the poisoned connection fails validation
+        // `__write`: release it so the poisoned connection fails validation
         // and is destroyed rather than handed back out mid-protocol.
-        this.__closed = true;
+        this.__release();
         if (!this.__ready) throw e;
         // The request went out, so unlike a failed write the statement may
         // have run. The error does not say which; Drivers-Errors.md does.
         throw this.__lost(e);
       }
       if (chunk === null) {
-        this.__closed = true;
+        this.__release();
         // Same as a rejected read: the statement may have run.
         throw new EngineError('CONNECTION_LOST', {
           instanceId: this.__instanceId,
@@ -726,12 +740,7 @@ export class PgConnection {
   private __throwIfFatal(fields: Map<string, string>): void {
     const severity = fields.get('V') ?? fields.get('S');
     if (severity !== 'FATAL' && severity !== 'PANIC') return;
-    this.__closed = true;
-    try {
-      this.__conn.close();
-    } catch {
-      // the server has likely closed it already
-    }
+    this.__release();
     throw _toServerError(fields);
   }
 

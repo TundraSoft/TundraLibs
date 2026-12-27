@@ -1,8 +1,9 @@
 /**
  * @fileoverview Tests for the Pact engine: definition validation, id-based
  * authorization, opt-in caching, register/API-key sugar, login/sessions,
- * the credential seam, the five authenticate schemes, public-key signing
- * keys, JWT refresh rotation, events, MFA, and content signing.
+ * the credential seam, the six authenticate schemes, public-key signing
+ * keys, OAuth access tokens, the owner limit, JWT refresh rotation, events,
+ * MFA, and content signing.
  * @module
  */
 import * as asserts from '@std/asserts';
@@ -22,8 +23,11 @@ import { PactError } from './errors/mod.ts';
 import { deserializeGrants, serializeGrants } from './grants.ts';
 import type {
   PactOptions,
+  PactPasskeyAlgorithm,
+  PactPasskeyConfig,
   PactPrincipal,
   PactRequestSigningAlgorithm,
+  PactStoredAccessToken,
   PactStoredApiKey,
   PactStoredMagicLink,
   PactStoredPasskey,
@@ -2443,6 +2447,858 @@ describe('Pact signing keys', () => {
 });
 
 // =============================================================================
+// OAuth access tokens
+// =============================================================================
+
+describe('Pact access tokens', () => {
+  const RESOURCE = 'https://api.example.dev/mcp';
+  const store = makeStore();
+  store.seed('at-owner', 'at-owner@example.dev');
+  store.seed('at-editor', 'at-editor@example.dev', {
+    grants: serializeGrants({ Post: 3n }),
+  });
+  store.seed('at-locked', 'at-locked@example.dev', { status: 'LOCKED' });
+  const tokens = new Map<string, PactStoredAccessToken>();
+  const asked: string[] = [];
+  const hooks = {
+    ...store.hooks,
+    getAccessToken: (id: string) => {
+      asked.push(id);
+      return tokens.get(id) ?? null;
+    },
+  };
+  const pact = Pact.create({ ...BASE, hooks });
+  /** Every cache on: nothing about a token may come from one. */
+  const cached = Pact.create({
+    ...BASE,
+    hooks,
+    options: {
+      cache: { ttl: { principal: 60, apiKey: 60, session: 60 } },
+    },
+  });
+  /** Store a live token for `at-owner`, whose own grant is `{ Post: 1n }`. */
+  const issue = async (
+    token: string,
+    extra: Partial<PactStoredAccessToken> = {},
+  ): Promise<PactStoredAccessToken> => {
+    const id = await sha256(token);
+    const record: PactStoredAccessToken = {
+      id,
+      connectionId: 'connection-1',
+      userId: 'at-owner',
+      clientId: 'client-1',
+      resource: RESOURCE,
+      scopes: ['posts:read'],
+      expiresAt: new Date(Date.now() + 60_000),
+      grants: serializeGrants({ Post: 1n }),
+      ...extra,
+    };
+    tokens.set(id, record);
+    return record;
+  };
+  const present = (token: string, resource = RESOURCE, on = pact) =>
+    on.authenticate({ scheme: 'OAUTH', token, resource });
+
+  it('finds a token by its sha-256 and acts as the token, with the grants the hook gave it', async () => {
+    const record = await issue('at-hash', {
+      userId: 'at-editor',
+      grants: serializeGrants({ Post: 2n }),
+      metadata: { label: 'laptop' },
+    });
+    asked.length = 0;
+    const ctx = await present('at-hash');
+    asserts.assertEquals(asked, [await sha256('at-hash')]);
+    asserts.assertStrictEquals(ctx.via, 'OAUTH');
+    asserts.assertEquals(ctx.token, record);
+    asserts.assertStrictEquals(ctx.session, undefined);
+    asserts.assertStrictEquals(ctx.principal.kind, 'TOKEN');
+    asserts.assertStrictEquals(ctx.principal.id, record.id);
+    asserts.assertStrictEquals(ctx.principal.userId, 'at-editor');
+    asserts.assertEquals(ctx.principal.metadata, { label: 'laptop' });
+    asserts.assert(await ctx.principal.hasPermission('Post', 'EDIT'));
+    asserts.assertFalse(await ctx.principal.hasPermission('Post', 'READ'));
+  });
+
+  it('refuses a token for any address but its own, compared exactly', async () => {
+    await issue('at-address');
+    asserts.assertStrictEquals((await present('at-address')).via, 'OAUTH');
+    for (
+      const resource of [
+        'https://api.example.dev/mcp/',
+        'https://api.example.dev/MCP',
+        'https://API.example.dev/mcp',
+        'https://api.example.dev',
+        'https://other.example.dev/mcp',
+        '',
+      ]
+    ) {
+      await expectCode(present('at-address', resource), 'INVALID_CREDENTIALS');
+    }
+  });
+
+  it('reports an expired token as SESSION_EXPIRED and refuses an unreadable expiry', async () => {
+    await issue('at-expired', { expiresAt: new Date(Date.now() - 1) });
+    await expectCode(present('at-expired'), 'SESSION_EXPIRED');
+    for (const junk of [new Date(NaN), '2099-01-01 00:00:00', undefined]) {
+      await issue('at-junk', { expiresAt: junk as Date });
+      await expectCode(present('at-junk'), 'INVALID_CREDENTIALS');
+    }
+    // A record that went through JSON still reads.
+    await issue('at-iso', { expiresAt: '2099-01-01T00:00:00Z' as never });
+    asserts.assertStrictEquals((await present('at-iso')).via, 'OAUTH');
+  });
+
+  it('allows nothing when the record has no grants, and fails loudly on malformed ones', async () => {
+    for (const grants of [undefined, '', null]) {
+      await issue('at-none', { grants: grants as string | undefined });
+      const { principal } = await present('at-none');
+      asserts.assertEquals(principal.grants, {});
+      asserts.assertFalse(await principal.hasPermission('Post', 'READ'));
+    }
+    await issue('at-corrupt', { grants: '{"Post":-1}' });
+    const error = await expectCode(present('at-corrupt'), 'INVALID_GRANTS');
+    asserts.assertStringIncludes(error.message, 'access token');
+  });
+
+  it('refuses a token whose person is inactive or gone', async () => {
+    await issue('at-locked', { userId: 'at-locked' });
+    const locked = await expectCode(present('at-locked'), 'NOT_ACTIVE');
+    asserts.assertStringIncludes(locked.message, "'LOCKED'");
+    await issue('at-orphan', { userId: 'nobody' });
+    await expectCode(present('at-orphan'), 'INVALID_CREDENTIALS');
+  });
+
+  it('asks the hook on every request, so a revoked token fails on the next one whatever is cached', async () => {
+    const { id } = await issue('at-revoked');
+    asked.length = 0;
+    await present('at-revoked', RESOURCE, cached);
+    await present('at-revoked', RESOURCE, cached);
+    asserts.assertEquals(asked, [id, id]);
+    tokens.delete(id);
+    await expectCode(
+      present('at-revoked', RESOURCE, cached),
+      'INVALID_CREDENTIALS',
+    );
+  });
+
+  it('never takes a session token for an access token, nor the reverse', async () => {
+    await issue('at-crossed');
+    const { session } = await cached.createSession('at-owner');
+    // Both warm in whatever cache could confuse them.
+    await present('at-crossed', RESOURCE, cached);
+    await cached.authenticate({ scheme: 'BEARER', token: session.token });
+    await expectCode(
+      present(session.token, RESOURCE, cached),
+      'INVALID_CREDENTIALS',
+    );
+    await expectCode(
+      cached.authenticate({ scheme: 'BEARER', token: 'at-crossed' }),
+      'INVALID_CREDENTIALS',
+    );
+  });
+
+  it('refuses a record the hook returned for another id', async () => {
+    // Its principal would re-resolve by that id: here, as the person.
+    const record = await issue('at-mixed-up');
+    const wrong = Pact.create({
+      ...BASE,
+      hooks: {
+        ...store.hooks,
+        getAccessToken: () => ({ ...record, id: 'at-owner' }),
+      },
+    });
+    await expectCode(
+      present('at-mixed-up', RESOURCE, wrong),
+      'INVALID_CREDENTIALS',
+    );
+  });
+
+  it('needs the hook, refuses an empty token or address, and reports a refusal as OAUTH', async () => {
+    const bare = Pact.create({ ...BASE, hooks: store.hooks });
+    await expectCode(present('at-x', RESOURCE, bare), 'MISSING_HOOK');
+    const refused: string[][] = [];
+    const watched = Pact.create({
+      ...BASE,
+      hooks,
+      options: {
+        _onauthenticateFailed: (scheme: string, code: string) => {
+          refused.push([scheme, code]);
+        },
+      },
+    });
+    await issue('at-no-address', { resource: '' });
+    const cases = [['', RESOURCE], ['at-no-address', ''], ['at-x', RESOURCE]];
+    for (const [token, resource] of cases) {
+      await expectCode(
+        present(token!, resource, watched),
+        'INVALID_CREDENTIALS',
+      );
+    }
+    asserts.assertEquals(refused, [
+      ['OAUTH', 'INVALID_CREDENTIALS'],
+      ['OAUTH', 'INVALID_CREDENTIALS'],
+      ['OAUTH', 'INVALID_CREDENTIALS'],
+    ]);
+  });
+
+  it('resolves a token by id through the hook each time, never from the principal cache', async () => {
+    const batched = Pact.create({
+      ...BASE,
+      hooks: {
+        ...hooks,
+        getPrincipal: (id: string): PactPrincipal<'Post'> | null =>
+          id === 'at-owner' ? { kind: 'USER', id, grants: {} } : null,
+        getPrincipals: () => [],
+      },
+      options: { cache: { ttl: { principal: 60 } } },
+    });
+    const { id } = await issue('at-by-id');
+    const batch = async () => (await batched.principalsOf([id])).get(id);
+    asserts.assertStrictEquals((await cached.principalOf(id))?.kind, 'TOKEN');
+    asserts.assertStrictEquals((await batch())?.kind, 'TOKEN');
+    asserts.assert(await cached.hasPermission(id, 'Post', 'READ'));
+    tokens.delete(id);
+    asserts.assertStrictEquals(await cached.principalOf(id), null);
+    asserts.assertStrictEquals(await batch(), null);
+    asserts.assertFalse(await cached.hasPermission(id, 'Post', 'READ'));
+  });
+});
+
+// =============================================================================
+// Owner limit
+// =============================================================================
+
+describe('Pact owner limit', () => {
+  type Mods = 'Post' | 'Billing';
+  type Grants = Record<string, bigint>;
+  const RESOURCE = 'https://api.example.dev/mcp';
+  const ALL_CACHES = { principal: 60, apiKey: 60, signingKey: 60 };
+
+  /**
+   * One store behind every hook a key or token goes through. `kl` (an API
+   * key), `sl` (a signing key) and the token `tl` belong to `owner` and
+   * carry READ, EDIT and DELETE on Post; `owner` holds READ.
+   */
+  const makeWorld = async () => {
+    const people = new Map<string, Grants>([['owner', { Post: 1n }]]);
+    const own = { Post: 7n };
+    const { publicKey, privateKey } = await signingPair('ES256');
+    const keys = new Map<string, PactStoredApiKey>();
+    const signingKeys = new Map<string, PactStoredSigningKey>();
+    const tokenId = await sha256('tl');
+    const base = { userId: 'owner', status: 'ACTIVE' };
+    const grants = serializeGrants(own);
+    keys.set('kl', { ...base, id: 'kl', secret: 'shh', grants });
+    signingKeys.set('sl', {
+      ...base,
+      id: 'sl',
+      publicKey: JSON.stringify(publicKey),
+      algorithm: 'ES256',
+      grants,
+    });
+    const token: PactStoredAccessToken = {
+      id: tokenId,
+      connectionId: 'c1',
+      userId: 'owner',
+      clientId: 'app',
+      resource: RESOURCE,
+      scopes: [],
+      expiresAt: new Date(Date.now() + 3_600_000),
+      grants,
+    };
+    const calls: string[] = [];
+    const count =
+      <A extends unknown[], R>(name: string, fn: (...a: A) => R) =>
+      (...args: A): R => {
+        calls.push(`${name} ${JSON.stringify(args)}`);
+        return fn(...args);
+      };
+    const hooks = {
+      getUser: count('getUser', (q: { by: string; id?: string }) => {
+        const held = people.get(q.id ?? '');
+        return held === undefined
+          ? null
+          : { id: q.id!, status: 'ACTIVE', grants: serializeGrants(held) };
+      }),
+      getApiKey: count('getApiKey', (id: string) => keys.get(id) ?? null),
+      saveApiKey: (key: PactStoredApiKey) => {
+        keys.set(key.id, key);
+      },
+      getSigningKey: count(
+        'getSigningKey',
+        (id: string) => signingKeys.get(id) ?? null,
+      ),
+      saveSigningKey: (key: PactStoredSigningKey) => {
+        signingKeys.set(key.id, key);
+      },
+      getAccessToken: count(
+        'getAccessToken',
+        (id: string) => id === tokenId ? token : null,
+      ),
+    };
+    const make = (
+      ownerLimit: PactOptions['ownerLimit'],
+      ttl: Record<string, number> = {},
+    ) =>
+      Pact.create({ ...BASE, hooks, options: { ownerLimit, cache: { ttl } } });
+    const signature = await signAs('ES256', 'body', privateKey);
+    const schemes = {
+      APIKEY: { scheme: 'APIKEY', keyId: 'kl', secret: 'shh' },
+      HMAC: {
+        scheme: 'HMAC',
+        keyId: 'kl',
+        payload: 'body',
+        signature: await signHMAC('body', 'shh'),
+      },
+      SIGNATURE: {
+        scheme: 'SIGNATURE',
+        keyId: 'sl',
+        payload: 'body',
+        signature,
+      },
+      OAUTH: { scheme: 'OAUTH', token: 'tl', resource: RESOURCE },
+    } as const;
+    return { people, keys, signingKeys, token, calls, hooks, make, schemes };
+  };
+  const ON = { keys: true, tokens: true };
+  const OFF = { keys: false, tokens: false };
+
+  it('answers exactly when the key alone and its owner alone both would', async () => {
+    let seed = 20261227;
+    const random = (n: number): number => {
+      // Numerical Recipes' LCG: the same pairs on every run and runtime.
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * n);
+    };
+    const pool = [
+      'Post',
+      '::Post',
+      'acme::Post',
+      'beta::Post',
+      'Billing',
+      '::Billing',
+      'acme::Billing',
+      'a::b::Post',
+      'acme::Undeclared',
+      'constructor',
+    ];
+    const generate = (): Grants => {
+      const grants: Grants = {};
+      for (const key of pool) {
+        // Bits 8 and 16 are not in the catalog.
+        if (random(2) === 0) grants[key] = BigInt(random(32) - 6);
+      }
+      return grants;
+    };
+    let held: Record<string, PactPrincipal<Mods>> = {};
+    const hooks = { getPrincipal: (id: string) => held[id] ?? null };
+    const alone = Pact.create({ ...BASE, hooks });
+    const limited = Pact.create({
+      ...BASE,
+      hooks,
+      options: { ownerLimit: { keys: true } },
+    });
+    const checks: [string, 'READ' | 'EDIT' | 'DELETE'][] = [];
+    for (const tenant of ['', '::', 'acme::', 'beta::', 'other::', 'a::b::']) {
+      checks.push([`${tenant}Billing`, 'READ']);
+      for (const permission of ['READ', 'EDIT', 'DELETE'] as const) {
+        checks.push([`${tenant}Post`, permission]);
+      }
+    }
+    const seen = { both: 0, keyOnly: 0, ownerOnly: 0 };
+    for (let i = 0; i < 400; i++) {
+      held = {
+        owner: { kind: 'USER', id: 'owner', grants: generate() },
+        key: { kind: 'APIKEY', id: 'key', userId: 'owner', grants: generate() },
+      };
+      const key = (await alone.principalOf('key'))!;
+      const owner = (await alone.principalOf('owner'))!;
+      const actual = (await limited.principalOf('key'))!;
+      for (const [module, permission] of checks) {
+        const at = module as Mods;
+        const byKey = await key.hasPermission(at, permission);
+        const byOwner = await owner.hasPermission(at, permission);
+        if (byKey && byOwner) seen.both++;
+        else if (byKey) seen.keyOnly++;
+        else if (byOwner) seen.ownerOnly++;
+        asserts.assertStrictEquals(
+          await actual.hasPermission(at, permission),
+          byKey && byOwner,
+          `pair ${i}: ${permission} in ${module}`,
+        );
+      }
+    }
+    // Every outcome came up often, so agreement means something.
+    for (const [outcome, times] of Object.entries(seen)) {
+      asserts.assert(times > 500, `${outcome}: ${times}`);
+    }
+  });
+
+  it('shows what is left once per module and tenant', async () => {
+    const rows: Record<string, PactPrincipal<Mods>> = {
+      owner: {
+        kind: 'USER',
+        id: 'owner',
+        grants: { Post: 1n, 'acme::Post': 4n, 'beta::Post': 2n, Billing: 1n },
+      },
+      key: {
+        kind: 'APIKEY',
+        id: 'key',
+        userId: 'owner',
+        grants: { '::Post': 3n, 'acme::Post': 4n, 'a::b::Post': 7n },
+        metadata: { label: 'ci' },
+      },
+    };
+    const pact = Pact.create({
+      ...BASE,
+      hooks: { getPrincipal: (id: string) => rows[id] ?? null },
+      options: { ownerLimit: { keys: true } },
+    });
+    const key = (await pact.principalOf('key'))!;
+    asserts.assertEquals(key.grants, {
+      Post: 1n,
+      'acme::Post': 5n,
+      'beta::Post': 3n,
+    });
+    asserts.assertEquals(key.metadata, { label: 'ci' });
+  });
+
+  it('limits every way a key or token principal is handed out, cold and warm', async () => {
+    for (const ttl of [{}, ALL_CACHES]) {
+      const { make, schemes, token, keys } = await makeWorld();
+      const pact = make(ON, ttl);
+      const limited = { Post: 1n };
+      for (const credential of Object.values(schemes)) {
+        for (const pass of ['cold', 'warm']) {
+          const at = `${credential.scheme} ${pass}`;
+          const ctx = await pact.authenticate(credential);
+          asserts.assertEquals(ctx.principal.grants, limited, at);
+          const { id } = ctx.principal;
+          asserts.assertEquals(
+            (await pact.principalOf(id))?.grants,
+            limited,
+            at,
+          );
+          const listed = await pact.principalsOf([id, 'owner']);
+          asserts.assertEquals(listed.get(id)?.grants, limited, at);
+          asserts.assert(await pact.hasPermission(id, 'Post', 'READ'), at);
+          asserts.assertFalse(await pact.hasPermission(id, 'Post', 'EDIT'), at);
+          await pact.assert(id, 'Post', 'READ');
+          await expectCode(
+            pact.assert(id, 'Post', 'EDIT'),
+            'PERMISSION_DENIED',
+          );
+        }
+      }
+      // The records keep what the hooks returned.
+      const oauth = await pact.authenticate(schemes.OAUTH);
+      asserts.assertStrictEquals(oauth.token, token);
+      asserts.assertStrictEquals(token.grants, serializeGrants({ Post: 7n }));
+      asserts.assertStrictEquals(keys.get('kl')!.grants, token.grants);
+    }
+  });
+
+  it('limits the getPrincipals path, and keys and tokens the app answers itself', async () => {
+    for (const ttl of [{}, ALL_CACHES]) {
+      const { hooks, token } = await makeWorld();
+      const rows: Record<string, PactPrincipal<Mods>> = {
+        owner: { kind: 'USER', id: 'owner', grants: { Post: 1n } },
+        app: {
+          kind: 'APIKEY',
+          id: 'app',
+          userId: 'owner',
+          grants: { Post: 7n },
+        },
+        tok: {
+          kind: 'TOKEN',
+          id: 'tok',
+          userId: 'owner',
+          grants: { Post: 7n },
+        },
+        service: { kind: 'APIKEY', id: 'service', grants: { Post: 7n } },
+      };
+      const batched = Pact.create({
+        ...BASE,
+        hooks: {
+          ...hooks,
+          getPrincipal: (id: string) => rows[id] ?? null,
+          getPrincipals: (ids: readonly string[]) =>
+            ids.flatMap((id) => rows[id] ?? []),
+        },
+        options: { ownerLimit: ON, cache: { ttl } },
+      });
+      const ids = ['kl', 'sl', token.id, 'app', 'tok', 'owner', 'service'];
+      for (const pass of ['cold', 'warm']) {
+        const list = await batched.principalsOf(ids);
+        for (const id of ids) {
+          const expected = { Post: id === 'service' ? 7n : 1n };
+          asserts.assertEquals(list.get(id)?.grants, expected, `${id} ${pass}`);
+          asserts.assertEquals(
+            (await batched.principalOf(id))?.grants,
+            expected,
+            `${id} ${pass} alone`,
+          );
+        }
+      }
+    }
+  });
+
+  it('asks the hooks for nothing more than without the limit', async () => {
+    for (const ttl of [{}, ALL_CACHES]) {
+      const { make, calls, schemes } = await makeWorld();
+      const on = make(ON, ttl);
+      const off = make(OFF, ttl);
+      for (const credential of Object.values(schemes)) {
+        const run = async (pact: typeof on): Promise<string[]> => {
+          await pact.clearCache();
+          calls.length = 0;
+          for (let i = 0; i < 2; i++) {
+            const { principal } = await pact.authenticate(credential);
+            await pact.hasPermission(principal.id, 'Post', 'READ');
+            await pact.principalsOf([principal.id]);
+          }
+          return calls.toSorted();
+        };
+        const without = await run(off);
+        asserts.assert(without.length > 0);
+        asserts.assertEquals(await run(on), without, credential.scheme);
+      }
+    }
+  });
+
+  it('finds the owner of a listed key in the same getPrincipals answer', async () => {
+    const { hooks, calls } = await makeWorld();
+    const pact = Pact.create({
+      ...BASE,
+      hooks: {
+        ...hooks,
+        getPrincipal: (id: string) => {
+          calls.push(`getPrincipal ${id}`);
+          return id === 'owner'
+            ? { kind: 'USER' as const, id, grants: { Post: 1n } }
+            : null;
+        },
+        getPrincipals: (ids: readonly string[]) => {
+          calls.push(`getPrincipals ${ids}`);
+          return ids.includes('owner')
+            ? [{ kind: 'USER' as const, id: 'owner', grants: { Post: 1n } }]
+            : [];
+        },
+      },
+      options: { ownerLimit: ON, cache: { ttl: ALL_CACHES } },
+    });
+    const list = async () => {
+      calls.length = 0;
+      const found = await pact.principalsOf(['kl', 'owner']);
+      asserts.assertEquals(found.get('kl')?.grants, { Post: 1n });
+      return calls.map((call) => call.split(' ')[0]);
+    };
+    asserts.assertEquals(await list(), ['getPrincipals', 'getApiKey']);
+    asserts.assertEquals(await list(), []);
+    // The key's entry is warm, its owner's is not.
+    await pact.invalidatePrincipal('owner');
+    asserts.assertEquals(await list(), ['getPrincipals']);
+  });
+
+  it('follows the owner: a loss reaches the next request, a gain adds nothing', async () => {
+    const { make, people, schemes } = await makeWorld();
+    const pact = make(ON);
+    for (const credential of Object.values(schemes)) {
+      const grants = async () =>
+        (await pact.authenticate(credential)).principal.grants;
+      people.set('owner', { Post: 3n });
+      asserts.assertEquals(await grants(), { Post: 3n });
+      people.set('owner', { Billing: 1n });
+      asserts.assertEquals(await grants(), {});
+      people.set('owner', { Post: 15n, Billing: 1n });
+      asserts.assertEquals(await grants(), { Post: 7n });
+    }
+  });
+
+  it('reaches a warm key entry and a held principal through invalidatePrincipal(owner)', async () => {
+    const { make, people, calls, schemes } = await makeWorld();
+    const pact = make(ON, ALL_CACHES);
+    for (const credential of Object.values(schemes)) {
+      // Resolved first while the owner holds less than the key: were that
+      // result cached, the owner's gain would never reach it.
+      people.set('owner', { Post: 1n });
+      await pact.clearCache();
+      const { principal: held } = await pact.authenticate(credential);
+      const can = async () => [
+        await held.hasPermission('Post', 'EDIT'),
+        await pact.hasPermission(held.id, 'Post', 'EDIT'),
+      ];
+      asserts.assertEquals(await can(), [false, false]);
+      const changes = [[7n, true], [1n, false], [7n, true]] as const;
+      for (const [mask, expected] of changes) {
+        people.set('owner', { Post: mask });
+        await pact.invalidatePrincipal('owner');
+        calls.length = 0;
+        asserts.assertEquals(
+          await can(),
+          [expected, expected],
+          `${credential.scheme} ${mask}`,
+        );
+        if (credential.scheme !== 'OAUTH') {
+          // The key itself came from the cache, unlimited.
+          asserts.assertEquals(calls, ['getUser [{"by":"ID","id":"owner"}]']);
+        }
+      }
+    }
+  });
+
+  it('leaves service keys alone, and changes nothing where it is off', async () => {
+    const { make, keys, schemes } = await makeWorld();
+    const { userId: _, ...service } = keys.get('kl')!;
+    keys.set('ks', { ...service, id: 'ks' });
+    const asService = { scheme: 'APIKEY', keyId: 'ks', secret: 'shh' } as const;
+    const grants = async (
+      limits: PactOptions['ownerLimit'],
+      credential: Parameters<Pact<typeof BASE.bits, Mods>['authenticate']>[0],
+    ) => (await make(limits).authenticate(credential)).principal.grants;
+    asserts.assertEquals(await grants(ON, asService), { Post: 7n });
+    // Tokens are limited unless switched off, keys only when switched on.
+    const { APIKEY, SIGNATURE, OAUTH } = schemes;
+    for (const limits of [undefined, {}, { tokens: undefined }]) {
+      asserts.assertEquals(await grants(limits, APIKEY), { Post: 7n });
+      asserts.assertEquals(await grants(limits, SIGNATURE), { Post: 7n });
+      asserts.assertEquals(await grants(limits, OAUTH), { Post: 1n });
+    }
+    asserts.assertEquals(await grants({ tokens: false }, OAUTH), { Post: 7n });
+    asserts.assertEquals(
+      await grants({ keys: true, tokens: false }, OAUTH),
+      { Post: 7n },
+    );
+    // A key the app's own getPrincipal answers was never checked for an owner.
+    const answered = {
+      kind: 'APIKEY' as const,
+      id: 'app',
+      userId: 'gone',
+      grants: { Post: 7n },
+    };
+    for (const [ownerKeys, expected] of [[false, 7n], [true, undefined]]) {
+      const pact = Pact.create({
+        ...BASE,
+        hooks: { getPrincipal: (id: string) => id === 'app' ? answered : null },
+        options: { ownerLimit: { keys: ownerKeys as boolean } },
+      });
+      asserts.assertStrictEquals(
+        (await pact.principalOf('app'))?.grants.Post,
+        expected,
+      );
+    }
+  });
+
+  it('refuses a token record that names no person', async () => {
+    const { make, token, schemes } = await makeWorld();
+    for (const limits of [ON, OFF]) {
+      const pact = make(limits);
+      for (const userId of [undefined, null, '']) {
+        // A row whose user column the hook forgot to map.
+        Object.assign(token, { userId });
+        await expectCode(
+          pact.authenticate(schemes.OAUTH),
+          'INVALID_CREDENTIALS',
+        );
+        asserts.assertStrictEquals(await pact.principalOf(token.id), null);
+      }
+    }
+  });
+
+  it('takes only a person for an owner', async () => {
+    // Its own owner is not consulted, so a key cannot vouch for another.
+    const rows: Record<string, PactPrincipal<Mods>> = {
+      wide: {
+        kind: 'APIKEY',
+        id: 'wide',
+        userId: 'nobody',
+        grants: { Post: 7n },
+      },
+      loop: {
+        kind: 'APIKEY',
+        id: 'loop',
+        userId: 'loop',
+        grants: { Post: 7n },
+      },
+      key: { kind: 'APIKEY', id: 'key', userId: 'wide', grants: { Post: 7n } },
+    };
+    for (const ttl of [{}, { principal: 60 }]) {
+      const pact = Pact.create({
+        ...BASE,
+        hooks: { getPrincipal: (id: string) => rows[id] ?? null },
+        options: { ownerLimit: ON, cache: { ttl } },
+      });
+      for (const id of ['wide', 'loop', 'key', 'key']) {
+        asserts.assertStrictEquals(await pact.principalOf(id), null, id);
+      }
+      await expectCode(
+        pact.assertWithinOwner('wide', { Post: 1n }),
+        'GRANTS_EXCEED_OWNER',
+      );
+    }
+  });
+
+  it('refuses at construction a limit that cannot read the owner, and a value that is not a boolean', () => {
+    const getAccessToken = () => null;
+    const refused = [
+      { options: { ownerLimit: { keys: true } } },
+      { hooks: { getAccessToken } },
+      { hooks: { getAccessToken }, options: { ownerLimit: { tokens: true } } },
+      {
+        hooks: { getAccessToken },
+        options: { ownerLimit: { tokens: undefined } },
+      },
+    ];
+    for (const definition of refused) {
+      const error = expectThrowCode(
+        () => Pact.create({ ...BASE, ...definition }),
+        'MISSING_HOOK',
+      );
+      asserts.assertStringIncludes(error.message, 'ownerLimit');
+    }
+    for (
+      const definition of [
+        { hooks: { getAccessToken }, options: { ownerLimit: OFF } },
+        { hooks: { getAccessToken, getUser: () => null } },
+        { hooks: { getPrincipal: () => null }, options: { ownerLimit: ON } },
+        { hooks: { getApiKey: () => null } },
+      ]
+    ) {
+      Pact.create({ ...BASE, ...definition });
+    }
+    for (const junk of [null, true, [], { keys: 'false' }, { tokens: 0 }]) {
+      expectThrowCode(
+        () =>
+          Pact.create({
+            ...BASE,
+            hooks: { getUser: () => null },
+            options: { ownerLimit: junk as never },
+          }),
+        'INVALID_OPTION',
+      );
+    }
+  });
+
+  it('assertWithinOwner names each grant the owner does not cover', async () => {
+    const { make, people } = await makeWorld();
+    // It works whatever the limit says, and never from the cache.
+    const pact = make(OFF, ALL_CACHES);
+    people.set('owner', { '::Post': 1n, 'acme::Post': 2n, Billing: 8n });
+    await pact.principalOf('owner');
+    const excess = async (
+      grants: Record<string, bigint>,
+      userId = 'owner',
+    ): Promise<unknown> => {
+      try {
+        await pact.assertWithinOwner(userId, grants as Record<Mods, bigint>);
+        return null;
+      } catch (error) {
+        asserts.assert(error instanceof PactError);
+        asserts.assertStrictEquals(error.code, 'GRANTS_EXCEED_OWNER');
+        asserts.assertStrictEquals(error.context.userId, userId);
+        return error.context.excess;
+      }
+    };
+    const cases: [Record<string, bigint>, unknown][] = [
+      [{}, null],
+      [{ Post: 1n, '::Post': 1n, 'other::Post': 1n }, null],
+      [{ 'acme::Post': 3n }, null],
+      // A tenant grant covers neither the global one nor another tenant.
+      [{ Post: 3n }, { Post: ['EDIT'] }],
+      [{ '::Post': 2n }, { '::Post': ['EDIT'] }],
+      [{ 'other::Post': 7n }, { 'other::Post': ['EDIT', 'DELETE'] }],
+      // Bits no permission names.
+      [{ Billing: 8n }, null],
+      [{ Billing: 25n, Post: 1n }, { Billing: ['READ', '0x10'] }],
+      // Nothing is held in a module that is not declared, or not a key.
+      [{ Undeclared: 1n }, { Undeclared: ['READ'] }],
+      [{ constructor: 4n }, { constructor: ['DELETE'] }],
+      [{ 'a::b::Post': 3n }, { 'a::b::Post': ['EDIT'] }],
+      [JSON.parse('{"__proto__":1}', (k, v) => k === '' ? v : 1n), {
+        ['__proto__']: ['READ'],
+      }],
+      // As in a check, a negative mask is nothing.
+      [{ Post: -1n }, null],
+    ];
+    for (const [grants, expected] of cases) {
+      asserts.assertEquals(
+        await excess(grants),
+        expected,
+        Object.keys(grants).join(),
+      );
+    }
+    // A person who is gone holds nothing, and so does an id that is none.
+    asserts.assertEquals(await excess({ Post: 1n }, 'gone'), {
+      Post: ['READ'],
+    });
+    asserts.assertEquals(await excess({}, 'gone'), null);
+    people.set(' owner', { Post: 1n });
+    asserts.assertEquals(await excess({ Post: 1n }, ' owner'), {
+      Post: ['READ'],
+    });
+    // Read again: nothing here came from the warm entry.
+    people.set('owner', {});
+    asserts.assertEquals(await excess({ Post: 1n }), { Post: ['READ'] });
+    const error = await expectCode(
+      pact.assertWithinOwner('owner', { Post: 3n, 'acme::Billing': 1n }),
+      'GRANTS_EXCEED_OWNER',
+    );
+    asserts.assertStringIncludes(error.message, "'owner'");
+    asserts.assertStringIncludes(error.message, '"acme::Billing":["READ"]');
+    await expectCode(
+      Pact.create({ ...BASE }).assertWithinOwner('owner', {}),
+      'MISSING_HOOK',
+    );
+  });
+
+  it('assertWithinOwner gives an inactive person nothing', async () => {
+    const pact = Pact.create({
+      ...BASE,
+      hooks: {
+        getUser: () => ({
+          id: 'owner',
+          status: 'LOCKED',
+          grants: serializeGrants({ Post: 7n }),
+        }),
+      },
+    });
+    await expectCode(
+      pact.assertWithinOwner('owner', { Post: 1n }),
+      'GRANTS_EXCEED_OWNER',
+    );
+  });
+
+  it('refuses to create either kind of key beyond its owner, saving nothing', async () => {
+    const { make, keys, signingKeys } = await makeWorld();
+    const { publicKey } = await signingPair('ES256');
+    const create = {
+      api: (pact: ReturnType<typeof make>, userId?: string, mask = 3n) =>
+        pact.issueApiKey({ userId, grants: { Post: mask } }),
+      signing: (pact: ReturnType<typeof make>, userId?: string, mask = 3n) =>
+        pact.registerSigningKey({
+          publicKey,
+          algorithm: 'ES256',
+          userId,
+          grants: { Post: mask },
+        }),
+    };
+    const saved = () => keys.size + signingKeys.size;
+    for (const issue of [create.api, create.signing]) {
+      const on = make({ keys: true });
+      const before = saved();
+      const error = await expectCode(issue(on, 'owner'), 'GRANTS_EXCEED_OWNER');
+      asserts.assertEquals(error.context.excess, { Post: ['EDIT'] });
+      await expectCode(issue(on, 'gone', 1n), 'GRANTS_EXCEED_OWNER');
+      asserts.assertStrictEquals(saved(), before);
+      await issue(on, 'owner', 1n);
+      await issue(on);
+      await issue(make(undefined), 'owner');
+      asserts.assertStrictEquals(saved(), before + 3);
+    }
+  });
+});
+
+// =============================================================================
 // Passkeys
 // =============================================================================
 
@@ -3021,6 +3877,777 @@ describe('Pact passkeys multi-device', () => {
       PactError,
     );
     asserts.assertStrictEquals(error.code, 'INVALID_CREDENTIALS');
+  });
+});
+
+describe('Pact passkey sites', () => {
+  type SiteName = 'console' | 'admin';
+  type Sites = Record<SiteName, PactPasskeyConfig>;
+  const ORIGINS = {
+    console: 'https://console.example.com',
+    admin: 'https://admin.example.com',
+  } as const;
+  const SEPARATE: Sites = {
+    console: {
+      rpId: 'console.example.com',
+      rpName: 'Console',
+      origins: [ORIGINS.console],
+      timeout: 30_000,
+    },
+    admin: {
+      rpId: 'admin.example.com',
+      rpName: 'Admin',
+      origins: [ORIGINS.admin],
+    },
+  };
+  /** One parent rpId: only the origin tells the two sites apart. */
+  const SHARED: Sites = {
+    console: { ...SEPARATE.console, rpId: 'example.com' },
+    admin: { ...SEPARATE.admin, rpId: 'example.com' },
+  };
+  const LAYOUTS: [string, Sites][] = [
+    ['separate rpIds', SEPARATE],
+    ['a shared rpId', SHARED],
+  ];
+  const SITE_NAMES: SiteName[] = ['console', 'admin'];
+  type Authenticator = Awaited<ReturnType<typeof createAuthenticator>>;
+
+  /** A Pact over an in-memory store that records every hook and event. */
+  function open(passkeys: PactOptions['passkeys']) {
+    const store = makeStore();
+    store.seed('ada', 'ada@example.com');
+    const rows = new Map<string, PactStoredPasskey>();
+    const calls: string[] = [];
+    const events: unknown[][] = [];
+    const pact = Pact.create({
+      ...BASE,
+      hooks: {
+        getUser: (query) => {
+          calls.push('getUser');
+          return store.hooks.getUser(query);
+        },
+        getPasskey: (id) => {
+          calls.push('getPasskey');
+          return rows.get(id) ?? null;
+        },
+        getPasskeys: (userId) => {
+          calls.push('getPasskeys');
+          return [...rows.values()].filter((p) => p.userId === userId);
+        },
+        savePasskey: (record) => {
+          calls.push('savePasskey');
+          rows.set(record.id, record);
+        },
+        updatePasskeyCounter: (id, signCount) => {
+          calls.push('updatePasskeyCounter');
+          rows.set(id, { ...rows.get(id)!, signCount });
+        },
+        saveSession: (session) => {
+          calls.push('saveSession');
+          store.hooks.saveSession(session);
+        },
+        getSession: store.hooks.getSession,
+        deleteSession: store.hooks.deleteSession,
+      },
+      options: { passkeys },
+    });
+    pact.on('login', (principal, method) => {
+      events.push(['login', principal.id, method]);
+    });
+    pact.on('loginFailed', (identifier, code) => {
+      events.push(['loginFailed', identifier, code]);
+    });
+    pact.on('passkeyCloneSuspected', (credentialId) => {
+      events.push(['passkeyCloneSuspected', credentialId]);
+    });
+    return {
+      pact,
+      rows,
+      calls,
+      events,
+      sessions: store.sessions,
+      /** Forget what setup recorded. */
+      reset: () => {
+        calls.length = 0;
+        events.length = 0;
+      },
+    };
+  }
+  type Kit = ReturnType<typeof open>;
+
+  /** Register a fresh passkey for ada on one site, the way a browser would. */
+  async function register(
+    kit: Kit,
+    sites: Sites,
+    site: SiteName,
+    algorithm: PactPasskeyAlgorithm = 'ES256',
+  ): Promise<{ key: Authenticator; record: PactStoredPasskey }> {
+    const key = await createAuthenticator(sites[site].rpId, algorithm);
+    const begin = await kit.pact.beginPasskeyRegistration('ada', 'Ada', {
+      site,
+    });
+    const record = await kit.pact.finishPasskeyRegistration(
+      'ada',
+      await key.registrationResponse({
+        challenge: begin.challenge,
+        origin: ORIGINS[site],
+      }),
+      { challenge: begin.challenge, site },
+    );
+    return { key, record };
+  }
+
+  /** Remove `rpId` from a stored row, as a table from before it existed. */
+  function dropRpId(kit: Kit, id: string): void {
+    const { rpId: _rpId, ...row } = kit.rows.get(id)!;
+    kit.rows.set(id, row);
+  }
+
+  it('should register and sign in on each site as its own relying party', async () => {
+    const kit = open(SEPARATE);
+    for (const site of SITE_NAMES) {
+      const { rpId, rpName, timeout = 60_000 } = SEPARATE[site];
+      const creation = await kit.pact.beginPasskeyRegistration('ada', 'Ada', {
+        site,
+      });
+      asserts.assertEquals(creation.options.rp, { id: rpId, name: rpName });
+      asserts.assertStrictEquals(creation.options.timeout, timeout);
+      const { key, record } = await register(kit, SEPARATE, site);
+      asserts.assertStrictEquals(record.rpId, rpId);
+      asserts.assertEquals(kit.rows.get(record.id), record);
+
+      const login = await kit.pact.beginPasskeyLogin('ada@example.com', {
+        site,
+      });
+      asserts.assertStrictEquals(login.options.rpId, rpId);
+      asserts.assertStrictEquals(login.options.timeout, timeout);
+      kit.reset();
+      const result = await kit.pact.finishPasskeyLogin(
+        await key.assertionResponse({
+          challenge: login.challenge,
+          origin: ORIGINS[site],
+          signCount: 1,
+          userHandle: 'ada',
+        }),
+        { challenge: login.challenge, site },
+      );
+      asserts.assertEquals(kit.events, [['login', 'ada', 'PASSKEY']]);
+      const ctx = await kit.pact.authenticate({
+        scheme: 'BEARER',
+        token: result.session.token,
+      });
+      asserts.assertStrictEquals(ctx.principal.id, 'ada');
+      asserts.assertStrictEquals(kit.rows.get(record.id)?.signCount, 1);
+    }
+  });
+
+  for (const [layout, sites] of LAYOUTS) {
+    it(`should refuse an assertion made on one site and finished as the other, with ${layout}`, async () => {
+      for (const made of SITE_NAMES) {
+        const finished = made === 'console' ? 'admin' : 'console';
+        for (const begun of SITE_NAMES) {
+          const label = `made on ${made}, begun for ${begun}`;
+          const kit = open(sites);
+          const { key } = await register(kit, sites, made);
+          const { challenge } = await kit.pact.beginPasskeyLogin(undefined, {
+            site: begun,
+          });
+          const response = await key.assertionResponse({
+            challenge,
+            origin: ORIGINS[made],
+            signCount: 1,
+          });
+          kit.reset();
+          for (
+            const finish of [
+              'finishPasskeyLogin',
+              'verifyPasskeyLogin',
+            ] as const
+          ) {
+            await expectCode(
+              kit.pact[finish](response, { challenge, site: finished }),
+              'INVALID_CREDENTIALS',
+            );
+            asserts.assertEquals(kit.events.at(-1), [
+              'loginFailed',
+              `passkey:${key.credentialId}`,
+              'INVALID_CREDENTIALS',
+            ], label);
+          }
+          asserts.assertStrictEquals(kit.sessions.size, 0, label);
+          // The response itself is genuine: only the site refused it.
+          const { principal } = await kit.pact.finishPasskeyLogin(response, {
+            challenge,
+            site: made,
+          });
+          asserts.assertStrictEquals(principal.id, 'ada', label);
+        }
+      }
+    });
+
+    it(`should refuse a registration made on one site and finished as the other, with ${layout}`, async () => {
+      for (const made of SITE_NAMES) {
+        const finished = made === 'console' ? 'admin' : 'console';
+        for (const begun of SITE_NAMES) {
+          const kit = open(sites);
+          const { challenge } = await kit.pact.beginPasskeyRegistration(
+            'ada',
+            undefined,
+            { site: begun },
+          );
+          const key = await createAuthenticator(sites[made].rpId);
+          const response = await key.registrationResponse({
+            challenge,
+            origin: ORIGINS[made],
+          });
+          const error = await expectCode(
+            kit.pact.finishPasskeyRegistration('ada', response, {
+              challenge,
+              site: finished,
+            }),
+            'PASSKEY_REGISTRATION_FAILED',
+          );
+          asserts.assertStrictEquals(
+            error.context.reason,
+            `origin '${ORIGINS[made]}' is not allowed`,
+          );
+          asserts.assertStrictEquals(kit.rows.size, 0);
+          await kit.pact.finishPasskeyRegistration('ada', response, {
+            challenge,
+            site: made,
+          });
+          asserts.assertStrictEquals(kit.rows.size, 1);
+        }
+      }
+    });
+  }
+
+  it('should refuse a passkey registered on another rpId, even when its key signs for this one', async () => {
+    // The key holder signs the rpIdHash, so a software key can claim any
+    // rpId. Only the rpId stored at registration tells where it belongs.
+    const kit = open(SEPARATE);
+    const { key, record } = await register(kit, SEPARATE, 'console');
+    kit.rows.set(record.id, { ...record, signCount: 9 });
+    const { challenge } = await kit.pact.beginPasskeyLogin(undefined, {
+      site: 'admin',
+    });
+    for (const rpId of [SEPARATE.console.rpId, SEPARATE.admin.rpId]) {
+      for (
+        const finish of ['finishPasskeyLogin', 'verifyPasskeyLogin'] as const
+      ) {
+        for (const signCount of [1, 10]) {
+          kit.reset();
+          await expectCode(
+            kit.pact[finish](
+              await key.assertionResponse({
+                challenge,
+                origin: ORIGINS.admin,
+                rpId,
+                signCount,
+              }),
+              { challenge, site: 'admin' },
+            ),
+            'INVALID_CREDENTIALS',
+          );
+          // No clone alert at signCount 1: refused before the ceremony ran.
+          asserts.assertEquals(kit.events, [[
+            'loginFailed',
+            `passkey:${key.credentialId}`,
+            'INVALID_CREDENTIALS',
+          ]]);
+          asserts.assertEquals(kit.calls, ['getPasskey']);
+        }
+      }
+    }
+    asserts.assertStrictEquals(kit.sessions.size, 0);
+  });
+
+  it('should report a stored passkey without an rpId only to its key holder, and never sign it in', async () => {
+    const kit = open(SEPARATE);
+    const { key, record } = await register(kit, SEPARATE, 'console');
+    dropRpId(kit, record.id);
+    for (const site of SITE_NAMES) {
+      const { challenge } = await kit.pact.beginPasskeyLogin(undefined, {
+        site,
+      });
+      const sign = (tamper: boolean) =>
+        key.assertionResponse({
+          challenge,
+          origin: ORIGINS[site],
+          rpId: SEPARATE[site].rpId,
+          signCount: 1,
+          tamper,
+        });
+      for (
+        const finish of ['finishPasskeyLogin', 'verifyPasskeyLogin'] as const
+      ) {
+        kit.reset();
+        await expectCode(
+          kit.pact[finish](await sign(true), { challenge, site }),
+          'INVALID_CREDENTIALS',
+        );
+        asserts.assertStrictEquals(kit.events.at(-1)?.[0], 'loginFailed');
+
+        kit.reset();
+        const error = await expectCode(
+          kit.pact[finish](await sign(false), { challenge, site }),
+          'INVALID_OPTION',
+        );
+        asserts.assertEquals(error.context, {
+          option: 'passkeys',
+          reason: `the stored passkey '${record.id}' has no rpId: ` +
+            'backfill the one it was registered under',
+        });
+        asserts.assertEquals(kit.events, []);
+        asserts.assertEquals(kit.calls, ['getPasskey'], 'no write, no user');
+      }
+    }
+    asserts.assertStrictEquals(kit.sessions.size, 0);
+  });
+
+  it("should leave other rpIds' passkeys out of both credential lists, keeping rows without one", async () => {
+    const kit = open(SEPARATE);
+    const onConsole = (await register(kit, SEPARATE, 'console')).record.id;
+    const onAdmin = (await register(kit, SEPARATE, 'admin')).record.id;
+    const old = (await register(kit, SEPARATE, 'admin')).record.id;
+    dropRpId(kit, old);
+    for (
+      const [site, expected] of [
+        ['console', [onConsole, old]],
+        ['admin', [onAdmin, old]],
+      ] as const
+    ) {
+      const login = await kit.pact.beginPasskeyLogin('ada@example.com', {
+        site,
+      });
+      asserts.assertEquals(
+        login.options.allowCredentials.map((c) => c.id),
+        [...expected],
+      );
+      const creation = await kit.pact.beginPasskeyRegistration(
+        'ada',
+        undefined,
+        { site },
+      );
+      asserts.assertEquals(
+        creation.options.excludeCredentials.map((c) => c.id),
+        [...expected],
+      );
+    }
+  });
+
+  it('should accept a passkey on every site that shares its rpId', async () => {
+    const kit = open(SHARED);
+    const { key, record } = await register(kit, SHARED, 'console');
+    const login = await kit.pact.beginPasskeyLogin('ada@example.com', {
+      site: 'admin',
+    });
+    asserts.assertEquals(
+      login.options.allowCredentials.map((c) => c.id),
+      [record.id],
+    );
+    const { principal } = await kit.pact.finishPasskeyLogin(
+      await key.assertionResponse({
+        challenge: login.challenge,
+        origin: ORIGINS.admin,
+        signCount: 1,
+      }),
+      { challenge: login.challenge, site: 'admin' },
+    );
+    asserts.assertStrictEquals(principal.id, 'ada');
+  });
+
+  it('should apply userVerification per site, and algorithms per site at registration only', async () => {
+    const sites: Sites = {
+      console: {
+        ...SHARED.console,
+        userVerification: 'PREFERRED',
+        algorithms: ['RS256'],
+      },
+      admin: { ...SHARED.admin, algorithms: ['ES256'] },
+    };
+    const kit = open(sites);
+    for (
+      const [site, stance, alg] of [
+        ['console', 'preferred', -257],
+        ['admin', 'required', -7],
+      ] as const
+    ) {
+      const creation = await kit.pact.beginPasskeyRegistration(
+        'ada',
+        undefined,
+        { site },
+      );
+      asserts.assertStrictEquals(
+        creation.options.authenticatorSelection.userVerification,
+        stance,
+      );
+      asserts.assertEquals(
+        creation.options.pubKeyCredParams.map((p) => p.alg),
+        [alg],
+      );
+      const login = await kit.pact.beginPasskeyLogin(undefined, { site });
+      asserts.assertStrictEquals(login.options.userVerification, stance);
+    }
+
+    const refused = await expectCode(
+      register(kit, sites, 'admin', 'RS256'),
+      'PASSKEY_REGISTRATION_FAILED',
+    );
+    asserts.assertStrictEquals(
+      refused.context.reason,
+      "algorithm 'RS256' is not enabled",
+    );
+
+    const { key } = await register(kit, sites, 'console', 'RS256');
+    const signIn = async (site: SiteName, flags: number, signCount: number) => {
+      const { challenge } = await kit.pact.beginPasskeyLogin(undefined, {
+        site,
+      });
+      return await kit.pact.verifyPasskeyLogin(
+        await key.assertionResponse({
+          challenge,
+          origin: ORIGINS[site],
+          flags,
+          signCount,
+        }),
+        { challenge, site },
+      );
+    };
+    const PRESENT = 0x01;
+    const VERIFIED = 0x05;
+    asserts.assertStrictEquals((await signIn('console', PRESENT, 1)).id, 'ada');
+    await expectCode(signIn('admin', PRESENT, 2), 'INVALID_CREDENTIALS');
+    // An RS256 passkey signs in on admin, which registers ES256 only.
+    asserts.assertStrictEquals((await signIn('admin', VERIFIED, 2)).id, 'ada');
+  });
+
+  /**
+   * The five ceremony calls on `origin`, each valid except perhaps for
+   * the `named` site. The responses are made before the calls are, so
+   * nothing but the call under test reaches a hook.
+   */
+  async function ceremonies(
+    kit: Kit,
+    rpId: string,
+    origin: string,
+    site?: string,
+  ) {
+    const right = site === undefined ? {} : { site };
+    const signUp = async () => {
+      const key = await createAuthenticator(rpId);
+      const { challenge } = await kit.pact.beginPasskeyRegistration(
+        'ada',
+        undefined,
+        right,
+      );
+      const response = await key.registrationResponse({ challenge, origin });
+      return { key, challenge, response };
+    };
+    const known = await signUp();
+    await kit.pact.finishPasskeyRegistration('ada', known.response, {
+      challenge: known.challenge,
+      ...right,
+    });
+    const fresh = await signUp();
+    const { challenge } = await kit.pact.beginPasskeyLogin(undefined, right);
+    const assertion = (signCount: number) =>
+      known.key.assertionResponse({ challenge, origin, signCount });
+    const first = await assertion(1);
+    const second = await assertion(2);
+    kit.reset();
+    return (named: { site?: string }): [string, () => Promise<unknown>][] => [
+      [
+        'beginPasskeyRegistration',
+        () => kit.pact.beginPasskeyRegistration('ada', 'Ada', named),
+      ],
+      [
+        'beginPasskeyLogin',
+        () => kit.pact.beginPasskeyLogin('ada@example.com', named),
+      ],
+      [
+        'finishPasskeyRegistration',
+        () =>
+          kit.pact.finishPasskeyRegistration('ada', fresh.response, {
+            challenge: fresh.challenge,
+            ...named,
+          }),
+      ],
+      [
+        'verifyPasskeyLogin',
+        () => kit.pact.verifyPasskeyLogin(first, { challenge, ...named }),
+      ],
+      [
+        'finishPasskeyLogin',
+        () => kit.pact.finishPasskeyLogin(second, { challenge, ...named }),
+      ],
+    ];
+  }
+
+  it('should refuse a missing or unknown site on every method before anything runs', async () => {
+    const kit = open(SEPARATE);
+    const calls = await ceremonies(
+      kit,
+      SEPARATE.console.rpId,
+      ORIGINS.console,
+      'console',
+    );
+    const unnamed =
+      'options.passkeys is a map of sites, so the ceremony must name one';
+    const wrong: [unknown, string][] = [
+      [undefined, unnamed],
+      [null, unnamed],
+      [0, unnamed],
+      [['console'], unnamed],
+      [Object.create(null), unnamed],
+      [Symbol('console'), unnamed],
+      ...[
+        'billing',
+        '',
+        'Console',
+        'console ',
+        '__proto__',
+        'constructor',
+        'toString',
+      ]
+        .map((site): [string, string] => [
+          site,
+          `options.passkeys has no site named '${site}'`,
+        ]),
+    ];
+    for (const [site, reason] of wrong) {
+      for (const [method, call] of calls({ site: site as string })) {
+        const error = await expectCode(call(), 'INVALID_OPTION');
+        asserts.assertEquals(
+          error.context,
+          { option: 'site', reason },
+          method,
+        );
+        asserts.assertEquals(kit.calls, [], method);
+        asserts.assertEquals(kit.events, [], method);
+      }
+    }
+    for (const [method, call] of calls({})) {
+      const error = await expectCode(call(), 'INVALID_OPTION');
+      asserts.assertStrictEquals(error.context.reason, unnamed, method);
+    }
+    await expectCode(kit.pact.beginPasskeyLogin(), 'INVALID_OPTION');
+    await expectCode(
+      kit.pact.beginPasskeyRegistration('ada'),
+      'INVALID_OPTION',
+    );
+    asserts.assertEquals(kit.calls, []);
+    // The same calls pass once they name the site.
+    for (const [method, call] of calls({ site: 'console' })) {
+      kit.reset();
+      await call();
+      asserts.assertNotEquals(kit.calls, [], method);
+    }
+  });
+
+  it('should refuse a site on every method when one config is set', async () => {
+    const kit = open(SEPARATE.console);
+    const calls = await ceremonies(
+      kit,
+      SEPARATE.console.rpId,
+      ORIGINS.console,
+    );
+    for (const site of ['console', '', '__proto__', null]) {
+      for (const [method, call] of calls({ site: site as string })) {
+        const error = await expectCode(call(), 'INVALID_OPTION');
+        asserts.assertEquals(error.context, {
+          option: 'site',
+          reason: 'options.passkeys is one config, so a ceremony takes no site',
+        }, method);
+        asserts.assertEquals(kit.calls, [], method);
+        asserts.assertEquals(kit.events, [], method);
+      }
+    }
+    for (const [, call] of calls({ site: undefined })) await call();
+  });
+
+  it('should save no rpId under one config, and refuse a row that carries another', async () => {
+    const kit = open(SEPARATE.console);
+    const key = await createAuthenticator(SEPARATE.console.rpId);
+    const begin = await kit.pact.beginPasskeyRegistration('ada');
+    const record = await kit.pact.finishPasskeyRegistration(
+      'ada',
+      await key.registrationResponse({
+        challenge: begin.challenge,
+        origin: ORIGINS.console,
+      }),
+      { challenge: begin.challenge },
+    );
+    asserts.assertFalse('rpId' in record);
+    asserts.assertStrictEquals(kit.rows.get(record.id), record);
+
+    const signIn = async (rpId: unknown, signCount: number) => {
+      const row = kit.rows.get(record.id)!;
+      kit.rows.set(record.id, { ...row, rpId: rpId as string });
+      const login = await kit.pact.beginPasskeyLogin('ada@example.com');
+      const listed = login.options.allowCredentials.map((c) => c.id);
+      const response = await key.assertionResponse({
+        challenge: login.challenge,
+        origin: ORIGINS.console,
+        signCount,
+      });
+      return {
+        listed,
+        verify: () => kit.pact.verifyPasskeyLogin(response, login),
+      };
+    };
+    // A NULL column that reaches pact as null counts as no rpId.
+    let signCount = 0;
+    for (const rpId of [undefined, null, SEPARATE.console.rpId]) {
+      const { listed, verify } = await signIn(rpId, ++signCount);
+      asserts.assertEquals(listed, [record.id]);
+      asserts.assertStrictEquals((await verify()).id, 'ada');
+    }
+    kit.reset();
+    const foreign = await signIn(SEPARATE.admin.rpId, ++signCount);
+    asserts.assertEquals(foreign.listed, []);
+    await expectCode(foreign.verify(), 'INVALID_CREDENTIALS');
+    asserts.assertStrictEquals(kit.events.at(-1)?.[0], 'loginFailed');
+    const creation = await kit.pact.beginPasskeyRegistration('ada');
+    asserts.assertEquals(creation.options.excludeCredentials, []);
+  });
+
+  it('should refuse a malformed passkeys option at construction, naming the site', () => {
+    const good = SEPARATE.console;
+    const bad: [Partial<Record<keyof PactPasskeyConfig, unknown>>, string][] = [
+      [{ rpId: undefined }, 'rpId must be a non-empty domain'],
+      [{ rpId: 'https://a.example.com' }, 'rpId is a bare domain, not a URL'],
+      [{ rpName: '' }, 'rpName must be a non-empty string'],
+      [{ origins: [] }, 'origins must list at least one origin'],
+      [
+        { origins: [ORIGINS.admin] },
+        `origin '${ORIGINS.admin}' is outside the rpId 'console.example.com' scope`,
+      ],
+      [
+        { userVerification: 'required' },
+        "userVerification must be 'REQUIRED', 'PREFERRED', or 'DISCOURAGED'",
+      ],
+      [{ algorithms: ['EdDSA'] }, "unsupported algorithm 'EdDSA'"],
+      [{ algorithms: 5 }, 'algorithms must list at least one algorithm'],
+      [
+        { timeout: 0 },
+        'timeout must be a positive integer of at most 600000 ms',
+      ],
+    ];
+    const cases: [unknown, string][] = [
+      ...bad.flatMap(([change, reason]): [unknown, string][] => [
+        [{ ...good, ...change }, reason],
+        [
+          { admin: SEPARATE.admin, console: { ...good, ...change } },
+          `site 'console': ${reason}`,
+        ],
+      ]),
+      // Any config field at the top makes it one config, not a map.
+      [
+        { rpName: 'X', origins: good.origins },
+        'rpId must be a non-empty domain',
+      ],
+      [{ origins: good.origins }, 'rpId must be a non-empty domain'],
+      [{ algorithms: ['ES256'] }, 'rpId must be a non-empty domain'],
+      [null, 'must be a PactPasskeyConfig object'],
+      ['console', 'must be a PactPasskeyConfig object'],
+      [[good], 'must be a PactPasskeyConfig object'],
+      [{}, 'must be a PactPasskeyConfig, or a map with at least one site'],
+      [
+        new Map([['console', good]]),
+        'must be a PactPasskeyConfig, or a map with at least one site',
+      ],
+      [{ console: null }, "site 'console': must be a PactPasskeyConfig object"],
+      [
+        { console: good, admin: 'admin.example.com' },
+        "site 'admin': must be a PactPasskeyConfig object",
+      ],
+      [{ console: {} }, "site 'console': rpId must be a non-empty domain"],
+    ];
+    for (const [passkeys, reason] of cases) {
+      const error = expectThrowCode(
+        () => open(passkeys as PactOptions['passkeys']),
+        'INVALID_OPTION',
+      );
+      asserts.assertEquals(error.context, { option: 'passkeys', reason });
+      asserts.assertStrictEquals(
+        error.message,
+        `Invalid value for option 'passkeys': ${reason}`,
+      );
+    }
+  });
+
+  it('should require all five passkey hooks for a map of sites', () => {
+    const hooks = {
+      getUser: () => null,
+      getPasskey: () => null,
+      getPasskeys: () => [],
+      savePasskey: () => {},
+      updatePasskeyCounter: () => {},
+    };
+    for (const hook of Object.keys(hooks)) {
+      const error = expectThrowCode(
+        () =>
+          Pact.create({
+            ...BASE,
+            hooks: { ...hooks, [hook]: undefined },
+            options: { passkeys: SEPARATE },
+          }),
+        'MISSING_HOOK',
+      );
+      asserts.assertStrictEquals(
+        error.context.hook,
+        `${hook} (required when passkeys are configured)`,
+      );
+    }
+  });
+
+  it("should keep the sites it was built with when the caller's object changes", async () => {
+    const origins: string[] = [ORIGINS.console];
+    const sites: Record<string, PactPasskeyConfig> = {
+      console: { ...SEPARATE.console, origins },
+      admin: { ...SEPARATE.admin },
+    };
+    const kit = open(sites);
+    const evil = 'https://evil.console.example.com';
+    origins.push(evil);
+    sites.admin!.rpId = 'evil.example.com';
+    sites.billing = SEPARATE.console;
+    delete sites.console;
+
+    const { options } = await kit.pact.beginPasskeyLogin(undefined, {
+      site: 'admin',
+    });
+    asserts.assertStrictEquals(options.rpId, SEPARATE.admin.rpId);
+    await expectCode(
+      kit.pact.beginPasskeyLogin(undefined, { site: 'billing' }),
+      'INVALID_OPTION',
+    );
+    const { key } = await register(kit, SEPARATE, 'console');
+    const { challenge } = await kit.pact.beginPasskeyLogin(undefined, {
+      site: 'console',
+    });
+    await expectCode(
+      kit.pact.verifyPasskeyLogin(
+        await key.assertionResponse({ challenge, origin: evil, signCount: 1 }),
+        { challenge, site: 'console' },
+      ),
+      'INVALID_CREDENTIALS',
+    );
+  });
+
+  it('should resolve a site named __proto__ only when the map really has one', async () => {
+    const kit = open(
+      JSON.parse(`{"__proto__":${JSON.stringify(SEPARATE.admin)}}`),
+    );
+    const { options } = await kit.pact.beginPasskeyLogin(undefined, {
+      site: '__proto__',
+    });
+    asserts.assertStrictEquals(options.rpId, SEPARATE.admin.rpId);
+    await expectCode(
+      kit.pact.beginPasskeyLogin(undefined, { site: 'constructor' }),
+      'INVALID_OPTION',
+    );
   });
 });
 

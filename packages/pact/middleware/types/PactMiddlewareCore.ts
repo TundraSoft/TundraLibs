@@ -14,8 +14,32 @@ export type PactMiddlewareCore<
   B extends PermissionBits = PermissionBits,
   M extends string = string,
 > = {
-  /** The `WWW-Authenticate` value — one challenge per accepted scheme. */
+  /**
+   * The `WWW-Authenticate` value away from any `oauth` resource — one
+   * challenge per accepted scheme. `challengeFor` knows the request.
+   */
   readonly challenge: string;
+  /** The `url` of the `oauth` resource a request belongs to, if any. */
+  resourceOf(
+    req: Pick<PactMiddlewareRequest, 'authority' | 'path'>,
+  ): string | undefined;
+  /**
+   * The `WWW-Authenticate` value for one request, whether or not
+   * `options.challenge` sends it: `challenge`, except at an `oauth`
+   * resource. There a `Bearer` challenge naming the metadata document and
+   * the scopes comes first, with `error` when it is `'invalid_token'` (a
+   * token was presented and refused). `'insufficient_scope'` gives the
+   * `Bearer` challenge of a 403 instead, alone.
+   *
+   * @param details.scopes - The scopes to name; the resource's by default.
+   */
+  challengeFor(
+    req: Pick<PactMiddlewareRequest, 'authority' | 'path'>,
+    details?: {
+      error?: 'insufficient_scope' | 'invalid_token';
+      scopes?: readonly string[];
+    },
+  ): string;
   /**
    * Extract the credential from `req` and authenticate it. Absent →
    * `{ ok: true, auth: undefined }` when `optional`, else a 401 denial;
@@ -32,12 +56,14 @@ export type PactMiddlewareCore<
    * A guard over an attached auth context: `undefined` to proceed, a 401
    * denial when `auth` is absent, a 403 denial when the grant is missing.
    * Typed by the instance; the catalog is checked when the guard is
-   * built, so a typo fails at boot.
+   * built, so a typo fails at boot. Pass the request too when `oauth` is
+   * on, so that 401 carries the resource's own challenge.
    */
   authorize(
     module: M,
     permission: keyof B & string,
   ): (
     auth: PactAuthContext<M, B> | undefined,
+    req?: Pick<PactMiddlewareRequest, 'authority' | 'path'>,
   ) => Promise<PactMiddlewareDenial | undefined>;
 };

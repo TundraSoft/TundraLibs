@@ -10,6 +10,15 @@ export type PactStoredPasskey = {
   readonly id: string;
   /** The user this passkey signs in. */
   readonly userId: string;
+  /**
+   * The `rpId` this passkey was registered under. pact sets it when
+   * `options.passkeys` is a map of sites, and a hook must then return it:
+   * whoever holds the private key can sign for any `rpId`, so this field
+   * is what keeps one site's passkey from signing in on another. A
+   * passkey whose `rpId` differs from the ceremony's is refused. One
+   * without it is refused under a map and accepted under one config.
+   */
+  readonly rpId?: string;
   /** JSON-serialized JWK public key, as produced at registration. */
   readonly publicKey: string;
   /** Signature algorithm, by JWS name. */

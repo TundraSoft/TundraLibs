@@ -67,11 +67,36 @@ export type PactOptions = {
   };
   /**
    * Passkey (WebAuthn) relying-party configuration — see
-   * {@link PactPasskeyConfig}. Configuring it enables the four ceremony
-   * methods and makes the passkey hooks required at construction, so
-   * misconfiguration fails at boot rather than mid-request.
+   * {@link PactPasskeyConfig}. Configuring it enables the passkey
+   * ceremony methods and makes the passkey hooks required at
+   * construction, so misconfiguration fails at boot rather than
+   * mid-request.
+   *
+   * One `Pact` serving several apps takes a map of site name to config.
+   * Every ceremony call must then name its `site`, and uses only that
+   * site's `rpId`, origins and settings. A map needs `rpId` stored on
+   * every passkey, see {@link PactStoredPasskey.rpId}. An object with any
+   * `PactPasskeyConfig` field is read as one config, so a site cannot
+   * take a field's name.
    */
-  passkeys?: PactPasskeyConfig;
+  passkeys?: PactPasskeyConfig | Readonly<Record<string, PactPasskeyConfig>>;
+  /**
+   * Never let a key or token do more than the user it belongs to: a check
+   * passes only when its own grants and the owner's current grants both
+   * pass it. `tokens` covers OAuth access tokens, `keys` API keys and
+   * signing keys. A key without a `userId` is a service key and is not
+   * limited.
+   *
+   * The owner is read through `getPrincipal` or `getUser`, and one of them
+   * is required at construction where a limit applies. An app that does not
+   * keep its users' permissions in pact must set `tokens: false`, or every
+   * token is allowed nothing.
+   *
+   * With `keys` on, `issueApiKey` and `registerSigningKey` refuse grants
+   * the owner does not hold, as `Pact.assertWithinOwner` does.
+   * @default { keys: false, tokens: true }
+   */
+  ownerLimit?: { keys?: boolean; tokens?: boolean };
   /**
    * PBKDF2 settings for new password hashes (register, `setPassword`,
    * reset, and the dummy hash that equalizes unknown-user timing).

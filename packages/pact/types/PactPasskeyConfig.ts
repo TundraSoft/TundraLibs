@@ -1,7 +1,8 @@
 import type { PactPasskeyAlgorithm } from './PactPasskeyAlgorithm.ts';
 
 /**
- * The `options.passkeys` block — configuring it enables the four passkey
+ * One passkey relying party: the `options.passkeys` block, or one site
+ * when that option is a map of sites. Configuring it enables the passkey
  * ceremony methods and makes their hooks required at construction.
  * Values follow pact's convention of uppercase option enums; pact maps
  * them to the lowercase WebAuthn wire values.
@@ -26,8 +27,10 @@ export type PactPasskeyConfig = {
    */
   userVerification?: 'REQUIRED' | 'PREFERRED' | 'DISCOURAGED';
   /**
-   * Accepted signature algorithms, by JWS name, in order of preference:
-   * registration offers them to the authenticator in this order.
+   * Signature algorithms accepted at registration, by JWS name, in order
+   * of preference: they are offered to the authenticator in this order.
+   * Login verifies with the algorithm stored on the passkey, so removing
+   * one here does not disable passkeys already registered with it.
    *
    * @default ['ES256', 'RS256']
    */

@@ -51,5 +51,6 @@ export type {
   PactMiddlewareResponse,
   PactMiddlewareResponsePatch,
   PactMiddlewareVerdict,
+  PactProtectedResource,
   SignatureTemplate,
 } from './types/mod.ts';
