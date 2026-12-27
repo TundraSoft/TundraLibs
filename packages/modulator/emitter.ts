@@ -76,6 +76,9 @@ export class Emitter {
   /** The application's listener-error handler. */
   public onError?: (event: string, error: unknown) => void;
 
+  /** What the application runs each method of a `static hears` through. */
+  public wrap?: (run: () => Promise<void>) => Promise<void>;
+
   private readonly __owners = new WeakMap<object, Owner>();
   private readonly __listeners = new Map<string, Set<Listener>>();
   /** Per event, each `once` listener and what stands for it in the set. */

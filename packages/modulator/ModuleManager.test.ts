@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as asserts from '@std/asserts';
 import { onUnhandledRejection } from '@tundralibs/compat/runtime';
 import { describe, it } from '@tundralibs/compat/test';
@@ -8,6 +9,7 @@ import { ModuleManager } from './ModuleManager.ts';
 import { type Harness, harness, stub } from './testing/mod.ts';
 import type {
   EventsOf,
+  Hears,
   ModuleClass,
   ModuleEvent,
   RunningEvent,
@@ -1946,7 +1948,15 @@ describe('modulator.ModuleManager events at scale', () => {
       const same: '42' = app.call('big:ns:M42', 'run', 1);
       // @ts-expect-error: wrong argument
       app.call('big:ns:M42', 'run', 'x');
-      return [result, same];
+      type Heard = ModuleEvent<string, { of: 'e427' }>;
+      const hears: Hears<{ one(event: Heard): void }, Big> = {
+        one: 'big:ns:M42:e427',
+      };
+      const wrong: typeof hears = {
+        // @ts-expect-error: the payload of another event
+        one: 'big:ns:M42:e428',
+      };
+      return [result, same, wrong];
     };
     asserts.assertStrictEquals(typeof typeOnly, 'function');
   });
@@ -2106,5 +2116,449 @@ describe('modulator.BaseModule._emit awaited', () => {
     }
     asserts.assertStrictEquals(printed, 4);
     asserts.assertEquals(app.running(), []);
+  });
+});
+
+/** Keeps what it hears. */
+class Stats extends BaseModule {
+  public static readonly module = 'demo:Stats';
+  public static readonly hears: Hears<Stats, typeof Cart | typeof Tags> = {
+    onAdded: 'demo:Cart:added',
+    audit: ['demo:Cart:*', 'demo:Tags:added'],
+  };
+  public readonly ids: string[] = [];
+  public readonly events: ModuleEvent[] = [];
+
+  public onAdded({ data }: ModuleEvent<'demo:Cart:added', { id: string }>) {
+    this.ids.push(data.id);
+  }
+
+  public async audit(event: ModuleEvent): Promise<void> {
+    this.events.push(event);
+    await turn();
+  }
+}
+
+/** A class that hears `rows`, whose methods `one` and `two` run `hear`. */
+const hearing = (
+  rows: Readonly<Record<string, string | readonly string[]>>,
+  hear: (event: ModuleEvent, method: string) => unknown = () => {},
+) =>
+  class Ears extends BaseModule<{ rung: void }> {
+    public static readonly module = 'demo:Ears';
+    public static readonly events = { rung: '' };
+    public static readonly hears = rows;
+    public readonly field = () => {};
+
+    public one(event: ModuleEvent): unknown {
+      return hear(event, 'one');
+    }
+
+    public two(event: ModuleEvent): unknown {
+      return hear(event, 'two');
+    }
+
+    public ring(): void {
+      this._emit('rung');
+    }
+
+    public get getter(): () => void {
+      throw new Error('read');
+    }
+
+    public _hidden(): void {}
+  };
+
+describe('modulator.ModuleManager hears', () => {
+  it('calls each method with the event its listeners get', async () => {
+    const app = ModuleManager.from({ Stats, Cart, Tags, Posts });
+    const heard: ModuleEvent[] = [];
+    const listener = (event: ModuleEvent) => {
+      heard.push(event);
+    };
+    app.on('demo:Cart:added', listener).on('demo:Cart:cleared', listener)
+      .on('demo:Tags:added', listener);
+    app.getModule('demo:Cart').add('1');
+    await app.getModule('demo:Cart').clear();
+    app.getModule('demo:Tags').add('x');
+    app.getModule('demo:Posts').add('2', 1);
+    const { ids, events } = app.getModule('demo:Stats');
+    asserts.assertEquals(ids, ['1']);
+    asserts.assertEquals(events.map(({ name }) => name), [
+      'demo:Cart:added',
+      'demo:Cart:cleared',
+      'demo:Tags:added',
+    ]);
+    events.forEach((event, i) => asserts.assertStrictEquals(event, heard[i]));
+  });
+
+  it('takes every kind of name in any case, each event once', () => {
+    const cart = ['demo:Cart:added', 'demo:Cart:cleared'];
+    const others = [...cart, 'demo:Links:Created'];
+    for (
+      const [events, expected] of [
+        ['demo:Cart:added', ['demo:Cart:added']],
+        ['DEMO:cart:ADDED', ['demo:Cart:added']],
+        ['demo:links:created', ['demo:Links:Created']],
+        ['demo:CART:*', cart],
+        ['*', others],
+        [['*', 'demo:Cart:*', 'demo:Cart:added', 'demo:cart:added'], others],
+        ['demo:Ears:rung', ['demo:Ears:rung']],
+        [['demo:EARS:*', '*'], [...others, 'demo:Ears:rung']],
+        ['demo:Silent:*', []],
+        [[], []],
+      ] as const
+    ) {
+      const heard: string[] = [];
+      const Ears = hearing({ one: events }, ({ name }) => heard.push(name));
+      for (
+        const list of [[Ears, Cart, Links, Silent], [Silent, Links, Cart, Ears]]
+      ) {
+        const app = ModuleManager.from<
+          typeof Ears | typeof Cart | typeof Links | typeof Silent
+        >(list);
+        app.getModule('demo:Cart').add('1');
+        app.getModule('demo:Cart').clear();
+        app.getModule('demo:Links').raw('Created');
+        app.getModule('demo:Ears').ring();
+        asserts.assertEquals(heard.splice(0), [...expected], String(events));
+      }
+    }
+  });
+
+  it('runs before the listeners of `on`, and `off` does not reach it', () => {
+    const heard: string[] = [];
+    const Ears = hearing(
+      { two: 'demo:Tags:*', one: 'demo:Tags:added' },
+      (_event, method) => heard.push(method),
+    );
+    const app = ModuleManager.from([Ears, Tags]);
+    app.on('demo:Tags:added', () => heard.push('on'));
+    app.off('demo:Tags:added', app.getModule('demo:Ears').one);
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(heard, ['two', 'one', 'on']);
+  });
+
+  it('builds the hearing module at its first event', async () => {
+    const boom = new Error('boom');
+    let builds = 0;
+    let fail = true;
+    class Slow extends hearing({ one: 'demo:Posts:added' }) {
+      public constructor(app: ConstructorParameters<typeof BaseModule>[0]) {
+        super(app);
+        builds++;
+        if (fail) throw boom;
+      }
+    }
+    const app = ModuleManager.from([Slow, Posts, Tags]);
+    const reported: unknown[] = [];
+    app.onListenerError((event, error) => reported.push(event, error));
+    app.getModule('demo:Tags').add('x');
+    asserts.assertStrictEquals(builds, 0);
+
+    const posts = app.getModule('demo:Posts');
+    posts.add('1', 1);
+    asserts.assertEquals(reported.splice(0), ['demo:Posts:added', boom]);
+    const error = await asserts.assertRejects(() => posts.addAndWait('2'));
+    asserts.assertStrictEquals(error, boom);
+    asserts.assertStrictEquals(builds, 2);
+
+    fail = false;
+    posts.add('3', 1);
+    posts.add('4', 1);
+    asserts.assertStrictEquals(builds, 3);
+    asserts.assertEquals(reported, []);
+  });
+
+  it('sends an error where the error of a listener goes', async () => {
+    const boom = new Error('boom');
+    for (const wrapped of [false, true]) {
+      for (const hear of [thrower(boom), () => Promise.reject(boom)]) {
+        const app = ModuleManager.from([
+          hearing({ one: 'demo:Posts:added' }, hear),
+          Posts,
+        ]);
+        if (wrapped) app.wrapHearers((run) => run());
+        const reported: unknown[] = [];
+        app.onListenerError((event, error) => reported.push(event, error));
+        const posts = app.getModule('demo:Posts');
+        posts.add('1', 1);
+        await app.idle();
+        asserts.assertEquals(reported.splice(0), ['demo:Posts:added', boom]);
+        const error = await asserts.assertRejects(() => posts.addAndWait('2'));
+        asserts.assertStrictEquals(error, boom);
+        asserts.assertEquals(reported, []);
+      }
+    }
+  });
+
+  it('is waited for by idle and _emitSync, wrapped or not', async () => {
+    for (const wrapped of [false, true]) {
+      const slow = gate();
+      let done = 0;
+      const app = ModuleManager.from([
+        hearing({ one: 'demo:Posts:added' }, async () => {
+          await slow.promise;
+          done++;
+        }),
+        Posts,
+      ]);
+      if (wrapped) app.wrapHearers((run) => run());
+      app.getModule('demo:Posts').add('1', 1);
+      const sync = app.getModule('demo:Posts').addAndWait('2');
+      asserts.assertEquals(table(app), [
+        ['demo:Posts:added', 1],
+        ['demo:Posts:added', 1],
+      ]);
+      const idle = app.idle();
+      slow.open();
+      await sync;
+      asserts.assertEquals(await idle, []);
+      asserts.assertStrictEquals(done, 2);
+    }
+  });
+
+  it('stays in the async context of the emit, or of the wrapper', async () => {
+    const context = new AsyncLocalStorage<string>();
+    const seen: unknown[] = [];
+    class Aware extends hearing({ one: 'demo:Posts:added' }, async () => {
+      seen.push(context.getStore());
+      await turn();
+      seen.push(context.getStore());
+    }) {
+      public readonly built = seen.push(`built in ${context.getStore()}`);
+    }
+    const app = ModuleManager.from([Aware, Posts]);
+    const posts = app.getModule('demo:Posts');
+    context.run('request', () => posts.add('1', 1));
+    await app.idle();
+    asserts.assertEquals(seen.splice(0), [
+      'built in request',
+      'request',
+      'request',
+    ]);
+    app.wrapHearers((run) => context.run('system', run));
+    await context.run('request', () => posts.addAndWait('2'));
+    asserts.assertEquals(seen, ['system', 'system']);
+  });
+
+  it('is inherited, calls an override, and is replaced as a whole', () => {
+    const heard: string[] = [];
+    const hear = ({ name }: ModuleEvent, method: string) =>
+      heard.push(`${method} ${name}`);
+    class Louder extends hearing(
+      { one: 'demo:Tags:added', two: 'demo:Tags:added' },
+      hear,
+    ) {
+      public override two(): void {
+        heard.push('override');
+      }
+    }
+    class Other extends Louder {
+      public static override readonly hears = { one: 'demo:Cart:added' };
+    }
+    for (
+      const [type, expected] of [
+        [Louder, ['one demo:Tags:added', 'override']],
+        [Other, ['one demo:Cart:added']],
+      ] as const
+    ) {
+      const app = ModuleManager.from([type, Tags, Cart]);
+      app.getModule('demo:Tags').add('x');
+      app.getModule('demo:Cart').add('1');
+      asserts.assertEquals(heard.splice(0), [...expected]);
+    }
+  });
+
+  it('refuses a wrong row, saying which module and method it is for', () => {
+    const missing = (event: string) =>
+      `Module "demo:Cart" has no event "${event}"`;
+    for (
+      const [method, events, expected, context, reason] of [
+        [
+          'one',
+          'demo:Nope:added',
+          'MODULE_NOT_FOUND',
+          { module: 'demo:Nope' },
+          'No module is registered as "demo:Nope"',
+        ],
+        [
+          'one',
+          ['demo:Cart:added', 'DEMO:CART:gone'],
+          'EVENT_NOT_FOUND',
+          { module: 'demo:Cart', event: 'gone' },
+          missing('gone'),
+        ],
+        [
+          'one',
+          'added',
+          'INVALID_EVENT_NAME',
+          { module: '', event: 'added' },
+          '"added" is not a valid event name',
+        ],
+        [
+          'one',
+          'demo:Cart:',
+          'INVALID_EVENT_NAME',
+          { module: 'demo:Cart', event: 'demo:Cart:' },
+          '"demo:Cart:" is not a valid event name',
+        ],
+        ...['nope', 'field', 'getter', '_hidden', 'constructor', 'toString']
+          .map((method) =>
+            [
+              method,
+              'demo:Cart:added',
+              'METHOD_NOT_FOUND',
+              { module: 'demo:Ears', method },
+              `Module "demo:Ears" has no public method "${method}"`,
+            ] as const
+          ),
+      ] as const
+    ) {
+      const error = asserts.assertThrows(
+        () => ModuleManager.from([hearing({ [method]: events }), Cart]),
+        ModuleError,
+      );
+      const event = typeof events === 'string' ? events : events[1];
+      const message =
+        `Module "demo:Ears" cannot hear "${event}" in "${method}": ${reason}`;
+      asserts.assertStrictEquals(error.code, expected);
+      asserts.assertStrictEquals(error.message, message);
+      asserts.assertEquals(error.context, { ...context, message });
+    }
+    asserts.assertEquals(
+      code(() => ModuleManager.from([hearing({ nope: [] })])),
+      ['METHOD_NOT_FOUND', 'demo:Ears'],
+    );
+  });
+
+  it('checks methods, events and payloads at compile time', () => {
+    // Never called: only the compiler reads it.
+    const typeOnly = () => {
+      type Added = ModuleEvent<'demo:Cart:added', { id: string }>;
+      class Typed extends BaseModule<{ ticked: number }> {
+        public static readonly module = 'demo:Typed';
+        public static readonly events = { ticked: '' };
+        public static readonly hears: Hears<
+          Typed,
+          typeof Cart | typeof Tags | typeof Typed
+        > = {
+          added: ['demo:Cart:added'],
+          cart: 'demo:Cart:*',
+          text: ['demo:Tags:added', 'demo:Tags:*'],
+          any: ['*', 'demo:Cart:*', 'demo:Tags:added'],
+          none: ['*', 'demo:Cart:cleared', 'demo:Typed:ticked'],
+        };
+        public added(_event: Added): void {}
+        public cart(_: Added | ModuleEvent<'demo:Cart:cleared', number>) {}
+        public text({ data }: { data: string }): string {
+          return data;
+        }
+        public async any(_event: ModuleEvent): Promise<void> {}
+        public none(): void {}
+      }
+      class Wrong extends BaseModule {
+        public static readonly module = 'demo:Wrong';
+        public static readonly hears: Hears<Wrong, typeof Cart | typeof Tags> =
+          {
+            // @ts-expect-error: a misspelt event
+            any: 'demo:Cart:addded',
+            // @ts-expect-error: the payload of another event
+            added: 'demo:Cart:cleared',
+            // @ts-expect-error: the payload of another event, in a list
+            again: ['demo:Cart:added', 'demo:Tags:added'],
+            // @ts-expect-error: `cleared` is an event of Cart too
+            cart: 'demo:Cart:*',
+            // @ts-expect-error: takes one event only
+            every: '*',
+            // @ts-expect-error: not a listener
+            pair: '*',
+          };
+        public any(_event: ModuleEvent): void {}
+        public added(_event: Added): void {}
+        public again(_event: Added): void {}
+        public cart(_event: Added): void {}
+        public every(_event: Added): void {}
+        public pair(_event: ModuleEvent, _more: number): void {}
+      }
+      class Misspelt extends BaseModule {
+        public static readonly module = 'demo:Misspelt';
+        public static readonly hears: Hears<Misspelt, typeof Hidden> = {
+          // @ts-expect-error: not a method
+          anny: '*',
+        };
+        public any(_event: ModuleEvent): void {}
+      }
+      class Hidden extends BaseModule {
+        public static readonly module = 'demo:Hidden';
+        // Two classes can name each other.
+        public static readonly hears: Hears<Hidden, typeof Misspelt> = {
+          // @ts-expect-error: not public
+          _any: '*',
+        };
+        public _any(_event: ModuleEvent): void {}
+      }
+      class All extends BaseModule {
+        public static readonly module = 'demo:All';
+        public static readonly hears: Hears<All, never> = { any: '*' };
+        public any(_event: ModuleEvent): void {}
+      }
+      return ModuleManager.from([Typed, Wrong, Misspelt, Hidden, All]);
+    };
+    asserts.assertStrictEquals(typeof typeOnly, 'function');
+  });
+});
+
+describe('modulator.ModuleManager.wrapHearers', () => {
+  it('runs hearers, not listeners, through the last wrapper set', () => {
+    const seen: string[] = [];
+    const Ears = hearing(
+      { one: 'demo:Tags:added', two: 'demo:Tags:*' },
+      (_event, method) => seen.push(method),
+    );
+    const app = ModuleManager.from([Ears, Tags]);
+    app.on('demo:Tags:added', () => seen.push('on'));
+    const add = () => {
+      app.getModule('demo:Tags').add('x');
+      return seen.splice(0);
+    };
+    const wrap = (name: string) => (run: () => Promise<void>) => {
+      seen.push(name);
+      return run();
+    };
+    asserts.assertEquals(add(), ['one', 'two', 'on']);
+    asserts.assertStrictEquals(app.wrapHearers(wrap('first')), app);
+    asserts.assertEquals(add(), ['first', 'one', 'first', 'two', 'on']);
+    app.wrapHearers(wrap('second'));
+    asserts.assertEquals(add(), ['second', 'one', 'second', 'two', 'on']);
+    app.wrapHearers(() => Promise.resolve());
+    asserts.assertEquals(add(), ['on']);
+  });
+
+  it('gives the wrapper the error of a hearer as a rejection', async () => {
+    const boom = new Error('boom');
+    const app = ModuleManager.from([
+      hearing({ one: 'demo:Tags:added' }, thrower(boom)),
+      Tags,
+    ]);
+    const caught: unknown[] = [];
+    app.onListenerError(() => caught.push('reported'));
+    app.wrapHearers((run) => run().catch((error) => void caught.push(error)));
+    app.getModule('demo:Tags').add('x');
+    await app.idle();
+    asserts.assertEquals(caught, [boom]);
+  });
+
+  it('counts an emit as running until the wrapper settles', async () => {
+    const after = gate();
+    const app = ModuleManager.from([hearing({ one: 'demo:Tags:added' }), Tags]);
+    app.getModule('demo:Tags').add('x');
+    asserts.assertEquals(table(app), []);
+    app.wrapHearers((run) => run().then(() => after.promise));
+    app.getModule('demo:Tags').add('x');
+    await turn();
+    asserts.assertEquals(table(app), [['demo:Tags:added', 1]]);
+    after.open();
+    asserts.assertEquals(await app.idle(), []);
   });
 });

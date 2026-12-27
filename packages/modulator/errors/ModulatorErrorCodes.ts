@@ -20,7 +20,7 @@ export const ModulatorErrorCodes: {
   readonly MODULE_NOT_FOUND: string;
   /** A constructor asked, maybe through others, for its own module. */
   readonly MODULE_BUILD_CYCLE: string;
-  /** `ModuleManager.call` was given something that is not a public method. */
+  /** `call` or a `static hears` names what is not a public method. */
   readonly METHOD_NOT_FOUND: string;
   /** Something no event can be named, emitted, subscribed to or in a table. */
   readonly INVALID_EVENT_NAME: string;

@@ -31,7 +31,8 @@ the type of its payload, `void` for none, and `static events` lists the same
 names, each with a line of text. It raises them with `_emit` or `_emitSync`,
 passing only the event's own name, without a colon, and the payload. The manager
 adds the module's name, so a module cannot emit as another. Subscribe on the
-manager, before or after the build. `name` reads the static; `namespace` and
+manager, before or after the build, or
+[in a module](#hearing-other-modules). `name` reads the static; `namespace` and
 `moduleName` split it at its last colon.
 
 ```ts
@@ -88,11 +89,11 @@ misses an event or has one too many.
 
 At run time the names of modules and events are matched ignoring case, wherever
 one is given: `hasModule`, `getModule`, `call`, `on`, `once`, `off`, `_emit`,
-`_emitSync` and the `emit` of a test harness. What comes back is the name as
-declared, in `module.name`, in an event's `name` and in errors; only a name that
-matches nothing is reported as it was given. Two classes, or two events of one
-table, whose names differ only in case are refused when registering. Method
-names are matched exactly.
+`_emitSync`, `static hears` and the `emit` of a test harness. What comes back is
+the name as declared, in `module.name`, in an event's `name` and in errors; only
+a name that matches nothing is reported as it was given. Two classes, or two
+events of one table, whose names differ only in case are refused when
+registering. Method names are matched exactly.
 
 This helps only a name held as a plain `string`, on a loosely typed manager. The
 compiler compares names as they are written, so typed code has to use the
@@ -236,7 +237,7 @@ belongs in them. `call` reaches public methods only, so give a private method it
 | `DUPLICATE_MODULE_NAME` | two classes have the same name, ignoring case    |
 | `MODULE_NOT_FOUND`      | no module under the name                         |
 | `MODULE_BUILD_CYCLE`    | constructors ask for each other                  |
-| `METHOD_NOT_FOUND`      | `call` got something that is not a public method |
+| `METHOD_NOT_FOUND`      | `call` or `hears` names no public method         |
 | `INVALID_EVENT_NAME`    | something no event can be named, such as `a:b`   |
 | `DUPLICATE_EVENT_NAME`  | two events of a table differ only in case        |
 | `EVENT_NOT_FOUND`       | the event is not in the module's `static events` |
@@ -265,6 +266,72 @@ class Notes extends BaseModule {
     return this._app.getModule('demo:Quota').allows(1); // no other name compiles
   }
 }
+```
+
+## Hearing other modules
+
+A module that reacts to events lists them in `static hears`: the name of a
+public method to one event, or to a list. `ModuleManager.from` subscribes the
+method, and each event calls it with the `ModuleEvent`.
+
+```ts
+import {
+  BaseModule,
+  type Hears,
+  type ModuleEvent,
+  ModuleManager,
+} from '@tundralibs/modulator';
+
+class Notes extends BaseModule<{ added: { id: string }; cleared: void }> {
+  public static readonly module = 'demo:Notes';
+  public static readonly events = { added: 'Note added', cleared: 'Emptied' };
+  public add(id: string): void {
+    this._emit('added', { id });
+  }
+}
+class Stats extends BaseModule {
+  public static readonly module = 'demo:Stats';
+  public static readonly hears: Hears<Stats, typeof Notes> = {
+    onAdded: 'demo:Notes:added',
+    audit: ['demo:Notes:*'],
+  };
+  public onAdded({ data }: ModuleEvent<string, { id: string }>): void {
+    console.log('added', data.id);
+  }
+  public audit({ name }: ModuleEvent): void {
+    console.log('heard', name);
+  }
+}
+const app = ModuleManager.from([Stats, Notes]); // in any order, builds nothing
+app.getModule('demo:Notes').add('1'); // builds Stats too
+```
+
+`Hears<Stats, typeof Notes | typeof Quota>` checks the methods, the events of
+those classes and the payloads. Import the classes with `import type`.
+
+- An event is a full name, `name:*`, or `*` for every event of every other
+  registered module. A method hears an event once, however many of its names
+  cover it.
+- The hearing module is built at its first event.
+- `from` throws for a wrong method, module or event, and the message names the
+  module that hears. A field that holds a function is not a method here, since
+  nothing is built yet.
+- The methods run before the listeners added with `on`, and `off` does not
+  remove them. In [errors](#listener-errors), `running` and `idle` they count as
+  listeners.
+- A subclass inherits the table. One with a table of its own lists every event,
+  its parent's too.
+
+`app.wrapHearers(wrap)` runs all these methods, and no other listener, through
+one function of the application, for example to give them a context of their own.
+The emit waits for the promise `wrap` returns. A method whose `run` it does not
+call is skipped.
+
+```ts
+import type { ModuleManager } from '@tundralibs/modulator';
+declare const app: ModuleManager<never>;
+declare function inJobContext<R>(work: () => R): R; // the application's own
+app.wrapHearers((run) => inJobContext(run));
 ```
 
 ## Shared items: the application base class

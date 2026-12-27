@@ -5,6 +5,7 @@
  */
 
 export type { EventsOf } from './EventsOf.ts';
+export type { Hears } from './Hears.ts';
 export type { MethodName } from './MethodName.ts';
 export type { ModuleClass } from './ModuleClass.ts';
 export type { ModuleErrorCodes } from './ModuleErrorCodes.ts';

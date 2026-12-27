@@ -72,6 +72,10 @@ there. Where there is no frame, `currentCaller()` returns the variable instead.
 
 - A check inside a method also fires when another module calls it. Keep checks
   off methods that other modules use, or check before calling the manager.
+- A method in a `static hears` runs in the frame of whatever caused the event,
+  so its check sees that caller. To run them all as a system user of the
+  application, set
+  `app.wrapHearers((run) => ambient.run({ caller: SYSTEM }, run))`.
 - A forgotten check fails open: the method runs for anyone.
 - A timer or promise created inside a frame keeps that frame. Work put on a
   queue and run by a loop started elsewhere does not: it sees the loop's caller,

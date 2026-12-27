@@ -50,7 +50,7 @@ type ListenerOf<C extends ModuleClass, K extends keyof EventsOf<C>> =
 
 /** A registered class, which `from` was given as one that can be built. */
 type Concrete =
-  & Pick<ModuleClass, 'events'>
+  & Pick<ModuleClass, 'events' | 'hears'>
   & (new (app: unknown) => BaseModule);
 type Registered = Owner & { readonly type: Concrete };
 
@@ -72,9 +72,9 @@ const register = (type: Concrete, name: string): Registered => {
 };
 
 /**
- * The public method `name` of a module: the first property of that name on the
- * instance or its classes below {@link BaseModule}, when it holds a function.
- * Getters are not read.
+ * The public method `name` of a module, or of a class given its prototype: the
+ * first property of that name on it or its classes below {@link BaseModule},
+ * when it holds a function. Getters are not read.
  */
 const methodOf = (module: BaseModule, name: unknown): Fn | undefined => {
   if (typeof name !== 'string') return undefined;
@@ -92,6 +92,19 @@ const methodOf = (module: BaseModule, name: unknown): Fn | undefined => {
   return undefined;
 };
 
+/** `error`, saying which entry of a `static hears` it is about. */
+const cannotHear = (
+  module: string,
+  method: string,
+  event: string,
+  error: ModuleError,
+): ModuleError =>
+  new ModuleError(error.code, {
+    ...error.context,
+    message:
+      `Module "${module}" cannot hear "${event}" in "${method}": ${error.message}`,
+  });
+
 /**
  * An app's modules by name, created with {@link ModuleManager.from}. Each is
  * built on first use, with the manager as its constructor argument, and that
@@ -108,6 +121,10 @@ const methodOf = (module: BaseModule, name: unknown): Fn | undefined => {
  * under `_emit` is reported to the {@link ModuleManager.onListenerError}
  * handler and the others still run. Under `_emitSync` the error reaches the
  * module and later listeners do not run.
+ *
+ * A method in a class's `static hears` is a listener as well. It runs before
+ * those added with {@link ModuleManager.on}, and its module is built at the
+ * first event it hears.
  *
  * @typeParam C - The union of the module classes it reaches.
  *
@@ -133,14 +150,18 @@ export class ModuleManager<C extends ModuleClass> {
    * A manager of the given classes. Builds nothing. From a barrel, such as
    * `import * as modules from './modules/mod.ts'`, it takes every export that
    * extends {@link BaseModule} and has a string `static module`, and ignores
-   * the rest.
+   * the rest. It then subscribes the methods in each `static hears`, so the
+   * order of the classes does not matter.
    *
    * @param classes - The module classes.
    * @throws {@link ModuleError} `INVALID_MODULE_NAME` for a name with an empty
    *   part between colons, `DUPLICATE_MODULE_NAME` for two classes whose
    *   names are equal ignoring case, `INVALID_EVENT_NAME` for a key of a
    *   `static events` that is empty, has a colon or is `*`, and
-   *   `DUPLICATE_EVENT_NAME` for two keys that differ only in case.
+   *   `DUPLICATE_EVENT_NAME` for two keys that differ only in case. For a
+   *   `static hears`, `METHOD_NOT_FOUND` for a key that is not a public method
+   *   of the class, and what {@link ModuleManager.on} throws for its events; the
+   *   message names the module that hears, the method and the event.
    */
   public static from<C extends ModuleClass>(
     classes: readonly C[],
@@ -181,6 +202,7 @@ export class ModuleManager<C extends ModuleClass> {
       const entry = register(found, name);
       this.__modules.set(name, entry).set(lower, entry);
     }
+    for (const entry of new Set(this.__modules.values())) this.__hear(entry);
   }
 
   /**
@@ -248,6 +270,27 @@ export class ModuleManager<C extends ModuleClass> {
     handler: (event: string, error: unknown) => void,
   ): this {
     emitterOf(this).onError = handler;
+    return this;
+  }
+
+  /**
+   * Sets the one function through which every method in a `static hears` runs,
+   * replacing any earlier one. It gets `run`, which calls the method, and the
+   * emit waits for the promise it returns. A method whose `run` it does not call
+   * is skipped. Listeners added with {@link ModuleManager.on} do not go through
+   * it.
+   *
+   * @example
+   * ```ts
+   * declare const app: ModuleManager<never>;
+   * declare function inJobContext<R>(work: () => R): R; // the application's own
+   * app.wrapHearers((run) => inJobContext(run));
+   * ```
+   */
+  public wrapHearers(
+    wrap: (run: () => Promise<void>) => Promise<void>,
+  ): this {
+    emitterOf(this).wrap = wrap;
     return this;
   }
 
@@ -353,6 +396,53 @@ export class ModuleManager<C extends ModuleClass> {
       });
     }
     return declared;
+  }
+
+  /** Subscribes the methods that the class of `hearer` lists in `hears`. */
+  private __hear(hearer: Registered): void {
+    const { name, type } = hearer;
+    const emitter = emitterOf(this);
+    for (const [method, listed] of Object.entries(type.hears ?? {})) {
+      const listener: Listener = (event) => {
+        const run = (): unknown =>
+          (this as ModuleManager<ModuleClass>).call(name, method, event);
+        const { wrap } = emitter;
+        if (wrap === undefined) return run();
+        return wrap(async () => {
+          await run();
+        });
+      };
+      const events = [listed].flat();
+      if (methodOf(type.prototype, method) === undefined) {
+        const error = new ModuleError('METHOD_NOT_FOUND', {
+          module: name,
+          method,
+        });
+        throw cannotHear(name, method, events.join(', '), error);
+      }
+      for (const event of events) {
+        try {
+          // One listener is kept once per event, however many names cover it.
+          for (const full of this.__expand(event, hearer)) {
+            emitter.on(full, listener);
+          }
+        } catch (error) {
+          throw cannotHear(name, method, String(event), error as ModuleError);
+        }
+      }
+    }
+  }
+
+  /** The full name of each event that `hearer` hears under `event`. */
+  private __expand(event: string, hearer: Registered): Iterable<string> {
+    if (event === '*') {
+      return [...this.__modules.values()].flatMap((owner) =>
+        owner === hearer ? [] : [...owner.events.values()]
+      );
+    }
+    const declared = this.__declared(event);
+    if (!declared.endsWith(':*')) return [declared];
+    return find(this.__modules, declared.slice(0, -2))!.events.values();
   }
 
   /** The module under `name` in any casing, built if it is not yet. */

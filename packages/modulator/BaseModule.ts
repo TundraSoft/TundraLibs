@@ -31,6 +31,10 @@ type Payload<D> = undefined extends D ? [data?: D] : [data: D];
  * to. Annotated `Record<keyof E, string>`, it has to match `E`. At run time
  * names are matched ignoring case and reported as declared here.
  *
+ * A module that reacts to the events of others lists them in `static hears`:
+ * the name of a public method to one event or a list, typed with `Hears`. The
+ * manager calls the method with each event, as it calls a listener.
+ *
  * @typeParam E - Map of event names to payload types, `void` for an event
  *   without one. Without the map the module can emit nothing. `*` and a name
  *   with a colon cannot be emitted.
