@@ -1025,12 +1025,14 @@ Guides:
 - [Endpoints](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Endpoints) — `health()`, `ready()`,
   `metrics()`, `openapi()`, `docs()`: what each answers, its options, and
   wiring the platform's probes and scrape target.
+- [Serving AI clients over MCP](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-MCP) — `mcp()`: tools
+  and prompts as actions of the app, public and guarded side by side.
 - [OpenAPI and the API reference](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-OpenAPI) — where the
   document comes from, declaring security schemes, the `docs()` page with its
   credential box and try-it forms, and the two ways to customize it.
 
 Every public symbol carries JSDoc; the subpath exports are `.` (root),
-`./binders`, `./cli`, `./context`, `./endpoints`, `./errors`,
+`./binders`, `./cli`, `./context`, `./endpoints`, `./errors`, `./mcp`,
 `./middlewares`, `./middlewares/pact`, `./testing`, `./types`, and `./ui`.
 
 ## License

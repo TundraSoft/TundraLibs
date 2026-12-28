@@ -13,7 +13,7 @@ import { RadRouter } from '@tundralibs/radrouter';
 import { extract, SpanKind } from '@tundralibs/tracer';
 import { HTTPContext, SOCKETContext } from '../context/mod.ts';
 import type { SOCKETConnection } from '../context/mod.ts';
-import { asValidationError, RapidError } from '../errors/mod.ts';
+import { RapidError } from '../errors/mod.ts';
 import { flashNotice, represent, verifyNoticeFlash } from '../ui/represent.ts';
 import {
   checkReturned,
@@ -43,6 +43,7 @@ import {
   bodyOf,
   isResponseKind,
   replyIsKind,
+  responseContractError,
   responseFor,
 } from '../utils/routeResponse.ts';
 import type {
@@ -129,25 +130,6 @@ type ComposedSocketChain<S extends RapidContextState> = (
 type SocketData = RapidApplicationSocketData;
 
 /**
- * Wrap a declared-response `parse` failure (the DEV-only response
- * contract check) as the 500 it is — a SERVER bug, not a client error,
- * so it must not reuse the 400 that `asValidationError` builds. A
- * guardian failure's per-field detail is carried over; anything else
- * keeps its message.
- */
-function responseContractError(action: string, cause: unknown): RapidError {
-  const validation = asValidationError(cause);
-  const err = cause instanceof Error ? cause : undefined;
-  return new RapidError('RAPID_RESPONSE_INVALID', {
-    message:
-      `'${action}' returned a reply that fails its declared response schema`,
-    details: validation?.context.details ??
-      { reason: err?.message ?? String(cause) },
-    cause: err,
-  });
-}
-
-/**
  * The HTTP transport: owns the compat WebServer and the radrouter,
  * builds an HTTPContext per request, and runs it through the shared
  * cycle. The router's generic M IS the {@link RapidRouteEntry} — one entry
@@ -174,6 +156,8 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   private __ignoreTrailingSlash = true;
   private __trustProxy: RapidApplicationServerOptions['trustProxy'];
   private __methodNotAllowed = false;
+  /** Whether any route has a `gate`, so a miss looks for one. */
+  private __gated = false;
   private __versioning: {
     mode?: 'header' | 'accept' | 'path';
     identifier?: string;
@@ -246,11 +230,17 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       if (entry.version !== undefined) hasVersionedRoute = true;
       try {
         const action = `${entry.method} ${entry.path}`;
-        const rawChain = this._app._chainFor(
-          entry.middlewares as unknown as readonly RapidMiddleware[],
-          entry.access,
-          action,
-        );
+        if (entry.gate !== undefined) this.__gated = true;
+        const rawChain = [
+          ...(entry.gate === undefined
+            ? []
+            : [entry.gate as unknown as RapidMiddleware]),
+          ...this._app._chainFor(
+            entry.middlewares as unknown as readonly RapidMiddleware[],
+            entry.access,
+            action,
+          ),
+        ];
         const chain = rawChain.length === 0
           ? undefined
           : compose<S, HTTPContext<S>>(
@@ -1035,20 +1025,31 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     // by server.methodNotAllowed (off → a wrong method is a plain 404,
     // hiding the path's existence). One radrouter walk, miss-path only.
     // On the api surface the routes hidden there don't count — or the
-    // Allow header would reveal the page the 404 just denied.
-    if (this.__methodNotAllowed) {
-      let methods = this.__router.allowedMethods(pathname, version);
-      if (methods.length > 0) {
-        methods = methods.filter((m) => {
+    // Allow header would reveal the page the 404 just denied. A path with
+    // a `gate` is a 405 either way, once the gate has let the request in.
+    if (this.__methodNotAllowed || this.__gated) {
+      const served = this.__router.allowedMethods(pathname, version)
+        .flatMap((m) => {
           const e = this.__router.find(m, pathname, version)
             ?.middlewares[0]?.entry;
           return e !== undefined &&
-            (surface === 'api'
-              ? !this.__hiddenOnApi(e)
-              : !this.__hiddenOnUi(e));
+              (surface === 'api'
+                ? !this.__hiddenOnApi(e)
+                : !this.__hiddenOnUi(e))
+            ? [{ method: m, gate: e.gate }]
+            : [];
         });
+      const gate = served.find((e) => e.gate !== undefined)?.gate;
+      if (gate !== undefined) {
+        await gate(
+          ctx as unknown as HTTPContext<RapidContextState>,
+          () => Promise.resolve(),
+        );
       }
-      if (methods.length > 0) {
+      const methods = served.map((e) => e.method);
+      if (
+        methods.length > 0 && (this.__methodNotAllowed || gate !== undefined)
+      ) {
         // We answer OPTIONS ourselves, so advertise it in Allow too.
         const allow = methods.includes('OPTIONS')
           ? methods

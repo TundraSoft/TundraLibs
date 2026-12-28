@@ -77,7 +77,9 @@ What rapid does with it, in chain order:
    per-user rate limit reads it.
 4. **`authorize(ctx, access)`** runs when the action declares `access`.
    `false` is a 401 for an anonymous caller and a 403 for an identified
-   one; `onDenied` observes both. The refusal's `details` carry the
+   one. `onDenied(ctx, access)` runs before either is thrown and is awaited:
+   an audit hook, and the place to set a header the refusal should carry,
+   such as `www-authenticate`. The refusal's `details` carry the
    `access` string; the route pattern is in `debug.action`, which a
    PRODUCTION response never renders. The string reaches `authorize` as
    written — any-of, tenants, system identities are the binding's grammar.
@@ -87,8 +89,8 @@ What rapid does with it, in chain order:
 
 ### The audit
 
-`app.accessReport()` returns every route and socket command with
-its declared string; the CLI prints it:
+`app.accessReport()` returns every route, socket command and
+[MCP](./Rapid-MCP.md) tool or prompt with its declared string; the CLI prints it:
 
 ```ts ignore
 rapid access ./main.ts                       # entry exports the app as `default` or `app`
@@ -212,10 +214,15 @@ API key with `basic.credential: 'apiKey'`), `Authorization: ApiKey
   continues anonymous (or is a `NO_CREDENTIALS` 401 under `optional: false`).
   A header credential never gets that treatment.
 - Every 401 the binding raises for a presented or missing header credential,
-  and every 401 from `authorize`, includes a `WWW-Authenticate` challenge listing
-  the accepted schemes (`challenge: false` to suppress, `realm` to name one).
+  every 401 of an action that declares `access`, and every 401 from
+  `authorize`, includes a `WWW-Authenticate` challenge listing the accepted
+  schemes (`challenge: false` to suppress, `realm` to name one).
+  An `access` 401 on a page or a fragment carries none: a browser answers a
+  Basic challenge with its own password box, over your sign-in page. A guarded
+  JSON route your page calls with `fetch()` does send it, so an app with
+  browser sessions leaves `BASIC` out of `schemes`.
   The stale-cookie 401 under `optional: false`, `me()`'s 401 and the session
-  handlers' 401s carry no challenge.
+  handlers' 401s carry no challenge either.
 - Socket frames authenticate from the UPGRADE request's headers/cookies with
   the header-only schemes (no HMAC, no encryption).
 - The binding runs before any `app.use()` middleware, so the HMAC body

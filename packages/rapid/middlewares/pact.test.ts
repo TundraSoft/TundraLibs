@@ -192,6 +192,114 @@ describe('rapid.middlewares.pact binding (app.auth)', () => {
   });
 });
 
+describe('rapid.middlewares.pact binding — the challenge on a guarded action', () => {
+  const ALL = 'Bearer, Basic, ApiKey';
+  const challengeOf = (res: Response) => res.headers.get('www-authenticate');
+
+  it('a caller without a credential gets the challenge of the surface asked; a 403, a public action and challenge: false send none', async () => {
+    const pact = await makePact();
+    await pact.register({
+      identifier: 'bob',
+      password: PASSWORD,
+      grants: { Posts: 1n }, // READ only
+    });
+    const guarded = async (options: PactAuthOptions) => {
+      const app = await Application.initialize({
+        name: 'pact-challenge',
+        server: { api: { prefix: '/api' } },
+        logger: { handlers: [] },
+      });
+      app.auth(pactAuth(pact, options).binding);
+      app.get('/edit', { access: 'Posts:EDIT' }, () => ({ content: 'e' }));
+      app.get('/open', () => ({ content: 'o' }));
+      return app;
+    };
+    const app = await guarded({
+      surfaces: { api: { schemes: ['BEARER', 'APIKEY'] } },
+    });
+    const anonymous = await get(app, '/edit');
+    asserts.assertEquals(anonymous.status, 401);
+    asserts.assertEquals(challengeOf(anonymous), ALL);
+    asserts.assertEquals((await anonymous.json()).details, {
+      access: 'Posts:EDIT',
+    });
+    asserts.assertEquals(
+      challengeOf(await get(app, '/api/edit')),
+      'Bearer, ApiKey',
+    );
+    asserts.assertEquals(challengeOf(await get(app, '/open')), null);
+    const { session } = await pact.login({
+      identifier: 'bob',
+      password: PASSWORD,
+    });
+    const forbidden = await get(app, '/edit', {
+      authorization: `Bearer ${session.token}`,
+    });
+    asserts.assertEquals(forbidden.status, 403);
+    asserts.assertEquals(challengeOf(forbidden), null);
+
+    const quiet = await get(await guarded({ challenge: false }), '/edit');
+    asserts.assertEquals(quiet.status, 401);
+    asserts.assertEquals(challengeOf(quiet), null);
+  });
+
+  it('a page and a fragment send none, so no browser opens its password box; the same route as JSON does', async () => {
+    const pact = await makePact();
+    const app = await Application.initialize({
+      name: 'pact-challenge-pages',
+      server: { api: { prefix: '/api' } },
+      ui: { prefer: 'html' },
+      logger: { handlers: [] },
+    });
+    app.auth(pactAuth(pact).binding);
+    const page = template<{ name: string }>((d) => html`<p>${d.name}</p>`);
+    const reply = () => ({ content: { name: 'ada' } });
+    app.get('/page', { access: 'signed-in', template: page }, reply);
+    app.get(
+      '/data',
+      {
+        access: 'signed-in',
+        template: { render: page, prefer: 'json' },
+      },
+      reply,
+    );
+    app.get('/home', {
+      template: page,
+      compose: { tile: '/data' },
+    }, reply);
+    const challenges = async (
+      path: string,
+      headers: Record<string, string> = {},
+    ) => {
+      const res = await get(app, path, headers);
+      return [res.status, challengeOf(res)];
+    };
+    asserts.assertEquals(await challenges('/page'), [401, null]);
+    asserts.assertEquals(await challenges('/data', { 'rapid-swap': '1' }), [
+      401,
+      null,
+    ]);
+    asserts.assertEquals(await challenges('/data'), [401, ALL]);
+    asserts.assertEquals(await challenges('/api/page'), [401, ALL]);
+    // A refused part is a tile of a page that answers 200.
+    asserts.assertEquals(await challenges('/home'), [200, null]);
+  });
+
+  it('the openapi filter asks without refusing, so the document sends none', async () => {
+    const pact = await makePact();
+    const app = await Application.initialize({
+      name: 'pact-challenge-openapi',
+      logger: { handlers: [] },
+    });
+    app.auth(pactAuth(pact).binding);
+    app.get('/edit', { access: 'Posts:EDIT' }, () => ({ content: 'e' }));
+    app.get('/openapi.json', openapi({ expose: 'ALL', filter: 'access' }));
+    const res = await get(app, '/openapi.json');
+    asserts.assertEquals([res.status, challengeOf(res)], [200, null]);
+    asserts.assertEquals((await res.json()).paths['/edit'], undefined);
+  });
+});
+
 describe('rapid.middlewares.pact binding — tenant and surfaces', () => {
   it('a tenant resolver scopes access strings and authorize() to <tenant>::<Module>, global grants still counting', async () => {
     const pact = await makePact();

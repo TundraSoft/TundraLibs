@@ -542,6 +542,16 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
   }
 
   /**
+   * Shapes the body of an error answered on this request, given its status and
+   * the disclosed envelope. Set where a protocol names its own error message:
+   * the reply is then never an error page. @internal
+   */
+  public _errorBody?: (
+    status: number,
+    payload: Record<string, unknown>,
+  ) => Record<string, unknown>;
+
+  /**
    * This request as a composed page's part sees it: the part's own params,
    * path and template, the page's query, headers, cookies and identity. What
    * the part sets on its reply stays off the page's. @internal

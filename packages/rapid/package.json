@@ -12,6 +12,7 @@
     "./context": "./context/mod.ts",
     "./endpoints": "./endpoints/mod.ts",
     "./errors": "./errors/mod.ts",
+    "./mcp": "./mcp/mod.ts",
     "./middlewares": "./middlewares/mod.ts",
     "./middlewares/pact": "./middlewares/pact.ts",
     "./testing": "./testing/mod.ts",

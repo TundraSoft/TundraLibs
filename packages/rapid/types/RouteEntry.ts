@@ -51,4 +51,10 @@ export type RapidRouteEntry<S extends RapidContextState = RapidContextState> = {
   compose?: RapidComposeOptions;
   /** The reply cache this route declares (GET only). */
   cache?: RapidRouteCache;
+  /**
+   * Runs on this path ahead of the app's whole chain. A method the path does
+   * not serve runs it too, and is then a 405 whatever
+   * `server.methodNotAllowed` says. Set by `mcp()`. @internal
+   */
+  gate?: RapidHTTPMiddleware;
 };

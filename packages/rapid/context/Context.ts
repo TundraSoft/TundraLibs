@@ -5,6 +5,7 @@
  * their transport has.
  * @module
  */
+import { ambient } from '@tundralibs/ambient';
 import type { StatusCode } from '@tundralibs/compat/http';
 import type { Meter } from '../utils/Meter.ts';
 import type { Slogger } from '@tundralibs/slogger';
@@ -126,6 +127,17 @@ export abstract class Context<
    * — attacker-controlled; treat accordingly in log pipelines.
    */
   public readonly action: string;
+
+  /**
+   * Take the name of the action this invocation turned out to run, one
+   * registered inside its route: the access line, metrics and logs after this
+   * carry it. Never a name only the caller chose. @internal
+   */
+  public _enter(action: string): void {
+    (this as { action: string }).action = action;
+    ambient.set('action', action);
+  }
+
   /** The transport discriminator (`'HTTP' | 'SOCKET'`) — each subtype fixes it. */
   public abstract readonly type: RapidContextType;
   /**

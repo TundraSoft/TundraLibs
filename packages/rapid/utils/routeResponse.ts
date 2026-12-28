@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { RapidError } from '../errors/mod.ts';
+import { asValidationError, RapidError } from '../errors/mod.ts';
 import type {
   RapidContextResponse,
   RapidContextSurface,
@@ -170,6 +170,27 @@ export function replyIsKind(
     : kind === 'bytes'
     ? reply.content instanceof Uint8Array
     : isStreamBody(reply.content);
+}
+
+/**
+ * Wrap a declared-response `parse` failure as the 500 it is — a SERVER
+ * bug, not a client error, so it must not reuse the 400 that
+ * `asValidationError` builds. A guardian failure's per-field detail is
+ * carried over; anything else keeps its message.
+ */
+export function responseContractError(
+  action: string,
+  cause: unknown,
+): RapidError {
+  const validation = asValidationError(cause);
+  const err = cause instanceof Error ? cause : undefined;
+  return new RapidError('RAPID_RESPONSE_INVALID', {
+    message:
+      `'${action}' returned a reply that fails its declared response schema`,
+    details: validation?.context.details ??
+      { reason: err?.message ?? String(cause) },
+    cause: err,
+  });
 }
 
 /** Handlers rapid ships (`health()`, `openapi()`, …): their routes declare nothing. */
