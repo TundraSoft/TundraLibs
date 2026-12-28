@@ -47,9 +47,9 @@ export type RapidAuthBinding = {
    * such as `www-authenticate`. It cannot allow the call. Never runs for
    * an `authorize` that only asks, such as the `openapi()` filter.
    *
-   * Return `{ redirect }` to send a page's visitor there instead of showing
-   * the error page, as `RapidError`'s `redirect` does. Any other return value
-   * is ignored.
+   * Return `{ redirect }` to send a browser there instead of showing the
+   * error, as `RapidError`'s `redirect` does. Any other return value is
+   * ignored.
    */
   onDenied?(
     ctx: RapidContext,

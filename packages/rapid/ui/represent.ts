@@ -711,6 +711,15 @@ export function renderErrorFragment<S extends RapidContextState>(
   );
 }
 
+/** Whether the client names `text/html` over JSON, as a browser opening an address does. */
+const prefersHtml = <S extends RapidContextState>(
+  ctx: HTTPContext<S>,
+): boolean =>
+  negotiate(
+    ctx.headers.get('accept'),
+    ['application/json', 'text/html'],
+  ) === 'text/html';
+
 /**
  * Whether an error on this request is HTML: the `fragment` for a swap, the
  * `page` for a matched route / app `prefer` of `'html'`, or — on an UNMATCHED
@@ -760,12 +769,7 @@ function errorFace<S extends RapidContextState>(
   // When Accept is consulted it decides in BOTH directions: a JSON
   // client of a pages-first app keeps the envelope for an unknown URL
   // (the standard negotiation every framework does for its 404 page).
-  const html = negotiated
-    ? negotiate(
-      ctx.headers.get('accept'),
-      ['application/json', 'text/html'],
-    ) === 'text/html'
-    : prefer === 'html';
+  const html = negotiated ? prefersHtml(ctx) : prefer === 'html';
   return html ? { face: 'page', vary } : undefined;
 }
 
@@ -794,10 +798,11 @@ function errorCacheHeaders<S extends RapidContextState>(
 }
 
 /**
- * The reply for an error that carries a `redirect`: a GET or HEAD that
- * {@link representError} would answer with a page goes to `url` instead, under
- * the page's own cache headers. `undefined` where the error keeps its envelope
- * or fragment, a protocol's own error message (`_errorBody`) included.
+ * The reply for an error that carries a `redirect`: a GET or HEAD goes to
+ * `url` where {@link representError} would answer with a page, and where a
+ * browser opens an address that has none, such as a download. Under the page's
+ * own cache headers. `undefined` where the error keeps its envelope or
+ * fragment, a protocol's own error message (`_errorBody`) included.
  */
 export function redirectError<S extends RapidContextState>(
   url: string,
@@ -805,12 +810,19 @@ export function redirectError<S extends RapidContextState>(
 ): RapidContextResponse | undefined {
   if (
     (ctx.method !== 'GET' && ctx.method !== 'HEAD') ||
-    ctx._errorBody !== undefined
+    ctx.surface === 'api' || ctx._errorBody !== undefined
   ) return undefined;
   const html = errorFace(ctx);
-  return html?.face === 'page'
-    ? { ...ctx.redirect(url), headers: errorCacheHeaders(ctx, html.vary) }
-    : undefined;
+  if (html?.face === 'fragment') return undefined;
+  let vary = html?.vary;
+  if (vary === undefined) {
+    // Only a browser opening an address names text/html: a script sends `*/*`,
+    // an <img> `image/*`. Stamped either way, since the answer depends on it.
+    vary = mergeVary(ctx._outboundHeader('vary'), 'Accept');
+    ctx.setHeader('vary', vary);
+    if (!prefersHtml(ctx)) return undefined;
+  }
+  return { ...ctx.redirect(url), headers: errorCacheHeaders(ctx, vary) };
 }
 
 /**

@@ -107,8 +107,8 @@ app.auth({
 });
 ```
 
-Return it for every refusal. rapid follows it only for a request it would have
-answered with an error page, and everything else gets its 401 or 403: see
+Return it for every refusal. rapid follows it only for a page, or for any
+address a browser opens, and everything else gets its 401 or 403: see
 [Redirect instead of an error page](./Rapid-Errors.md#redirect-instead-of-an-error-page).
 A page that refuses the visitor it was sent makes the browser loop, so leave
 `/login` without `access`.

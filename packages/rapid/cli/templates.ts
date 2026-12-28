@@ -516,7 +516,7 @@ helpers) and \`@tundralibs/rapid/cli\`.
   It covers routes, socket commands, composed parts and \`mcp()\` tools; apps
   cannot register new codes. A \`@tundralibs/guardian\` failure is
   automatically a 400; wrap any OTHER validator in \`validated()\` for the same.
-  \`redirect: '/path'\` on the error replaces the error page of a GET or HEAD.
+  \`redirect: '/path'\` on the error sends a browser there on a GET or HEAD.
   4xx \`message\`/\`details\` are PUBLIC in PRODUCTION; put internals in \`debug\`.
 - **Secrets:** the app \`secret\` option (≥ 32 chars, from the environment —
   never committed) is the one HMAC key for signed cookies, \`session()\` and

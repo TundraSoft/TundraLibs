@@ -65,9 +65,11 @@ export class RapidError extends BaseError<RapidErrorMeta> {
   }
 
   /**
-   * Where the browser goes instead of an error page: a GET or HEAD that rapid
-   * would answer with one gets a 302 to this address, checked like a handler's
-   * redirect. Any other request gets the envelope, which never names it.
+   * Where the browser goes instead of seeing the error: a 302 to this address,
+   * checked like a handler's redirect, for a GET or HEAD that rapid would
+   * answer with an error page, or whose `Accept` prefers `text/html`. Never for
+   * a swap or on the `api` surface. Any other request gets the envelope, which
+   * never names it.
    */
   public get redirect(): string | undefined {
     return this.context.redirect;

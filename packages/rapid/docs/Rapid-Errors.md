@@ -197,11 +197,16 @@ function requireCart(cart: string | undefined): string {
 }
 ```
 
-It answers with a 302, and only where rapid would have answered a GET or HEAD
-with an [error page](./Rapid-UI.md#errors). A POST, a swap, JSON, the `api`
-surface, a socket frame, a composed part and an MCP call get the error as
-usual, and none of them names the address. `app.onError` runs first and its
-reply wins.
+It answers a GET or HEAD with a 302 in two cases:
+
+- rapid would have answered with an [error page](./Rapid-UI.md#errors);
+- a browser opened the address, whatever the route returns: a download, an
+  image, JSON. rapid can tell by the `Accept` header, where a browser names
+  `text/html`. A script's `fetch()` and an `<img>` do not.
+
+A POST, a swap, the `api` surface, a socket frame, a composed part and an MCP
+call get the error as usual, and none of them names the address. `app.onError`
+runs first and its reply wins.
 
 The address passes the same checks as a handler's redirect. If it is refused,
 that is logged and the error page goes out. An empty address counts as none.

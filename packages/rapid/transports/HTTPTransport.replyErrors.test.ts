@@ -310,6 +310,7 @@ describe('rapid.HTTPTransport: an error that carries a redirect', () => {
       refuse,
     );
     app.get('/data', refuse);
+    app.post('/data', refuse);
     return app;
   };
 
@@ -335,14 +336,55 @@ describe('rapid.HTTPTransport: an error that carries a redirect', () => {
     }
   });
 
-  it('is the plain envelope wherever rapid would not answer with a page', async () => {
+  it('is followed by a browser that opens an address without a page', async () => {
+    const app = await refusing();
+    const noUi = await make();
+    noUi.get('/data', () => {
+      throw new RapidError('RAPID_UNAUTHENTICATED', { redirect: '/login' });
+    });
+    for (
+      const [from, path, vary] of [
+        [app, '/data', 'rapid-swap, Accept'],
+        [app, '/json-page', 'rapid-swap, Accept'],
+        [noUi, '/data', 'Accept'],
+      ] as const
+    ) {
+      for (const method of ['GET', 'HEAD']) {
+        const sent = await send(from, { path, method, headers: BROWSER });
+        asserts.assertEquals(
+          [sent.status, sent.headers.get('location'), sent.headers.get('vary')],
+          [302, '/login', vary],
+          `${method} ${path}`,
+        );
+      }
+      const script = await send(from, { path });
+      asserts.assertEquals(
+        [script.status, script.headers.get('vary')],
+        [401, vary],
+        path,
+      );
+      await script.body?.cancel();
+    }
+  });
+
+  it('is the plain envelope for everybody else', async () => {
     const app = await refusing();
     const requests: [Sent, 'text/html' | 'application/json'][] = [
       [{ method: 'POST' }, 'text/html'],
       [{ headers: { 'rapid-swap': '1' } }, 'text/html'],
       [{ path: '/api/page', headers: BROWSER }, 'application/json'],
-      [{ path: '/json-page', headers: BROWSER }, 'application/json'],
-      [{ path: '/data', headers: BROWSER }, 'application/json'],
+      [{ path: '/api/data', headers: BROWSER }, 'application/json'],
+      [{ path: '/data', method: 'POST', headers: BROWSER }, 'application/json'],
+      [{ path: '/data' }, 'application/json'],
+      [{ path: '/json-page', headers: { accept: '*/*' } }, 'application/json'],
+      [
+        { path: '/data', headers: { accept: 'image/png,*/*;q=0.8' } },
+        'application/json',
+      ],
+      [
+        { path: '/data', headers: { ...BROWSER, 'rapid-swap': '1' } },
+        'text/html',
+      ],
     ];
     for (const [sent, type] of requests) {
       const res = await send(app, sent);

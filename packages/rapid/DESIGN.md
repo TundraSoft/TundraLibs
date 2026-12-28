@@ -278,10 +278,10 @@ is an ordinary route and the one shape).
   disclosure for what is thrown further out. Each error is remembered per
   invocation, so no path maps it twice. _Rejected_: a mapper per `mcp()`
   server, which had to be repeated for the routes.
-- **An error may redirect a page and nothing else** (2026-12). `redirect` on
-  the error is honoured where a GET or HEAD would get an error page. An API
-  client, a form or a socket needs the status, and following a redirect hides
-  it. `authorize` stays boolean and `onDenied` names the address, so where a
+- **An error may redirect a browser and nothing else** (2026-12). `redirect` on
+  the error is honoured where a GET or HEAD would get an error page, and where
+  a browser opens an address without one, such as a download. An API client, a
+  form or a socket needs the status, and following a redirect hides it. `authorize` stays boolean and `onDenied` names the address, so where a
   refused caller goes never mixes with whether they are refused.
 - Realm-safe normalisation duck-types on `context.code`; `instanceof` proved
   unreliable across re-imports in both prior implementations.
