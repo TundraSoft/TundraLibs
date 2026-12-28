@@ -385,10 +385,14 @@ function wrapNodeSocket(socket: any): Connection {
       socket.pause();
     }
   });
-  socket.on('end', () => {
+  const end = () => {
     ended = true;
     deliver();
-  });
+  };
+  socket.on('end', end);
+  // Our own close() destroys the socket, which emits no 'end': without this
+  // a read() already waiting would wait forever.
+  socket.on('close', end);
   // Persisting the error is secondary; the listener EXISTING is what stops
   // Node from crashing the process on an unhandled 'error'.
   socket.on('error', (err: Error) => {
