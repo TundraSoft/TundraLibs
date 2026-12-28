@@ -1456,7 +1456,7 @@ export const MIDDLEWARE_CATALOG: readonly (readonly [
   ],
   [
     'rateLimit({ max, window, key, headers, hooks, maxKeys })',
-    'fixed window per address/connection; x-ratelimit-* + retry-after; hooks.increment is atomic',
+    'fixed window per address/connection; max is a number or (ctx) => number, with a key for the same caller; x-ratelimit-* + retry-after; hooks.increment is atomic',
   ],
   [
     'compress({ threshold })',

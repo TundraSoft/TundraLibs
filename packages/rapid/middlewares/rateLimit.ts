@@ -40,10 +40,13 @@ export type RateLimitHooks = {
 /** Options for {@link rateLimit}. */
 export type RateLimitOptions = {
   /**
-   * Hits allowed per window per key.
+   * Hits allowed per window per key. A function decides for each invocation
+   * that `key` does not exempt, before the hit is counted; when it throws, or
+   * returns anything but a positive integer (`RAPID_CONFIG`), the invocation
+   * fails. Pair it with a `key` for the same caller: the default is an address.
    * @default 60
    */
-  max?: number;
+  max?: number | ((ctx: RapidContext) => number | Promise<number>);
   /**
    * Window length in SECONDS (fixed window). A positive integer.
    * @default 60
@@ -81,8 +84,8 @@ export type RateLimitOptions = {
    * `true` for the common `x-ratelimit-limit` / `-remaining` / `-reset`
    * names plus `retry-after` on rejection; an object to rename any of
    * them (the IETF draft's `RateLimit-Limit` / `RateLimit-Remaining` /
-   * `RateLimit-Reset`, say); `false` to send none. Values: `limit` =
-   * `max`; `remaining` = hits left (never below 0); `reset` = the
+   * `RateLimit-Reset`, say); `false` to send none. Values: `limit` = the
+   * `max` that applied; `remaining` = hits left (never below 0); `reset` = the
    * window's end as an absolute epoch time in SECONDS; `retryAfter` =
    * seconds until then, at least 1.
    * @default true
@@ -165,12 +168,24 @@ function defaultKey(ctx: RapidContext): string {
   return ctx.connectionId;
 }
 
+/** Refuse a budget that would mean no limit; the message is what gets logged. */
+function assertPositive(name: 'max' | 'window', value: number): void {
+  if (Number.isInteger(value) && value >= 1) return;
+  throw new RapidError('RAPID_CONFIG', {
+    message: `rateLimit ${name} must be a positive integer, got ${
+      String(value)
+    }`,
+    details: { [name]: value },
+  });
+}
+
 /**
  * Build the limiter.
  *
  * @throws {RapidError} RAPID_CONFIG when `max`/`window` (or `maxKeys`,
  *   when the memory hooks are in use) are not positive integers, or a
- *   header name is not a token (factory time).
+ *   header name is not a token (factory time; per invocation for the
+ *   result of a `max` function).
  * @throws {RapidError} RAPID_RATE_LIMITED (429) as a rejection of the
  *   middleware's promise when the key's window is over budget — on
  *   HTTP the rate headers (and `retry-after`) are already stamped and
@@ -179,14 +194,8 @@ function defaultKey(ctx: RapidContext): string {
 export function rateLimit(options: RateLimitOptions = {}): RapidMiddleware {
   const max = options.max ?? 60;
   const window = options.window ?? 60;
-  for (const [name, value] of [['max', max], ['window', window]] as const) {
-    if (!Number.isInteger(value) || value < 1) {
-      throw new RapidError('RAPID_CONFIG', {
-        message: `rateLimit ${name} must be a positive integer`,
-        details: { [name]: value },
-      });
-    }
-  }
+  if (typeof max !== 'function') assertPositive('max', max);
+  assertPositive('window', window);
   const hooks = options.hooks ??
     memoryRateLimitHooks({ maxKeys: options.maxKeys });
   const key = options.key ?? defaultKey;
@@ -210,13 +219,18 @@ export function rateLimit(options: RateLimitOptions = {}): RapidMiddleware {
   return async (ctx, next) => {
     const bucket = key(ctx);
     if (bucket === null) return await next();
+    let limit: number;
+    if (typeof max === 'function') {
+      limit = await max(ctx);
+      assertPositive('max', limit);
+    } else limit = max;
     const { count, resetAt } = await hooks.increment(bucket, window);
     if (ctx.type === 'HTTP' && names !== undefined) {
-      ctx.setHeader(names.limit, String(max));
-      ctx.setHeader(names.remaining, String(Math.max(0, max - count)));
+      ctx.setHeader(names.limit, String(limit));
+      ctx.setHeader(names.remaining, String(Math.max(0, limit - count)));
       ctx.setHeader(names.reset, String(Math.ceil(resetAt / 1000)));
     }
-    if (count > max) {
+    if (count > limit) {
       if (ctx.type === 'HTTP' && names !== undefined) {
         ctx.setHeader(
           names.retryAfter,
@@ -225,7 +239,7 @@ export function rateLimit(options: RateLimitOptions = {}): RapidMiddleware {
       }
       ctx.meter?.middleware('rateLimit', 'rejected', meterAction(ctx));
       throw new RapidError('RAPID_RATE_LIMITED', {
-        details: { max, window },
+        details: { max: limit, window },
       });
     }
     await next();

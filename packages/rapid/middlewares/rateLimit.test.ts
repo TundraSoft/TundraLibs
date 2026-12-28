@@ -8,8 +8,13 @@ import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
 import { withSocket } from '../fixtures/withSocket.ts';
 import { RapidError } from '../errors/mod.ts';
-import { rateLimit } from './rateLimit.ts';
-import { memoryRateLimitHooks, type RateLimitHooks } from './rateLimit.ts';
+import type { RapidContext } from '../types/mod.ts';
+import {
+  memoryRateLimitHooks,
+  rateLimit,
+  type RateLimitHooks,
+  type RateLimitOptions,
+} from './rateLimit.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -70,7 +75,11 @@ describe('rapid.middlewares.rateLimit', () => {
   });
 
   it('factory rejects non-positive budgets loudly', () => {
-    asserts.assertThrows(() => rateLimit({ max: 0 }), RapidError);
+    const refused = asserts.assertThrows(
+      () => rateLimit({ max: 0 }),
+      RapidError,
+    );
+    asserts.assertEquals(refused.context.details, { max: 0 });
     asserts.assertThrows(() => rateLimit({ window: -1 }), RapidError);
     asserts.assertThrows(() => rateLimit({ window: 1.5 }), RapidError);
     asserts.assertThrows(
@@ -127,6 +136,150 @@ describe('rapid.middlewares.rateLimit', () => {
     } finally {
       await app.stop();
     }
+  });
+
+  describe('a max of its own per caller', () => {
+    /** One guarded route; `x-user` signs in, and every step is recorded. */
+    const boot = async (
+      max: Exclude<RateLimitOptions['max'], number | undefined>,
+    ) => {
+      const steps: string[] = [];
+      const errors: string[] = [];
+      const backing = memoryRateLimitHooks();
+      const app = await Application.initialize({
+        name: 'rl-max',
+        server: { port: 0 },
+        logger: { handlers: [] },
+      });
+      app.log.error = ((message: string) => {
+        errors.push(message);
+      }) as typeof app.log.error;
+      app.auth({
+        authenticate: (ctx) =>
+          ctx.type === 'HTTP'
+            ? { id: ctx.headers.get('x-user') ?? 'nobody' }
+            : undefined,
+        authorize: () => true,
+      });
+      app.use(rateLimit({
+        window: 30,
+        key: (ctx) => {
+          steps.push('key');
+          return ctx.auth!['id'] === 'staff' ? null : String(ctx.auth!['id']);
+        },
+        max: (ctx) => {
+          steps.push('max');
+          return max(ctx);
+        },
+        hooks: {
+          increment: (key, window) => {
+            steps.push('increment');
+            return backing.increment(key, window);
+          },
+        },
+      }));
+      app.get('/', () => {
+        steps.push('handler');
+        return { content: {} };
+      });
+      const call = async (user: string) => {
+        const res = await app.fetch(
+          new Request('http://app/', { headers: { 'x-user': user } }),
+        );
+        return {
+          status: res.status,
+          limit: res.headers.get('x-ratelimit-limit'),
+          remaining: res.headers.get('x-ratelimit-remaining'),
+          body: await res.json(),
+        };
+      };
+      return { call, steps, errors };
+    };
+
+    it('the limit, the headers and the refusal all use what the function returned, awaited or not', async () => {
+      const limitOf = (ctx: RapidContext) => ctx.auth!['id'] === 'pro' ? 2 : 1;
+      for (
+        const max of [
+          limitOf,
+          async (ctx: RapidContext) => {
+            await Promise.resolve();
+            return limitOf(ctx);
+          },
+        ]
+      ) {
+        const { call, steps } = await boot(max);
+        const seen: unknown[] = [];
+        for (const user of ['free', 'free', 'pro', 'pro', 'pro']) {
+          const { status, limit, remaining, body } = await call(user);
+          seen.push([user, status, limit, remaining, body.details]);
+        }
+        asserts.assertEquals(seen, [
+          ['free', 200, '1', '0', undefined],
+          ['free', 429, '1', '0', { max: 1, window: 30 }],
+          ['pro', 200, '2', '1', undefined],
+          ['pro', 200, '2', '0', undefined],
+          ['pro', 429, '2', '0', { max: 2, window: 30 }],
+        ]);
+        asserts.assertEquals(steps.slice(0, 7), [
+          'key',
+          'max',
+          'increment',
+          'handler',
+          'key',
+          'max',
+          'increment',
+        ]);
+      }
+    });
+
+    it('is not asked about a call the key exempts', async () => {
+      const { call, steps } = await boot(() => 1);
+      asserts.assertEquals((await call('staff')).status, 200);
+      asserts.assertEquals(steps, ['key', 'handler']);
+    });
+
+    it('a throw or a rejection is the answer, and nothing is counted or run', async () => {
+      const down = new RapidError('RAPID_AUTH_UNAVAILABLE');
+      for (
+        const max of [
+          () => {
+            throw down;
+          },
+          () => Promise.reject(down),
+        ]
+      ) {
+        const { call, steps } = await boot(max);
+        const { status, limit, body } = await call('free');
+        asserts.assertEquals([status, body.code, limit], [
+          503,
+          'RAPID_AUTH_UNAVAILABLE',
+          null,
+        ]);
+        asserts.assertEquals(steps, ['key', 'max']);
+      }
+    });
+
+    it('a result that is not a positive integer is a 500 whose log line names it, never no limit', async () => {
+      const results: unknown[] = [
+        0,
+        -1,
+        1.5,
+        NaN,
+        Infinity,
+        '5',
+        null,
+        undefined,
+      ];
+      for (const result of results) {
+        const { call, steps, errors } = await boot(() => result as number);
+        const { status, body } = await call('free');
+        asserts.assertEquals([status, body.code], [500, 'RAPID_CONFIG']);
+        asserts.assertEquals(steps, ['key', 'max']);
+        asserts.assertEquals(errors.slice(0, 1), [
+          `rateLimit max must be a positive integer, got ${result}`,
+        ]);
+      }
+    });
   });
 
   it('a socket connection has one budget across its commands', async () => {
