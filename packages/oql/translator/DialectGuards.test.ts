@@ -181,6 +181,34 @@ describe('oql.translator.guards', () => {
     });
   });
 
+  describe('forUpdate on an engine with no row lock', () => {
+    const query = {
+      type: 'SELECT',
+      table: 'jobs',
+      columns: ['id'],
+      projection: { '@id': true },
+    } satisfies Query<'SELECT'>;
+    for (
+      const [t, why] of [
+        [new SQLiteTranslator(), 'locks the whole database'],
+        [new MongoTranslator(), 'takes no lock'],
+      ] as const
+    ) {
+      it(`${t.Dialect} refuses it and says why`, () => {
+        const err = asserts.assertThrows(
+          () => t.select({ ...query, forUpdate: true }),
+          DialectUnsupportedError,
+          why,
+        );
+        asserts.assertStringIncludes(err.feature, "'forUpdate'");
+        asserts.assertEquals(
+          t.select({ ...query, forUpdate: false }),
+          t.select(query),
+        );
+      });
+    }
+  });
+
   describe('statement support flags', () => {
     it('refuses TRUNCATE when the dialect flag is off', () => {
       const err = asserts.assertThrows(

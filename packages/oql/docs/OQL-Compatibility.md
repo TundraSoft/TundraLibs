@@ -446,6 +446,29 @@ dialect data (`_offsetOnlyLimit`), not a rewrite of the query.
   A COUNT with `distinct` counts the column's distinct values in a
   `$group`, as described under [Aggregates](#aggregates).
 
+### Row locks — SELECT `forUpdate`
+
+| Postgres        | MariaDB / MySQL | SQLite    | MongoDB   |
+| --------------- | --------------- | --------- | --------- |
+| ✅ `FOR UPDATE` | ✅ `FOR UPDATE` | ❌ throws | ❌ throws |
+
+- `FOR UPDATE` comes last, after `LIMIT` and `OFFSET`. The lock lasts
+  until the transaction ends. Outside a transaction it ends with the
+  statement.
+- SQLite has no row locks: a write in the transaction locks the whole
+  database. A MongoDB read takes no lock on the documents it returns. Both
+  translators throw `DialectUnsupportedError`, since a query without the
+  lock would return rows another writer can still change.
+- The validator rejects `forUpdate: true` with `joins`, `aggregates` or
+  `distinct`, on every dialect. Postgres refuses the last two. For a join,
+  Postgres refuses the outer side of a LEFT, RIGHT or FULL join, and
+  MariaDB and MySQL lock every joined row.
+- The validator also rejects it on a SELECT inside another statement: the
+  body of a view, the source of an `INSERT_FROM_QUERY`, or an `$exists`.
+- The filter decides how many rows MariaDB and MySQL lock. Without an
+  index to find the rows, they lock every row they read, not only the ones
+  returned.
+
 ### `$exists` / `$nexists` filters
 
 Correlated `EXISTS (SELECT 1 FROM <table> AS __exists__ WHERE …)` /
@@ -966,6 +989,7 @@ We **throw** (as `DialectUnsupportedError`) when:
   one keyed on a joined column, on MongoDB, and a joined column as a
   filter value there.
 - `STRING_AGG` with `distinct` on SQLite.
+- SELECT with `forUpdate: true` on SQLite and MongoDB.
 - `TO_HEX` on MongoDB.
 - `ALTER_TABLE` `alterColumns` (as `ALTER COLUMN`) and
   `addForeignKeys` / `dropForeignKeys` (as `ALTER CONSTRAINT`) on

@@ -553,7 +553,7 @@ export class MongoTranslator {
    * check `action.sql` before reading `params`.
    *
    * @throws {TypeError} When `q` is not a valid `SELECT` query.
-   * @throws {@link DialectUnsupportedError} For `distinct`, an
+   * @throws {@link DialectUnsupportedError} For `distinct`, `forUpdate`, an
    *   `$exists` / `$nexists` key bound to a joined column, and any other
    *   expression or operator with no Mongo equivalent.
    */
@@ -1345,6 +1345,12 @@ export class MongoTranslator {
       throw new DialectUnsupportedError(
         this.Dialect,
         `SELECT with 'distinct' (build an explicit $group pipeline instead)`,
+      );
+    }
+    if (q.forUpdate === true) {
+      throw new DialectUnsupportedError(
+        this.Dialect,
+        `SELECT with 'forUpdate' (a MongoDB read takes no lock on the documents it returns)`,
       );
     }
     const hasAlias = Object.values(q.projection).some(

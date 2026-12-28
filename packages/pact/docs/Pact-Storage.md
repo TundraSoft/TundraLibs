@@ -2,7 +2,8 @@
 
 A suggested table structure that supports every pact capability — login,
 sessions and refresh families, API keys, HMAC, public-key request signing
-keys, password reset, MFA, OAuth sign-in, OAuth access tokens, and grants.
+keys, password reset, MFA, OAuth sign-in, OAuth access tokens, a sign-in server
+of your own, and grants.
 pact never reads your database directly; these tables are one proven way to
 back the [hooks](Pact-Hooks.md), sized so each hook is a single indexed
 query. Rename anything; the hook shapes are the only contract.
@@ -85,6 +86,36 @@ CREATE TABLE access_tokens (                -- optional: OAuth clients calling y
   created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX access_tokens_connection_id ON access_tokens (connection_id);  -- end one connection
+
+CREATE TABLE oauth_codes (                  -- optional: your own sign-in server
+  id             TEXT PRIMARY KEY,          -- sha-256 of the code
+  issuer         TEXT NOT NULL,             -- the server that issued it
+  client_id      TEXT NOT NULL,
+  user_id        TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  redirect_uri   TEXT NOT NULL,
+  resource       TEXT NOT NULL,
+  scopes         JSON NOT NULL,
+  code_challenge TEXT NOT NULL,             -- PKCE S256
+  refresh        BOOLEAN NOT NULL,          -- whether a refresh token follows
+  expires_at     TIMESTAMP NOT NULL,        -- 60 seconds on
+  metadata       JSON
+);
+
+CREATE TABLE oauth_connections (            -- one client connected to one person
+  id             TEXT PRIMARY KEY,          -- access_tokens.connection_id
+  issuer         TEXT NOT NULL,
+  client_id      TEXT NOT NULL,
+  user_id        TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  resource       TEXT NOT NULL,
+  scopes         JSON NOT NULL,
+  refresh_hash   TEXT,                      -- sha-256 of the refresh token
+  previous_refresh_hash TEXT,               -- of the one before it
+  rotated_at     TIMESTAMP NOT NULL,        -- when the client last got a token
+  expires_at     TIMESTAMP NOT NULL,
+  metadata       JSON,
+  created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX oauth_connections_user_id ON oauth_connections (user_id);  -- "connected apps"
 
 CREATE TABLE passkeys (
   id             TEXT PRIMARY KEY,          -- WebAuthn credential id, base64url
@@ -195,6 +226,38 @@ both directions. `created_at` columns are app-only; pact never reads them.
 | —               | —         | —        | `.grants?` · `string`                    | Not a column: `getAccessToken` computes it ([The hook](Pact-OAuthServer.md#the-hook)) |
 | `metadata`      | JSON      | NULL     | `.metadata?` · `Record<string, unknown>` | Copied onto the TOKEN principal                                                       |
 
+### oauth_codes
+
+| Column           | Type      | Null     | Hook field · TS type                     | Requirement                                                                  |
+| ---------------- | --------- | -------- | ---------------------------------------- | ---------------------------------------------------------------------------- |
+| `id`             | TEXT      | NOT NULL | `PactStoredOAuthCode.id` · `string`      | Primary key; 64 hex chars (sha-256 of the code)                              |
+| `issuer`         | TEXT      | NOT NULL | `.issuer` · `string`                     | Compared exactly; another server's code is refused                           |
+| `client_id`      | TEXT      | NOT NULL | `.clientId` · `string`                   | Not a foreign key: clients named by an address have no row, up to 2048 chars |
+| `user_id`        | TEXT      | NOT NULL | `.userId` · `string`                     | FK; checked again when the code is exchanged                                 |
+| `redirect_uri`   | TEXT      | NOT NULL | `.redirectUri` · `string`                | Compared exactly                                                             |
+| `resource`       | TEXT      | NOT NULL | `.resource` · `string`                   | One of the server's `resources`, as configured                               |
+| `scopes`         | JSON      | NOT NULL | `.scopes` · `readonly string[]`          | What the person approved, `offline_access` included                          |
+| `code_challenge` | TEXT      | NOT NULL | `.codeChallenge` · `string`              | 43 chars; not a secret                                                       |
+| `refresh`        | BOOLEAN   | NOT NULL | `.refresh` · `boolean`                   | Whether the exchange also issues a refresh token                             |
+| `expires_at`     | TIMESTAMP | NOT NULL | `.expiresAt` · `Date`                    | 60 seconds after the approval; `consumeCode` returns expired rows too        |
+| `metadata`       | JSON      | NULL     | `.metadata?` · `Record<string, unknown>` | From `approve`; copied to the connection                                     |
+
+### oauth_connections
+
+| Column                  | Type      | Null     | Hook field · TS type                      | Requirement                                                    |
+| ----------------------- | --------- | -------- | ----------------------------------------- | -------------------------------------------------------------- |
+| `id`                    | TEXT      | NOT NULL | `PactStoredOAuthConnection.id` · `string` | Primary key; 64 hex chars; safe to show and to log             |
+| `issuer`                | TEXT      | NOT NULL | `.issuer` · `string`                      | Compared exactly; another server's connection is refused       |
+| `client_id`             | TEXT      | NOT NULL | `.clientId` · `string`                    | As in `oauth_codes`                                            |
+| `user_id`               | TEXT      | NOT NULL | `.userId` · `string`                      | FK, indexed; refreshing is refused while this user is inactive |
+| `resource`              | TEXT      | NOT NULL | `.resource` · `string`                    | Copied to each access token                                    |
+| `scopes`                | JSON      | NOT NULL | `.scopes` · `readonly string[]`           | The most a refresh may ask for                                 |
+| `refresh_hash`          | TEXT      | NULL     | `.refreshHash` · `string \| null`         | `rotateConnection` updates only while it is unchanged          |
+| `previous_refresh_hash` | TEXT      | NULL     | `.previousRefreshHash` · `string \| null` | Read only while `refreshGrace` is above 0                      |
+| `rotated_at`            | TIMESTAMP | NOT NULL | `.rotatedAt` · `Date`                     | Starts the `refreshGrace` window; must round-trip as a `Date`  |
+| `expires_at`            | TIMESTAMP | NOT NULL | `.expiresAt` · `Date`                     | Moves with each refresh                                        |
+| `metadata`              | JSON      | NULL     | `.metadata?` · `Record<string, unknown>`  | Copied to each access token                                    |
+
 ### passkeys
 
 | Column       | Type    | Null     | Hook field · TS type                     | Requirement                                                                                                                            |
@@ -287,7 +350,8 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
   deleteSessions: (userId) =>
     db.run('DELETE FROM sessions WHERE user_id = $1', [userId]),
   // getSigningKey: getApiKey over signing_keys, with nothing to decrypt.
-  // getAccessToken: worked out in "Accepting access tokens".
+  // getAccessToken: worked out in "Accepting access tokens". The hooks of
+  // your own sign-in server are listed in "Storing codes and connections".
   // createUser, saveApiKey, revokeApiKey, saveSigningKey,
   // revokeSigningKey, setPassword,
   // saveResetToken, consumeResetToken, saveMagicLink, consumeMagicLink:
@@ -327,6 +391,11 @@ const hooks: PactHooks<'Post' | 'Billing'> = {
   computes them from `scopes`, and pact limits them to what the user holds
   now. Deleting a row revokes the token at the next request. The expiry
   sweep applies here too.
+- **oauth_codes / oauth_connections** — only for a
+  [sign-in server](Pact-OAuthServer.md#storing-codes-and-connections) of your
+  own. Make `access_tokens.connection_id` a foreign key to `oauth_connections`
+  with `ON DELETE CASCADE`, and deleting a connection also deletes its access
+  tokens. The expiry sweep applies to both.
 - **passkeys** — one row per registered authenticator; a user may hold
   several. `public_key` is a verification key, so this table needs no
   encryption. Deleting a row revokes the passkey (app management UI).

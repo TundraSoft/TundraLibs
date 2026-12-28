@@ -107,6 +107,20 @@ describe('oql.MariaTranslator flavour', () => {
     );
   });
 
+  it('ends a forUpdate SELECT with FOR UPDATE for mysql too', () => {
+    asserts.assertEquals(
+      mysql.select({
+        type: 'SELECT',
+        table: 'jobs',
+        columns: ['id'],
+        projection: { '@id': true },
+        limit: 1,
+        forUpdate: true,
+      }).sql,
+      'SELECT `id` AS `id` FROM `jobs` LIMIT 1 FOR UPDATE',
+    );
+  });
+
   it('values() selects each value under its key, an expression as its SQL', () => {
     asserts.assertEquals(
       mysql.values({ id: { $$_expression: 'UUID' }, name: 'Ada' }),

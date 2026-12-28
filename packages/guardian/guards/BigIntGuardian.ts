@@ -10,7 +10,7 @@ import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
 import { coerceBigInt } from '../helpers/coerce.ts';
 import { gateAsyncStepResult } from '../helpers/thenable.ts';
-import { withTypeMessage } from '../helpers/mod.ts';
+import { mergeLimits, withTypeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { NumberGuardian } from './NumberGuardian.ts';
 import { StringGuardian } from './StringGuardian.ts';
@@ -116,11 +116,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
-    // Attach the constraint to the new instance, not the source —
-    // mutating `this._metaData` would leak the bound back to the
-    // caller's variable.
-    result._metaData ??= {};
-    result._metaData.minimum = Number(value);
+    result._metaData = mergeLimits(result._metaData, { minimum: value });
     return result;
   }
 
@@ -147,9 +143,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
-    // Attach the constraint to the new instance — see `min()`.
-    result._metaData ??= {};
-    result._metaData.maximum = Number(value);
+    result._metaData = mergeLimits(result._metaData, { maximum: value });
     return result;
   }
 
@@ -165,7 +159,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
    * @throws {GuardianError} If bigint is zero or negative
    */
   positive(errorMessage?: string): this {
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num <= 0n) {
         throw new GuardianError(
           errorMessage || 'BigInt must be positive (> 0)',
@@ -179,6 +173,8 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, { exclusiveMinimum: 0n });
+    return result;
   }
 
   /**
@@ -189,7 +185,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
    * @throws {GuardianError} If bigint is zero or positive
    */
   negative(errorMessage?: string): this {
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num >= 0n) {
         throw new GuardianError(
           errorMessage || 'BigInt must be negative (< 0)',
@@ -203,6 +199,8 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, { exclusiveMaximum: 0n });
+    return result;
   }
 
   /**
@@ -213,7 +211,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
    * @throws {GuardianError} If bigint is negative
    */
   nonNegative(errorMessage?: string): this {
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num < 0n) {
         throw new GuardianError(
           errorMessage || 'BigInt must be non-negative (>= 0)',
@@ -227,6 +225,8 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, { minimum: 0n });
+    return result;
   }
 
   /**
@@ -246,7 +246,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       throw new Error('uint(bits): bits must be a positive integer');
     }
     const max = 1n << BigInt(bits);
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num < 0n || num >= max) {
         throw new GuardianError(
           errorMessage ||
@@ -261,6 +261,11 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: 0n,
+      exclusiveMaximum: max,
+    });
+    return result;
   }
 
   /**
@@ -282,7 +287,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       throw new Error('int(bits): bits must be a positive integer');
     }
     const limit = 1n << BigInt(bits - 1);
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num < -limit || num >= limit) {
         throw new GuardianError(
           errorMessage ||
@@ -299,6 +304,11 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: -limit,
+      exclusiveMaximum: limit,
+    });
+    return result;
   }
 
   //#endregion
@@ -364,7 +374,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
    * @returns A new BigIntGuardian with the validation applied (the receiver is never mutated)
    */
   range(min: bigint, max: bigint, errorMessage?: string): this {
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num < min || num > max) {
         throw new GuardianError(
           errorMessage ||
@@ -379,6 +389,11 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: min,
+      maximum: max,
+    });
+    return result;
   }
 
   /**
@@ -401,7 +416,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
    * @returns A new BigIntGuardian with the validation applied (the receiver is never mutated)
    */
   greaterThan(value: bigint, errorMessage?: string): this {
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num <= value) {
         throw new GuardianError(
           errorMessage || `BigInt must be greater than ${value}`,
@@ -415,6 +430,10 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      exclusiveMinimum: value,
+    });
+    return result;
   }
 
   /**
@@ -425,7 +444,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
    * @returns A new BigIntGuardian with the validation applied (the receiver is never mutated)
    */
   lessThan(value: bigint, errorMessage?: string): this {
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num >= value) {
         throw new GuardianError(
           errorMessage || `BigInt must be less than ${value}`,
@@ -439,6 +458,10 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      exclusiveMaximum: value,
+    });
+    return result;
   }
 
   /**
@@ -449,7 +472,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
    * @returns A new BigIntGuardian with the validation applied (the receiver is never mutated)
    */
   greaterThanOrEqual(value: bigint, errorMessage?: string): this {
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num < value) {
         throw new GuardianError(
           errorMessage || `BigInt must be greater than or equal to ${value}`,
@@ -463,6 +486,8 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, { minimum: value });
+    return result;
   }
 
   /**
@@ -473,7 +498,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
    * @returns A new BigIntGuardian with the validation applied (the receiver is never mutated)
    */
   lessThanOrEqual(value: bigint, errorMessage?: string): this {
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num > value) {
         throw new GuardianError(
           errorMessage || `BigInt must be less than or equal to ${value}`,
@@ -487,6 +512,8 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, { maximum: value });
+    return result;
   }
 
   /**
@@ -496,7 +523,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
    * @returns A new BigIntGuardian with the validation applied (the receiver is never mutated)
    */
   even(errorMessage?: string): this {
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num % 2n !== 0n) {
         throw new GuardianError(
           errorMessage || 'BigInt must be even',
@@ -510,6 +537,8 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, { multipleOf: 2n });
+    return result;
   }
 
   /**
@@ -543,7 +572,7 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
    * @returns A new BigIntGuardian with the validation applied (the receiver is never mutated)
    */
   multipleOf(divisor: bigint, errorMessage?: string): this {
-    return this.process((num: bigint) => {
+    const result = this.process((num: bigint) => {
       if (num % divisor !== 0n) {
         throw new GuardianError(
           errorMessage || `BigInt must be a multiple of ${divisor}`,
@@ -557,6 +586,8 @@ export class BigIntGuardian extends BaseGuardian<bigint> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, { multipleOf: divisor });
+    return result;
   }
 
   /**

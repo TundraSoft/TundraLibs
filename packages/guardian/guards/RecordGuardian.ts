@@ -10,7 +10,11 @@
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
-import { gateAsyncStepResult, typeMessage } from '../helpers/mod.ts';
+import {
+  gateAsyncStepResult,
+  mergeLimits,
+  typeMessage,
+} from '../helpers/mod.ts';
 import type {
   GuardianMetaData,
   GuardianTransform,
@@ -184,10 +188,12 @@ export class RecordGuardian<
    * ```
    */
   notEmpty(message?: string): this {
-    return this.refine(
+    const result = this.refine(
       (data) => Object.keys(data).length > 0,
       message ?? 'Record must not be empty',
     );
+    result._metaData = mergeLimits(result._metaData, { minProperties: 1 });
+    return result;
   }
 
   /**
@@ -223,13 +229,15 @@ export class RecordGuardian<
    * ```
    */
   minSize(min: number, message?: string): this {
-    return this.refine(
+    const result = this.refine(
       (data) => Object.keys(data).length >= min,
       message ??
         `Record must have at least ${min} ${
           min === 1 ? 'property' : 'properties'
         }`,
     );
+    result._metaData = mergeLimits(result._metaData, { minProperties: min });
+    return result;
   }
 
   /**
@@ -253,13 +261,15 @@ export class RecordGuardian<
    * ```
    */
   maxSize(max: number, message?: string): this {
-    return this.refine(
+    const result = this.refine(
       (data) => Object.keys(data).length <= max,
       message ??
         `Record must have at most ${max} ${
           max === 1 ? 'property' : 'properties'
         }`,
     );
+    result._metaData = mergeLimits(result._metaData, { maxProperties: max });
+    return result;
   }
 
   /**
@@ -283,13 +293,18 @@ export class RecordGuardian<
    * ```
    */
   size(count: number, message?: string): this {
-    return this.refine(
+    const result = this.refine(
       (data) => Object.keys(data).length === count,
       message ??
         `Record must have exactly ${count} ${
           count === 1 ? 'property' : 'properties'
         }`,
     );
+    result._metaData = mergeLimits(result._metaData, {
+      minProperties: count,
+      maxProperties: count,
+    });
+    return result;
   }
 
   /**

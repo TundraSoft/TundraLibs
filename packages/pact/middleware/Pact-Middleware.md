@@ -56,18 +56,18 @@ the guard, at no store round-trip.
 
 The factory's `PactMiddlewareOptions` — one bag both halves share:
 
-| Option       | Default                                                      | Meaning                                                                                                                                 |
-| ------------ | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `schemes`    | `['BEARER', 'BASIC', 'APIKEY']` (+ `'HMAC'` when `hmac` set) | Accepted carriers; others read as absent; `'SIGNATURE'` only when listed; `'OAUTH'` is refused, use `oauth`                             |
-| `optional`   | `false`                                                      | Missing credential continues unauthenticated (invalid ones still 401)                                                                   |
-| `challenge`  | `true`                                                       | Send `WWW-Authenticate` on every 401                                                                                                    |
-| `realm`      | —                                                            | The `realm` parameter of those challenges                                                                                               |
-| `bearer`     | `{ header: 'authorization', prefix: 'Bearer' }`              | Where the session or access token travels                                                                                               |
-| `basic`      | `{ header, prefix: 'Basic', credential: 'user' }`            | Where the `id:secret` pair travels, and what it is (`'user'` or `'apiKey'`)                                                             |
-| `apiKey`     | `{ header: 'authorization', prefix: 'ApiKey' }`              | One prefixed header holding `keyId:secret`, or `{ keyHeader, secretHeader }` for two                                                    |
-| `hmac`       | —                                                            | Enables the HMAC scheme — headers, templates, algorithm, `maxSkew`; see [below](#signed-exchanges-hmac)                                 |
-| `encryption` | —                                                            | `{ enc?, required? }` — JWE payloads for API-key and HMAC requests; see [below](#encrypted-payloads-jwe)                                |
-| `oauth`      | —                                                            | `{ resources, scopesFor? }` — accept OAuth access tokens at these addresses; see [Accepting access tokens](../docs/Pact-OAuthServer.md) |
+| Option       | Default                                                      | Meaning                                                                                                                                                         |
+| ------------ | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schemes`    | `['BEARER', 'BASIC', 'APIKEY']` (+ `'HMAC'` when `hmac` set) | Accepted carriers; others read as absent; `'SIGNATURE'` only when listed; `'OAUTH'` is refused, use `oauth`                                                     |
+| `optional`   | `false`                                                      | Missing credential continues unauthenticated (invalid ones still 401)                                                                                           |
+| `challenge`  | `true`                                                       | Send `WWW-Authenticate` on every 401                                                                                                                            |
+| `realm`      | —                                                            | The `realm` parameter of those challenges                                                                                                                       |
+| `bearer`     | `{ header: 'authorization', prefix: 'Bearer' }`              | Where the session or access token travels                                                                                                                       |
+| `basic`      | `{ header, prefix: 'Basic', credential: 'user' }`            | Where the `id:secret` pair travels, and what it is (`'user'` or `'apiKey'`)                                                                                     |
+| `apiKey`     | `{ header: 'authorization', prefix: 'ApiKey' }`              | One prefixed header holding `keyId:secret`, or `{ keyHeader, secretHeader }` for two                                                                            |
+| `hmac`       | —                                                            | Enables the HMAC scheme — headers, templates, algorithm, `maxSkew`; see [below](#signed-exchanges-hmac)                                                         |
+| `encryption` | —                                                            | `{ enc?, required? }` — JWE payloads for API-key and HMAC requests; see [below](#encrypted-payloads-jwe)                                                        |
+| `oauth`      | —                                                            | `{ resources, scopesFor? }` — accept OAuth access tokens at these addresses; see [Accepting access tokens](../docs/Pact-OAuthServer.md#accepting-access-tokens) |
 
 ## Carriers
 
@@ -485,8 +485,8 @@ the timestamp window — pair it with `isFreshTimestamp(value, maxSkew)`;
 `compileTemplate`/`contentDigest` are the template engine;
 `failureResponse` is the complete PactError → status mapping (401 for the
 auth-failure codes, 403 `PERMISSION_DENIED` and `GRANTS_EXCEED_OWNER`, 409
-`USER_EXISTS`, 400 `ENCRYPTION_INVALID`, 429 `MFA_LOCKED`, 500 otherwise)
-and doubles as an app-level error boundary.
+`USER_EXISTS`, 400 `ENCRYPTION_INVALID` and `OAUTH_REQUEST_INVALID`, 429
+`MFA_LOCKED`, 500 otherwise) and doubles as an app-level error boundary.
 
 ---
 

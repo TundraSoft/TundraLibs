@@ -181,6 +181,12 @@ export const assertExistsFilter: <PT extends TableType = TableType>(
     }
   }
 
+  if (obj.forUpdate) {
+    throw new TypeError(
+      `Invalid ExistsFilter: 'forUpdate' is not supported — a subquery locks no rows`,
+    );
+  }
+
   if ('where' in obj && obj.where !== undefined) {
     try {
       // No column list — the subquery table's columns are not declared,
