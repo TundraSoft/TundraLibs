@@ -513,6 +513,7 @@ helpers) and \`@tundralibs/rapid/cli\`.
   code is not a \`RAPID_*\` code: map it (\`catch\` → \`new RapidError(
   'RAPID_NOT_FOUND', { cause })\`); apps cannot register new codes. A \`@tundralibs/guardian\` failure is
   automatically a 400; wrap any OTHER validator in \`validated()\` for the same.
+  \`redirect: '/path'\` on the error replaces the error page of a GET or HEAD.
   4xx \`message\`/\`details\` are PUBLIC in PRODUCTION; put internals in \`debug\`.
 - **Secrets:** the app \`secret\` option (≥ 32 chars, from the environment —
   never committed) is the one HMAC key for signed cookies, \`session()\` and
@@ -527,6 +528,8 @@ helpers) and \`@tundralibs/rapid/cli\`.
   declares \`access: '<string>'\` in the binding's grammar
   (\`'Posts:READ'\`, \`'a|b'\`); rapid passes it as written to \`authorize(ctx,
   access)\` on a request and on a composed part alike — 401 anonymous / 403 identified when it answers false.
+  \`onDenied(ctx, access)\` may return \`{ redirect: '/login' }\`: a page's
+  visitor goes there, every other request keeps its 401 or 403.
   Absent \`access\` = PUBLIC. The one boot failure: an \`access\` with no
   binding (\`RAPID_AUTH_UNBOUND\`). \`authenticate\` throwing a 4xx RapidError
   is a refusal (answered as thrown); any other throw marks \`ctx.authFailed\`:

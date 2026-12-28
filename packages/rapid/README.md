@@ -745,7 +745,8 @@ app binds an auth platform once, `app.auth({ authenticate, authorize })`:
 `authenticate` runs once per request or socket frame and its
 answer is `ctx.auth` (`undefined` = anonymous); every `access` string a
 route or socket command declares goes to `authorize`, as
-written — `false` is 401 anonymous / 403 identified. **No `access` means
+written — `false` is 401 anonymous / 403 identified, and `onDenied` may send a
+page's visitor to a sign-in page instead. **No `access` means
 public**, and `rapid access <entry.ts>` lists every one so that stays a
 decision. Declaring `access` with nothing bound fails boot
 (`RAPID_AUTH_UNBOUND`); a binding whose `authenticate` breaks answers

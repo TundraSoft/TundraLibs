@@ -52,15 +52,11 @@ export function buildView<S extends RapidContextState>(
   notice?: Readonly<Required<RapidNotice>>,
 ): RapidView {
   const url = new URL(ctx.url);
-  // The token VALID FOR THIS RESPONSE: what csrf() issued or confirmed on
-  // the way in (the request cookie is absent on a first visit and stale on
-  // the response that rotates the session), else the cookie.
   // Published MASKED under a fresh pad per response (BREACH: a stable
   // secret next to reflected input in a compressed body leaks by length);
   // csrf() unmasks whatever comes back, and the bare cookie value the swap
   // runtime echoes stays valid.
-  const bare = markOf(ctx, CSRF_TOKEN) ??
-    ctx.cookies[ctx.app.uiOptions?.csrfCookie ?? 'csrf'];
+  const bare = csrfTokenOf(ctx);
   const csrfToken = bare === undefined ? undefined : maskToken(bare);
   // The opt-in identity projection (`ui.view` at initialize) merges OVER
   // the defaults — its fields, and only its fields, cross from ctx into
@@ -107,6 +103,16 @@ export { isSwap } from '../utils/isSwap.ts';
 /** `ctx.app.uiOptions`, typed once (the accessor the helpers share). */
 const uiOf = <S extends RapidContextState>(ctx: HTTPContext<S>) =>
   ctx.app.uiOptions;
+
+/**
+ * The csrf token VALID FOR THIS RESPONSE: what csrf() issued or confirmed on
+ * the way in (the request cookie is absent on a first visit and stale on
+ * the response that rotates the session), else the cookie.
+ */
+const csrfTokenOf = <S extends RapidContextState>(
+  ctx: HTTPContext<S>,
+): string | undefined =>
+  markOf(ctx, CSRF_TOKEN) ?? ctx.cookies[uiOf(ctx)?.csrfCookie ?? 'csrf'];
 
 /** Read one header from a reply's `headers` value (Headers or record). */
 const replyHeader = (
@@ -706,36 +712,22 @@ export function renderErrorFragment<S extends RapidContextState>(
 }
 
 /**
- * The HTML error representation (D9) — called from the post-onion
- * disclosure path, AFTER `app.onError` declined to override. Returns
- * `undefined` (JSON envelope as always) unless the representation
- * resolves to HTML: a swap, a matched route / app `prefer` of `'html'`,
- * or — on an UNMATCHED request with `errorTemplates` configured — an
- * `Accept` that explicitly prefers `text/html` (the one place Accept is
- * consulted, so a browser hitting an unknown URL gets the 404 page
- * while API clients keep the envelope; Accept joins `Vary` when read;
- * matched routes, templated or not, keep their declared shape).
- * The page template resolves through the CLOSED
- * `errorTemplates` registry (exact status → '4xx'/'5xx' → 'default' →
- * the built-in `DefaultErrorPage`); a swap renders the bare fragment, a
- * page wraps in the CORE only (page layout skipped). Either carries
- * `rapid-error: 1`, which keeps the runtime from swapping it even under a
- * matching `data-swap-status`. The disclosure
- * rules are the caller's: `payload` is exactly what the JSON envelope
- * would have carried (PRODUCTION-collapsed, `requestId` included), with
- * `status` and `mode` joined for template branching.
+ * Whether an error on this request is HTML: the `fragment` for a swap, the
+ * `page` for a matched route / app `prefer` of `'html'`, or — on an UNMATCHED
+ * request with `errorTemplates` configured — for an `Accept` that explicitly
+ * prefers `text/html` (the one place Accept is consulted, so a browser
+ * hitting an unknown URL gets the 404 page while API clients keep the
+ * envelope; Accept joins `Vary` when read; matched routes, templated or not,
+ * keep their declared shape). `undefined` for the JSON envelope. Stamps the
+ * `Vary` the choice depends on, in either case.
  */
-export function representError<S extends RapidContextState>(
-  status: number,
-  payload: Record<string, unknown>,
+function errorFace<S extends RapidContextState>(
   ctx: HTTPContext<S>,
-  mode: 'DEVELOPMENT' | 'PRODUCTION' = 'PRODUCTION',
-): RapidContextResponse | undefined {
+): { face: 'page' | 'fragment'; vary: string } | undefined {
   const appUi = uiOf(ctx);
   // The api surface never renders — and never varies on the swap header.
   if (appUi === undefined || ctx.surface === 'api') return undefined;
   const route = ctx.routeTemplate;
-  const swap = isSwap(ctx, appUi);
   // A matched route WITHOUT a template is never a page: its errors are
   // the JSON envelope whatever the app-level `prefer` says (a JSON route
   // inside a pages-first app must not answer 404s in HTML). `prefer`
@@ -764,16 +756,87 @@ export function representError<S extends RapidContextState>(
     vary = mergeVary(vary, 'Accept');
     ctx.setHeader('vary', vary);
   }
+  if (isSwap(ctx, appUi)) return { face: 'fragment', vary };
   // When Accept is consulted it decides in BOTH directions: a JSON
   // client of a pages-first app keeps the envelope for an unknown URL
   // (the standard negotiation every framework does for its 404 page).
-  const wantsHtml = swap || (negotiated
+  const html = negotiated
     ? negotiate(
       ctx.headers.get('accept'),
       ['application/json', 'text/html'],
     ) === 'text/html'
-    : prefer === 'html');
-  if (!wantsHtml) return undefined;
+    : prefer === 'html';
+  return html ? { face: 'page', vary } : undefined;
+}
+
+/**
+ * The cache headers of an HTML error, or of the redirect in its place: the
+ * same personal-view rule as the success path (see `represent()`).
+ */
+function errorCacheHeaders<S extends RapidContextState>(
+  ctx: HTTPContext<S>,
+  vary: string,
+): Record<string, string> {
+  if (csrfTokenOf(ctx) === undefined && uiOf(ctx)?.view === undefined) {
+    return { vary };
+  }
+  const merged = mergeVary(vary, 'Cookie');
+  ctx.setHeader('vary', merged);
+  return {
+    vary: merged,
+    // `private` only when nothing stricter was already set — these reply
+    // headers overwrite ctx's at finalize, and downgrading an explicit
+    // `no-store` would let a browser disk-cache an authenticated error page.
+    ...(ctx._outboundHeader('cache-control') === null
+      ? { 'cache-control': 'private' }
+      : {}),
+  };
+}
+
+/**
+ * The reply for an error that carries a `redirect`: a GET or HEAD that
+ * {@link representError} would answer with a page goes to `url` instead, under
+ * the page's own cache headers. `undefined` where the error keeps its envelope
+ * or fragment, a protocol's own error message (`_errorBody`) included.
+ */
+export function redirectError<S extends RapidContextState>(
+  url: string,
+  ctx: HTTPContext<S>,
+): RapidContextResponse | undefined {
+  if (
+    (ctx.method !== 'GET' && ctx.method !== 'HEAD') ||
+    ctx._errorBody !== undefined
+  ) return undefined;
+  const html = errorFace(ctx);
+  return html?.face === 'page'
+    ? { ...ctx.redirect(url), headers: errorCacheHeaders(ctx, html.vary) }
+    : undefined;
+}
+
+/**
+ * The HTML error representation (D9) — called from the post-onion
+ * disclosure path, AFTER `app.onError` declined to override. Returns
+ * `undefined` (JSON envelope as always) unless the representation
+ * resolves to HTML (see {@link errorFace}).
+ * The page template resolves through the CLOSED
+ * `errorTemplates` registry (exact status → '4xx'/'5xx' → 'default' →
+ * the built-in `DefaultErrorPage`); a swap renders the bare fragment, a
+ * page wraps in the CORE only (page layout skipped). Either carries
+ * `rapid-error: 1`, which keeps the runtime from swapping it even under a
+ * matching `data-swap-status`. The disclosure
+ * rules are the caller's: `payload` is exactly what the JSON envelope
+ * would have carried (PRODUCTION-collapsed, `requestId` included), with
+ * `status` and `mode` joined for template branching.
+ */
+export function representError<S extends RapidContextState>(
+  status: number,
+  payload: Record<string, unknown>,
+  ctx: HTTPContext<S>,
+  mode: 'DEVELOPMENT' | 'PRODUCTION' = 'PRODUCTION',
+): RapidContextResponse | undefined {
+  const html = errorFace(ctx);
+  if (html === undefined) return undefined;
+  const appUi = uiOf(ctx)!;
   // The CLOSED registry, fixed resolution: exact status → class
   // ('4xx'/'5xx') → 'default' → the built-in DefaultErrorPage — so a
   // UI-configured app never shows a browser a raw JSON envelope.
@@ -782,12 +845,7 @@ export function representError<S extends RapidContextState>(
     templates?.[status >= 500 ? '5xx' : '4xx'] ??
     templates?.default ?? DefaultErrorPage;
   const view = buildView(ctx);
-  // Same personal-view rule as the success path (see represent()).
-  const personal = view.csrfToken !== undefined || appUi.view !== undefined;
-  if (personal) {
-    vary = mergeVary(vary, 'Cookie');
-    ctx.setHeader('vary', vary);
-  }
+  const cacheHeaders = errorCacheHeaders(ctx, html.vary);
   // The payload is the already-mode-collapsed disclosure — nothing
   // extra can leak; `status`/`mode` join it so one template can branch
   // without inferring from field absence.
@@ -801,7 +859,7 @@ export function representError<S extends RapidContextState>(
   // Error pages wrap in the CORE only — the page layout is skipped
   // (a page layout may depend on
   // the very data that failed). The core's title: "{status} {message}".
-  if (!swap && appUi.core !== undefined) {
+  if (html.face === 'page' && appUi.core !== undefined) {
     const message = typeof payload.message === 'string' ? payload.message : '';
     markup = renderChecked(
       appUi.core,
@@ -815,17 +873,10 @@ export function representError<S extends RapidContextState>(
     content: render(markup),
     headers: {
       'content-type': 'text/html; charset=UTF-8',
-      vary,
       // Marks an error page, so the runtime never swaps it over a form
       // even when the form lists this status in `data-swap-status`.
       'rapid-error': '1',
-      // Same guard as the success path: `private` only when nothing
-      // stricter was already set — these reply headers overwrite ctx's
-      // at finalize, and downgrading an explicit `no-store` would let a
-      // browser disk-cache an authenticated error page.
-      ...(personal && ctx._outboundHeader('cache-control') === null
-        ? { 'cache-control': 'private' }
-        : {}),
+      ...cacheHeaders,
     },
   };
 }

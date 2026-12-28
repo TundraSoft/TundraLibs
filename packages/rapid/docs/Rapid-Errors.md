@@ -9,9 +9,9 @@ when it is raised, and how to raise and read errors in your own code.
 
 ## TL;DR
 
-- Throw `new RapidError('RAPID_…', { message?, details?, debug?, cause? })`
-  anywhere — handler, middleware, hook. Rapid maps the code to a status and
-  builds the response; you never write an error envelope by hand.
+- Throw `new RapidError('RAPID_…', { message?, details?, debug?, cause?,
+  redirect? })` anywhere — handler, middleware, hook. Rapid maps the code to a
+  status and builds the response; you never write an error envelope by hand.
 - Anything else thrown becomes `RAPID_UNHANDLED` (500) with its message and
   stack kept in `debug`, which **never** reaches a client in PRODUCTION.
 - **4xx `message` and `details` are public.** They describe the client's own
@@ -33,7 +33,7 @@ threw — in this order:
 1. A `RapidError` is used as-is.
 2. An `Error` carrying `context.code` that is a registered code (a rapid error
    re-imported across a realm boundary) is re-wrapped with its message,
-   `details` and `debug`.
+   `details`, `debug` and `redirect`.
 3. A `@tundralibs/guardian` validation failure — recognised structurally, no
    import — becomes `RAPID_VALIDATION_FAILED` (400) with one client-safe
    message per failing field under `details.fields`.
@@ -176,6 +176,34 @@ async function loadOrder(id: string) {
 and turns the response into a 500; functions and `undefined` are silently
 dropped).
 `cause` keeps the original error for the server log.
+
+### Redirect instead of an error page
+
+`redirect` names where a browser goes instead of seeing the error page:
+
+```ts
+import { RapidError } from '@tundralibs/rapid';
+
+function requireCart(cart: string | undefined): string {
+  if (cart !== undefined) return cart;
+  throw new RapidError('RAPID_NOT_FOUND', {
+    message: 'No open cart',
+    redirect: '/shop',
+  });
+}
+```
+
+It answers with a 302, and only where rapid would have answered a GET or HEAD
+with an [error page](./Rapid-UI.md#errors). A POST, a swap, JSON, the `api`
+surface, a socket frame, a composed part and an MCP call get the error as
+usual, and none of them names the address. `app.onError` runs first and its
+reply wins.
+
+The address passes the same checks as a handler's redirect. If it is refused,
+that is logged and the error page goes out.
+
+A refused `access` gets its `redirect` from the auth binding: see
+[Redirect a refused page](./Rapid-Auth.md#redirect-a-refused-page).
 
 ## Reading errors
 

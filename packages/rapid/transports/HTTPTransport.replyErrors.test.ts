@@ -1,12 +1,15 @@
 /**
  * @fileoverview HTTPTransport — a reply that cannot be sent, and what
- * `app.onError` puts in place of a failed one.
+ * `app.onError` or the error's own redirect puts in place of a failed one.
  * @module
  */
 import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { Application } from '../Application.ts';
 import { param } from '../binders/mod.ts';
+import { RapidError } from '../errors/mod.ts';
+import { csrf } from '../middlewares/mod.ts';
+import type { RapidMiddleware, RapidUiOptions } from '../types/mod.ts';
 import { html, template } from '../ui/mod.ts';
 
 const make = (mode: 'DEVELOPMENT' | 'PRODUCTION' = 'PRODUCTION') =>
@@ -271,6 +274,245 @@ describe('rapid.HTTPTransport: what app.onError puts in place of a reply', () =>
 
       asserts.assertEquals(res.status, 500);
       asserts.assertEquals((await res.json()).code, 'RAPID_UNHANDLED');
+    }
+  });
+});
+
+describe('rapid.HTTPTransport: an error that carries a redirect', () => {
+  const Page = template<Record<string, unknown>>(
+    (data) => html`<b>${String(data.code)}</b>`,
+    'Page',
+  );
+
+  /** A pages app whose every action is refused with `redirect`, or without one. */
+  const refusing = async (
+    redirect: string | null = '/login',
+    ui: Partial<RapidUiOptions> = {},
+  ) => {
+    const app = await Application.initialize({
+      name: 'error-redirect',
+      mode: 'PRODUCTION',
+      secret: 'a-test-secret-of-32-characters-or-more',
+      server: { port: 0, api: { prefix: '/api' } },
+      logger: { handlers: [] },
+      ui: { prefer: 'html', errorTemplates: { default: Page }, ...ui },
+    });
+    const refuse = () => {
+      throw new RapidError('RAPID_UNAUTHENTICATED', {
+        redirect: redirect ?? undefined,
+      });
+    };
+    app.get('/page', { template: Page }, refuse);
+    app.post('/page', { template: Page }, refuse);
+    app.get(
+      '/json-page',
+      { template: { render: Page, prefer: 'json' } },
+      refuse,
+    );
+    app.get('/data', refuse);
+    return app;
+  };
+
+  type Sent = RequestInit & { path?: string };
+  const send = (
+    app: Application,
+    { path = '/page', ...init }: Sent = {},
+  ) => app.fetch(new Request(`http://localhost${path}`, init));
+
+  /** What a browser sends. */
+  const BROWSER = { accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' };
+
+  it('is a 302 there for a GET or a HEAD of a page', async () => {
+    const app = await refusing();
+    for (const method of ['GET', 'HEAD']) {
+      const res = await send(app, { method });
+      asserts.assertEquals(
+        [res.status, res.headers.get('location'), await res.text()],
+        [302, '/login', ''],
+        method,
+      );
+      asserts.assertEquals(res.headers.get('rapid-error'), null);
+    }
+  });
+
+  it('is the plain envelope wherever rapid would not answer with a page', async () => {
+    const app = await refusing();
+    const requests: [Sent, 'text/html' | 'application/json'][] = [
+      [{ method: 'POST' }, 'text/html'],
+      [{ headers: { 'rapid-swap': '1' } }, 'text/html'],
+      [{ path: '/api/page', headers: BROWSER }, 'application/json'],
+      [{ path: '/json-page', headers: BROWSER }, 'application/json'],
+      [{ path: '/data', headers: BROWSER }, 'application/json'],
+    ];
+    for (const [sent, type] of requests) {
+      const res = await send(app, sent);
+      const label = JSON.stringify(sent);
+      asserts.assertEquals(
+        [res.status, res.headers.get('location')],
+        [401, null],
+        label,
+      );
+      asserts.assertStringIncludes(res.headers.get('content-type')!, type);
+      const body = await res.text();
+      asserts.assertStringIncludes(body, 'RAPID_UNAUTHENTICATED', label);
+      asserts.assertEquals(body.includes('/login'), false, label);
+    }
+    const plain = await make();
+    plain.get('/page', () => {
+      throw new RapidError('RAPID_UNAUTHENTICATED', { redirect: '/login' });
+    });
+    asserts.assertEquals((await get(plain, '/page')).status, 401);
+  });
+
+  it('an unknown URL follows the same Accept as its error page', async () => {
+    const app = await refusing();
+    app.use(async (_ctx, next) => {
+      try {
+        await next();
+      } catch {
+        throw new RapidError('RAPID_NOT_FOUND', { redirect: '/' });
+      }
+    });
+    const seen: unknown[] = [];
+    for (const accept of [BROWSER.accept, 'application/json']) {
+      const res = await send(app, { path: '/gone', headers: { accept } });
+      seen.push([res.status, res.headers.get('vary')]);
+      await res.body?.cancel();
+    }
+    asserts.assertEquals(seen, [
+      [302, 'rapid-swap, Accept'],
+      [404, 'rapid-swap, Accept'],
+    ]);
+  });
+
+  it('carries the Vary and the cache headers of the page it replaces', async () => {
+    const noStore: RapidMiddleware = async (ctx, next) => {
+      if (ctx.type === 'HTTP') ctx.setHeader('cache-control', 'no-store');
+      await next();
+    };
+    type Case = {
+      ui?: Partial<RapidUiOptions>;
+      use?: RapidMiddleware;
+      headers?: Record<string, string>;
+      vary: string;
+      cache: string | null;
+    };
+    const cookie = { cookie: 'csrf=tok' };
+    const personal = { vary: 'rapid-swap, Cookie', cache: 'private' };
+    const cases: Record<string, Case> = {
+      'nobody in particular': { vary: 'rapid-swap', cache: null },
+      swapUnless: {
+        ui: { swapUnless: ['x-boost'] },
+        vary: 'rapid-swap, x-boost',
+        cache: null,
+      },
+      'a csrf cookie': { headers: cookie, ...personal },
+      'a token csrf() issues on this reply': { use: csrf(), ...personal },
+      'a view projection': { ui: { view: () => ({}) }, ...personal },
+      'a stricter cache header': {
+        headers: cookie,
+        use: noStore,
+        vary: 'rapid-swap, Cookie',
+        cache: 'no-store',
+      },
+    };
+    for (
+      const [label, { ui, use, headers, vary, cache }] of Object.entries(cases)
+    ) {
+      for (
+        const [redirect, status] of [['/login', 302], [null, 401]] as const
+      ) {
+        const app = await refusing(redirect, ui);
+        if (use !== undefined) app.use(use);
+        const res = await send(app, { headers });
+        asserts.assertEquals(
+          [
+            res.status,
+            res.headers.get('vary'),
+            res.headers.get('cache-control'),
+          ],
+          [status, vary, cache],
+          label,
+        );
+        await res.body?.cancel();
+      }
+    }
+  });
+
+  it('keeps the headers and cookies set on the way, and none of the failed reply', async () => {
+    const app = await refusing();
+    app.use(async (ctx, next) => {
+      if (ctx.type === 'HTTP') {
+        ctx.setHeader('www-authenticate', 'Bearer');
+        ctx.setCookie('seen', '1');
+      }
+      await next();
+    });
+    app.get('/late', { template: Page }, async (_ctx, next) => {
+      await next();
+      throw new RapidError('RAPID_CONFLICT', { redirect: '/login' });
+    }, () => ({
+      content: {},
+      headers: { 'cache-control': 'public, max-age=600', etag: '"old"' },
+    }));
+    const res = await send(app, { path: '/late' });
+    asserts.assertEquals(
+      [
+        res.status,
+        res.headers.get('www-authenticate'),
+        res.headers.get('set-cookie')?.startsWith('seen=1'),
+        res.headers.get('cache-control'),
+        res.headers.get('etag'),
+        res.headers.get('content-type')?.startsWith('text/html'),
+      ],
+      [302, 'Bearer', true, null, null, false],
+    );
+  });
+
+  it("app.onError's reply wins; without a usable one the redirect stands", async () => {
+    const replies: [unknown, number, string | null][] = [
+      [{ status: 418, content: 'teapot' }, 418, null],
+      [{ redirect: '/elsewhere' }, 302, '/elsewhere'],
+      [Promise.resolve({ status: 418, content: 'teapot' }), 418, null],
+      [undefined, 302, '/login'],
+      [{ status: 503 }, 302, '/login'],
+    ];
+    for (const [reply, status, location] of replies) {
+      const app = await refusing();
+      const seen: unknown[] = [];
+      app.onError((error) => {
+        seen.push(error.redirect);
+        return reply as never;
+      });
+      const res = await send(app);
+      asserts.assertEquals([res.status, res.headers.get('location')], [
+        status,
+        location,
+      ]);
+      asserts.assertEquals(seen, ['/login']);
+      await res.body?.cancel();
+    }
+  });
+
+  it('a target that leaves the origin, or HTTP cannot carry, is logged and the error page goes out', async () => {
+    for (const target of ['//evil.example', '/a\r\nset-cookie: b=1']) {
+      const app = await refusing(target);
+      const logged: string[] = [];
+      app.log.error = ((message: string) => {
+        logged.push(message);
+      }) as typeof app.log.error;
+      const res = await send(app);
+      asserts.assertEquals([res.status, res.headers.get('location')], [
+        401,
+        null,
+      ]);
+      asserts.assertEquals(
+        await res.text(),
+        '<b>RAPID_UNAUTHENTICATED</b>',
+      );
+      asserts.assertEquals(logged, [
+        "an error's redirect was refused — using the default disclosure",
+      ]);
     }
   });
 });

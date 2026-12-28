@@ -6,6 +6,7 @@ import { MemoryExporter } from '@tundralibs/tracer';
 import { Application } from '../Application.ts';
 import { RapidError } from '../errors/mod.ts';
 import type { RapidApplicationOptions, RapidSchema } from '../types/mod.ts';
+import { html, template } from '../ui/mod.ts';
 import { mcp } from './mcp.ts';
 
 const MODERN = '2026-07-28';
@@ -143,6 +144,9 @@ const refusedAs = (code: string, part: string, run: () => unknown) => {
   const error = asserts.assertThrows(run, RapidError, part);
   asserts.assertEquals(error.code, code);
 };
+
+/** What a page of the app shows for an error, never an MCP address. */
+const ErrorPage = template<Json>(() => html`<p>error page</p>`, 'ErrorPage');
 
 const LinkInput = Guardian.object({ slug: Guardian.string().minLength(3) });
 
@@ -667,6 +671,44 @@ describe('rapid.mcp', () => {
       asserts.assertEquals(resultOf(open).content, [
         { type: 'text', text: 'noon' },
       ]);
+    });
+
+    it('a refusal that carries a redirect stays a JSON-RPC error, on GET too', async () => {
+      const app = await boot({
+        ui: { prefer: 'html', errorTemplates: { default: ErrorPage } },
+      });
+      app.auth({
+        authenticate: () => undefined,
+        authorize: () => false,
+        onDenied: () => ({ redirect: '/login' }),
+      });
+      app.use(async (_ctx, next) => {
+        try {
+          await next();
+        } catch (error) {
+          throw new RapidError((error as RapidError).code, {
+            redirect: '/login',
+          });
+        }
+      });
+      mcp(app, { path: '/mcp' })
+        .tool('guarded', { description: 'x', access: 'Links:READ' }, () => 1);
+      const called = await modern(app, 'tools/call', { name: 'guarded' });
+      const got = await app.fetch(
+        new Request('http://rapid.test/mcp', {
+          headers: { accept: 'text/html' },
+        }),
+      );
+      const body = await got.text();
+      asserts.assertEquals(
+        [called.status, called.headers.get('location'), errorOf(called).code],
+        [401, null, 401],
+      );
+      asserts.assertEquals(
+        [got.status, got.headers.get('location'), JSON.parse(body).error.code],
+        [405, null, 405],
+      );
+      asserts.assertEquals(`${called.text}${body}`.includes('/login'), false);
     });
 
     it('a guarded prompt is judged before its arguments are', async () => {

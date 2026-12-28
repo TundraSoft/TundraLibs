@@ -112,7 +112,8 @@ One spine, `Transport._invoke`, shared by both transports:
    middleware's post-`next()` view sees the final body.
 6. **Disclosure** for anything thrown: `RapidError.from()` classifies, the
    transport logs (5xx at `error` with stack and `debug`, 4xx at `debug`),
-   `app.onError` may override, `payload(mode)` shapes the body.
+   `app.onError` may override, the error's `redirect` may replace its page,
+   `payload(mode)` shapes the body.
 7. **Finalize**: HTTP materialises the `Response` (`respond()` is the point
    of no return), stamps the request id, echo headers and `x-response-time`;
    SOCKET returns the frame envelope.
@@ -269,6 +270,11 @@ is an ordinary route and the one shape).
   messages; anything else is an opaque 500 with the original in `debug` and
   `cause`. `validated()` opts any other validator into the 400 path. The
   asymmetry (guardian first-class, everything else explicit) is deliberate.
+- **An error may redirect a page and nothing else** (2026-12). `redirect` on
+  the error is honoured where a GET or HEAD would get an error page. An API
+  client, a form or a socket needs the status, and following a redirect hides
+  it. `authorize` stays boolean and `onDenied` names the address, so where a
+  refused caller goes never mixes with whether they are refused.
 - Realm-safe normalisation duck-types on `context.code`; `instanceof` proved
   unreliable across re-imports in both prior implementations.
 - The same envelope goes out on every transport (JSON, socket error frame) and, on the ui surface, as an HTML error page through a
