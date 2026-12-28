@@ -7,9 +7,9 @@
 
 /** One action as the access audit lists it. */
 export type RapidAccessReportRow = {
-  /** `HTTP` route, `SOCKET` command, `JOB` or an unrouted module `ACTION`. */
-  kind: 'HTTP' | 'SOCKET' | 'JOB' | 'ACTION';
-  /** `METHOD /path`, the command, the job name, or `namespace:Module.method`. */
+  /** `HTTP` route, `SOCKET` command, or `TOOL` or `PROMPT` of an `mcp()` address. */
+  kind: 'HTTP' | 'SOCKET' | 'TOOL' | 'PROMPT';
+  /** `METHOD /path`, the command, or `/path name` for a tool or prompt. */
   action: string;
   /** The declared string as written; absent means public (undeclared). */
   access?: string;

@@ -1,10 +1,9 @@
 /**
  * @fileoverview `@tundralibs/rapid` — a config-driven application
- * framework for Deno, Bun, Node and Cloudflare Workers: HTTP routes,
- * WebSocket commands and cron jobs behind one middleware onion, declared
- * as functions or as decorated modules, with an HTML-over-the-wire UI
- * layer, native observability (slogger always on, tracer opt-in) and
- * the `@tundralibs/pact` adapter for authentication.
+ * framework for Deno, Bun, Node and Cloudflare Workers: HTTP routes
+ * and WebSocket commands behind one middleware onion, with an
+ * HTML-over-the-wire UI layer, native observability (slogger always on,
+ * tracer opt-in) and the `@tundralibs/pact` adapter for authentication.
  *
  * @module
  */
@@ -14,48 +13,25 @@ export {
   Context,
   HTTPContext,
   type HTTPContextInit,
-  JOBContext,
-  type JOBContextInit,
-  type JobTick,
   type SOCKETConnection,
   SOCKETContext,
   type SOCKETContextInit,
 } from './context/mod.ts';
 export {
-  accessOf,
-  Action,
-  type ActionDecoratorOptions,
   auth,
   clientAddress,
   config,
   connection,
   cookie,
-  decorationsOf,
-  DELETE,
   flatQuery,
-  GET,
   header,
-  JOB,
-  type JobDecoratorOptions,
-  Module,
-  type ModuleDecoratorOptions,
-  moduleMetaOf,
-  type ModuleMountOptions,
-  On,
   paging,
   param,
-  PATCH,
   payload,
-  POST,
-  PUT,
   query,
-  type RouteDecoratorOptions,
-  SOCKET,
-  type SocketDecoratorOptions,
   state,
   surface,
-  Use,
-} from './decorators/mod.ts';
+} from './binders/mod.ts';
 export {
   asValidationError,
   RAPID_ERROR_CODES,
@@ -66,17 +42,6 @@ export {
 export { validated } from './utils/validated.ts';
 export { memoryStore } from './utils/memoryStore.ts';
 export {
-  event,
-  EventContext,
-  initModules,
-  InvokeContext,
-  ModuleRuntime,
-  RapidModule,
-  type RapidModuleLifecycle,
-  Reply,
-  reply,
-} from './modules/mod.ts';
-export {
   compress,
   type CompressOptions,
   cors,
@@ -86,7 +51,6 @@ export {
   etag,
   getSession,
   guardHTTP,
-  guardJOB,
   guardSOCKET,
   idempotency,
   type IdempotencyHooks,
@@ -103,7 +67,6 @@ export {
   middlewareUsesStateKey,
   onlyApi,
   onlyHTTP,
-  onlyJOB,
   onlySOCKET,
   onlyUi,
   type RapidSession,
@@ -121,7 +84,6 @@ export {
   timeout,
 } from './middlewares/mod.ts';
 export type {
-  RapidAccessContext,
   RapidAccessLogOptions,
   RapidAccessReportRow,
   RapidApplicationEvents,
@@ -129,8 +91,6 @@ export type {
   RapidApplicationFactoryOptions,
   RapidApplicationFetchInfo,
   RapidApplicationHeaderOptions,
-  RapidApplicationJobMetrics,
-  RapidApplicationJobsOptions,
   RapidApplicationMetricsOptions,
   RapidApplicationOptions,
   RapidApplicationPagingOptions,
@@ -144,6 +104,10 @@ export type {
   RapidBinder,
   RapidBinderSource,
   RapidBinds,
+  RapidBoundHandler,
+  RapidBoundReply,
+  RapidBoundRouteOptions,
+  RapidBoundSocketOptions,
   RapidCacheStore,
   RapidChannelOptions,
   RapidClusterMember,
@@ -162,28 +126,27 @@ export type {
   RapidContextSurface,
   RapidContextType,
   RapidCoreData,
-  RapidDecoration,
   RapidErrorHandler,
   RapidErrorTemplates,
   RapidHTTPHandler,
   RapidHTTPMiddleware,
   RapidHTTPRequestBody,
-  RapidJobEntry,
-  RapidJOBHandler,
   RapidLayoutData,
   RapidMiddleware,
-  RapidModuleMeta,
-  RapidModuleReply,
   RapidNotice,
   RapidRouteCache,
   RapidRouteEntry,
+  RapidRouteGroup,
+  RapidRouteGroupOptions,
   RapidRouteOpenApi,
   RapidRouteOptions,
   RapidRouteTemplate,
+  RapidRouteVerb,
   RapidSchema,
   RapidSocketEntry,
   RapidSOCKETHandler,
   RapidSOCKETMiddleware,
+  RapidSocketOptions,
   RapidSurfacePayload,
   RapidTemplate,
   RapidUiComposeOptions,
@@ -192,24 +155,4 @@ export type {
   RapidUiTemplateOptions,
   RapidUploadedFile,
   RapidView,
-} from './types/mod.ts';
-export type {
-  RapidModuleClass,
-  RapidModuleContext,
-  RapidModuleEventMap,
-  RapidModuleEventPayload,
-  RapidModuleEventsOf,
-  RapidModuleInitOptions,
-  RapidModuleInitResult,
-  RapidModuleInstances,
-  RapidModuleInstancesOf,
-  RapidModuleInvokeMiddleware,
-  RapidModuleInvokeResult,
-  RapidModuleInvokeResultOf,
-  RapidModuleInvokeSeed,
-  RapidModuleMethodDecorator,
-  RapidModuleMethodKeys,
-  RapidModulePayload,
-  RapidModulePayloadOf,
-  RapidModuleSources,
 } from './types/mod.ts';

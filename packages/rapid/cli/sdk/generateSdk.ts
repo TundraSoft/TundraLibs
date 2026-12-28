@@ -516,7 +516,9 @@ ${
  * @param options - `name`: the client class name (default: the document
  *   title in PascalCase, or `Api`). `strictServers`: the client refuses a
  *   `baseURL` outside the document's `servers`. `pagingHeaders`: the app's
- *   `server.paging` reply header names, when not the defaults.
+ *   `server.paging` reply header names, when not the defaults. `version`:
+ *   the header every call sends, or the prefix every path takes, to ask
+ *   for the document's api version.
  * @throws {Error} when `name` is not a valid identifier, two operations
  *   resolve to the same method name, or `strictServers` has no server.
  */
@@ -530,6 +532,7 @@ export function generateSdk(
       sizeHeader?: string;
       totalHeader?: string;
     };
+    version?: { header?: readonly [string, string]; prefix?: string };
   } = {},
 ): GeneratedSdk {
   const info = isJson(doc.info) ? doc.info : {};
@@ -653,10 +656,20 @@ export function generateSdk(
         return `\${this.__segment('${param} of ${method}', ${param}, ${source.guard})}`;
       });
 
+      const prefix = options.version?.prefix ?? '';
       const endpoint = [
         `method: '${verb.toUpperCase()}'`,
-        `path: ${urlPath === path ? `'${path}'` : `\`${urlPath}\``}`,
+        `path: ${
+          urlPath === path
+            ? literal(`${prefix}${path}`)
+            : `\`${prefix}${urlPath}\``
+        }`,
       ];
+      // Entries of the `headers` object: the version first, so a declared
+      // header argument is merged over it.
+      const sentHeaders = options.version?.header === undefined
+        ? []
+        : [options.version.header.map(literal).join(': ')];
 
       if (operation.requestBody !== undefined) {
         const body = use(
@@ -700,9 +713,13 @@ export function generateSdk(
         ) as string;
         args.push(`${arg}${required.length === 0 ? '?' : ''}: ${shape}`);
         docs.push(`@param ${arg} - ${what}.`);
-        endpoint.push(
-          `${arg}: this.__strings('${arg} of ${method}', ${arg}, ${shape}Schema)`,
-        );
+        const strings =
+          `this.__strings('${arg} of ${method}', ${arg}, ${shape}Schema)`;
+        if (where === 'header') sentHeaders.push(`...${strings}`);
+        else endpoint.push(`${arg}: ${strings}`);
+      }
+      if (sentHeaders.length > 0) {
+        endpoint.push(`headers: { ${sentHeaders.join(', ')} }`);
       }
 
       const response = use(

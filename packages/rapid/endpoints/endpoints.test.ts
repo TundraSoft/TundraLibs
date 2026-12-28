@@ -18,6 +18,8 @@ import {
   ready,
 } from './mod.ts';
 import { mountedDocumentOptions } from './openapi.ts';
+import { header, payload } from '../binders/mod.ts';
+import type { RapidRouteOptions } from '../types/mod.ts';
 import { assertSecuritySchemes, buildOpenApi } from '../utils/mod.ts';
 import { html, render, template } from '../ui/mod.ts';
 import { RapidError } from '../errors/mod.ts';
@@ -284,6 +286,90 @@ describe('rapid.endpoints', () => {
     asserts.assertEquals(res.status, 500);
     asserts.assertEquals((await res.json()).code, 'RAPID_CONFIG');
     await unbound.stop();
+  });
+
+  it('filter: drops the tags, tag groups and composed parts only hidden operations used', async () => {
+    const app = await make();
+    app.auth({
+      authenticate: () => undefined,
+      authorize: () => false,
+    });
+    const reply = () => ({ content: {} });
+    app.group('/shop', {
+      openapi: {
+        module: { name: 'shop', namespace: 'public', description: 'Shop' },
+      },
+    }).get('/items', reply);
+    app.group('/fraud', {
+      openapi: {
+        module: { name: 'fraud', namespace: 'internal', description: 'Secret' },
+      },
+    }).get('/:id:', { access: 'admin' }, reply);
+    app.get('/audit', {
+      access: 'admin',
+      openapi: { tags: ['audit'], module: { namespace: 'public' } },
+    }, reply);
+    app.get('/page/:id:', {
+      compose: { items: '/shop/items', fraud: '/fraud/:id:' },
+      openapi: { tags: [] },
+    }, reply);
+    app.get('/only/:id:', {
+      compose: { fraud: { route: '/fraud/:id:' } },
+      openapi: { tags: [] },
+    }, reply);
+    app.get('/openapi.json', openapi({ expose: 'ALL', filter: 'access' }));
+    app.get('/all.json', openapi({ expose: 'ALL' }));
+    const read = async (path: string) =>
+      await (await app.fetch(new Request(`http://app${path}`))).json();
+    try {
+      const doc = await read('/openapi.json');
+      asserts.assertEquals(doc.tags, [{ name: 'shop', description: 'Shop' }]);
+      asserts.assertEquals(doc['x-tagGroups'], [
+        { name: 'public', tags: ['shop'] },
+      ]);
+      asserts.assertEquals(doc.paths['/page/{id}'].get['x-compose'], {
+        items: { route: '/shop/items' },
+      });
+      asserts.assertEquals('x-compose' in doc.paths['/only/{id}'].get, false);
+      // The shared cached document keeps everything.
+      const all = await read('/all.json');
+      asserts.assertEquals(all.tags.length, 3);
+      asserts.assertEquals(
+        Object.keys(all.paths['/page/{id}'].get['x-compose']),
+        ['items', 'fraud'],
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('documents inputs from `bind` alone — an authored openapi.binds is overwritten', async () => {
+    const app = await make();
+    const authored: RapidRouteOptions['openapi'] = {
+      // @ts-expect-error: `binds` is not part of the public option
+      binds: [header('x-ghost'), payload()],
+    };
+    const reply = () => ({ content: {} });
+    app.post('/plain', { openapi: authored }, reply);
+    app.group('/group', { openapi: authored })
+      .get('/bound', { bind: [header('x-real')] }, reply);
+    app.get('/openapi.json', openapi({ expose: 'ALL' }));
+    try {
+      const doc = await (await app.fetch(
+        new Request('http://app/openapi.json'),
+      )).json();
+      const plain = doc.paths['/plain'].post;
+      asserts.assertEquals(plain.parameters, undefined);
+      asserts.assertEquals(plain.requestBody, undefined);
+      asserts.assertEquals(
+        doc.paths['/group/bound'].get.parameters.map((
+          p: { name: string },
+        ) => p.name),
+        ['x-real'],
+      );
+    } finally {
+      await app.stop();
+    }
   });
 
   it('openapi(): ?version filters per version, plain serves all, cache-hit is byte-identical', async () => {
@@ -672,7 +758,7 @@ describe('rapid.endpoints.docs', () => {
     await api.stop();
   });
 
-  it('renders inside the app core/layout (no doctype of its own); layout: false skips the module tier', async () => {
+  it('renders inside the app core/layout (no doctype of its own); layout: false skips the page layout', async () => {
     const Core = template<{ body: unknown; title?: string }>(
       (d) => html`<core title="${d.title ?? ''}">${d.body}</core>`,
       'Core',

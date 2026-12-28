@@ -7,7 +7,7 @@
 import type { Html } from '../ui/html.ts';
 
 /**
- * What the core layout receives per page: the (module-layout-wrapped)
+ * What the core layout receives per page: the (layout-wrapped)
  * `body`, and the route's resolved `title`, `meta` record (`description`,
  * `og:*`, `canonical`, …), `head` and `bodyEnd` — the core's only
  * per-page "edits". `htmlDocument` takes every field and renders each in

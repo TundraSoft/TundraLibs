@@ -1,6 +1,6 @@
 /**
  * @fileoverview The metric families end to end — an Application with
- * `server.metrics` on records error codes, job outcomes, middleware
+ * `server.metrics` on records error codes, middleware
  * decisions, body bytes and representations; families switched off
  * declare nothing; the object form is validated at boot.
  * @module
@@ -8,6 +8,7 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 import { rateLimit } from '../middlewares/rateLimit.ts';
 import { html, template } from '../ui/html.ts';
 import type { RapidApplicationMetricsOptions } from '../types/mod.ts';
@@ -21,31 +22,30 @@ const make = (metrics: boolean | RapidApplicationMetricsOptions = true) =>
   });
 
 describe('rapid.utils.Meter (application)', () => {
-  it('records error codes, middleware decisions, request bytes and job outcomes on one scrape', async () => {
+  it('records error codes, middleware decisions and request bytes on one scrape, socket frames included', async () => {
     const app = await make();
     app.use(rateLimit({ max: 1, window: 60 }));
     app.post('/echo', async (ctx) => ({
       content: { got: (await ctx.payload) as Record<string, unknown> },
     }));
-    app.job('tick', '* * * * *', () => ({ content: { ok: true } }));
-    app.job('boom', '* * * * *', () => {
+    app.socket('boom', () => {
       throw new Error('kaput');
     });
 
-    const first = await app.fetch(
-      new Request('http://app/echo', {
+    await withSocket(app, async (call) => {
+      const url = `http://localhost:${app.port}`;
+      const first = await fetch(`${url}/echo`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: '{"a":1}',
-      }),
-    );
-    asserts.assertEquals(first.status, 200);
-    await first.body?.cancel();
-    const limited = await app.fetch(new Request('http://app/missing'));
-    asserts.assertEquals(limited.status, 429); // second hit in the window
-    await limited.body?.cancel();
-    await app.triggerJob('tick');
-    await app.triggerJob('boom');
+      });
+      asserts.assertEquals(first.status, 200);
+      await first.body?.cancel();
+      const limited = await fetch(`${url}/missing`);
+      asserts.assertEquals(limited.status, 429); // second hit in the window
+      await limited.body?.cancel();
+      asserts.assertEquals((await call('boom')).code, 'RAPID_UNHANDLED');
+    });
 
     const text = app.meter!.collect('PROMETHEUS');
     asserts.assertStringIncludes(
@@ -62,18 +62,8 @@ describe('rapid.utils.Meter (application)', () => {
     );
     asserts.assertStringIncludes(
       text,
-      'rapid_job_runs_total{job="tick",outcome="ok"} 1',
+      'rapid_error_codes_total{code="RAPID_UNHANDLED",transport="SOCKET"} 1',
     );
-    asserts.assertStringIncludes(
-      text,
-      'rapid_job_runs_total{job="boom",outcome="failed"} 1',
-    );
-    asserts.assertStringIncludes(text, 'rapid_job_duration_ms_bucket{');
-    asserts.assertStringIncludes(
-      text,
-      'rapid_error_codes_total{code="RAPID_UNHANDLED",transport="JOB"} 1',
-    );
-    await app.stop();
   });
 
   it('records representations of a templated route by kind', async () => {

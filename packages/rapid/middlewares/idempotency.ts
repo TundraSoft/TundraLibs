@@ -16,7 +16,7 @@
  * (per-process, bounded to `maxRecords`) is the default; hand over redis
  * (`SET NX EX`) or cacher closures to share keys across replicas.
  *
- * HTTP-only (SOCKET/JOB invocations pass through, as do unmatched
+ * HTTP-only (SOCKET invocations pass through, as do unmatched
  * requests — a 404 has nothing to replay and its raw pathname would mint
  * unbounded keys). The record key is the surface + `ctx.action` (method +
  * matched route pattern) + the REQUIRED identity
@@ -301,7 +301,7 @@ function headersAdded(
  * it cheap and side-effect free. The fingerprint reads the raw body
  * (`ctx.rawPayload`), so register this before anything else that parses
  * the body. With `timeout()` in the chain (either order) a deadline that
- * fires leaves the handler running detached while the request already
+ * fires leaves the handler running while the request already
  * failed with a 504 — the key then stays PENDING (a retry is a 409,
  * never a second execution) until `pendingTtl` expires it; size
  * `pendingTtl` above the handler's worst case.
@@ -437,9 +437,9 @@ export function idempotency(options: IdempotencyOptions): RapidMiddleware {
       // Never record a throw — a retry re-executes. Awaited so an
       // immediate retry can't still find the pending marker. EXCEPT when
       // the work may still be running: an INNER `timeout()` rejects
-      // RAPID_TIMEOUT while the handler continues detached, and an OUTER
+      // RAPID_TIMEOUT while the handler continues, and an OUTER
       // one has already sent the 504 (`ctx.responded`) by the time the
-      // detached chain rejects back here. Releasing in either case would
+      // abandoned chain rejects back here. Releasing in either case would
       // let the retry run the charge a second time — the pending marker
       // stands (a retry gets an honest 409) until `pendingTtl`.
       if (

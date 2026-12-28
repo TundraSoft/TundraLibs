@@ -6,4 +6,4 @@
  */
 
 /** The transport discriminator — `ctx.type`; middleware narrow on it. */
-export type RapidContextType = 'HTTP' | 'SOCKET' | 'JOB';
+export type RapidContextType = 'HTTP' | 'SOCKET';

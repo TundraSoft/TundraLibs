@@ -14,7 +14,7 @@ import type { RapidUiTemplateOptions } from './UiTemplateOptions.ts';
 /**
  * Options for the deprecated `app.ui()` — both halves in one bag, as the
  * one-call form always was. A legacy `layout` keeps its exact old
- * meaning: the app-default module-tier layout (with no `core`
+ * meaning: the app-default page layout (with no `core`
  * configured, its output serves as the page — byte-identical behavior).
  *
  * @deprecated Configure the UI at `Application.initialize` instead.

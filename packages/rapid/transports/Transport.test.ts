@@ -13,6 +13,7 @@ import { ambient } from '@tundralibs/ambient';
 import { MemoryExporter, SpanKind } from '@tundralibs/tracer';
 import { Client } from '@tundralibs/rpc';
 import { Application } from '../Application.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 import { HTTPContext } from '../context/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import type { RapidContextState } from '../types/mod.ts';
@@ -22,6 +23,7 @@ import { HTTPTransport } from './HTTPTransport.ts';
 // Minimal concrete transport that exposes the protected cycle.
 class TestTransport<S extends RapidContextState = RapidContextState>
   extends Transport<S> {
+  protected _spanKind = SpanKind.INTERNAL;
   start(): Promise<void> {
     return Promise.resolve();
   }
@@ -261,7 +263,7 @@ describe('rapid.Transport._invoke — async metrics bracket', () => {
 
 describe('rapid.HTTPTransport — finalization + prepare guard', () => {
   it('a mid-chain respond() on a SOCKET frame rejects with a uniform envelope', async () => {
-    // The HTTP and JOB early-respond() paths are covered; the SOCKET
+    // The HTTP early-respond() path is covered; the SOCKET
     // finalization catch (respond() throwing RAPID_RESPONSE_INVALID the
     // second time, mapped to the rpc error envelope) is not.
     const app = await Application.initialize({
@@ -396,21 +398,55 @@ describe('rapid Transport — logger.access', () => {
     asserts.assertEquals(disclosed[2]!.meta['code'], 'RAPID_NOT_FOUND');
   });
 
-  it('logs job firings too, with the schedule drift', async () => {
+  it('logs socket frames too', async () => {
     const app = await Application.initialize({
-      name: 'access-jobs',
-      server: { enabled: false },
+      name: 'access-frames',
+      server: { port: 0 },
     });
     const lines = captureLog(app);
-    app.job('tick', '0 6 * * *', () => ({ content: 'ran' }));
-    asserts.assertEquals((await app.triggerJob('tick')).status, 200);
+    app.socket('tick', () => ({ content: 'ran' }));
+    asserts.assertEquals(
+      (await withSocket(app, (call) => call('tick'))).ok,
+      true,
+    );
     const logged = accessLines(lines);
     asserts.assertEquals(logged.length, 1);
     asserts.assertEquals(logged[0]!.level, 'info');
-    asserts.assertEquals(logged[0]!.meta['type'], 'JOB');
+    asserts.assertEquals(logged[0]!.meta['type'], 'SOCKET');
     asserts.assertEquals(logged[0]!.meta['action'], 'tick');
-    asserts.assertMatch(logged[0]!.msg, /^JOB tick 200 \d+ms$/);
-    asserts.assert(typeof logged[0]!.meta['drift'] === 'number');
+    asserts.assertMatch(logged[0]!.msg, /^SOCKET tick 200 \d+ms$/);
+  });
+
+  it('a socket reply that cannot be serialised is answered and logged as a 500', async () => {
+    const app = await Application.initialize({
+      name: 'access-bigint',
+      server: { port: 0 },
+    });
+    const lines = captureLog(app);
+    app.socket('big', () => ({ content: { n: 1n } }));
+    app.socket('refused', () => ({ status: 422, content: { n: 1n } }));
+    await app.start();
+    const ws = new Client({
+      url: `ws://localhost:${app.port}/ws`,
+      reconnect: { enabled: false },
+      defaultTimeoutMs: 2000,
+    });
+    try {
+      await ws.connect();
+      for (const command of ['big', 'refused']) {
+        const error = await asserts.assertRejects(() =>
+          ws.command(command, {})
+        ) as Error & { code?: string };
+        asserts.assertEquals(error.code, 'RAPID_RESPONSE_INVALID');
+      }
+    } finally {
+      await ws.close();
+      await app.stop();
+    }
+    asserts.assertEquals(
+      accessLines(lines).map((l) => [l.meta['action'], l.meta['status']]),
+      [['big', 500], ['refused', 500]],
+    );
   });
 
   it('skip paths (exact and prefix) suppress the line, not the request; enabled: false silences everything', async () => {

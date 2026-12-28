@@ -17,7 +17,7 @@ export type RapidErrorMeta = {
 
 /**
  * The standardized framework error: code-first, transport-agnostic.
- * Modules never throw "HTTP" errors — they throw codes; what a code
+ * Handlers never throw "HTTP" errors — they throw codes; what a code
  * renders AS is the transport layer's business (see {@link payload}).
  *
  * Extends the suite's `BaseError`, so `${var}` message templating,
@@ -50,7 +50,7 @@ export class RapidError extends BaseError<RapidErrorMeta> {
     return this.context.code;
   }
 
-  /** The HTTP status the code maps to — also the SOCKET/JOB outcome status. */
+  /** The HTTP status the code maps to — also the SOCKET outcome status. */
   public get status(): StatusCode {
     return RAPID_ERROR_CODES[this.context.code].status;
   }

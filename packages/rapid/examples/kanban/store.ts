@@ -1,14 +1,10 @@
 /**
- * The board's data layer — a seeded IN-MEMORY store behind a doctor
- * label, deliberately database-free: where the blog example shows the
- * full norm/SQLite stack, this one keeps every moving part in the UI
- * story. The module pulls it with an `inject(STORE)` field initializer
- * (stock the label BEFORE `app.modules()`); tests stock a fresh store
- * under the same label.
+ * The board's data layer — a seeded IN-MEMORY store, deliberately
+ * database-free: where the blog example shows the full norm/SQLite stack,
+ * this one keeps every moving part in the UI story.
  *
  * @module
  */
-import { Doctor, label } from '@tundralibs/doctor';
 import { type Activity, type Lane, LANES, type Task } from './types.ts';
 
 const SEED: [string, string, Task['tag'], Lane][] = [
@@ -38,10 +34,9 @@ export class TaskStore {
   }
 
   /**
-   * The broadcast seam: module handlers and the bot job all mutate
-   * through this store, so the COMPOSITION ROOT (main.ts) taps one
-   * callback and forwards every change to `app.publish` — modules never
-   * need a handle on the app to make the live channel fire.
+   * The broadcast seam: the routes and the bot all mutate through this
+   * store, so main.ts taps one callback and forwards every change to
+   * `app.publish`.
    */
   onActivity(listener: (entry: Activity) => void): void {
     this.__listeners.push(listener);
@@ -117,12 +112,4 @@ export class TaskStore {
     this.__activity.length = Math.min(this.__activity.length, 12);
     for (const listener of this.__listeners) listener(entry);
   }
-}
-
-/** The shared store, stocked at boot (tests stock their own). */
-export const STORE = label<TaskStore>('TaskStore');
-
-/** Bind a store instance to the label the module injects. */
-export function registerKanbanServices(store: TaskStore): void {
-  Doctor.stock(STORE, store);
 }

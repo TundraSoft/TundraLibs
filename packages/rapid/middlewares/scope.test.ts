@@ -6,15 +6,14 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 import type { RapidContext, RapidMiddleware } from '../types/mod.ts';
 import {
   guardHTTP,
-  guardJOB,
   guardSOCKET,
   middlewareScope,
   onlyApi,
   onlyHTTP,
-  onlyJOB,
   onlySOCKET,
   onlyUi,
 } from './scope.ts';
@@ -22,70 +21,53 @@ import { csrf } from './csrf.ts';
 import { session } from './session.ts';
 
 describe('rapid.middlewares.scope', () => {
-  it('onlyHTTP runs on HTTP and SKIPS jobs (chain continues)', async () => {
+  it('onlyHTTP runs on HTTP and SKIPS sockets (chain continues); onlySOCKET is the mirror', async () => {
     const app = await Application.initialize({
       name: 'sc1',
       server: { port: 0 },
+      logger: { handlers: [] },
     });
     const ran: string[] = [];
-    app.use(onlyHTTP(async (ctx, next) => {
-      ran.push(`http:${ctx.method}`);
-      await next();
-    }));
+    app.use(
+      onlyHTTP(async (ctx, next) => {
+        ran.push(`http:${ctx.method}`);
+        await next();
+      }),
+      onlySOCKET(async (ctx, next) => {
+        ran.push(`socket:${ctx.command}`);
+        await next();
+      }),
+    );
     app.get('/s', () => ({ content: 'ok' }));
-    app.job('j', '0 6 * * *', () => ({ content: 'ran' }));
-    await app.start();
-    try {
-      await (await fetch(`http://localhost:${app.port}/s`)).text();
-      const outcome = await app.triggerJob('j');
-      // The job SKIPPED the wrapper but still ran its handler:
-      asserts.assertEquals(outcome.status, 200);
-      asserts.assertEquals(outcome.handlerRan, true);
-      asserts.assertEquals(ran, ['http:GET']);
-    } finally {
-      await app.stop();
-    }
+    app.socket('j', () => ({ content: 'ran' }));
+    await withSocket(app, async (call) => {
+      const http = await fetch(`http://localhost:${app.port}/s`);
+      asserts.assertEquals(await http.text(), 'ok');
+      asserts.assertEquals(await call('j'), { ok: true, content: 'ran' });
+    });
+    asserts.assertEquals(ran, ['http:GET', 'socket:j']);
   });
 
-  it('guardHTTP REJECTS a job invocation (fail-closed)', async () => {
+  it('guardHTTP REJECTS a socket frame (fail-closed); neither it nor the handler runs', async () => {
     const app = await Application.initialize({
       name: 'sc2',
-      server: { enabled: false },
-    });
-    app.use(guardHTTP(async (_ctx, next) => {
-      await next();
-    }));
-    app.job('j', '0 6 * * *', () => ({ content: 'ran' }));
-    const outcome = await app.triggerJob('j');
-    asserts.assertEquals(outcome.status, 403);
-    asserts.assertEquals(outcome.handlerRan, false);
-    asserts.assertEquals(
-      (outcome.content as Record<string, unknown>)['code'],
-      'RAPID_ACCESS_DENIED',
-    );
-  });
-
-  it('onlyJOB gates the other direction', async () => {
-    const app = await Application.initialize({
-      name: 'sc3',
       server: { port: 0 },
+      logger: { handlers: [] },
     });
-    let jobRuns = 0;
-    app.use(onlyJOB(async (_ctx, next) => {
-      jobRuns++;
+    const ran: string[] = [];
+    app.use(guardHTTP(async (_ctx, next) => {
+      ran.push('wrapped');
       await next();
     }));
-    app.get('/s', () => ({ content: 'ok' }));
-    app.job('j', '0 6 * * *', () => ({ content: 'ran' }));
-    await app.start();
-    try {
-      await (await fetch(`http://localhost:${app.port}/s`)).text();
-      asserts.assertEquals(jobRuns, 0);
-      await app.triggerJob('j');
-      asserts.assertEquals(jobRuns, 1);
-    } finally {
-      await app.stop();
-    }
+    app.socket('j', () => {
+      ran.push('handler');
+      return { content: 'ran' };
+    });
+    asserts.assertEquals(await withSocket(app, (call) => call('j')), {
+      ok: false,
+      code: 'RAPID_ACCESS_DENIED',
+    });
+    asserts.assertEquals(ran, []);
   });
 
   it('scope metadata is readable; unscoped middleware are universal', () => {
@@ -98,27 +80,6 @@ describe('rapid.middlewares.scope', () => {
       middlewareScope(async (_ctx, next) => await next()),
       undefined,
     );
-  });
-
-  it('guardSOCKET REJECTS a job invocation (fail-closed); wrapped never runs', async () => {
-    const app = await Application.initialize({
-      name: 'sc4',
-      server: { enabled: false },
-    });
-    let wrappedRan = false;
-    app.use(guardSOCKET(async (_ctx, next) => {
-      wrappedRan = true;
-      await next();
-    }));
-    app.job('j', '0 6 * * *', () => ({ content: 'ran' }));
-    const outcome = await app.triggerJob('j');
-    asserts.assertEquals(outcome.status, 403);
-    asserts.assertEquals(outcome.handlerRan, false);
-    asserts.assertEquals(
-      (outcome.content as Record<string, unknown>)['code'],
-      'RAPID_ACCESS_DENIED',
-    );
-    asserts.assertEquals(wrappedRan, false);
   });
 
   it('guardSOCKET REJECTS an HTTP invocation with a 403', async () => {
@@ -139,73 +100,12 @@ describe('rapid.middlewares.scope', () => {
     await app.stop();
   });
 
-  it('guardJOB REJECTS an HTTP invocation with a 403 (fail-closed)', async () => {
-    const app = await Application.initialize({
-      name: 'sc6',
-      server: { port: 0, hostname: '127.0.0.1' },
-    });
-    let wrappedRan = false;
-    app.use(guardJOB(async (_ctx, next) => {
-      wrappedRan = true;
-      await next();
-    }));
-    app.get('/s', () => ({ content: 'ok' }));
-    const r = await app.fetch(new Request('http://app/s'));
-    const body = await r.json();
-    asserts.assertEquals(r.status, 403);
-    asserts.assertEquals(body.code, 'RAPID_ACCESS_DENIED');
-    asserts.assertEquals(wrappedRan, false);
-    await app.stop();
-  });
-
-  it('onlySOCKET SKIPS HTTP and JOB (chain continues) and RUNS on SOCKET', async () => {
-    const app = await Application.initialize({
-      name: 'sc7',
-      server: { port: 0, hostname: '127.0.0.1' },
-    });
-    let httpJobRuns = 0;
-    app.use(onlySOCKET(async (_ctx, next) => {
-      httpJobRuns++;
-      await next();
-    }));
-    app.get('/s', () => ({ content: 'ok' }));
-    app.job('j', '0 6 * * *', () => ({ content: 'ran' }));
-    // HTTP → wrapper skipped, handler still runs.
-    const http = await app.fetch(new Request('http://app/s'));
-    asserts.assertEquals(await http.text(), 'ok');
-    asserts.assertEquals(http.status, 200);
-    // JOB → wrapper skipped, handler still runs.
-    const job = await app.triggerJob('j');
-    asserts.assertEquals(job.status, 200);
-    asserts.assertEquals(job.handlerRan, true);
-    asserts.assertEquals(httpJobRuns, 0);
-    await app.stop();
-
-    // SOCKET → the wrapped middleware actually runs.
-    let socketRan = false;
-    let continued = false;
-    const wrapped = onlySOCKET(async (_ctx, next) => {
-      socketRan = true;
-      await next();
-    });
-    await wrapped(
-      { type: 'SOCKET' } as unknown as RapidContext,
-      () => {
-        continued = true;
-        return Promise.resolve();
-      },
-    );
-    asserts.assertEquals(socketRan, true);
-    asserts.assertEquals(continued, true);
-  });
-
-  it('guardSOCKET / guardJOB carry their transport scope metadata', () => {
+  it('guardSOCKET carries its transport scope metadata', () => {
     const noop: RapidMiddleware = async (_ctx, next) => await next();
     asserts.assertEquals(
       middlewareScope(guardSOCKET(noop as never)),
       ['SOCKET'],
     );
-    asserts.assertEquals(middlewareScope(guardJOB(noop as never)), ['JOB']);
   });
 
   it('R2-H3: boot emits NO scope-coverage warning (removed by design)', async () => {
@@ -264,8 +164,8 @@ describe('rapid.middlewares.scope surfaces', () => {
 
   it('off-HTTP (no surface) both wrappers RUN the middleware — fail-closed, unlike onlyHTTP', async () => {
     const app = await Application.initialize({
-      name: 'sc-surface-job',
-      server: { enabled: false },
+      name: 'sc-surface-socket',
+      server: { port: 0 },
       logger: { handlers: [] },
     });
     const ran: string[] = [];
@@ -279,10 +179,9 @@ describe('rapid.middlewares.scope surfaces', () => {
         await next();
       }),
     );
-    app.job('j', '0 6 * * *', () => ({ content: 'ran' }));
-    const outcome = await app.triggerJob('j');
-    asserts.assertEquals(outcome.status, 200);
-    asserts.assertEquals(ran, ['api:JOB', 'ui:JOB']);
+    app.socket('j', () => ({ content: 'ran' }));
+    asserts.assertEquals((await withSocket(app, (call) => call('j'))).ok, true);
+    asserts.assertEquals(ran, ['api:SOCKET', 'ui:SOCKET']);
   });
 
   it('carries transport-scope metadata through', () => {

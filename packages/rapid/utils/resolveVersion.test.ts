@@ -4,6 +4,7 @@
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
+import { Application } from '../Application.ts';
 import { resolveVersion } from './resolveVersion.ts';
 
 const h = (init: Record<string, string> = {}) => new Headers(init);
@@ -96,5 +97,42 @@ describe('rapid.resolveVersion', () => {
       resolveVersion(h({ 'x-api-version': 'v1' }), '/x', {}).version,
       'v1',
     );
+  });
+});
+
+describe('rapid.versioning.default through app.fetch', () => {
+  it('answers a request without a version, never a version it does not have', async () => {
+    const app = await Application.initialize({
+      name: 'version-default',
+      logger: { handlers: [] },
+      server: { versioning: { default: 'v1' }, methodNotAllowed: true },
+    });
+    app.get('/p', { version: 'v1' }, () => ({ content: { v: 1 } }))
+      .get('/p', { version: 'v2' }, () => ({ content: { v: 2 } }))
+      .get('/plain', () => ({ content: { v: 0 } }));
+    const ask = async (path: string, version?: string, method = 'GET') => {
+      const res = await app.fetch(
+        new Request(`http://app${path}`, {
+          method,
+          headers: version === undefined ? {} : { 'x-api-version': version },
+        }),
+      );
+      await res.body?.cancel();
+      return res.status;
+    };
+    const body = async (version?: string) =>
+      await (await app.fetch(
+        new Request('http://app/p', {
+          headers: version === undefined ? {} : { 'x-api-version': version },
+        }),
+      )).json();
+    asserts.assertEquals(await body(), { v: 1 });
+    asserts.assertEquals(await body('v2'), { v: 2 });
+    asserts.assertEquals(await ask('/p', 'v9'), 404);
+    // The path has no v9 handler under any verb, so no 405 either.
+    asserts.assertEquals(await ask('/p', 'v9', 'POST'), 404);
+    // The unversioned slot still answers any version, as without a default.
+    asserts.assertEquals(await ask('/plain', 'v9'), 200);
+    await app.stop();
   });
 });

@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { RapidError } from '../errors/mod.ts';
+import { asValidationError, RapidError } from '../errors/mod.ts';
 import type {
   RapidContextResponse,
   RapidContextSurface,
@@ -172,6 +172,27 @@ export function replyIsKind(
     : isStreamBody(reply.content);
 }
 
+/**
+ * Wrap a declared-response `parse` failure as the 500 it is — a SERVER
+ * bug, not a client error, so it must not reuse the 400 that
+ * `asValidationError` builds. A guardian failure's per-field detail is
+ * carried over; anything else keeps its message.
+ */
+export function responseContractError(
+  action: string,
+  cause: unknown,
+): RapidError {
+  const validation = asValidationError(cause);
+  const err = cause instanceof Error ? cause : undefined;
+  return new RapidError('RAPID_RESPONSE_INVALID', {
+    message:
+      `'${action}' returned a reply that fails its declared response schema`,
+    details: validation?.context.details ??
+      { reason: err?.message ?? String(cause) },
+    cause: err,
+  });
+}
+
 /** Handlers rapid ships (`health()`, `openapi()`, …): their routes declare nothing. */
 const BUILT_IN = new WeakSet<object>();
 
@@ -179,6 +200,25 @@ const BUILT_IN = new WeakSet<object>();
 export function builtInHandler<H extends object>(handler: H): H {
   BUILT_IN.add(handler);
   return handler;
+}
+
+/** Body schemas of shipped handlers that read one without a `payload()` bind. */
+const BODIES = new WeakMap<object, Record<string, unknown>>();
+
+/** Record the request body `handler` reads, for the API document. */
+export function documentBody<H extends object>(
+  handler: H,
+  schema: Record<string, unknown>,
+): H {
+  BODIES.set(handler, schema);
+  return handler;
+}
+
+/** The schema {@link documentBody} recorded for `handler`. */
+export function documentedBody(
+  handler: object,
+): Record<string, unknown> | undefined {
+  return BODIES.get(handler);
 }
 
 /**

@@ -19,19 +19,19 @@ export type RapidRouteTemplate = {
   /** The fragment template — renders the handler's `content`. */
   readonly render: RapidTemplate<unknown>;
   /**
-   * MODULE-tier page layout wrapped around the fragment on a non-swap
+   * The page layout wrapped around the fragment on a non-swap
    * HTML page (never on a fragment), nesting inside the app `core` when
-   * one is configured. Resolution when absent here: the owning
-   * `@Module`'s `layout`, then the app-default `layout`, then none
+   * one is configured. Resolution when absent here: the route's or its
+   * group's `layout`, then the app-default `layout`, then none
    * (the fragment goes straight into the core). `false` opts out of the
-   * whole tier — "straight into the core" — even when a module/app
-   * default exists (the print/embed page inside a chrome-heavy module).
+   * whole tier — "straight into the core" — even when a default
+   * exists (the print/embed page inside a chrome-heavy app).
    */
   readonly layout?: RapidTemplate<RapidLayoutData> | false;
   /**
    * The page `title` on a non-swap page — a string, or a function of
    * the handler's `content` for data-driven titles. Handed to BOTH
-   * wrapper tiers (the core renders `<title>`; the module layout may
+   * wrapper tiers (the core renders `<title>`; the page layout may
    * show it as a heading — either may ignore it), and stamped
    * URI-encoded as the `rapid-title` response header on swap replies so
    * the history module can sync `document.title`.
@@ -82,7 +82,7 @@ export type RapidRouteTemplate = {
    */
   readonly bodyEnd?: Html | ((data: unknown, view: RapidView) => Html);
   /**
-   * Per-page data for the MODULE layout on a non-swap page — a record, or
+   * Per-page data for the page layout on a non-swap page — a record, or
    * a function of the handler's `content`, handed to the layout as
    * `page` beside `body` and `title`: a breadcrumb, a back link, anything
    * else the frame shows for this page. The core never receives it, and a

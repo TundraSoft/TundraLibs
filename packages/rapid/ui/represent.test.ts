@@ -9,8 +9,6 @@ import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
 import { RapidError } from '../errors/mod.ts';
-import { GET } from '../decorators/mod.ts';
-import { Module } from '../decorators/mod.ts';
 import type {
   RapidContextResponse,
   RapidCoreData,
@@ -44,19 +42,15 @@ describe('rapid.ui.represent', () => {
         )}</nav>
       `
     );
-    @Module('Posts', { prefix: '/posts' })
-    class Posts {
-      @GET('/', { template: List })
-      list(): RapidContextResponse {
-        return { content: [{ id: 'a' }], paging: { total: 42 } };
-      }
-    }
     const app = await Application.initialize({
       name: 'x-view-paging',
       server: { port: 0 },
     });
     app.ui({});
-    app.module(new Posts());
+    app.get('/posts/', { template: List }, () => ({
+      content: [{ id: 'a' }],
+      paging: { total: 42 },
+    }));
 
     const res = await app.fetch(
       new Request('http://x/posts/?limit=10', {
@@ -75,19 +69,12 @@ describe('rapid.ui.represent', () => {
     const Bare = template<{ id: string }[]>((rows, view) =>
       html`<p>${String(view.paging === undefined)}:${String(rows.length)}</p>`
     );
-    @Module('Posts', { prefix: '/posts' })
-    class Posts {
-      @GET('/', { template: Bare })
-      list(): RapidContextResponse {
-        return { content: [{ id: 'a' }] };
-      }
-    }
     const app = await Application.initialize({
       name: 'x-view-nopaging',
       server: { port: 0 },
     });
     app.ui({});
-    app.module(new Posts());
+    app.get('/posts/', { template: Bare }, () => ({ content: [{ id: 'a' }] }));
     const res = await app.fetch(
       new Request('http://x/posts/', {
         headers: { 'rapid-swap': '1', accept: 'text/html' },
@@ -174,23 +161,6 @@ describe('rapid.ui.represent', () => {
       'seen=1',
     );
     asserts.assertEquals(await res.text(), '<ul><li>n</li></ul>');
-    await app.stop();
-  });
-
-  it('a decorated route carries its template through the module mount', async () => {
-    @Module('Users')
-    class Users {
-      @GET('/users', { template: UserList })
-      list(): RapidContextResponse {
-        return { content: { items: ['ada'] } };
-      }
-    }
-    const app = await make();
-    app.module(new Users());
-    const res = await app.fetch(
-      new Request('http://app/users', { headers: { 'rapid-swap': '1' } }),
-    );
-    asserts.assertEquals(await res.text(), '<ul><li>ada</li></ul>');
     await app.stop();
   });
 
@@ -300,7 +270,7 @@ describe('rapid.ui.represent', () => {
 });
 
 // =============================================================================
-// The three tiers — core (document) ▸ module/route layout (page shape) ▸
+// The three tiers — core (document) ▸ page layout (page shape) ▸
 // content — plus meta and the rapid-title swap stamp.
 // =============================================================================
 
@@ -577,7 +547,7 @@ describe('rapid.ui.tiers', () => {
     await app.stop();
   });
 
-  it('the error page renders inside the CORE with "{status} {message}" as its title — module tier skipped', async () => {
+  it('the error page renders inside the CORE with "{status} {message}" as its title — page layout skipped', async () => {
     const app = await makeTiered();
     app.get('/missing', { template: UserList }, () => {
       throw new RapidError('RAPID_NOT_FOUND');

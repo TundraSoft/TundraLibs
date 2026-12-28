@@ -39,7 +39,7 @@ export function normalizeRouteTemplate(
   const config: RapidRouteTemplate = {
     render: bare ? template as RapidTemplate<unknown> : given!.render,
     // `false` survives ?? — a route's explicit tier-2 opt-out must not
-    // be resurrected by the module/app default.
+    // be resurrected by the app default.
     ...(given?.layout ?? layout) !== undefined
       ? { layout: given?.layout ?? layout }
       : {},

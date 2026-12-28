@@ -1,9 +1,7 @@
 /**
- * Guardian schemas for request validation — used through the EXISTING
- * `payload(...)` / `param(...)` binders (wrapped by `validated()` so a
- * rejection 400s instead of 500ing; no new binder mechanism needed).
- * `PostSummary` doubles as `@GET`'s `response` metadata (OpenAPI raw
- * material — it already knows `.toOpenAPI()` / `.toJSONSchema()`).
+ * Guardian schemas for request validation — bound with
+ * `payload(validated(Schema))`, so a rejection is a 400 — and for what the
+ * routes answer with (`response`).
  *
  * @module
  */

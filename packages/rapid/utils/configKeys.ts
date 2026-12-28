@@ -22,7 +22,6 @@ const group = <T>(
 ): Shape => shape;
 
 type Server = RapidApplicationServerOptions;
-type Ui = NonNullable<RapidApplicationOptions['ui']>;
 
 const KEYS = group<RapidApplicationOptions>({
   name: null,
@@ -49,11 +48,11 @@ const KEYS = group<RapidApplicationOptions>({
     metrics: group<Exclude<Server['metrics'], boolean | undefined>>({
       requests: null,
       errors: null,
-      jobs: null,
       sockets: null,
       middleware: null,
       bodies: null,
       ui: null,
+      cache: null,
     }),
     autoHead: null,
     requireResponse: null,
@@ -86,39 +85,14 @@ const KEYS = group<RapidApplicationOptions>({
       default: null,
     }),
   }),
-  ui: group<Ui>({
-    enabled: null,
-    runtimePath: null,
-    live: null,
-    history: null,
-    prefer: null,
-    csrfCookie: null,
-    swapHeader: null,
-    swapUnless: null,
-    redirectHeader: null,
-    noticeHeader: null,
-    noticeCookie: null,
-    compose: group<NonNullable<Ui['compose']>>({
-      maxParts: null,
-      concurrency: null,
-      timeout: null,
-    }),
-    core: null,
-    layout: null,
-    view: null,
-    errorTemplate: null,
-    errorTemplates: null,
-    assets: null,
-  }),
+  // Never reaches this check: `initialize` hands `ui` to its own funnel,
+  // which validates its keys.
+  ui: null,
   uploads: group<NonNullable<RapidApplicationOptions['uploads']>>({
     path: null,
     maxSize: null,
     maxFiles: null,
     allowedExtensions: null,
-  }),
-  jobs: group<NonNullable<RapidApplicationOptions['jobs']>>({
-    enabled: null,
-    timezone: null,
   }),
   // slogger's and tracer's own options: theirs to validate.
   logger: null,

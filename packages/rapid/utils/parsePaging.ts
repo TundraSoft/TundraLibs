@@ -4,8 +4,8 @@
  *
  * Dual-source on HTTP: the configured paging HEADERS are the base,
  * `page`/`pagelimit`/`limit` query params OVERRIDE them. Sockets feed
- * their frame params through the same resolver, jobs resolve pure
- * defaults — one nomenclature everywhere.
+ * their frame params through the same resolver — one nomenclature
+ * everywhere.
  *
  * Resolution is FORGIVING, never throwing: an invalid candidate
  * (non-numeric, zero, negative, fractional) is IGNORED in favour of the

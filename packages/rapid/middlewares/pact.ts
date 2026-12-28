@@ -9,7 +9,7 @@
  * `authorize(module, permission)` — typed by the instance's catalog — is
  * the per-route guard for an extra check. Rapid adds what pact leaves to
  * the framework: a bearer cookie for browser UIs, socket frames
- * authenticating from the upgrade request, jobs passing through, and
+ * authenticating from the upgrade request, and
  * rapid's own error codes on the wire. Published as the
  * `@tundralibs/rapid/middlewares/pact` subpath — opt-in and deliberately
  * outside the `./middlewares` barrel, so importing the core middleware
@@ -18,7 +18,7 @@
  * @module
  */
 
-import { builtInHandler } from '../utils/routeResponse.ts';
+import { builtInHandler, documentBody } from '../utils/routeResponse.ts';
 import {
   type Pact,
   PACT_AUTH_FAILURE_CODES,
@@ -40,7 +40,6 @@ import {
 import type { HTTPContext } from '../context/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import type {
-  RapidAccessContext,
   RapidAuthBinding,
   RapidContext,
   RapidContextResponse,
@@ -49,8 +48,10 @@ import type {
   RapidHTTPHandler,
   RapidMiddleware,
 } from '../types/mod.ts';
+import { stripApiPrefix } from '../utils/apiSurface.ts';
 import { assertCookieConfig, parseCookies } from '../utils/cookies.ts';
 import { mark, SESSION_ISSUED } from '../utils/requestMarks.ts';
+import { resolveVersion } from '../utils/resolveVersion.ts';
 import { isStreamBody } from '../utils/streams.ts';
 
 /** The shape `ctx.auth` holds after `authenticate` — re-exported for handlers. */
@@ -58,10 +59,15 @@ export type { PactAuthContext } from '@tundralibs/pact';
 
 /**
  * Options for `pactAuth()` — pact's `PactMiddlewareOptions` (carriers per
- * scheme, `hmac`, `encryption`, `challenge`, `realm`) plus rapid's bearer
- * cookie. Two defaults differ from pact's framework adapters: `optional`
- * is `true` here (an absent credential continues anonymous — `authorize`
- * still rejects it), and the challenge/error bodies use rapid's codes.
+ * scheme, `hmac`, `encryption`, `challenge`, `realm`, `oauth`) plus rapid's
+ * bearer cookie. Two defaults differ from pact's framework adapters:
+ * `optional` is `true` here (an absent credential continues anonymous —
+ * `authorize` still rejects it), and the challenge/error bodies use rapid's
+ * codes.
+ *
+ * At an `oauth` address `bearer.cookie` is neither read nor cleared. Any
+ * other path rapid serves the same route under, and a socket, refuses access
+ * tokens. With `tenant`, `scopesFor` gets the module as `<tenant>::<module>`.
  */
 export type PactAuthOptions = Omit<PactMiddlewareOptions, 'bearer'> & {
   /**
@@ -83,24 +89,23 @@ export type PactAuthOptions = Omit<PactMiddlewareOptions, 'bearer'> & {
   /**
    * The tenant an access check runs under, for grants keyed per tenant
    * (pact's `acme::Posts`). Return the tenant code — from a route param,
-   * a subdomain, a header, or what a middleware put in `ctx.state` (the
-   * only request detail an in-process `invoke()` carries) — or `null`
-   * for none. With a tenant, `'Posts:READ'` and `authorize('Posts',
+   * a subdomain, a header, or what a middleware put in `ctx.state` — or `null` for
+   * none. With a tenant, `'Posts:READ'` and `authorize('Posts',
    * 'READ')` check `<tenant>::Posts`, where pact also counts the
    * principal's global `Posts` grant. Absent or `null`, the check is the
    * global one.
    * @default none — global grants only
    */
   tenant?: (
-    ctx: RapidAccessContext,
+    ctx: RapidContext,
   ) => string | null | undefined | Promise<string | null | undefined>;
   /**
    * Narrow what one surface accepts. `schemes` is a subset of `schemes`
    * for requests on that surface — a credential of any other scheme is
    * treated as absent there. `cookie: false` stops reading `bearer.cookie`
    * on that surface, so a browser session cannot drive the API surface
-   * (no cookie-borne requests there means no CSRF there). Sockets and
-   * jobs have no surface and use the top-level settings.
+   * (no cookie-borne requests there means no CSRF there). Sockets
+   * have no surface and use the top-level settings.
    * @default both surfaces accept everything the top level does
    */
   surfaces?: Partial<
@@ -163,9 +168,10 @@ export type PactAuthMiddlewares<B extends PermissionBits, M extends string> = {
    * extracts the credential, `pact.authenticate`s it, answers the
    * {@link PactAuthContext}. HTTP reads the request headers (and the raw
    * body, for an HMAC digest or a JWE), a socket frame the upgrade
-   * request's headers (header-only schemes), a job has no caller
-   * (anonymous). No credential → anonymous unless `optional: false`
-   * (401). A credential that fails → 401, never anonymous. `authorize`
+   * request's headers (header-only schemes). No credential → anonymous unless `optional: false`
+   * (401). A credential that fails → 401, never anonymous. At an `oauth`
+   * address a bearer token is an access token, and a 401 names that
+   * address's metadata document. `authorize`
    * judges the `access` string: `'Module:PERMISSION'` → the bound
    * principal's grant (unknown module/permission → denied), `'signed-in'`
    * → any identity, several clauses joined with `|` → any of them.
@@ -175,7 +181,7 @@ export type PactAuthMiddlewares<B extends PermissionBits, M extends string> = {
   /**
    * Require `permission` in `module` of the authenticated principal
    * (pact's bound `principal.assert`, no store round-trip). 401 (with the
-   * challenge) when `ctx.auth` is unset — so on a job it fails closed —
+   * challenge) when `ctx.auth` is unset,
    * and 403 when denied. Typed by the instance: an unknown module or
    * permission is a compile error, and a JS caller's typo is a
    * RAPID_CONFIG at the call site.
@@ -183,7 +189,8 @@ export type PactAuthMiddlewares<B extends PermissionBits, M extends string> = {
   authorize: (module: M, permission: keyof B & string) => RapidMiddleware;
   /**
    * `POST` handler: `pact.login({ identifier, password })` from the body
-   * (`session.fields` names) → `200 { token, expiresAt, refreshToken?,
+   * (`session.fields` names), declared as the route's request body in the
+   * API document → `200 { token, expiresAt, refreshToken?,
    * principal }` and the session cookie when `bearer.cookie` is set. A
    * malformed body is 400; every pact authentication failure is ONE 401
    * (`invalid credentials`) — never an account oracle; anything else is a
@@ -253,6 +260,55 @@ function checkSurfaces(
     }
   }
 }
+
+/**
+ * One spelling for every way to write a path the router reads the same:
+ * parameters are matched decoded, and a trailing slash is dropped. Case is
+ * folded too, for an app that looks a parameter up without it.
+ */
+const foldPath = (path: string): string =>
+  path.split('/').map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment; // as the router does
+    }
+  }).join('/').replace(/\/$/, '').toLowerCase();
+
+/** Whether `path` is `base` or below it. */
+const isUnder = (path: string, base: string): boolean =>
+  path === base || path.startsWith(base.endsWith('/') ? base : `${base}/`);
+
+/** The path of an `oauth` address: as listed, and as the app routes it. */
+type ListedPath = { readonly path: string; readonly routed: string };
+
+/**
+ * The paths of the `oauth` addresses, longest route first. One that is only
+ * the api prefix or a version is left out: every page shares its route with
+ * a path under it, and must keep its sessions.
+ */
+const listPaths = (
+  app: RapidContext['app'],
+  oauth: NonNullable<PactMiddlewareOptions['oauth']>,
+): readonly ListedPath[] =>
+  oauth.resources.map((resource) => {
+    const path = new URL(
+      typeof resource === 'string' ? resource : resource.url,
+    ).pathname;
+    const { pathname } = resolveVersion(
+      new Headers(),
+      stripApiPrefix(path, app.apiSurface?.prefix) ?? path,
+      app.option('server')?.versioning ?? {},
+    );
+    return { path, routed: foldPath(pathname) };
+  }).filter(({ routed }) => routed !== '')
+    .sort((a, b) => b.routed.length - a.routed.length);
+
+/** Whether the route answers this request with a page or a fragment. */
+const answersHtml = (ctx: HTTPContext<RapidContextState>): boolean =>
+  ctx.isSwap ||
+  (ctx.surface === 'ui' && ctx.routeTemplate !== undefined &&
+    (ctx.routeTemplate.prefer ?? ctx.app.uiPrefer) === 'html');
 
 /**
  * Build the auth binding, the `authorize` guard and the session handlers
@@ -326,6 +382,49 @@ export function pactAuth<B extends PermissionBits, M extends string>(
       createPactMiddleware(pact, { ...coreOptions, schemes: narrowed.schemes }),
     );
   }
+  /** The core of the surface `ctx` is on. */
+  const coreOf = (ctx: RapidContext): typeof core =>
+    (ctx.type === 'HTTP' ? surfaceCores.get(ctx.surface) : undefined) ?? core;
+  /** What pact places a request by. */
+  const targetOf = (
+    ctx: HTTPContext<RapidContextState>,
+  ): { path: string; authority: string } => {
+    const { host, pathname } = new URL(ctx.url);
+    return { path: pathname, authority: host };
+  };
+  const listed = new WeakMap<object, readonly ListedPath[]>();
+  /**
+   * `core.resourceOf`, and `null` in two more places where neither a session
+   * nor an access token is accepted: a path that reaches the route of an
+   * `oauth` address without being the one listed, and a socket at an
+   * address, since a socket runs every command of the app.
+   */
+  const resourceOf = (ctx: RapidContext): string | null | undefined => {
+    if (options.oauth === undefined) return undefined;
+    if (ctx.type === 'SOCKET') {
+      const path = ctx.app.option('server')?.socketPath ?? '/ws';
+      return core.resourceOf({ path }) === undefined ? undefined : null;
+    }
+    let paths = listed.get(ctx.app);
+    if (paths === undefined) {
+      paths = listPaths(ctx.app, options.oauth);
+      listed.set(ctx.app, paths);
+    }
+    const target = targetOf(ctx);
+    const routed = foldPath(ctx.path);
+    const nearest = paths.find((entry) => isUnder(routed, entry.routed));
+    const asListed = nearest === undefined ||
+      paths.some((entry) =>
+        entry.routed === nearest.routed && isUnder(target.path, entry.path)
+      );
+    return asListed ? core.resourceOf(target) : null;
+  };
+  /** Send the challenge of the address asked. */
+  const challenge = (ctx: RapidContext): void => {
+    if (ctx.type !== 'HTTP' || options.challenge === false) return;
+    const value = coreOf(ctx).challengeFor(targetOf(ctx));
+    if (value !== '') ctx.setHeader('www-authenticate', value);
+  };
   /** Whether `bearer.cookie` is read on `surface`. */
   const cookieOn = (surface: RapidContextSurface): boolean =>
     cookie !== undefined && surfaces?.[surface]?.cookie !== false;
@@ -450,6 +549,7 @@ export function pactAuth<B extends PermissionBits, M extends string>(
   /** The request view of an HTTP context — full target, headers, raw body. */
   const viewOf = (
     ctx: HTTPContext<RapidContextState>,
+    withCookie: boolean,
   ): PactMiddlewareRequest => {
     const url = new URL(ctx.url);
     return {
@@ -458,7 +558,7 @@ export function pactAuth<B extends PermissionBits, M extends string>(
       query: url.search,
       authority: url.host,
       scheme: url.protocol.replace(/:$/, ''),
-      header: headerOf(ctx.headers, cookieOn(ctx.surface)),
+      header: headerOf(ctx.headers, withCookie),
       body: () => ctx.rawPayload,
     };
   };
@@ -515,6 +615,21 @@ export function pactAuth<B extends PermissionBits, M extends string>(
     }
   };
 
+  /** Refuse a session or an access token where `resource` takes neither. */
+  const assertPlaced = (
+    ctx: RapidContext,
+    resource: string | null | undefined,
+    auth: PactAuthContext<M, B> | undefined,
+  ): void => {
+    if (
+      resource !== null || (auth?.via !== 'SESSION' && auth?.via !== 'OAUTH')
+    ) {
+      return;
+    }
+    challenge(ctx);
+    throw unauthenticated(ctx, 'INVALID_CREDENTIALS', undefined);
+  };
+
   /**
    * The identification behind `binding.authenticate`: the identity (or
    * `undefined` for anonymous), with the response sealer when the caller
@@ -530,21 +645,23 @@ export function pactAuth<B extends PermissionBits, M extends string>(
       >;
     }
   > => {
-    if (ctx.type === 'JOB') return { auth: undefined };
+    const resource = resourceOf(ctx);
     if (ctx.type === 'SOCKET') {
       const verdict = await socketCore.authenticate({
         method: 'GET',
         path: '',
-        header: headerOf(ctx.connection.headers),
+        header: headerOf(ctx.connection.headers, resource === undefined),
       });
       if (!verdict.ok) throw denied(ctx, verdict.denial);
+      assertPlaced(ctx, resource, verdict.auth);
       return {
         auth: verdict.auth as unknown as Record<string, unknown> | undefined,
       };
     }
-    const verdict = await (surfaceCores.get(ctx.surface) ?? core).authenticate(
-      viewOf(ctx),
-    );
+    // At an `oauth` address the bearer carrier holds an access token: a
+    // session cookie is not one, and is not judged or cleared there.
+    const withCookie = resource === undefined && cookieOn(ctx.surface);
+    const verdict = await coreOf(ctx).authenticate(viewOf(ctx, withCookie));
     if (!verdict.ok) {
       // A STALE BEARER COOKIE is the one credential a browser keeps
       // presenting after the session ended (logout elsewhere, expiry): a
@@ -554,7 +671,7 @@ export function pactAuth<B extends PermissionBits, M extends string>(
       // Only when the COOKIE was the credential that failed — a rejected
       // API key or HMAC signature on the same request stays a 401.
       if (
-        cookieOn(ctx.surface) && verdict.denial.status === 401 &&
+        withCookie && verdict.denial.status === 401 &&
         ctx.headers.get(config.bearer.header) === null &&
         !otherCarrierPresent(ctx.headers) &&
         ctx.cookies[cookie!] !== undefined
@@ -573,6 +690,7 @@ export function pactAuth<B extends PermissionBits, M extends string>(
       }
       throw denied(ctx, verdict.denial);
     }
+    assertPlaced(ctx, resource, verdict.auth);
     if (verdict.body !== undefined) ctx._replacePayload(verdict.body);
     return {
       // Stored by reference: the bound principal's assert/hasPermission
@@ -588,13 +706,8 @@ export function pactAuth<B extends PermissionBits, M extends string>(
     object,
     NonNullable<Extract<PactMiddlewareVerdict<M, B>, { ok: true }>['respond']>
   >();
-  /** `core.authorize(module, permission)` guards, one per clause, built on first use. */
-  const guards = new Map<
-    string,
-    ReturnType<typeof core.authorize>
-  >();
   /** The tenant `ctx`'s checks run under, or null for global grants. */
-  const tenantOf = async (ctx: RapidAccessContext): Promise<string | null> => {
+  const tenantOf = async (ctx: RapidContext): Promise<string | null> => {
     if (tenant === undefined) return null;
     const code = await tenant(ctx);
     return typeof code === 'string' && code !== '' ? code : null;
@@ -603,46 +716,49 @@ export function pactAuth<B extends PermissionBits, M extends string>(
   const keyOf = (module: M, scope: string | null): PactGrantKey<M> =>
     (scope === null ? module : `${scope}::${module}`) as PactGrantKey<M>;
   /**
-   * Whether `auth` holds a `Module:PERMISSION` clause — under `scope`
-   * when a tenant applies. An unknown module or permission is never
-   * granted: the audit lists every clause in use, so a typo is a visible
-   * denial.
+   * What a `Module:PERMISSION` clause names, or `undefined` when this
+   * instance does not know it. That is never granted: the audit lists every
+   * clause in use, so a typo is a visible denial.
    */
-  const holds = async (
-    auth: PactAuthContext<M, B> | undefined,
+  const grantOf = (
     clause: string,
-    scope: string | null,
-  ): Promise<boolean> => {
+  ): { module: M; permission: keyof B & string } | undefined => {
     const colon = clause.indexOf(':');
-    if (colon <= 0 || colon === clause.length - 1) return false;
-    const module = clause.slice(0, colon);
-    const permission = clause.slice(colon + 1) as keyof B & string;
-    if (!known(module, permission)) return false;
-    if (scope !== null) {
-      return auth !== undefined &&
-        await auth.principal.hasPermission(keyOf(module, scope), permission);
-    }
-    let guard = guards.get(clause);
-    if (guard === undefined) {
-      guard = core.authorize(module, permission);
-      guards.set(clause, guard);
-    }
-    return (await guard(auth)) === undefined;
+    if (colon <= 0) return undefined;
+    const module = clause.slice(0, colon) as M;
+    const permission = clause.slice(colon + 1);
+    return pact.modules.includes(module) &&
+        pact.getModulePermissions(module).map(String).includes(permission)
+      ? { module, permission }
+      : undefined;
   };
-  /** Whether `clause` names a module and permission this instance knows. */
-  const known = (
-    module: string,
+  /**
+   * Name the scopes that would allow `permission` in the challenge of a
+   * 403, for the access token in `auth`. Answers whether there were any.
+   */
+  const stepUp = async (
+    ctx: RapidContext,
+    auth: PactAuthContext<M, B>,
+    module: PactGrantKey<M>,
     permission: string,
-  ): module is M =>
-    pact.modules.includes(module as M) &&
-    pact.getModulePermissions(module as M).map(String).includes(permission);
+  ): Promise<boolean> => {
+    if (ctx.type !== 'HTTP' || options.challenge === false) return false;
+    const scopes = await options.oauth?.scopesFor?.(auth, module, permission) ??
+      [];
+    if (scopes.length === 0) return false;
+    ctx.setHeader(
+      'www-authenticate',
+      core.challengeFor(targetOf(ctx), { error: 'insufficient_scope', scopes }),
+    );
+    return true;
+  };
   const binding: RapidAuthBinding = {
     authenticate: async (ctx) => {
       const { auth, respond } = await identify(ctx);
       if (respond !== undefined) sealers.set(ctx, respond);
       return auth;
     },
-    authorize: async (ctx: RapidAccessContext, access: string) => {
+    authorize: async (ctx: RapidContext, access: string) => {
       const auth = ctx.auth as PactAuthContext<M, B> | undefined;
       let scope: string | null | undefined;
       for (const raw of access.split('|')) {
@@ -652,9 +768,35 @@ export function pactAuth<B extends PermissionBits, M extends string>(
           continue;
         }
         scope ??= await tenantOf(ctx);
-        if (await holds(auth, clause, scope)) return true;
+        const grant = grantOf(clause);
+        // The principal, not pact's guard: a list that only asks must not
+        // run `scopesFor`.
+        if (
+          auth !== undefined && grant !== undefined &&
+          await auth.principal.hasPermission(
+            keyOf(grant.module, scope),
+            grant.permission,
+          )
+        ) return true;
       }
       return false;
+    },
+    onDenied: async (ctx, access) => {
+      const auth = ctx.auth as PactAuthContext<M, B> | undefined;
+      if (auth === undefined) {
+        // A browser answers a Basic challenge on a page with its own password
+        // box, over the app's sign-in page.
+        if (ctx.type === 'HTTP' && !answersHtml(ctx)) challenge(ctx);
+        return;
+      }
+      if (auth.token === undefined) return;
+      const scope = await tenantOf(ctx);
+      for (const clause of access.split('|')) {
+        const grant = grantOf(clause.trim());
+        if (grant === undefined) continue;
+        const module = keyOf(grant.module, scope);
+        if (await stepUp(ctx, auth, module, grant.permission)) return;
+      }
     },
     finish: async (ctx) => {
       const respond = sealers.get(ctx);
@@ -690,18 +832,27 @@ export function pactAuth<B extends PermissionBits, M extends string>(
         details: { module, permission },
       });
     }
-    const guard = core.authorize(module, permission);
+    const cores = [core, ...surfaceCores.values()];
+    const guards = new Map(
+      cores.map((each) => [each, each.authorize(module, permission)]),
+    );
     return async (ctx, next) => {
       const auth = ctx.auth as PactAuthContext<M, B> | undefined;
       const scope = auth === undefined ? null : await tenantOf(ctx);
       if (scope === null) {
-        const denial = await guard(auth);
+        const denial = await guards.get(coreOf(ctx))!(
+          auth,
+          ctx.type === 'HTTP' ? targetOf(ctx) : undefined,
+        );
         if (denial !== undefined) {
           throw denied(ctx, denial, { module, permission });
         }
       } else if (
         !(await auth!.principal.hasPermission(keyOf(module, scope), permission))
       ) {
+        if (auth!.token !== undefined) {
+          await stepUp(ctx, auth!, keyOf(module, scope), permission);
+        }
         throw new RapidError('RAPID_ACCESS_DENIED', {
           details: { module, permission, tenant: scope },
         });
@@ -887,7 +1038,15 @@ export function pactAuth<B extends PermissionBits, M extends string>(
   return {
     binding,
     authorize,
-    login: () => builtInHandler(login()),
+    login: () =>
+      documentBody(builtInHandler(login()), {
+        type: 'object',
+        properties: {
+          [fields.identifier]: { type: 'string' },
+          [fields.password]: { type: 'string' },
+        },
+        required: [fields.identifier, fields.password],
+      }),
     logout: () => builtInHandler(logout()),
     refresh: () => builtInHandler(refresh()),
     me: () => builtInHandler(me()),
