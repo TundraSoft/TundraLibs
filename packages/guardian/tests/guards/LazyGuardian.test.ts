@@ -80,18 +80,16 @@ describe('guardian.LazyGuardian', () => {
   });
 
   describe('schema emit', () => {
-    it('emits $ref: "#" on self-referential cycles', () => {
+    it('emits a $defs reference on self-referential cycles', () => {
       type Node = { next: Node | null };
       const NodeSchema: BaseGuardian<Node> = Guardian.object({
         next: Guardian.lazy((): BaseGuardian<Node> => NodeSchema).nullable(),
       });
       const schema = NodeSchema.toJSONSchema();
-      const json = JSON.stringify(schema);
-      asserts.assertStringIncludes(
-        json,
-        '"$ref":"#"',
-        'expected $ref: "#" somewhere in the recursive cycle',
-      );
+      // `next` is the definition, never `#`: that would be whatever is at
+      // the root.
+      asserts.assertEquals(Object.keys(schema.$defs as object), ['Recursive1']);
+      asserts.assertNotMatch(JSON.stringify(schema), /"#"/);
     });
 
     it('emits the inner schema in toOpenAPI when not cyclic', () => {

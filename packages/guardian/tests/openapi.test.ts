@@ -141,7 +141,7 @@ describe('guardian.OpenAPI', () => {
     it('should handle nullable', () => {
       const schema = Guardian.enum(['a', 'b']).nullable().toOpenAPI();
       asserts.assertEquals(schema.type, 'string');
-      asserts.assertEquals(schema.enum, ['a', 'b']);
+      asserts.assertEquals(schema.enum, ['a', 'b', null]);
       asserts.assertEquals(schema.nullable, true);
     });
   });
