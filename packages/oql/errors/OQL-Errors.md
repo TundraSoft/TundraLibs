@@ -147,11 +147,11 @@ holds `NOW`, a `CURRENT_*` clock, `UNIX_TIMESTAMP` or `UUID`, which no engine
 can hold in an index predicate. Each concrete translator raises it for its
 own grammar gaps, for example:
 
-- **SQLite** — `ALTER COLUMN`, `ALTER CONSTRAINT`, `CREATE_VIEW` with
+- **SQLite** — `forUpdate` on `SELECT`, `ALTER COLUMN`, `ALTER CONSTRAINT`, `CREATE_VIEW` with
   `orReplace`, and a rename-only `ALTER_VIEW` (supply a `query` to redefine).
 - **Postgres** — a `DATE_ADD` in a `CREATE_INDEX` `where`, which an index
   predicate cannot hold.
-- **MongoDB** — `distinct` on `SELECT`, an `$exists` / `$nexists` filter on
+- **MongoDB** — `distinct` or `forUpdate` on `SELECT`, an `$exists` / `$nexists` filter on
   `UPDATE` or `DELETE`, a nested one correlated to its parent subquery,
   any expression in a `CREATE_INDEX` `where`, and
   column references or expressions in positions a Mongo find-filter cannot

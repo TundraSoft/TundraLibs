@@ -269,6 +269,20 @@ export type Query<
                  * `SUM < 1000`).
                  */
                 having?: QueryFilter<PT & FlattenEntity<LT, '', '@'>>;
+                /**
+                 * When true, locks the rows the query returns until
+                 * the transaction ends (`FOR UPDATE`): no other
+                 * transaction can change or delete them. Run it
+                 * inside a transaction; outside one the lock ends
+                 * with the statement.
+                 *
+                 * Postgres and MariaDB / MySQL only. SQLite and
+                 * MongoDB have no row lock to take, and their
+                 * translators throw. The validator refuses it with
+                 * `joins`, `aggregates` or `distinct`, and on a
+                 * SELECT inside a view or an `INSERT_FROM_QUERY`.
+                 */
+                forUpdate?: boolean;
               }
             : QT extends 'COUNT' ? {
                 /**

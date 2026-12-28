@@ -247,9 +247,11 @@ export abstract class AbstractTranslator {
   // =========================================================================
 
   /**
-   * Translate a `SELECT` query.
+   * Translate a `SELECT` query. `forUpdate` ends it with `FOR UPDATE`.
    *
    * @throws {TypeError} When `q` is not a valid `SELECT` query.
+   * @throws {@link DialectUnsupportedError} For `forUpdate` on SQLite, and
+   *   for a join, expression or operator the dialect does not have.
    */
   public select(q: Query<'SELECT'>): TranslatedQuery {
     assertSelect(q);
@@ -650,8 +652,9 @@ export abstract class AbstractTranslator {
       exprCache,
     );
     const limitSql = this.__buildLimitOffset(q.limit, q.offset);
+    const lockSql = q.forUpdate === true ? ' FOR UPDATE' : '';
 
-    return `SELECT ${distinctSql}${projectionSql} FROM ${fromSql}${whereSql}${groupBySql}${havingSql}${orderBySql}${limitSql}`;
+    return `SELECT ${distinctSql}${projectionSql} FROM ${fromSql}${whereSql}${groupBySql}${havingSql}${orderBySql}${limitSql}${lockSql}`;
   }
 
   /**

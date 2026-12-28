@@ -2170,6 +2170,54 @@ const CASES: Case[] = [
       maria: { sql: 'SELECT `id` AS `id` FROM `users`', params: {} },
     },
   },
+  // ---------------------------------------------------------------------------
+  // SELECT … FOR UPDATE
+  // ---------------------------------------------------------------------------
+  {
+    name: 'SELECT forUpdate ends the statement, after LIMIT and OFFSET',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'jobs',
+      schema: 'app',
+      columns: ['id', 'state'],
+      projection: { '@id': true },
+      where: { '@state': 'due' },
+      orderBy: { '@id': 'ASC' },
+      limit: 5,
+      offset: 10,
+      forUpdate: true,
+    },
+    expected: {
+      postgres: {
+        sql:
+          'SELECT "id" AS "id" FROM "app"."jobs" WHERE "state" = :p_0: ORDER BY "id" ASC LIMIT 5 OFFSET 10 FOR UPDATE',
+        params: { p_0: 'due' },
+      },
+      maria: {
+        sql:
+          'SELECT `id` AS `id` FROM `app`.`jobs` WHERE `state` = :p_0: ORDER BY `id` ASC LIMIT 5 OFFSET 10 FOR UPDATE',
+        params: { p_0: 'due' },
+      },
+    },
+    throws: ['sqlite'],
+  },
+  {
+    name: 'SELECT forUpdate:false emits a plain SELECT',
+    method: 'select',
+    query: {
+      type: 'SELECT',
+      table: 'jobs',
+      columns: ['id'],
+      projection: { '@id': true },
+      forUpdate: false,
+    },
+    expected: {
+      sqlite: { sql: 'SELECT "id" AS "id" FROM "jobs"', params: {} },
+      postgres: { sql: 'SELECT "id" AS "id" FROM "jobs"', params: {} },
+      maria: { sql: 'SELECT `id` AS `id` FROM `jobs`', params: {} },
+    },
+  },
   {
     // The fan-out shape DISTINCT exists for: a to-many JOIN used only for
     // filtering multiplies the base rows; DISTINCT collapses them again.

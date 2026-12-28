@@ -1401,6 +1401,77 @@ describe('oql.asserts.Query.DML.Select', () => {
     });
   });
 
+  describe('forUpdate', () => {
+    const base = {
+      type: 'SELECT',
+      table: 'orders',
+      columns: ['id', 'userId', 'amount'],
+      projection: { '@id': true },
+    };
+    const joins = {
+      User: {
+        table: 'users',
+        columns: ['id'],
+        type: 'INNER',
+        on: { '@User.@id': '@userId' },
+      },
+    };
+    const total = {
+      aggregates: { total: { $$_aggregate: 'SUM', column: '@amount' } },
+      projection: { '@userId': true, '@total': true },
+    };
+
+    it('valid: with where, orderBy, limit, offset and expressions', () => {
+      assertSelectQuery({
+        ...base,
+        forUpdate: true,
+        expressions: {
+          double: { $$_expression: 'ADD', args: ['@amount', '@amount'] },
+        },
+        where: { '@double': { $gt: 10 } },
+        orderBy: { '@id': 'ASC' },
+        limit: 5,
+        offset: 5,
+      });
+    });
+
+    it('valid: false with joins, aggregates or distinct, as if absent', () => {
+      assertSelectQuery({ ...base, joins, forUpdate: false });
+      assertSelectQuery({ ...base, ...total, forUpdate: false });
+      assertSelectQuery({ ...base, distinct: true, forUpdate: false });
+    });
+
+    it('valid: true with distinct: false', () => {
+      assertSelectQuery({ ...base, distinct: false, forUpdate: true });
+    });
+
+    it('invalid: not a boolean', () => {
+      for (const forUpdate of [1, 0, 'true', null, {}]) {
+        asserts.assertThrows(
+          () => assertSelectQuery({ ...base, forUpdate }),
+          TypeError,
+          "'forUpdate' must be a boolean",
+        );
+      }
+    });
+
+    for (
+      const [clause, query] of [
+        ['joins', { joins }],
+        ['aggregates', total],
+        ['distinct', { distinct: true }],
+      ] as const
+    ) {
+      it(`invalid: with ${clause}`, () => {
+        asserts.assertThrows(
+          () => assertSelectQuery({ ...base, ...query, forUpdate: true }),
+          TypeError,
+          `'forUpdate' cannot be combined with '${clause}'`,
+        );
+      });
+    }
+  });
+
   describe('where with $exists', () => {
     it('valid: $exists subquery filter', () => {
       assertSelectQuery({

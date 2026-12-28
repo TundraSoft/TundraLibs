@@ -484,6 +484,38 @@ portable across dialects). `distinct: true` is **rejected** alongside
 GROUP BY that already deduplicates. MongoDB throws for `distinct: true`
 — build an explicit `$group` pipeline instead.
 
+### Locking the Rows You Read (`forUpdate`)
+
+`SELECT { forUpdate: true }` ends the statement with `FOR UPDATE`. Until
+the transaction ends, no other transaction can change or delete the rows
+it returned. Run it inside a transaction: outside one, the lock ends with
+the statement.
+
+```typescript
+import type { Query } from '@tundralibs/oql';
+import { PostgresTranslator } from '@tundralibs/oql/translator';
+
+type Payout = { id: number; status: string };
+
+const query: Query<'SELECT', Payout> = {
+  type: 'SELECT',
+  table: 'payouts',
+  columns: ['id', 'status'],
+  projection: { '@id': true, '@status': true },
+  where: { '@id': 42 },
+  forUpdate: true,
+};
+
+const { sql } = new PostgresTranslator().select(query);
+// SELECT "id" AS "id", "status" AS "status" FROM "payouts" WHERE "id" = :p_0: FOR UPDATE
+```
+
+Postgres and MariaDB / MySQL lock rows. SQLite and MongoDB have no lock
+to take on a read, so their translators throw `DialectUnsupportedError`.
+The validator rejects `forUpdate: true` with `joins`, `aggregates` or
+`distinct`, and on a SELECT inside a view, an `INSERT_FROM_QUERY` or an
+`$exists`.
+
 ### Aggregation Functions
 
 ```typescript
@@ -655,6 +687,7 @@ system can't express on its own, for example:
   rejected outright on `COUNT` (no GROUP BY to filter against).
 - `distinct: true` conflicts with `aggregates` or a join-alias
   projection — both already trigger an implicit GROUP BY.
+- `forUpdate: true` conflicts with `joins`, `aggregates` and `distinct`.
 - `$exists` / `$nexists` `on` keys are restricted to single-segment
   `@column` refs and reject Expression values.
 - Filter/expression nesting is capped at depth 10 by default, to guard

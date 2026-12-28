@@ -167,6 +167,20 @@ describe('oql.asserts.Query.DML.InsertFromQuery', () => {
       );
     });
 
+    it('invalid: source query locks rows with forUpdate', () => {
+      asserts.assertThrows(
+        () =>
+          assertInsertFromQuery({
+            type: 'INSERT_FROM_QUERY',
+            table: 'audit',
+            columns: ['id'],
+            query: { ...buildSelect({ '@id': true }), forUpdate: true },
+          }),
+        TypeError,
+        "'forUpdate' is only valid on a SELECT run on its own",
+      );
+    });
+
     it('invalid: projection arity mismatches target columns', () => {
       asserts.assertThrows(
         () =>
