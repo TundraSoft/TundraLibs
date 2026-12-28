@@ -1,8 +1,8 @@
 /**
  * @fileoverview The access cycle: the fixed `authenticate` step every
  * invocation runs first (`authPrelude`), and the ONE enforcement point
- * (`enforceAccess`) that every path to an action calls — the transport
- * chain (`accessGuard`), a module `invoke()`, a composed part. rapid
+ * (`enforceAccess`) that every path to an action calls — the
+ * transport chain and a composed part, both through `accessGuard`. rapid
  * interprets neither the identity nor the string; the app's
  * {@link RapidAuthBinding} does.
  *
@@ -12,7 +12,6 @@
 import type { Slogger } from '@tundralibs/slogger';
 import { RapidError } from '../errors/mod.ts';
 import type {
-  RapidAccessContext,
   RapidAuthBinding,
   RapidContext,
   RapidMiddleware,
@@ -36,7 +35,7 @@ export type AccessHost = {
  *   `debug: { action }`.
  */
 export async function enforceAccess(
-  ctx: RapidAccessContext,
+  ctx: RapidContext,
   access: string,
   binding: RapidAuthBinding | undefined,
   action: string,
@@ -69,7 +68,7 @@ export async function enforceAccess(
 }
 
 /**
- * The route/command/job chain's access step: runs {@link enforceAccess}
+ * The route/command chain's access step: runs {@link enforceAccess}
  * for the entry's declared string, then the rest of the chain. Composed
  * once per registration, between the app middleware and the entry's own.
  */
@@ -108,7 +107,9 @@ export function authPrelude(host: AccessHost): RapidMiddleware {
         }
         ctx._setAuth(identity as Record<string, unknown>);
       }
-    } catch (error) {
+    } catch (thrown) {
+      // `undefined` in `authFailed` means that nothing failed.
+      const error = thrown ?? new Error(`authenticate() threw ${thrown}`);
       if (error instanceof RapidError && error.status < 500) throw error;
       host.log.error('auth binding: authenticate() failed', {
         requestId: ctx.requestId,

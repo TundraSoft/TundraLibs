@@ -197,7 +197,7 @@ const NOT_HEADER_SAFE = /[\u007f-\uffff]/g;
  *   string of 1 to 256 characters or `kind` is not one of the four.
  */
 function noticeOf(notice: RapidNotice): Readonly<Required<RapidNotice>> {
-  // Typed, but a JS handler or a module's untyped reply can send anything.
+  // Typed, but a JS handler's reply can send anything.
   const { text, kind = 'info' } = (notice ?? {}) as Record<string, unknown>;
   if (
     typeof text !== 'string' || text === '' || text.length > NOTICE_MAX_LENGTH
@@ -570,7 +570,7 @@ export function represent<S extends RapidContextState>(
     : titleOf;
   if (!swap) {
     // THE TWO WRAPPER TIERS (pages only — a swap is always the bare
-    // fragment). Module tier: route → @Module → app default, `false`
+    // fragment). Page layout: route → group → app default, `false`
     // opting out; its output nests inside the CORE (the document tier,
     // app-level, never overridden below) when one is configured. `title`
     // is handed to BOTH tiers; `meta`, `head` and `bodyEnd` reach only the
@@ -718,7 +718,7 @@ export function renderErrorFragment<S extends RapidContextState>(
  * The page template resolves through the CLOSED
  * `errorTemplates` registry (exact status → '4xx'/'5xx' → 'default' →
  * the built-in `DefaultErrorPage`); a swap renders the bare fragment, a
- * page wraps in the CORE only (module tier skipped). Either carries
+ * page wraps in the CORE only (page layout skipped). Either carries
  * `rapid-error: 1`, which keeps the runtime from swapping it even under a
  * matching `data-swap-status`. The disclosure
  * rules are the caller's: `payload` is exactly what the JSON envelope
@@ -798,8 +798,8 @@ export function representError<S extends RapidContextState>(
     view,
     `errorTemplate '${errorTemplate.name || ''}'`,
   );
-  // Error pages wrap in the CORE only — the module tier is skipped
-  // (errors are not module-scoped, and a module layout may depend on
+  // Error pages wrap in the CORE only — the page layout is skipped
+  // (a page layout may depend on
   // the very data that failed). The core's title: "{status} {message}".
   if (!swap && appUi.core !== undefined) {
     const message = typeof payload.message === 'string' ? payload.message : '';

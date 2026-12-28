@@ -7,5 +7,4 @@
  */
 
 export { HTTPTransport } from './HTTPTransport.ts';
-export { JOBTransport } from './JOBTransport.ts';
 export { Transport } from './Transport.ts';

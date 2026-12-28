@@ -2,8 +2,8 @@
  * @fileoverview The streaming response model end-to-end: a ReadableStream /
  * async-iterable body streams through serializeResponse (never buffered, no
  * content-length, cancelled on HEAD), SSE framing, file streams (whole + byte
- * range), the middleware rules (etag skips, compress pipes chunk-wise), a
- * module reply stream, and the HTTP-only guard on JOB/SOCKET.
+ * range), the middleware rules (etag skips, compress pipes chunk-wise), and
+ * the HTTP-only guard on SOCKET.
  * @module
  */
 import { describe, it } from '@tundralibs/compat/test';
@@ -15,10 +15,9 @@ import {
   writeTextFile,
 } from '@tundralibs/compat/file';
 import { Application } from '../Application.ts';
-import { GET, Module } from '../decorators/mod.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 import { compress } from '../middlewares/compress.ts';
 import { etag } from '../middlewares/etag.ts';
-import type { RapidContextResponse } from '../types/mod.ts';
 import { serializeResponse } from './serializeResponse.ts';
 import {
   frameSseEvent,
@@ -157,19 +156,12 @@ describe('streaming response model', () => {
     }
   });
 
-  it('a module method may return a stream body', async () => {
-    @Module('Streamer', {})
-    class Streamer {
-      @GET('/s')
-      go(): RapidContextResponse {
-        return { content: chunks('mod', 'ule') };
-      }
-    }
+  it('a handler may return a stream body', async () => {
     const app = await make();
-    app.module(new Streamer());
+    app.get('/s', () => ({ content: chunks('han', 'dler') }));
     asserts.assertEquals(
       await text(await app.fetch(new Request('http://app/s'))),
-      'module',
+      'handler',
     );
   });
 
@@ -201,11 +193,13 @@ describe('streaming response model', () => {
     asserts.assertEquals(plain, 'x'.repeat(2000));
   });
 
-  it('rejects a stream body on a JOB (HTTP-only)', async () => {
+  it('rejects a stream body on a SOCKET (HTTP-only)', async () => {
     const app = await make();
-    app.job('s', '* * * * *', () => ({ content: chunks('no') }));
-    const out = await app.triggerJob('s');
-    asserts.assertEquals(out.status, 500);
+    app.socket('s', () => ({ content: chunks('no') }));
+    asserts.assertEquals(await withSocket(app, (call) => call('s')), {
+      ok: false,
+      code: 'RAPID_RESPONSE_INVALID',
+    });
   });
 });
 

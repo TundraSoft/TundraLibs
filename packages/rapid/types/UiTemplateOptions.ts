@@ -18,18 +18,18 @@ import type { RapidLayoutData } from './LayoutData.ts';
 export type RapidUiTemplateOptions = {
   /**
    * The CORE layout — the document tier: `<head>` (meta/css/js), body
-   * open, body-end scripts. Wraps EVERY page (module/route layouts nest
+   * open, body-end scripts. Wraps EVERY page (page layouts nest
    * inside it) and is never overridden below the app; its per-page
    * "edits" are its data slots (`title`, `meta`). Optional: absent, the
-   * module/route layout's output serves as the page (the pre-core
+   * page layout's output serves as the page (the pre-core
    * behavior, so adoption is opt-in).
    */
   core?: RapidTemplate<RapidCoreData>;
   /**
-   * App-default MODULE-tier layout — the page shape (nav, header,
+   * App-default page layout — the page shape (nav, header,
    * footer, a content slot) used when neither the route nor its
-   * `@Module` declares one. Always nests inside {@link core} when a
-   * core is configured. A route/module `layout: false` opts out to
+   * group declares one. Always nests inside {@link core} when a
+   * core is configured. A route's `layout: false` opts out to
    * "straight into the core".
    */
   layout?: RapidTemplate<RapidLayoutData>;
@@ -44,7 +44,7 @@ export type RapidUiTemplateOptions = {
    * ONE error page template — sugar for `errorTemplates: { default }`.
    * Mutually exclusive with {@link errorTemplates}. Receives the
    * disclosure payload plus `status` and `mode`; renders inside the
-   * core (module tier skipped). Absent both: `DefaultErrorPage`.
+   * core (page layout skipped). Absent both: `DefaultErrorPage`.
    */
   errorTemplate?: RapidTemplate<Record<string, unknown>>;
   /**

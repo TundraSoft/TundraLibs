@@ -16,7 +16,7 @@
  * Every counter ends in `_total`; every duration is a histogram in
  * milliseconds. Labels are low-cardinality by construction: the route or
  * command PATTERN (never a raw path), an error CODE (never a message), a
- * job or channel NAME (never an id).
+ * channel NAME (never an id).
  */
 export type RapidApplicationMetricsOptions = {
   /**
@@ -36,14 +36,6 @@ export type RapidApplicationMetricsOptions = {
    * @default true
    */
   errors?: boolean;
-  /**
-   * Scheduled and triggered jobs: `rapid_job_runs_total{job,outcome}`
-   * (`ok`, `failed`, `skipped` by middleware, `overlap` — a tick dropped
-   * because the previous run was still going), `rapid_job_duration_ms{job}`,
-   * `rapid_job_drift_ms{job}` (scheduled → fired).
-   * @default true
-   */
-  jobs?: boolean;
   /**
    * The websocket listener: `rapid_socket_upgrades_total{result}`
    * (`accepted` / `refused` by origin policy),
@@ -78,4 +70,12 @@ export type RapidApplicationMetricsOptions = {
    * @default true
    */
   ui?: boolean;
+  /**
+   * The route cache: `rapid_cache_total{action,result}`, once per request
+   * through a cached route or composed part — `hit` (answered from what was
+   * stored), `miss` (the handler ran and its reply was stored), `uncached`
+   * (it ran and nothing was stored).
+   * @default true
+   */
+  cache?: boolean;
 };

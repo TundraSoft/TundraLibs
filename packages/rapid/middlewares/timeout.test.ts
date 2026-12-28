@@ -1,12 +1,13 @@
 /**
- * @fileoverview timeout — the deadline on HTTP and jobs, the untouched
+ * @fileoverview timeout — the deadline on HTTP and sockets, the untouched
  * fast path, and factory validation.
  * @module
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
-import { JOBContext } from '../context/mod.ts';
+import { HTTPContext } from '../context/mod.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 import { RapidError } from '../errors/mod.ts';
 import type { RapidContext } from '../types/mod.ts';
 import { timeout } from './timeout.ts';
@@ -71,44 +72,14 @@ describe('rapid.middlewares.timeout', () => {
     await app.stop();
   });
 
-  it('R2-M1: abandoned work is DETACHED so a slot-owner can hold it', async () => {
-    // JS cannot cancel a promise, so the deadline only stops WAITING.
-    // The still-running work must reach ctx.detach(), which is what
-    // lets JOBTransport keep cronus's overlap guard held — otherwise
-    // every tick starts another copy of a wedged handler.
-    const app = await Application.initialize({
-      name: 'det',
-      server: { enabled: false },
-    });
-    const ctx = new JOBContext(app, {
-      job: 'j',
-      tick: { scheduledAt: new Date(), firedAt: new Date(), count: 1 },
-    });
-    let workSettled = false;
-    await asserts.assertRejects(
-      () =>
-        timeout(0.02)(ctx as unknown as RapidContext, async () => {
-          await sleep(150);
-          workSettled = true;
-        }),
-      RapidError,
-      'timed out',
-    );
-    // The deadline won and the work is still running...
-    asserts.assertEquals(workSettled, false);
-    // ...and settleDetached waits for it (this is the slot hold).
-    await ctx.settleDetached();
-    asserts.assertEquals(workSettled, true);
-  });
-
-  it('R2-M1: settleDetached absorbs a REJECTING abandoned promise', async () => {
+  it('R2-M1: a late rejection of the abandoned work is absorbed', async () => {
     const app = await Application.initialize({
       name: 'det2',
       server: { enabled: false },
     });
-    const ctx = new JOBContext(app, {
-      job: 'j',
-      tick: { scheduledAt: new Date(), firedAt: new Date(), count: 1 },
+    const ctx = new HTTPContext(app, {
+      request: new Request('http://app/j'),
+      remoteAddress: '',
     });
     await asserts.assertRejects(
       () =>
@@ -118,23 +89,28 @@ describe('rapid.middlewares.timeout', () => {
         }),
       RapidError,
     );
-    // Never rethrows — the invocation already reported its outcome.
-    await ctx.settleDetached();
+    // The late rejection must not surface as unhandled.
+    await sleep(80);
   });
 
-  it('a wedged job surfaces as a 504 outcome instead of silence', async () => {
+  it('a wedged socket command surfaces as a timeout refusal instead of silence', async () => {
     const app = await Application.initialize({
       name: 'toj',
-      server: { enabled: false },
+      server: { port: 0 },
+      logger: { handlers: [] },
     });
     app.use(timeout(0.02));
-    app.job('stuck', '0 6 * * *', async () => {
+    let ran = false;
+    app.socket('stuck', async () => {
+      ran = true;
       await sleep(120);
       return { content: 'late' };
     });
-    const outcome = await app.triggerJob('stuck');
-    asserts.assertEquals(outcome.status, 504);
-    asserts.assertEquals(outcome.handlerRan, true); // ran, then timed out
+    asserts.assertEquals(await withSocket(app, (call) => call('stuck')), {
+      ok: false,
+      code: 'RAPID_TIMEOUT',
+    });
+    asserts.assertEquals(ran, true); // ran, then timed out
     await sleep(150);
   });
 });

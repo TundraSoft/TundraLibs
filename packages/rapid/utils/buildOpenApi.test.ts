@@ -6,6 +6,7 @@
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
+import { Application } from '../Application.ts';
 import { buildOpenApi } from './mod.ts';
 
 /** The path→operation map, shaped for the assertions below. */
@@ -544,6 +545,45 @@ describe('rapid.utils.buildOpenApi', () => {
     );
     asserts.assertEquals(bare.tags, undefined);
     asserts.assertEquals(bare['x-tagGroups'], undefined);
+  });
+
+  it('the module name is the one tag of a route that sets none, alone or in a group; tags: [] opts out', async () => {
+    const app = await Application.initialize({
+      name: 'module-tag',
+      logger: { handlers: [] },
+      server: { requireResponse: false },
+    });
+    const ok = () => ({ content: 'ok' });
+    const module = {
+      name: 'Orders',
+      namespace: 'shop',
+      description: 'All orders',
+    };
+    app.group('/orders', { openapi: { module } })
+      .get('/list', ok)
+      .get('/tagged', { openapi: { tags: ['Reports'] } }, ok)
+      .get('/untagged', { openapi: { tags: [] } }, ok);
+    app.get('/alone', { openapi: { module: { name: 'Alone' } } }, ok);
+    const doc = buildOpenApi(app.routes);
+    const paths = doc.paths as Record<string, { get: { tags?: string[] } }>;
+    asserts.assertEquals(
+      Object.entries(paths).map(([path, { get }]) => [path, get.tags]),
+      [
+        ['/orders/list', ['Orders']],
+        ['/orders/tagged', ['Reports']],
+        ['/orders/untagged', undefined],
+        ['/alone', ['Alone']],
+      ],
+    );
+    asserts.assertEquals(doc.tags, [
+      { name: 'Orders', description: 'All orders' },
+      { name: 'Reports' },
+      { name: 'Alone' },
+    ]);
+    asserts.assertEquals(doc['x-tagGroups'], [
+      { name: 'shop', tags: ['Orders', 'Reports'] },
+      { name: 'Other', tags: ['Alone'] },
+    ]);
   });
 
   it('a CUSTOM tag that differs from the module name reaches the catalog and its namespace group (regression: was hidden)', () => {

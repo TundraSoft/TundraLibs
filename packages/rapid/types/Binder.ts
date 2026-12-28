@@ -1,6 +1,6 @@
 /**
  * @fileoverview {@link RapidBinder} — one argument-binding descriptor:
- * WHERE a decorated method's parameter comes from, and how it is
+ * WHERE a handler's parameter comes from, and how it is
  * validated on the way in.
  *
  * @module
@@ -26,11 +26,10 @@ export type RapidBinderSource =
 
 /**
  * One argument-binding descriptor, produced by the binder factories
- * (`param()`, `payload()`, `query()`, …). PURE DATA: the decorator
- * records it; extraction and validation run at MOUNT time, when the
- * module tier builds the per-transport closures. `T` is the value the
- * method parameter receives — the factories thread it so the bind
- * tuple drives the method's compile-time parameter types.
+ * (`param()`, `payload()`, `query()`, …). PURE DATA:
+ * registration reads it, and extraction and validation run per invocation.
+ * `T` is the value the handler receives — the factories thread it so the
+ * bind tuple drives the handler's compile-time parameter types.
  */
 export type RapidBinder<T = unknown> = {
   /** Where the value is extracted from. */
@@ -39,8 +38,8 @@ export type RapidBinder<T = unknown> = {
   name?: string;
   /**
    * Validator/transformer — a guardian schema or any function; its
-   * return value IS what the method receives. Runs at mount-built
-   * invocation time, never at decoration time.
+   * return value IS what the handler receives. Runs per invocation,
+   * never at registration.
    */
   validate?: (value: unknown) => T | Promise<T>;
   /**
@@ -64,7 +63,7 @@ export type RapidBinder<T = unknown> = {
   };
   /**
    * The surfaces where `validate` runs — set by `payload(Schema, { parse })`.
-   * When present, the method receives a `RapidSurfacePayload`: the body
+   * When present, the handler receives a `RapidSurfacePayload`: the body
    * parsed where its surface is `true`, raw (after `unknownKeys`) where it
    * is `false`. Off-HTTP (no surface) counts as `api`.
    */

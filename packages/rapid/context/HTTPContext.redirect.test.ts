@@ -1,15 +1,15 @@
 /**
  * @fileoverview The reply `redirect` key: a string → 302, `{ permanent }` →
  * 301, `location` set and an empty body, precedence over `status`; works from a
- * plain handler and a module method; and — the transport rule — it is
- * SILENTLY IGNORED on a JOB (never a 3xx there, which jobs reject).
+ * plain handler and a bound one; and — the transport rule — it is SILENTLY
+ * IGNORED on a SOCKET (never a 3xx there, which sockets reject).
  * @module
  */
 import { describe, it } from '@tundralibs/compat/test';
 import * as asserts from '@std/asserts';
 import { Application } from '../Application.ts';
-import { GET, Module } from '../decorators/mod.ts';
-import type { RapidContextResponse } from '../types/mod.ts';
+import { param } from '../binders/mod.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 
 const make = () =>
   Application.initialize({
@@ -45,29 +45,23 @@ describe('reply `redirect` key', () => {
     asserts.assertEquals(r.status, 302);
   });
 
-  it('works from a module method (transport-blind — no ctx needed)', async () => {
-    @Module('Mover', {})
-    class Mover {
-      @GET('/old')
-      go(): RapidContextResponse {
-        return { content: '', redirect: '/new' };
-      }
-    }
+  it('works from a bound handler (no ctx needed)', async () => {
     const app = await make();
-    app.module(new Mover());
-    const r = await get(app, '/old');
+    app.get('/old/:id:', { bind: [param('id')] }, (id) => ({
+      content: '',
+      redirect: `/new/${id}`,
+    }));
+    const r = await get(app, '/old/7');
     asserts.assertEquals(r.status, 302);
-    asserts.assertEquals(r.headers.get('location'), '/new');
+    asserts.assertEquals(r.headers.get('location'), '/new/7');
   });
 
-  it('is silently ignored on a JOB — never a 3xx there', async () => {
+  it('is silently ignored on a SOCKET — never a 3xx there', async () => {
     const app = await make();
-    app.job(
-      'j',
-      '* * * * *',
-      () => ({ content: { ok: true }, redirect: '/x' }),
-    );
-    const out = await app.triggerJob('j');
-    asserts.assertEquals(out.status, 200); // not 302, not a 3xx rejection
+    app.socket('j', () => ({ content: { ok: true }, redirect: '/x' }));
+    asserts.assertEquals(await withSocket(app, (call) => call('j')), {
+      ok: true, // not a 3xx rejection
+      content: { ok: true },
+    });
   });
 });

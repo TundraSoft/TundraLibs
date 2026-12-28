@@ -22,9 +22,10 @@ import type { RapidApplicationQueryOptions } from './QueryOptions.ts';
  */
 export type RapidApplicationServerOptions = {
   /**
-   * Whether this replica runs the HTTP listener. Deployment-shaped:
-   * an API replica says true, a worker replica says false — same
-   * binary, different config file.
+   * Whether `start()` opens rapid's own HTTP listener. Set `false` to
+   * serve through your own compat `WebServer`, with `app.fetch()` and
+   * `app.websocket()` mounted on it: `websocket()` refuses while rapid's
+   * listener runs.
    * @default true
    */
   enabled?: boolean;
@@ -189,10 +190,9 @@ export type RapidApplicationServerOptions = {
    */
   query?: RapidApplicationQueryOptions;
   /**
-   * Inbound API-version resolution for `@GET(path, {version})`-style
-   * versioned routes — a dimension separate from `path` (radrouter's
-   * own concept). A request's version resolves: the header's value,
-   * exact match → `default` → the unversioned slot. Leaving both unset
+   * Inbound API-version resolution for routes with a `version` — a dimension separate from `path` (radrouter's
+   * own concept). A request's version — the one it carries, else `default` —
+   * takes its exact match, else the unversioned slot. Leaving both unset
    * makes every route effectively unversioned, regardless of whether
    * individual routes declared a `version`.
    */

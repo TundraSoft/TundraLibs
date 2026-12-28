@@ -88,8 +88,8 @@ export const compose = <
   // Zero-middleware fast path: with no onion to run, the runner is just
   // "call the handler". Returning `next` directly avoids allocating the
   // per-call `dispatch`/`next` closures and the index bookkeeping the
-  // general runner sets up on EVERY invocation — a cost a route/command/
-  // job with no middleware (the common case) would otherwise pay for
+  // general runner sets up on EVERY invocation — a cost a route or
+  // command with no middleware (the common case) would otherwise pay for
   // nothing. The transports already cache this runner per registration,
   // so the saving lands once per request.
   if (len === 0) {

@@ -5,13 +5,13 @@
  * SQLite, auth, sockets), this one is deliberately database-free so the
  * whole UI story stays in view:
  *
- *   modules/views.ts   templates: four swappable regions + the page that
- *                      COMPOSES them + the layout shell
- *   modules/Board.ts   one route per region, the mutations, the bot JOB
- *   store.ts           in-memory store behind a doctor label, with the
- *                      activity seam main.ts taps for broadcasts
- *   public/app.js      the dynamic-update wiring: rapid:swapped chains,
- *                      rapid.refresh(), the live channel
+ *   views.ts        templates: four swappable regions + the page that
+ *                   COMPOSES them + the layout shell
+ *   board.ts        one route per region, the mutations, the bot
+ *   store.ts        in-memory store with the activity seam main.ts
+ *                   taps for broadcasts
+ *   public/app.js   the dynamic-update wiring: rapid:swapped chains,
+ *                   rapid.refresh(), the live channel
  *
  * What to try on the page (http://localhost:8004/ → /board/ui):
  *
@@ -52,17 +52,15 @@
  */
 
 import { Application } from '@tundralibs/rapid';
-import {
-  secureHeaders,
-} from '@tundralibs/rapid/middlewares';
-import { registerKanbanServices, TaskStore } from './store.ts';
-import * as kanban from './modules/mod.ts';
-import { BoardCore } from './modules/views.ts';
+import { secureHeaders } from '@tundralibs/rapid/middlewares';
+import { board, botTurn } from './board.ts';
+import { TaskStore } from './store.ts';
+import { BoardCore } from './views.ts';
 
 const configDir = new URL('./configs', import.meta.url).pathname;
 // DATA half (live/history) in configs/Application.yaml; the CODE half —
-// the core document — here. The Board module brings its own tier-2
-// chrome (`@Module({ layout: Chrome })`).
+// the core document — here. The board's group brings its own tier-2
+// chrome (`layout: Chrome`).
 const app = await Application.initialize({
   path: configDir,
   ui: { core: BoardCore },
@@ -77,21 +75,17 @@ app.channel('board');
 
 app.get('/', { response: 'redirect' }, (ctx) => ctx.redirect('/board/ui'));
 
-// Stock the store, tap its activity seam for the live channel, THEN
-// boot the module (its inject(STORE) resolves during construction).
+// Tap the store's activity seam for the live channel.
 const store = new TaskStore();
-registerKanbanServices(store);
 store.onActivity((entry) => {
   void app.publish('board', entry);
 });
-await app.modules({ modules: [kanban] });
+board(app, store);
 
 await app.start();
 
-// The teammate bot: a real cron job (every minute) that a demo-friendly
-// interval also triggers. An embedder shutting down gracefully clears
-// this BEFORE app.stop(); the standalone demo dies with the process.
-const _bot = setInterval(() => void app.triggerJob('board.bot'), 9000);
+const bot = setInterval(() => botTurn(store), 9000);
+app.onStop(() => clearInterval(bot));
 
 app.log.info(
   `Flightdeck — http://localhost:${app.port}/board/ui ` +

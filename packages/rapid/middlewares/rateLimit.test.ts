@@ -1,11 +1,12 @@
 /**
  * @fileoverview rateLimit — budgets, headers, keying (custom + the
- * job exemption), window expiry, and factory validation.
+ * socket budgets), window expiry, and factory validation.
  * @module
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 import { RapidError } from '../errors/mod.ts';
 import { rateLimit } from './rateLimit.ts';
 import { memoryRateLimitHooks, type RateLimitHooks } from './rateLimit.ts';
@@ -128,16 +129,20 @@ describe('rapid.middlewares.rateLimit', () => {
     }
   });
 
-  it('jobs are exempt by default — schedulers never rate limit', async () => {
+  it('a socket connection has one budget across its commands', async () => {
     const app = await Application.initialize({
-      name: 'rlj',
-      server: { enabled: false },
+      name: 'rls',
+      server: { port: 0 },
+      logger: { handlers: [] },
     });
-    app.use(rateLimit({ max: 1 }));
-    app.job('j', '0 6 * * *', () => ({ content: 'ran' }));
-    for (let i = 0; i < 4; i++) {
-      asserts.assertEquals((await app.triggerJob('j')).status, 200);
-    }
+    app.use(rateLimit({ max: 2 }));
+    app.socket('a', () => ({ content: 'ran' }));
+    app.socket('b', () => ({ content: 'ran' }));
+    await withSocket(app, async (call) => {
+      asserts.assertEquals((await call('a')).ok, true);
+      asserts.assertEquals((await call('b')).ok, true);
+      asserts.assertEquals((await call('a')).code, 'RAPID_RATE_LIMITED');
+    });
   });
 
   it('memoryRateLimitHooks: increment counts within the window and starts over once it passes (seconds)', async () => {
@@ -181,5 +186,86 @@ describe('rapid.middlewares.rateLimit', () => {
     } finally {
       await app.stop();
     }
+  });
+});
+
+describe('rapid.middlewares.rateLimit — the default key', () => {
+  const limited = async (server: { trustProxy?: number } = {}) => {
+    const app = await Application.initialize({
+      name: 'rl-key',
+      server,
+      logger: { handlers: [] },
+    });
+    app.use(rateLimit({ max: 2 }));
+    app.get('/', () => ({ content: {} }));
+    return app;
+  };
+  const statuses = async (
+    app: Application,
+    addresses: string[],
+    headers: Record<string, string> = {},
+  ) => {
+    const seen: number[] = [];
+    for (const remoteAddress of addresses) {
+      const res = await app.fetch(new Request('http://app/', { headers }), {
+        remoteAddress,
+      });
+      await res.body?.cancel();
+      seen.push(res.status);
+    }
+    return seen;
+  };
+
+  it('gives one IPv6 /64 a single budget', async () => {
+    const app = await limited();
+    asserts.assertEquals(
+      await statuses(app, [
+        '2606:4700:1:1::1',
+        '2606:4700:1:1:ffff::2',
+        '2606:4700:0001:0001::3',
+        '2606:4700:1:2::1',
+      ]),
+      [200, 200, 429, 200],
+    );
+  });
+
+  it('keys a private or loopback client by its peer address', async () => {
+    const app = await limited();
+    asserts.assertEquals(
+      await statuses(app, [
+        '10.0.0.1',
+        '10.0.0.2',
+        '127.0.0.1',
+        '10.0.0.1',
+        '::ffff:10.0.0.1',
+      ]),
+      [200, 200, 200, 200, 429],
+    );
+  });
+
+  it('never keys by a forwarded hop when trustProxy resolves no client', async () => {
+    const app = await limited({ trustProxy: 1 });
+    const seen: number[] = [];
+    for (const hop of ['10.0.0.1', '10.0.0.2', '10.0.0.3']) {
+      seen.push(
+        ...await statuses(app, [''], { 'x-forwarded-for': hop }),
+      );
+    }
+    asserts.assertEquals(seen, [200, 200, 429]);
+  });
+
+  it('keys an IPv4-mapped address as its IPv4 address', async () => {
+    const app = await limited();
+    asserts.assertEquals(
+      await statuses(app, [
+        '8.8.8.8',
+        '::ffff:8.8.8.8',
+        '::ffff:808:808',
+        '::ffff:8.8.4.4',
+        '8.8.4.4',
+        '8.8.4.4',
+      ]),
+      [200, 200, 429, 200, 200, 429],
+    );
   });
 });

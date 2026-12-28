@@ -134,18 +134,13 @@ logic, zero dependencies.
 The **cluster half** of scheduling: a pluggable persistence/lock store so only
 one instance fires a given job (leader election via `cacher` or a `drivers`
 backend), plus enqueueing scheduled work onto `relay`. The scheduler itself is
-shipped — `cronus` (cron expressions, run-once/run-now, overlap prevention) and
-rapid's `@JOB` over it — but both are per-process: N replicas fire every job N
-times.
+shipped — `cronus` (cron expressions, run-once/run-now, overlap prevention) —
+but it is per-process: N replicas fire every job N times.
 
 - **Composes:** cronus, cacher, drivers, metro-man
 - **New-pkg prereq:** relay (to enqueue scheduled work)
 - **Notes / open questions:** **Overlaps `relay`'s scheduling** (round-1 folded
-  scheduling into relay; round-2 split it out) **and rapid's cluster design**,
-  whose master-designated cron leader (`onlyIfCronLeader`, see
-  `packages/rapid/ROADMAP.md`) solves single-fire for rapid apps without a lock
-  store. Decide whether anything is left for a standalone package once that
-  ships — likely only the non-rapid `cronus` + lock-store case.
+  scheduling into relay; round-2 split it out).
 
 ### strata — standalone schema-migration runner
 
@@ -231,8 +226,7 @@ Still to do, each its own PR, none breaking:
 
 - **~109 bare-barrel imports across 16 packages** still to narrow — the biggest
   holders are slogger (32 files), drivers (26), then rapid, oql and norm (9
-  each). `rapid` additionally still imports `parseSchedule` from the cronus
-  barrel; it can move to `cronus/schedule` now that 1.1.0 is out.
+  each).
 - **compat's barrel** re-exports `net` / `udp` / `webserver` / `websocket`. Its
   subpaths already exist, so this is consumer-side narrowing, not relocation.
 - **`BaseError` pulls 71 modules of `@std/path`**, via `compat/file`, because it
@@ -262,7 +256,7 @@ the point, not barrel purity.
 | herald   | relay          | —                                                         |
 | keyring  | —              | —                                                         |
 | governor | —              | absorbs `fuse`; rapid's `rateLimit()` becomes its adapter |
-| cadence  | relay          | overlaps relay scheduling and rapid's cluster cron leader |
+| cadence  | relay          | overlaps relay scheduling                                 |
 | strata   | —              | overlaps norm Migrator                                    |
 | fuse     | —              | fold candidate → `governor`                               |
 

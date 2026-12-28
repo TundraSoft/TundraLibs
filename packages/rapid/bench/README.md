@@ -80,7 +80,3 @@ _italic_ = non-native, compat-shim):
   framework). The gap is the undici `Request`/`Response` construction tax.
 - Each framework peaks on its home runtime; treat the _italic_ cells (oak off
   Deno, express/fastify off Node) as shim reads, not the framework's ceiling.
-
-## Not benchmarks
-
-`cron-socket-explore.ts`, `module-testability-explore.ts` — exploration scripts.

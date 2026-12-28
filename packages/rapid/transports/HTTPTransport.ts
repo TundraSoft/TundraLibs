@@ -16,27 +16,29 @@ import type { SOCKETConnection } from '../context/mod.ts';
 import { asValidationError, RapidError } from '../errors/mod.ts';
 import { flashNotice, represent, verifyNoticeFlash } from '../ui/represent.ts';
 import {
-  cached,
+  checkReturned,
   chosenParts,
   compose,
   type ComposePlan,
-  extractBind,
+  type ComposeRun,
   isSocketOriginAllowed,
   isSwap,
+  isThenable,
   mark,
   partsFragment,
   requestHostname,
   resolveSurface,
   resolveVersion,
   runCompose,
+  runHandler,
   selectParts,
   serveStaticFile,
   socketOutcome,
   STATIC_SERVED,
-  storableReply,
   stripApiPrefix,
 } from '../utils/mod.ts';
 import { isStreamBody, toReadableStream } from '../utils/streams.ts';
+import { assertHeader } from '../utils/assertHeader.ts';
 import {
   bodyOf,
   isResponseKind,
@@ -156,7 +158,6 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   protected override _spanKind = SpanKind.SERVER;
   private __server?: WebServer<SocketData>;
   private readonly __router = new RadRouter<PreparedRoute<S>>({
-    defaultVersion: this._app.option('server')?.versioning?.default,
     // The trailing-slash policy lives in the ROUTER (registration + lookup);
     // rapid only pre-strips the request path so path-mode versioning sees
     // the canonical form. Passing it through is what makes `false` real.
@@ -187,7 +188,8 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   private readonly __finalizeBound = (
     ctx: HTTPContext<S>,
     started: number,
-  ): Response | Promise<Response> => this.__finalize(ctx, started);
+    thrown?: RapidError,
+  ): Response | Promise<Response> => this.__finalize(ctx, started, thrown);
 
   public get address(): string | null {
     return this.__server?.address ?? null;
@@ -463,9 +465,36 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
             // args validation throws inside the cycle (logged, error
             // envelope), even for handlers that never read args.
             void ctx.args;
-            const returned = await entry.handler(ctx);
+            const returned = checkReturned(await entry.handler(ctx), ctx);
             if (returned !== undefined && ctx.response === null) {
               ctx.response = returned;
+            }
+          },
+          undefined,
+          undefined,
+          // rpc drops a frame it cannot encode and the client waits out its
+          // timeout; checked here so the access line reports the 500.
+          () => {
+            if (ctx.responded) return;
+            try {
+              JSON.stringify(ctx.response?.content);
+            } catch (error) {
+              const code = 'RAPID_RESPONSE_INVALID';
+              this._app.meter?.error(code, ctx.type);
+              this._app.log.error('socket reply cannot be serialised', {
+                requestId: ctx.requestId,
+                command: entry.command,
+                code,
+                error: error instanceof Error ? error.message : String(error),
+              });
+              ctx.response = {
+                status: 500,
+                content: {
+                  code,
+                  message: 'Internal server error',
+                  requestId: ctx.requestId,
+                },
+              };
             }
           },
         );
@@ -483,7 +512,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
           outcome = ctx.respond();
           if (outcome.paging !== undefined) window = ctx.args.paging;
         } catch (error) {
-          // Parity with HTTP __finalize and JOB __run: an early
+          // Parity with HTTP __finalize: an early
           // respond() (a middleware breaking the contract) becomes a
           // uniform disclosure envelope, never a raw throw into rpc.
           const err = RapidError.from(error);
@@ -606,10 +635,8 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     this.__rpc = undefined;
     if (server === undefined) return;
     // `drainMs > 0` (a configured graceful window): drain in-flight requests
-    // for up to `drainMs`, then force-close the rest. A mounted websocket
-    // never "drains" — it is held until the deadline and then force-closed,
-    // so `drainMs` also bounds how long a live socket delays shutdown.
-    // `drainMs === 0` (no window): force-close immediately, as before.
+    // for up to `drainMs`; Bun and Node then force-close the rest, Deno has
+    // no force-close and lets them run on. `drainMs === 0`: no window.
     if (drainMs > 0) await server.stop(true, drainMs);
     else await server.stop(false);
   }
@@ -771,16 +798,12 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     const entry = route.entry;
     if (route.fast) {
       const returned = entry.handler(ctx);
-      if (
-        returned != null &&
-        typeof (returned as Promise<RapidContextResponse | void>).then ===
-          'function'
-      ) {
-        return (returned as Promise<RapidContextResponse | void>).then(
-          (value) => this.__applyFast(ctx, value),
+      if (isThenable(returned)) {
+        return returned.then((reply) =>
+          this.__applyFast(ctx, checkReturned(reply, ctx))
         );
       }
-      this.__applyFast(ctx, returned as RapidContextResponse | void);
+      this.__applyFast(ctx, checkReturned(returned, ctx));
       return;
     }
     // A notice flash the request carries is verified (an async HMAC)
@@ -808,34 +831,12 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     // A cached route runs its handler through the store — AFTER the
     // chain (so after `access`), BEFORE representation (data is what
     // is kept; each request still renders its own face).
-    const returned = entry.cache !== undefined
-      ? this.__cached(ctx, entry)
-      : entry.handler(ctx);
-    const thenable = returned != null &&
-      typeof (returned as Promise<RapidContextResponse | void>).then ===
-        'function';
-    if (plan !== undefined) {
-      return thenable
-        ? (returned as Promise<RapidContextResponse | void>).then((reply) =>
-          this.__applyComposed(ctx, entry, plan, reply)
-        )
-        : this.__applyComposed(
-          ctx,
-          entry,
-          plan,
-          returned as RapidContextResponse | void,
-        );
-    }
-    if (thenable) {
-      return (returned as Promise<RapidContextResponse | void>).then((reply) =>
-        this.__applyReply(ctx, entry, reply)
-      );
-    }
-    return this.__applyReply(
-      ctx,
-      entry,
-      returned as RapidContextResponse | void,
-    );
+    const returned = runHandler(ctx, this._app, entry);
+    const apply = (reply: RapidContextResponse | void) =>
+      plan !== undefined
+        ? this.__applyComposed(ctx, entry, plan, checkReturned(reply, ctx))
+        : this.__applyReply(ctx, entry, checkReturned(reply, ctx));
+    return isThenable(returned) ? returned.then(apply) : apply(returned);
   }
 
   /** Fast-path reply commit for PRODUCTION routes with no template/compose/cache. */
@@ -896,6 +897,16 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
         },
       }
       : returned;
+    // The representer copies the reply's headers into a `Headers`, which
+    // throws a bare TypeError for what `assertHeader` names.
+    if (
+      entry.template !== undefined && reply?.headers !== undefined &&
+      !(reply.headers instanceof Headers)
+    ) {
+      for (const [name, value] of Object.entries(reply.headers)) {
+        assertHeader(name, value);
+      }
+    }
     // A templated route is represented on EITHER surface — the api
     // surface's row of the decision table is JSON, always.
     ctx.response = reply !== null && entry.template !== undefined
@@ -1098,42 +1109,6 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     return true;
   }
 
-  /**
-   * The handler through the route cache (see `cached`): a 2xx data reply
-   * without cookies is what is stored — `status`, `content`, `paging`
-   * and its headers, those the handler set on the context included.
-   */
-  private __cached(
-    ctx: HTTPContext<S>,
-    entry: RapidRouteEntry<S>,
-  ): Promise<RapidContextResponse | void> {
-    let set: [string, string][] = [];
-    return cached<RapidContextResponse | void>(
-      ctx as unknown as HTTPContext<RapidContextState>,
-      this._app,
-      {
-        // The auto-HEAD sibling shares its GET's entries, so one
-        // invalidation drops both.
-        source: entry.source ?? `GET ${entry.path}`,
-        ...(entry.version !== undefined ? { version: entry.version } : {}),
-        cache: entry.cache!,
-        params: ctx.params,
-        bind: (binder) => extractBind(binder, ctx),
-        checkReads: true,
-      },
-      async () => {
-        const before = new Map(ctx._outboundHeaders());
-        const reply = await entry.handler(ctx);
-        set = ctx._outboundHeaders().filter(([name, value]) =>
-          name !== 'set-cookie' && before.get(name) !== value
-        );
-        return reply;
-      },
-      (reply) => storableReply(reply, set),
-      (stored) => stored as RapidContextResponse,
-    );
-  }
-
   /** Run a composed page's parts for this request (see `runCompose`). */
   private __compose(
     ctx: HTTPContext<S>,
@@ -1151,11 +1126,9 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       (select !== undefined || isSwap(ctx, ui) ||
         (entry.template.prefer ?? ui?.prefer ?? 'json') === 'html');
     return runCompose(ctx as unknown as HTTPContext<RapidContextState>, plan, {
-      // Present by construction: the plan resolved against it at boot.
-      runtime: this._app.moduleRuntime!,
       limits: this._app.composeLimits,
       mode: this._app.mode,
-      host: this._app,
+      app: this._app as unknown as ComposeRun['app'],
       asHtml,
       ...(select !== undefined ? { select } : {}),
       ...(chosen !== undefined ? { chosen } : {}),
@@ -1202,6 +1175,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   private __finalize(
     ctx: HTTPContext<S>,
     started: number,
+    thrown?: RapidError,
   ): Response | Promise<Response> {
     // Reply `cookies` apply right before respond(). SYNC-THROUGH: a plain
     // request (no reply cookies, or only unsigned ones) gets `undefined`
@@ -1217,15 +1191,15 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     try {
       signing = ctx._applyReplyCookies();
     } catch (error) {
-      return this.__errorResponse(ctx, error, started);
+      return this.__replyFailed(ctx, error, started, thrown);
     }
     if (signing !== undefined) {
       return signing.then(
-        () => this.__materialize(ctx, started),
-        (error) => this.__errorResponse(ctx, error, started),
+        () => this.__materialize(ctx, started, thrown),
+        (error) => this.__replyFailed(ctx, error, started, thrown),
       );
     }
-    return this.__materialize(ctx, started);
+    return this.__materialize(ctx, started, thrown);
   }
 
   /** `<ms>ms` since the request arrived — what `headers.responseTime` carries. */
@@ -1234,9 +1208,61 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   }
 
   /**
-   * Build the disclosure `Response` for a finalize-time failure (a reply-cookie
-   * apply or a respond()/serialization throw), through the same model the
-   * onion uses. Seeds from `ctx.responseHeaders` so headers already accumulated
+   * A reply that could not be finalized (a reply cookie, or a respond() /
+   * serialization throw) takes the error path a thrown error takes. When
+   * that path already ran, the hook is not asked again: its reply could not
+   * be sent, so the default envelope goes out.
+   */
+  private __replyFailed(
+    ctx: HTTPContext<S>,
+    error: unknown,
+    started: number,
+    thrown: RapidError | undefined,
+  ): Response | Promise<Response> {
+    // A middleware froze the context early: nothing can replace the reply.
+    if (ctx.responded) return this.__errorResponse(ctx, error, started);
+    const err = error instanceof RapidError
+      ? error
+      : new RapidError('RAPID_RESPONSE_INVALID', {
+        message: `${ctx.action}: the reply could not be sent`,
+        debug: {
+          message: error instanceof Error ? error.message : String(error),
+        },
+        cause: error instanceof Error ? error : undefined,
+      });
+    if (thrown === undefined) {
+      const disclosed = this._disclose(ctx, err);
+      return isThenable(disclosed)
+        ? disclosed.then(() => this.__finalize(ctx, started, err))
+        : this.__finalize(ctx, started, err);
+    }
+    this._app.log.error('response finalization failed', {
+      requestId: ctx.requestId,
+      code: err.code,
+      stack: err.stack,
+    });
+    this._applyEnvelope(ctx, thrown);
+    let response: Response;
+    try {
+      response = this.__send(ctx, started);
+    } catch (again) {
+      return this.__errorResponse(ctx, again, started);
+    }
+    if (ctx.hasPendingCleanup) ctx.cleanup().catch(() => {});
+    return response;
+  }
+
+  /** Stamp the response time, last before the headers leave, and respond. */
+  private __send(ctx: HTTPContext<S>, started: number): Response {
+    if (this.__responseTimeHeader !== false && !ctx.responded) {
+      ctx.setHeader(this.__responseTimeHeader, this.__elapsed(started));
+    }
+    return ctx.respond();
+  }
+
+  /**
+   * Build the disclosure `Response` for a failure nothing else can answer,
+   * in the same model the onion uses. Seeds from `ctx.responseHeaders` so headers already accumulated
    * (a queued `Set-Cookie`, CORS/security headers) survive — the success path
    * keeps them, so the error path must too.
    */
@@ -1256,7 +1282,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     // parse may have written temp files before the finalize-time
     // failure, and skipping the sweep here leaks them per request
     // (cleanup drains its file list, so reaching both paths is safe).
-    if (ctx.hasPendingCleanup) ctx.detach(ctx.cleanup());
+    if (ctx.hasPendingCleanup) ctx.cleanup().catch(() => {});
     const headers = ctx.responseHeaders;
     headers.set('content-type', 'application/json');
     headers.delete('content-length');
@@ -1279,30 +1305,30 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   private __materialize(
     ctx: HTTPContext<S>,
     started: number,
+    thrown: RapidError | undefined,
   ): Response | Promise<Response> {
+    const early = ctx.responded;
     let response: Response;
     try {
-      // Stamped last, right before the headers leave: arrival to send.
-      if (this.__responseTimeHeader !== false && !ctx.responded) {
-        ctx.setHeader(this.__responseTimeHeader, this.__elapsed(started));
-      }
-      response = ctx.respond();
+      response = this.__send(ctx, started);
     } catch (error) {
-      // respond() itself failing (bad status, serialization) must NOT escape
-      // into the WebServer as a raw handler rejection — surface it through the
-      // same disclosure model, keeping the accumulated headers (see
-      // __errorResponse: a just-queued Set-Cookie must not vanish).
-      response = this.__errorResponse(ctx, error, started);
+      // Must NOT escape into the WebServer as a raw handler rejection.
+      if (early) {
+        response = this.__errorResponse(ctx, error, started);
+      } else {
+        ctx._reopen();
+        return this.__replyFailed(ctx, error, started, thrown);
+      }
     }
     // Cleanup (settle a still-in-flight body parse, unlink upload temp files)
     // runs AFTER the response — and must NOT delay it, as the client gains
     // nothing from waiting on `unlink()`s. Nothing to clean → return
-    // synchronously; otherwise DETACH it (fire-and-forget; `detach` absorbs
-    // the rejection, and `cleanup()` logs its own per-file failures) so the
+    // synchronously; otherwise do not wait for it (`cleanup()` logs its own
+    // per-file failures) so the
     // response flushes immediately. Upload temp files live only on
     // Deno/Bun/Node, where a background task settles fine, and `app.stop()`
     // removes the owned upload dir regardless.
-    if (ctx.hasPendingCleanup) ctx.detach(ctx.cleanup());
+    if (ctx.hasPendingCleanup) ctx.cleanup().catch(() => {});
     return response;
   }
 }

@@ -28,13 +28,11 @@ export {
 } from './rateLimit.ts';
 export {
   guardHTTP,
-  guardJOB,
   guardSOCKET,
   MIDDLEWARE_SCOPE,
   middlewareScope,
   onlyApi,
   onlyHTTP,
-  onlyJOB,
   onlySOCKET,
   onlyUi,
 } from './scope.ts';

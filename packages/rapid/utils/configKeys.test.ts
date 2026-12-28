@@ -22,7 +22,6 @@ describe('rapid.utils.configKeys', () => {
           tls: { certFile: 'a', keyFile: 'b' },
           api: { prefix: '/api', host: ['a'] },
         },
-        ui: { compose: { maxParts: 2, timeOut: 1 } },
         logger: { handlers: [], anything: true },
       }),
       [
@@ -30,7 +29,6 @@ describe('rapid.utils.configKeys', () => {
         'server.maxBodysize',
         'server.paging.maxsize',
         'server.api.host',
-        'ui.compose.timeOut',
       ],
     );
     asserts.assertEquals(

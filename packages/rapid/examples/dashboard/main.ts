@@ -16,6 +16,10 @@
  *                                  are the union's own 200-state,
  *                                  values kept.
  *
+ * The page (`GET /`) is COMPOSED: its `compose` option names the two GET
+ * routes above, and each lands in the page's data as a slot — the same
+ * handler, template and access rule as when the browser swaps it later.
+ *
  * The DYNAMIC-UPDATE wiring (docs/Rapid-UI.md "Dynamic updates") shows
  * both client-side patterns at once: after a logged sale the page
  * script chains `rapid.swap('/cards/orders', '#orders')` (URL known)
@@ -43,6 +47,12 @@
 
 import { Guardian } from '@tundralibs/guardian';
 import { Application } from '@tundralibs/rapid';
+import { flatQuery, payload, query } from '@tundralibs/rapid/binders';
+import type {
+  RapidComposeSlot,
+  RapidContextQuery,
+  RapidHTTPMiddleware,
+} from '@tundralibs/rapid/types';
 import {
   html,
   type Html,
@@ -289,16 +299,14 @@ const LogForm = template<LogData>((data) => {
   </form>`;
 }, 'LogForm');
 
-/** The page — regions composed; see APP_JS for the update wiring. */
+/** The page — regions composed from their own routes; see APP_JS for updates. */
 const Page = template<
-  { dash: DashData; orders: { rows: Order[] }; log: LogData }
->((data, view) =>
-  html`${DashView.render(data.dash, view)}
+  { days: number; parts: { dash: RapidComposeSlot; orders: RapidComposeSlot } }
+>(({ parts }, view) =>
+  html`${parts.dash.html}
   <div class="lower">
-    <div class="panel grow" id="orders">${
-    OrdersView.render(data.orders, view)
-  }</div>
-    <div class="panel">${LogForm.render(data.log, view)}</div>
+    <div class="panel grow" id="orders">${parts.orders.html}</div>
+    <div class="panel">${LogForm.render({ state: 'clean' }, view)}</div>
   </div>`, 'Page');
 
 // The CORE (single-file app: no tier-2 layout — pages render straight
@@ -477,50 +485,55 @@ app.get('/app.js', { response: 'text' }, () => ({
 }));
 
 /** `?days=` from the chips: 7 | 30 | 90, default 30. */
-const daysOf = (ctx: { url: string }): number => {
-  const raw = new URL(ctx.url).searchParams.get('days');
-  return raw === '7' || raw === '90' ? Number(raw) : 30;
-};
+const days = query((asked) => {
+  const { days } = flatQuery(asked as RapidContextQuery);
+  return [7, 90].find((n) => String(n) === days) ?? 30;
+});
 
-// The page IS a route whose template is the page. `title`/`meta` are
-// computed FROM the reply — the core-tier edits, data-driven (the blog
-// example shows the static form).
+// The page IS a route whose template is the page, and whose regions are
+// the routes below. A part sees the page's own query, so `/?days=7` opens
+// on that window. `title`/`meta` are computed FROM the reply — the
+// core-tier edits, data-driven (the blog example shows the static form).
 app.get('/', {
+  bind: [days],
+  compose: { dash: '/dash', orders: '/cards/orders' },
   template: {
     render: Page,
     prefer: 'html',
-    title: (d) => `Northlight — last ${(d as { dash: DashData }).dash.days}d`,
+    title: (d) => `Northlight — last ${(d as { days: number }).days}d`,
     meta: (d) => ({
-      description: `Sales, last ${(d as { dash: DashData }).dash.days} days.`,
+      description: `Sales, last ${(d as { days: number }).days} days.`,
     }),
   },
-}, (ctx) => ({
-  content: {
-    dash: dashboard(daysOf(ctx)),
-    orders: { rows: orders.slice(-8).reverse() },
-    log: { state: 'clean' },
-  },
-}));
+}, (window) => ({ content: { days: window } }));
 
 // `ctx.isSwap` is the representer's own decision (config-aware), so
 // per-representation side effects — here, the fragment counter the
 // dash footer shows — never re-derive header checks.
-app.get('/dash', { template: DashView, response: DashShape }, (ctx) => {
+const countFragment: RapidHTTPMiddleware = async (ctx, next) => {
   if (ctx.isSwap) fragmentsServed++;
-  return { content: dashboard(daysOf(ctx)) };
-});
+  await next();
+};
+app.get(
+  '/dash',
+  { bind: [days], template: DashView, response: DashShape },
+  countFragment,
+  (window) => ({ content: dashboard(window) }),
+);
 
 app.get(
   '/cards/orders',
   { template: OrdersView, response: OrdersShape },
-  (ctx) => {
-    if (ctx.isSwap) fragmentsServed++;
-    return { content: { rows: orders.slice(-8).reverse() } };
-  },
+  countFragment,
+  () => ({ content: { rows: orders.slice(-8).reverse() } }),
 );
 
-app.post('/orders', { template: LogForm, response: LogShape }, async (ctx) => {
-  const body = ((await ctx.payload) ?? {}) as Record<string, string>;
+app.post('/orders', {
+  template: LogForm,
+  response: LogShape,
+  bind: [payload()],
+}, (sent) => {
+  const body = (sent ?? {}) as Record<string, string>;
   const { product = '', region = '', rep = '' } = body;
   const qty = Number(body.qty ?? '');
   const values = { product, qty: body.qty ?? '', region, rep: rep.trim() };

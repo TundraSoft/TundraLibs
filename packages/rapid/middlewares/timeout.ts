@@ -3,19 +3,6 @@
  * transport: it bounds how long the framework WAITS, which is all an
  * in-process deadline can honestly do.
  *
- * On JOBS this matters twice over. A wedged handler otherwise blocks
- * its own schedule silently (cronus's overlap guard skips every later
- * tick); the deadline turns that into a visible RAPID_TIMEOUT outcome.
- * But the abandoned work keeps running — JavaScript cannot cancel a
- * promise — so the middleware hands it to `ctx.detach()`, and the job
- * transport holds cronus's slot until it settles. Without that, every
- * tick would start ANOTHER copy of the wedged handler: the deadline
- * would silently convert the scheduler from "skip while running" to
- * unbounded concurrency the caller never asked for. (Schedulers that
- * genuinely kill overrunning work — Kubernetes `activeDeadlineSeconds`,
- * Celery's hard limit — all do it at a process boundary we do not
- * have.)
- *
  * @module
  */
 
@@ -31,10 +18,7 @@ import type { RapidMiddleware } from '../types/mod.ts';
  * LIMITS, by design: JavaScript has no preemptive cancellation — on
  * timeout the response is overridden (504 RAPID_TIMEOUT) but the
  * underlying work CONTINUES in the background; its late result and
- * errors are discarded. The abandoned work is registered via
- * {@link Context.detach}, which is what lets the job transport keep
- * cronus's overlap guard held until it settles (see the module
- * docblock). And a handler that settles in a photo-finish with the
+ * errors are discarded. And a handler that settles in a photo-finish with the
  * deadline may still win the response — the deadline is best-effort,
  * not a fence. Combined with `idempotency()` (either order) a fired
  * deadline leaves that request's key PENDING until its pending TTL — a
@@ -69,11 +53,7 @@ export function timeout(seconds: number): RapidMiddleware {
         work,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            // Hand the still-running work to the context BEFORE
-            // rejecting: transports that own a concurrency slot (jobs)
-            // must not free it while this is in flight.
             ctx.meter?.middleware('timeout', 'fired', meterAction(ctx));
-            ctx.detach(work);
             reject(
               new RapidError('RAPID_TIMEOUT', {
                 details: { seconds, action: ctx.action },

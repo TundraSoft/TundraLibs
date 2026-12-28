@@ -1,26 +1,25 @@
 /**
  * @fileoverview The access cycle: `app.auth()` identifies once and
- * `access` strings are judged on every path — the route, `invoke()`, a
- * job — by the one binding; the boot refuses a declaration nobody can
+ * `access` strings are judged on every path — the route, a socket
+ * frame, a composed part — by the one binding; the boot refuses a declaration nobody can
  * judge; the failure modes of `authenticate` land where designed.
  * @module
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
-import { Action, GET, JOB } from '../decorators/mod.ts';
 import { RapidError } from '../errors/mod.ts';
-import { RapidModule, reply } from '../modules/mod.ts';
-import { allowAll, harness } from '../testing/mod.ts';
+import { withSocket } from '../fixtures/withSocket.ts';
 import type { RapidAuthBinding, RapidContext } from '../types/mod.ts';
+import { html, template } from '../ui/mod.ts';
 import { buildOpenApi } from './buildOpenApi.ts';
 
 const QUIET = { logger: { handlers: [] as never[] } };
 
 /**
  * A binding with a trivial grammar: the `x-user` header names the caller
- * (`admin` holds everything, `member` holds `Posts:READ`), a JOB runs as
- * `system`; `access` clauses are `|`-joined names of what the caller holds.
+ * (`admin` holds everything, `member` holds `Posts:READ`), a socket
+ * frame comes from `system`; `access` clauses are `|`-joined names of what the caller holds.
  */
 const HOLDS: Record<string, readonly string[]> = {
   admin: ['Posts:READ', 'Posts:EDIT', 'signed-in'],
@@ -29,8 +28,7 @@ const HOLDS: Record<string, readonly string[]> = {
 const denials: string[] = [];
 const binding: RapidAuthBinding = {
   authenticate: (ctx) => {
-    if (ctx.type === 'JOB') return { subject: 'system' };
-    if (ctx.type !== 'HTTP') return undefined;
+    if (ctx.type === 'SOCKET') return { subject: 'system' };
     const user = ctx.headers.get('x-user');
     if (user === 'broken') throw new Error('session store down');
     if (user === 'bad-token') {
@@ -212,10 +210,30 @@ describe('rapid.access: authenticate() failure modes', () => {
       { auth: null, failed: 'session store down' },
     );
   });
+
+  it('a throw of undefined or null is an outage too', async () => {
+    for (const thrown of [undefined, null]) {
+      const app = await Application.initialize({ name: 'acc7', ...QUIET });
+      app.auth({
+        authenticate: () => Promise.reject(thrown),
+        authorize: () => true,
+      });
+      app.get('/read', { access: 'Posts:READ' }, () => ({ content: 'read' }));
+      app.get('/public', (ctx) => ({
+        content: { error: ctx.authFailed instanceof Error },
+      }));
+      const guarded = await get(app, '/read');
+      asserts.assertEquals(guarded.status, 503, String(thrown));
+      asserts.assertEquals(await codeOf(guarded), 'RAPID_AUTH_UNAVAILABLE');
+      asserts.assertEquals(await (await get(app, '/public')).json(), {
+        error: true,
+      });
+    }
+  });
 });
 
 describe('rapid.access: the one boot failure — access declared, nothing bound', () => {
-  it('fetch(), start() and triggerJob() refuse with RAPID_AUTH_UNBOUND naming the action', async () => {
+  it('fetch() and start() refuse with RAPID_AUTH_UNBOUND naming the action', async () => {
     const app = await Application.initialize({
       name: 'acc8',
       server: { enabled: false },
@@ -229,13 +247,12 @@ describe('rapid.access: the one boot failure — access declared, nothing bound'
     };
     unbound(() => app.fetch(new Request('http://app/read')));
     await asserts.assertRejects(() => app.start(), RapidError, 'GET /read');
-    app.job('nightly', '0 6 * * *', () => ({ content: 'ran' }), {
-      access: 'system',
-    });
+    const sockets = await Application.initialize({ name: 'acc8s', ...QUIET });
+    sockets.socket('chat', { access: 'system' }, () => ({ content: 'ran' }));
     await asserts.assertRejects(
-      () => app.triggerJob('nightly'),
+      () => sockets.start(),
       RapidError,
-      'declares access',
+      "chat declares access 'system'",
     );
   });
 
@@ -245,165 +262,85 @@ describe('rapid.access: the one boot failure — access declared, nothing bound'
     asserts.assertEquals((await get(app, '/open')).status, 200);
   });
 
-  it('a job declaring access runs under the identity authenticate() gives a JOB', async () => {
+  it('a command declaring access runs under the identity authenticate() gives a SOCKET', async () => {
     const app = await Application.initialize({
       name: 'acc10',
-      server: { enabled: false },
+      server: { port: 0 },
       ...QUIET,
     });
     app.auth(binding);
-    app.job('nightly', '0 6 * * *', () => ({ content: 'ran' }), {
-      access: 'system',
+    let ran = 0;
+    const handler = () => {
+      ran++;
+      return { content: 'ran' };
+    };
+    app.socket('nightly', { access: 'system' }, handler);
+    app.socket('forbidden', { access: 'Posts:EDIT' }, handler);
+    await withSocket(app, async (call) => {
+      asserts.assertEquals((await call('nightly')).ok, true);
+      asserts.assertEquals(await call('forbidden'), {
+        ok: false,
+        code: 'RAPID_ACCESS_DENIED',
+      });
     });
-    app.job('forbidden', '0 6 * * *', () => ({ content: 'ran' }), {
-      access: 'Posts:EDIT',
-    });
-    asserts.assertEquals((await app.triggerJob('nightly')).status, 200);
-    const denied = await app.triggerJob('forbidden');
-    asserts.assertEquals(denied.status, 403);
-    asserts.assertEquals(denied.handlerRan, false);
+    asserts.assertEquals(ran, 1);
   });
 });
 
-// ── modules: the same string on the request and on invoke() ────────────
-const EVENTS = {};
-class Posts extends RapidModule<typeof EVENTS> {
-  readonly name = 'Posts';
-  readonly namespace = 'blog';
-  protected readonly events = EVENTS;
-  @GET('/posts', { access: 'Posts:READ' })
-  list() {
-    return { content: ['a'] };
-  }
-  @GET('/posts/edit', { access: 'Posts:EDIT' })
-  edit() {
-    return { content: 'edited' };
-  }
-  @Action({ access: 'system' })
-  purge() {
-    return reply(200, { purged: true });
-  }
-  helper() {
-    return reply(200, { plain: true });
-  }
-}
-class Pages extends RapidModule<typeof EVENTS> {
-  readonly name = 'Pages';
-  readonly namespace = 'blog';
-  protected readonly events = EVENTS;
-  @GET('/pages/edit-post')
-  async editPost() {
-    const out = await this.invoke(Posts, 'edit', []);
-    return { content: { status: out.status } };
-  }
-  @GET('/pages/purge')
-  async purge() {
-    const out = await this.invoke(Posts, 'purge', []);
-    return { content: { status: out.status } };
-  }
-  @GET('/pages/helper')
-  async helper() {
-    const out = await this.invoke(Posts, 'helper', []);
-    return { content: { status: out.status } };
-  }
-  @JOB('purge', '0 5 * * *', { access: 'system' }) // mounted as `blog.purge`
-  async nightly() {
-    const out = await this.invoke(Posts, 'purge', []);
-    return { content: { status: out.status } };
-  }
-}
-
-describe('rapid.access: modules — invoke() is judged for the CALLER', () => {
+describe('rapid.access: a composed part is judged for the CALLER', () => {
+  type Part = { ok: boolean; status: number };
+  const Any = template<Record<string, unknown>>(
+    (data) => html`${JSON.stringify(data)}`,
+    'Any',
+  );
   const boot = async () => {
-    const app = await Application.initialize({
-      name: 'acc-mod',
-      server: { enabled: false },
-      ...QUIET,
-    });
+    const app = await Application.initialize({ name: 'acc-part', ...QUIET });
     app.auth(binding);
-    await app.modules({ modules: [{ Posts, Pages }] });
+    app.get('/posts', { access: 'Posts:READ' }, () => ({ content: ['a'] }));
+    app.get('/posts/edit', { access: 'Posts:EDIT' }, () => ({ content: {} }));
+    app.get('/helper', () => ({ content: {} }));
+    app.get(
+      '/page',
+      { template: Any, compose: { edit: '/posts/edit', open: '/helper' } },
+      () => ({ content: {} }),
+    );
     return app;
   };
 
-  it("a public page invoking a guarded method gets the caller's verdict as the envelope", async () => {
+  it("a public page showing a guarded route gets the caller's verdict in its slot", async () => {
     const app = await boot();
-    const anonymous = await get(app, '/pages/edit-post');
-    asserts.assertEquals(await anonymous.json(), { status: 401 });
-    const member = await get(app, '/pages/edit-post', { 'x-user': 'member' });
-    asserts.assertEquals(await member.json(), { status: 403 });
-    const admin = await get(app, '/pages/edit-post', { 'x-user': 'admin' });
-    asserts.assertEquals(await admin.json(), { status: 200 });
-    // An unguarded helper stays reachable by anyone in the process.
-    asserts.assertEquals(await (await get(app, '/pages/helper')).json(), {
-      status: 200,
+    const seen: Record<string, [number, number]> = {};
+    for (const user of ['nobody', 'member', 'admin']) {
+      const res = await get(
+        app,
+        '/page',
+        user === 'nobody' ? {} : { 'x-user': user },
+      );
+      const { parts } = await res.json() as { parts: Record<string, Part> };
+      seen[user] = [parts['edit']!.status, parts['open']!.status];
+    }
+    asserts.assertEquals(seen, {
+      nobody: [401, 200],
+      member: [403, 200],
+      admin: [200, 200],
     });
     await app.stop();
   });
 
-  it('an @Action({ access }) is invoke-only: a request as admin is denied, a system job passes', async () => {
+  it('accessReport() lists routes and socket commands once each, with the declared string', async () => {
     const app = await boot();
+    app.socket('purge', { access: 'system' }, () => ({ content: 'ran' }));
     asserts.assertEquals(
-      await (await get(app, '/pages/purge', { 'x-user': 'admin' })).json(),
-      { status: 403 },
-    );
-    asserts.assertEquals((await app.triggerJob('blog.purge')).status, 200);
-    asserts.assertEquals((await get(app, '/posts/purge')).status, 404);
-    await app.stop();
-  });
-
-  it('accessReport() lists routes, jobs and unrouted actions once each, with the declared string', async () => {
-    const app = await boot();
-    const rows = app.accessReport().map((r) =>
-      `${r.kind} ${r.action} ${r.access ?? '-'}`
-    ).sort();
-    asserts.assertEquals(rows, [
-      'ACTION blog:Posts.purge system',
-      'HTTP GET /pages/edit-post -',
-      'HTTP GET /pages/helper -',
-      'HTTP GET /pages/purge -',
-      'HTTP GET /posts Posts:READ',
-      'HTTP GET /posts/edit Posts:EDIT',
-      'JOB blog.purge system',
-    ]);
-    await app.stop();
-  });
-
-  it('a module declaring access boots only with a binding — in the app and in the harness', async () => {
-    const app = await Application.initialize({
-      name: 'acc-unbound',
-      server: { enabled: false },
-      ...QUIET,
-    });
-    await app.modules({ modules: [{ Posts }] });
-    asserts.assertThrows(
-      () => app.fetch(new Request('http://app/posts')),
-      RapidError,
-      'GET /posts',
+      app.accessReport().map((r) => `${r.kind} ${r.action} ${r.access ?? '-'}`),
+      [
+        'HTTP GET /posts Posts:READ',
+        'HTTP GET /posts/edit Posts:EDIT',
+        'HTTP GET /helper -',
+        'HTTP GET /page -',
+        'SOCKET purge system',
+      ],
     );
     await app.stop();
-    await asserts.assertRejects(
-      () => harness({ modules: [{ Posts }] }),
-      RapidError,
-      'blog:Posts.',
-    );
-  });
-
-  it('harness: as(identity) invokes under that caller; allowAll opts out explicitly', async () => {
-    await using h = await harness({ modules: [{ Posts }], auth: binding });
-    asserts.assertEquals(
-      (await h.as(undefined)(Posts, 'edit', [])).status,
-      401,
-    );
-    asserts.assertEquals(
-      (await h.as({ subject: 'member' })(Posts, 'edit', [])).status,
-      403,
-    );
-    asserts.assertEquals(
-      (await h.as({ subject: 'admin' })(Posts, 'edit', [])).status,
-      200,
-    );
-    await using open = await harness({ modules: [{ Posts }], auth: allowAll });
-    asserts.assertEquals((await open.invoke(Posts, 'purge', [])).status, 200);
   });
 });
 
@@ -449,5 +386,32 @@ describe('rapid.access: ctx.memo', () => {
       loads: 1,
       fails: 2,
     });
+  });
+});
+
+describe("rapid.access: the guard runs before a route's own middleware", () => {
+  it('a refused caller never reaches it, on the route or on a part made of it', async () => {
+    const app = await Application.initialize({ name: 'acc-order', ...QUIET });
+    app.auth(binding);
+    const ran: string[] = [];
+    app.get('/posts', { access: 'Posts:READ' }, async (ctx, next) => {
+      ran.push(ctx.url);
+      await next();
+    }, () => ({ content: ['a'] }));
+    app.get('/page', { compose: { posts: '/posts' } }, () => ({ content: {} }));
+    const slot = async (headers: Record<string, string> = {}) => {
+      const { parts } = await (await get(app, '/page', headers)).json() as {
+        parts: Record<string, { status: number }>;
+      };
+      return parts['posts']!.status;
+    };
+    asserts.assertEquals((await get(app, '/posts')).status, 401);
+    asserts.assertEquals(ran, [], 'route');
+    asserts.assertEquals(await slot(), 401);
+    asserts.assertEquals(ran, [], 'part');
+    // An allowed caller does reach it, both ways.
+    await get(app, '/posts', { 'x-user': 'member' });
+    asserts.assertEquals(await slot({ 'x-user': 'member' }), 200);
+    asserts.assertEquals(ran, ['http://app/posts', 'http://app/page']);
   });
 });

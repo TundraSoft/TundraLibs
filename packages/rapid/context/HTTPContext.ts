@@ -20,6 +20,7 @@ import { contentTypeFor } from '@tundralibs/compat/http';
 import type { Application } from '../Application.ts';
 import { RapidError } from '../errors/mod.ts';
 import { assertRedirectTarget } from '../utils/redirectTarget.ts';
+import { assertHeader } from '../utils/assertHeader.ts';
 import {
   assertCookieAttributes,
   bodyCapFor,
@@ -211,6 +212,15 @@ const assertReplyCookie = (
   }
 };
 
+/** Headers that say how long, and for whom, a reply may be cached. */
+const CACHE_HEADERS: ReadonlySet<string> = new Set([
+  'cache-control',
+  'cdn-cache-control',
+  'cloudflare-cdn-cache-control',
+  'expires',
+  'surrogate-control',
+]);
+
 /**
  * The HTTP transport context — one per request. Adopts the inbound
  * request's correlation header, parses body/query/cookies/client-address
@@ -289,6 +299,8 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
   /** Lazy parsed inbound cookies — see {@link cookies}. */
   private __cookies: Record<string, string> | undefined = undefined;
   /** Reply `cookies` awaiting the async apply — see {@link _applyReplyCookies}. */
+  /** Cache headers a reply set, dropped with it. */
+  private __replyCacheHeaders?: string[];
   private __replyCookies: RapidContextResponse['cookies'] | undefined =
     undefined;
   /** Pre-normalized uppercase HTTP method. */
@@ -321,6 +333,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
 
   /** Set a single outbound header without the `respond()` freeze check (caller checks). */
   private __putHeader(name: string, value: string): void {
+    assertHeader(name, value);
     if (this.__headersObj !== undefined) {
       this.__headersObj.set(name, value);
       return;
@@ -331,6 +344,17 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
       return;
     }
     (this.__rawHeaders ??= {})[key] = value;
+  }
+
+  /** Remember that a reply set this header, if it says how to cache it. */
+  private __noteCacheHeader(name: string): void {
+    const key = name.toLowerCase();
+    if (CACHE_HEADERS.has(key)) (this.__replyCacheHeaders ??= []).push(key);
+  }
+
+  /** Drop the cache headers a reply set, when that reply is replaced. @internal */
+  public _dropReplyCacheHeaders(): void {
+    for (const name of this.__replyCacheHeaders ?? []) this.deleteHeader(name);
   }
 
   /** Delete an outbound header without the `respond()` freeze check (caller checks). */
@@ -429,6 +453,14 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
       : Object.entries(this.__rawHeaders);
   }
 
+  /** Every cookie set so far: the queued ones, and `set-cookie` headers as text. @internal */
+  public _outboundCookies(): unknown[] {
+    return [
+      ...(this.__replyCookies ?? []),
+      ...(this.__headersObj?.getSetCookie() ?? []),
+    ];
+  }
+
   /**
    * Whether THIS request asked for the fragment representation — the
    * exact decision the UI representer uses (`app.ui()`'s `swapHeader`
@@ -507,6 +539,29 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
     this.basePath = init.basePath ?? '';
     this.path = path;
     this.__rawRemoteAddress = remoteAddress;
+  }
+
+  /**
+   * This request as a composed page's part sees it: the part's own params,
+   * path and template, the page's query, headers, cookies and identity. What
+   * the part sets on its reply stays off the page's. @internal
+   */
+  public _part(init: {
+    action: string;
+    path: string;
+    params: Readonly<Record<string, string>>;
+    template: RapidRouteTemplate | undefined;
+  }): HTTPContext<S> {
+    return Object.assign(this._fork(init.action), {
+      path: init.path,
+      params: Object.freeze(init.params),
+      routeTemplate: init.template,
+      __args: undefined,
+      __named: undefined,
+      __rawHeaders: undefined,
+      __headersObj: undefined,
+      __replyCookies: undefined,
+    });
   }
 
   /**
@@ -799,7 +854,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    * ignored, so a middleware assigns it instead
    * (`ctx.response = ctx.redirect('/login')`). Equivalent to returning
    * `{ content: '', redirect: { url, permanent } }` — the reply key is the
-   * transport-blind form a module method can use without `ctx`. The
+   * form a bound handler can use without `ctx`. The
    * target is NOT made surface-relative — wrap it in {@link href} to
    * keep an api-prefix request on its prefix.
    *
@@ -982,7 +1037,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
     }
     if (response.status !== undefined) this._status = response.status;
     // The reply `redirect` key wins over `status`: 302 (or 301 when
-    // permanent) + a `location` header. Interpreted ONLY here — JOB/SOCKET
+    // permanent) + a `location` header. Interpreted ONLY here — SOCKET
     // never see it, so it can't become a 3xx there.
     if (response.redirect !== undefined) {
       const r = response.redirect;
@@ -994,6 +1049,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
       if (response.headers instanceof Headers) {
         const hdrs = this.__promoteHeaders();
         for (const [name, value] of response.headers.entries()) {
+          this.__noteCacheHeader(name);
           if (name.toLowerCase() === 'set-cookie') hdrs.append(name, value);
           else hdrs.set(name, value);
         }
@@ -1001,7 +1057,9 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
         for (const name in response.headers) {
           if (!Object.hasOwn(response.headers, name)) continue;
           const value = response.headers[name]!;
+          this.__noteCacheHeader(name);
           if (name.toLowerCase() === 'set-cookie') {
+            assertHeader(name, value);
             this.__promoteHeaders().append(name, value);
           } else {
             this.__putHeader(name, value);
@@ -1116,6 +1174,7 @@ export class HTTPContext<S extends RapidContextState = RapidContextState>
    */
   public appendHeader(name: string, value: string): void {
     this._assertNotResponded();
+    assertHeader(name, value);
     this.__promoteHeaders().append(name, value);
   }
 
