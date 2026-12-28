@@ -57,6 +57,7 @@ export {
 export type { NormScope, ScopeInput, ScopeValue } from './scope.ts';
 export {
   type ColumnFragment,
+  type FindAndLockOptions,
   type FindOptions,
   QueryAccessor,
   ReadRepo,

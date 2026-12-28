@@ -115,6 +115,18 @@ describe('norm.witness — observability wrap hook (live SQLite)', () => {
     });
   });
 
+  it('wraps findAndLock', async () => {
+    log.length = 0;
+    // deno-lint-ignore no-explicit-any
+    await db.transaction((tx: any) =>
+      tx.repo('Users').findAndLock({ '@id': 1 })
+    );
+    asserts.assertEquals(
+      log.flatMap((l) => l.kind === 'start' ? [l.info.name] : []),
+      ['norm.Users.findAndLock'],
+    );
+  });
+
   it('passes results through unchanged', async () => {
     const res = await db.repo('Users').count();
     asserts.assertEquals(res.count, 1); // the row inserted above

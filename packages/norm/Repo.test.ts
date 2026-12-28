@@ -20,8 +20,10 @@ import {
   NormDb,
   NormHookError,
   NormQueryError,
+  NormUnsupportedError,
   NormValidationError,
   Schema,
+  type Session,
   use,
 } from './mod.ts';
 import '@tundralibs/norm/engines/sqlite';
@@ -2473,5 +2475,346 @@ describe('norm.Repo — a column picked at run time', () => {
       notForEvery,
       badProjection,
     ];
+  });
+});
+
+describe('norm.Repo — findAndLock', () => {
+  const Clients = Entity('clients', {
+    id: Column.integer(),
+    name: Column.varchar(40),
+  }, { pk: ['id'] });
+  const Payouts = Entity('payouts', {
+    region: Column.varchar(10),
+    id: Column.integer(),
+    clientId: Column.integer(),
+    card: Column.varchar(20).hidden(),
+    last4: Column.mask('card', (v: string) => v.slice(-4)),
+    note: Column.varchar(40).nullable(),
+  }, {
+    pk: ['region', 'id'],
+    dbSchema: 'app',
+    defaultPageSize: 5,
+    fk: {
+      Client: {
+        model: 'Clients',
+        on: { clientId: 'id' },
+        project: true,
+        reverseAs: 'Payouts',
+      },
+    },
+  });
+  const Lines = Entity('lines', {
+    id: Column.integer(),
+    region: Column.varchar(10),
+    payoutId: Column.integer(),
+  }, {
+    pk: ['id'],
+    fk: {
+      Payout: {
+        model: 'Payouts',
+        on: { region: 'region', payoutId: 'id' },
+        reverseAs: 'Lines',
+      },
+    },
+  });
+  const VClients = Entity('v_clients', { id: Column.integer() }, {
+    type: 'VIEW',
+    query: {
+      type: 'SELECT',
+      table: 'clients',
+      columns: ['id'],
+      projection: { '@id': true },
+    },
+  });
+  const schema = () => use(Schema('L', { Clients, Payouts, Lines, VClients }));
+  const setup = (dialect: Executor['capabilities']['dialect']) => {
+    const exec = new MockExec();
+    const session: Session = { id: 'tx-1', savepoint: (fn) => fn(session) };
+    Object.assign(exec.capabilities, { dialect });
+    Object.assign(exec, {
+      transaction: (fn: (s: Session) => Promise<unknown>) => fn(session),
+    });
+    const events: unknown[][] = [];
+    const db = new NormDb<ReturnType<typeof schema>>(
+      compileRuntime(
+        schema(),
+        {},
+        exec,
+        (event, ...args) => void events.push([event, ...args]),
+      ),
+      exec,
+      undefined,
+    );
+    return { db, exec, events };
+  };
+  const SELECT = {
+    type: 'SELECT',
+    table: 'payouts',
+    schema: 'app',
+    columns: ['region', 'id', 'clientId', 'card', 'note'],
+    projection: {
+      '@region': true,
+      '@id': true,
+      '@clientId': true,
+      '@note': true,
+      '@card': true,
+    },
+    where: { '@id': 1 },
+    orderBy: { '@region': 'ASC', '@id': 'ASC' },
+  };
+  const ROW = { region: 'eu', id: 1, clientId: 2, note: null };
+
+  it('locks every matching row of its own table, by primary key', async () => {
+    for (const dialect of ['postgres', 'maria'] as const) {
+      const { db, exec, events } = setup(dialect);
+      exec.selectQueue = [[{ ...ROW, card: '40001234' }]];
+      const res = await db.transaction((tx) =>
+        tx.repo('Payouts').findAndLock({ '@id': 1 })
+      );
+      type _row = Expect<
+        Equal<
+          (typeof res)['data'][number],
+          {
+            region: string;
+            id: number;
+            clientId: number;
+            last4: string;
+            note: string | null;
+          }
+        >
+      >;
+      asserts.assertEquals(exec.calls as unknown[], [{
+        ...SELECT,
+        forUpdate: true,
+      }]);
+      asserts.assertEquals(res.data, [{ ...ROW, last4: '1234' }]);
+      asserts.assertEquals([res.op, res.count, res.txId], [
+        'SELECT',
+        1,
+        'tx-1',
+      ]);
+      asserts.assertEquals(events.filter(([name]) => name === 'warning'), []);
+    }
+  });
+
+  it('on SQLite takes the write lock first, with an UPDATE no row can match', async () => {
+    const { db, exec, events } = setup('sqlite');
+    exec.selectQueue = [[{ ...ROW, card: '40001234' }]];
+    const execute = exec.execute.bind(exec);
+    Object.assign(exec, {
+      execute: async (q: ExecutorQuery) => ({
+        ...await execute(q),
+        isSlow: q.type === 'UPDATE',
+      }),
+    });
+    const res = await db.transaction((tx) =>
+      tx.repo('Payouts').findAndLock({ '@id': 1 })
+    );
+    asserts.assertEquals(exec.calls as unknown[], [{
+      type: 'UPDATE',
+      table: 'payouts',
+      schema: 'app',
+      columns: SELECT.columns,
+      data: { region: null },
+      where: {
+        $and: [{ '@region': { $null: true } }, { '@region': { $null: false } }],
+      },
+    }, SELECT]);
+    // 1 ms each, the first slow; the count is of the rows read.
+    asserts.assertEquals([res.count, res.time, res.isSlow], [1, 2, true]);
+    asserts.assertEquals(
+      events.filter(([name]) => name === 'call').map((event) => event[2]),
+      ['SELECT'],
+    );
+  });
+
+  it('takes project, orderBy, limit and decrypt', async () => {
+    const { db, exec } = setup('postgres');
+    const res = await db.transaction((tx) =>
+      tx.repo('Payouts').findAndLock({ '@id': { $gt: 1 } }, {
+        project: { '@id': 'key', '@last4': true },
+        orderBy: { '@note': 'DESC' },
+        limit: 2,
+        decrypt: false,
+      })
+    );
+    type _row = Expect<
+      Equal<(typeof res)['data'][number], { key: number; last4: string }>
+    >;
+    asserts.assertEquals(exec.calls as unknown[], [{
+      ...SELECT,
+      projection: { '@id': 'key', '@card': true },
+      where: { '@id': { $gt: 1 } },
+      orderBy: { '@note': 'DESC' },
+      limit: 2,
+      forUpdate: true,
+    }]);
+    // 0 is no limit, as in find().
+    await db.transaction((tx) =>
+      tx.repo('Payouts').findAndLock({ '@id': 1 }, { limit: 0 })
+    );
+    asserts.assertEquals(exec.lastOf('SELECT') as unknown, {
+      ...SELECT,
+      forUpdate: true,
+    });
+  });
+
+  it('leaves find() in a transaction without a lock', async () => {
+    for (const dialect of ['postgres', 'sqlite'] as const) {
+      const { db, exec } = setup(dialect);
+      await db.transaction(async (tx) => {
+        await tx.repo('Clients').find({ '@id': 1 });
+        await asserts.assertRejects(
+          () => tx.repo('Clients').find({ '@id': 1 }, { limit: -1 }),
+          NormQueryError,
+          'Clients.find(): limit',
+        );
+      });
+      asserts.assertEquals(exec.calls as unknown[], [{
+        type: 'SELECT',
+        table: 'clients',
+        columns: ['id', 'name'],
+        projection: { '@id': true, '@name': true },
+        where: { '@id': 1 },
+        limit: 10,
+      }]);
+    }
+  });
+
+  it('runs on a savepoint handle', async () => {
+    const { db, exec } = setup('postgres');
+    await db.transaction((tx) =>
+      tx.transaction((sp) => sp.repo('Payouts').findAndLock({ '@id': 1 }))
+    );
+    asserts.assertEquals(exec.calls.length, 1);
+  });
+
+  it('refuses to run outside a transaction, or on an engine without them', async () => {
+    const { db, exec } = setup('postgres');
+    const outside = await asserts.assertRejects(
+      () => db.repo('Payouts').findAndLock({ '@id': 1 }),
+      NormQueryError,
+      'db.transaction()',
+    );
+    asserts.assertEquals(outside.code, 'TRANSACTION_REQUIRED');
+    exec.capabilities.transactions = false;
+    await asserts.assertRejects(
+      () => db.repo('Payouts').findAndLock({ '@id': 1 }),
+      NormUnsupportedError,
+      'findAndLock()',
+    );
+    asserts.assertEquals(exec.calls, []);
+  });
+
+  it('refuses a missing filter, relations and unknown options before any query', async () => {
+    const { db, exec } = setup('postgres');
+    const own = { '@id': 1 };
+    const cases: Array<[unknown, unknown, string, string]> = [
+      [undefined, {}, 'INVALID_FILTER', 'needs a filter'],
+      [null, {}, 'INVALID_FILTER', 'needs a filter'],
+      [{}, {}, 'INVALID_FILTER', 'needs a filter'],
+      [
+        { '@Client.@name': 'a' },
+        {},
+        'INVALID_FILTER',
+        'then lock them by key',
+      ],
+      [{ '@Lines.@id': 1 }, {}, 'INVALID_FILTER', 'then lock them by key'],
+      [{ '@note': '@Client.@name' }, {}, 'INVALID_FILTER', "'Client'"],
+      [
+        { '@note': { $ne: '@Lines.@region' } },
+        {},
+        'INVALID_FILTER',
+        "'Lines'",
+      ],
+      [{ '@Nope.@id': 1 }, {}, 'UNKNOWN_RELATION', "'Nope'"],
+      [
+        own,
+        { project: { '@id': true, '@Client': true } },
+        'INVALID_PROJECTION',
+        "'Client'",
+      ],
+      [
+        own,
+        { project: { '@id': true, '@Lines': { '@id': true } } },
+        'INVALID_PROJECTION',
+        "'Lines'",
+      ],
+      [
+        own,
+        { orderBy: { '@Client.@name': 'ASC' } },
+        'INVALID_PROJECTION',
+        "'Client'",
+      ],
+      [
+        own,
+        { orderBy: { '@Lines.@id': 'ASC' } },
+        'INVALID_PROJECTION',
+        "'Lines'",
+      ],
+      [own, { limit: -1 }, 'INVALID_PAGING', 'Payouts.findAndLock(): limit'],
+      ...Object.entries({
+        offset: 1,
+        total: true,
+        aggregates: {},
+        noCache: true,
+        nullSafe: true,
+      }).map(([name, value]): [unknown, unknown, string, string] => [
+        own,
+        { [name]: value },
+        'INVALID_OPTION',
+        `'${name}'`,
+      ]),
+    ];
+    for (const [filter, options, code, text] of cases) {
+      const error = await asserts.assertRejects(
+        () =>
+          db.transaction((tx) =>
+            tx.repo('Payouts').findAndLock(filter as never, options as never)
+          ),
+        NormQueryError,
+        text,
+      );
+      asserts.assertEquals(error.code, code, text);
+    }
+    asserts.assertEquals(exec.calls, []);
+  });
+
+  it('reads a value that only looks like a relation as text, and an option left undefined as absent', async () => {
+    const { db, exec } = setup('postgres');
+    await db.transaction((tx) =>
+      tx.repo('Payouts').findAndLock(
+        { '@note': { $like: '@Client.@nobody' } },
+        { offset: undefined } as never,
+      )
+    );
+    asserts.assertEquals(exec.calls.length, 1);
+  });
+
+  it('is typed for tables alone, with a filter and own columns', () => {
+    const { db } = setup('postgres');
+    const repo = db.repo('Payouts');
+    const project = { '@id': true } as Record<string, true>;
+    const accepted = async () => {
+      const { data } = await repo.findAndLock({ '@id': 1 }, { project });
+      type _loose = Expect<
+        Equal<(typeof data)[number], Record<string, unknown>>
+      >;
+    };
+    const refused = () => [
+      // @ts-expect-error the filter is required
+      repo.findAndLock(),
+      // @ts-expect-error a relation is not projected
+      repo.findAndLock({ '@id': 1 }, { project: { '@Client': true } }),
+      // @ts-expect-error nor ordered by
+      repo.findAndLock({ '@id': 1 }, { orderBy: { '@Client.@name': 'ASC' } }),
+      // @ts-expect-error a mask has no column to order by
+      repo.findAndLock({ '@id': 1 }, { orderBy: { '@last4': 'ASC' } }),
+      // @ts-expect-error no total
+      repo.findAndLock({ '@id': 1 }, { total: true }),
+      // @ts-expect-error a view has no rows to lock
+      db.repo('VClients').findAndLock({ '@id': 1 }),
+    ];
+    void [accepted, refused];
   });
 });

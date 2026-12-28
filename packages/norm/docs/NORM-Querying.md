@@ -172,6 +172,21 @@ n.count; // number
 const c = await db.repo('Visits').count({ '@Link.@slug': 'link-00' });
 ```
 
+### findAndLock(filter, options?)
+
+Tables only, inside `db.transaction()`. Reads the matching rows and holds
+them until the transaction ends. The filter is required and takes own
+columns only. Options are `{ project?, orderBy?, limit?, decrypt? }`:
+
+```typescript ignore
+await db.transaction(async (tx) => {
+  const { data } = await tx.repo('Users').findAndLock({ '@id': someId });
+});
+```
+
+What it holds on each engine, and when to use it, is in
+[Holding rows](NORM-Guide.md#holding-rows).
+
 ## Filters
 
 Filters are the [OQL filter language](../../oql/README.md#comprehensive-filter-system)

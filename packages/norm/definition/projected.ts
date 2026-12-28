@@ -314,3 +314,15 @@ export type ValidProjection<R, Self extends keyof R, P> = {
     : never
     : never;
 };
+
+/**
+ * {@link ValidProjection} for a read of one table alone: every key must
+ * name one of its own columns or masks. A relation maps to `never`.
+ *
+ * @since 1.19.0
+ */
+export type ValidOwnProjection<D, P> = {
+  [K in keyof P]: K extends `@${infer C}`
+    ? C extends _ColsOf<D> & string ? true | string : never
+    : never;
+};

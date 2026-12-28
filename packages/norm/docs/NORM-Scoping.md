@@ -54,8 +54,8 @@ const scoped = db.scope({ '@orgId': 42 }).scope({ '@region': 'EU' });
 
 ## Reads
 
-`find`, `findOne`, `getByPK`, and `count` AND the scope into the
-`WHERE`:
+`find`, `findOne`, `getByPK`, `findAndLock`, and `count` AND the scope
+into the `WHERE`:
 
 ```typescript ignore
 await orgDb.repo('Tickets').find({ '@status': 'open' });

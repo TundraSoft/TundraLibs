@@ -17,6 +17,7 @@ PostgreSQL, MariaDB, SQLite, and MongoDB.
 - [7. Reports and aggregates](#7-reports-and-aggregates)
 - [8. Multi-tenant scoping](#8-multi-tenant-scoping)
 - [9. Transactions](#9-transactions)
+  - [Holding rows](#holding-rows)
 - [10. Testing your app](#10-testing-your-app)
 
 ## 1. Install and connect
@@ -394,6 +395,118 @@ usable.
 
 MongoDB and the fetch-only dialects have no transaction support and
 reject `transaction()` with `NormUnsupportedError`.
+
+### Holding rows
+
+`findAndLock` reads rows and holds them. Until the transaction ends, no
+other transaction can change or delete the rows it returned. Use it when
+what you write depends on what you read.
+
+```typescript
+import { Column, Entity, type Norm, Schema } from '@tundralibs/norm';
+
+const Payouts = Entity('payouts', {
+  id: Column.integer(),
+  status: Column.enum(['pending', 'held', 'sent']),
+  amount: Column.integer(),
+}, { pk: ['id'] });
+
+declare const norm: Norm;
+const db = norm.use(Schema('Billing', { Payouts }));
+
+await db.transaction(async (tx) => {
+  const payouts = tx.repo('Payouts');
+  const { data: [payout] } = await payouts.findAndLock({ '@id': 42 });
+  if (payout?.status !== 'pending') return;
+  // Nobody else can change payout 42 until this transaction ends.
+  const status = payout.amount > 10_000 ? 'held' : 'sent';
+  await payouts.updateByPK({ status }, { id: 42 });
+}, { timeout: 10 });
+```
+
+It reads as `find` does, with these differences:
+
+- It runs only inside `db.transaction()`, and only on tables.
+- The filter is required. An empty one is refused, since it would lock
+  the whole table.
+- It locks and returns every matching row, with no default page and no
+  warning. Pass `limit` to take fewer.
+- The rows come by primary key, unless you pass `orderBy`.
+- It reads this table alone. The filter, `project` and `orderBy` take own
+  columns only, and eager relations are left out. The only other options
+  are `limit` and `decrypt`.
+
+When nothing matches, `data` is `[]` and `count` is `0`. It does not
+throw. No row is held then, so another transaction can still insert such
+a row. Postgres lets it in at once. MariaDB and MySQL, at their default
+isolation level, make that insert wait, but two transactions can both
+find nothing, and when both insert, one gets `DEADLOCK`. To allow only
+one such row, declare it `unique`.
+
+**When you do not need it.** To change the row you read, put the value
+you decided on in the update's filter and check that the count is 1. No
+lock is needed:
+
+```typescript ignore
+const { count } = await db.repo('Payouts').update(
+  { status: 'sent' },
+  { '@id': 42, '@status': 'pending' },
+);
+if (count !== 1) throw new Error('Payout 42 is no longer pending');
+```
+
+**What each engine holds.** Reads elsewhere go on. Another writer waits
+or fails:
+
+| Engine                   | Held                       | Another writer                                                                                                                                 |
+| ------------------------ | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Postgres                 | The rows returned          | Waits until the transaction ends                                                                                                               |
+| MariaDB, MySQL           | The rows read to find them | Waits up to `innodb_lock_wait_timeout`, 50 seconds by default, then gets `LOCK_TIMEOUT`                                                        |
+| SQLite                   | The whole database         | On another connection it fails at once with `QUERY_EXECUTION_FAILED`, "database is locked". With `busyTimeoutMs` set, it first waits that long |
+| MongoDB, Neon, Turso, D1 | Nothing                    | `findAndLock` throws `NormUnsupportedError`                                                                                                    |
+
+- **Filter by the primary key or an indexed column.** On MariaDB and
+  MySQL a filter without an index locks every row it reads, not only
+  those it returns.
+- **Call it before the transaction's other reads.** On SQLite in WAL mode
+  it fails with "database is locked" when another connection wrote after
+  the transaction's first read. On MariaDB and MySQL a later `find` in the
+  transaction can still show the older value, so use the rows
+  `findAndLock` returned.
+
+**Waiting.** On Postgres, set a limit on the wait with
+`tx.raw("SET LOCAL lock_timeout = '5s'")` before the call. The waiter then
+gets `LOCK_TIMEOUT`. The waiter's own transaction limit also ends the
+wait, with `QUERY_TIMEOUT` on MariaDB and MySQL and `CONNECTION_LOST` on
+Postgres. On Node.js always set `lock_timeout` for Postgres: a statement
+cut off by the transaction limit does not return there.
+
+**Deadlocks.** Two transactions that lock the same rows in opposite order
+wait for each other. The server ends one of them with `DEADLOCK`: run
+that transaction again. One call that locks all the rows is safer than
+several.
+
+**When a lock ends.** A lock ends with its transaction, whose limit is
+120 seconds by default. Set it with `transactionTimeout` in the `database`
+options, or with `timeout` on the call, in seconds. At the limit the
+transaction is undone, the rows are free, and later writes through `tx`
+fail with `TRANSACTION_NOT_FOUND`. `0` turns the limit off.
+
+- Use a short limit, and never call an outside service while holding rows.
+- An app that is killed frees its locks at once.
+- When a machine drops off the network, only the server can notice. On
+  Postgres set `idle_in_transaction_session_timeout` on the server. By
+  default nothing ends such a transaction until TCP keepalive does, which
+  usually takes two hours.
+
+**New rows.** It holds the rows that exist, not new ones. To add up child
+rows safely, lock the parent row first, and have the code that adds
+children lock the parent first too.
+
+**Savepoints.** A lock taken in a nested `transaction()` is kept until the
+outermost one ends. If the nested block rolls back, Postgres frees the
+lock, SQLite keeps it, and MariaDB and MySQL may do either. Lock the rows
+again if you still need them.
 
 ## 10. Testing your app
 

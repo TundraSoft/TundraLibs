@@ -45,8 +45,10 @@ import type {
   TableDefinition,
   UpdateInputOf,
   UpdateOf,
+  ValidOwnProjection,
   ValidProjection,
 } from './definition/mod.ts';
+import type { _MaskedKeysOf } from './definition/projected.ts';
 import type { FilterOf } from './definition/filter.ts';
 import type { CacheSlot } from './cache.ts';
 import {
@@ -86,6 +88,7 @@ import {
 } from './crypto.ts';
 import {
   NormCryptoError,
+  type NormErrorCode,
   NormHookError,
   NormQueryError,
   NormUnsupportedError,
@@ -206,6 +209,36 @@ function irBaseOf(e: CompiledEntity): { table: string; schema?: string } {
 function pkColsOf(e: CompiledEntity): readonly string[] {
   return (e.def as { primaryKeys: readonly string[] }).primaryKeys;
 }
+
+/** An ordering by primary key, the same on every read of the entity. */
+function pkOrderOf(e: CompiledEntity): Record<string, 'ASC'> {
+  return Object.fromEntries(pkColsOf(e).map((col) => [`@${col}`, 'ASC']));
+}
+
+/** An UPDATE that takes SQLite's write lock, which covers the whole
+ * database, and changes no row: none has a key both NULL and not NULL. */
+function lockDatabaseQuery(e: CompiledEntity): Query<'UPDATE'> {
+  const col = pkColsOf(e)[0]!;
+  return {
+    type: 'UPDATE',
+    ...irBaseOf(e),
+    columns: e.columnNames,
+    data: { [col]: null },
+    where: {
+      $and: [{ [`@${col}`]: { $null: true } }, {
+        [`@${col}`]: { $null: false },
+      }],
+    },
+  } as Query<'UPDATE'>;
+}
+
+/** The options {@link Repo.findAndLock} takes. */
+const LOCK_OPTIONS: readonly string[] = [
+  'project',
+  'orderBy',
+  'limit',
+  'decrypt',
+];
 
 /** Bytes as lowercase hex. */
 function hexOf(bytes: Uint8Array): string {
@@ -553,6 +586,26 @@ export type FindOptions = {
    * their foreign key's setting). Only `on` pairs nullable on both
    * sides are affected. */
   nullSafe?: boolean | Record<string, boolean>;
+};
+
+/** Options for {@link Repo.findAndLock}: what {@link FindOptions} offers,
+ * less everything that reads more than the locked rows of one table.
+ *
+ * @since 1.19.0 */
+export type FindAndLockOptions<D extends AnyDef> = {
+  /** Own columns only. Left out, the rows come by primary key. */
+  orderBy?: {
+    readonly [
+      K in `@${Exclude<keyof RowOf<D>, _MaskedKeysOf<D>> & string}`
+    ]?: 'ASC' | 'DESC';
+  };
+  /** Own columns and masks only. */
+  project?: ProjectionInput;
+  /** Left out, or `0`, every matching row is locked and returned: there
+   * is no default page. */
+  limit?: number;
+  /** `false` = leave ciphertext in place (no secret touched). */
+  decrypt?: boolean;
 };
 
 /** Resolved projection plan (join planner output). */
@@ -988,10 +1041,31 @@ export class ReadRepo<
     filter?: FilterOf<R, Self>,
     options: FindOptions = {},
   ): Promise<NormResult<Row[]>> {
+    return await this._read(filter, options);
+  }
+
+  /**
+   * The read behind {@link find} and {@link Repo.findAndLock}.
+   *
+   * @param lock - Lock the rows it returns, for a caller that has checked
+   *   the read is of this table alone and inside a transaction, which
+   *   also keeps it out of the cache. Such a read adds no eager relation
+   *   and no default page, and comes by primary key unless told otherwise.
+   */
+  protected async _read(
+    filter: FilterOf<R, Self> | undefined,
+    options: FindOptions,
+    lock = false,
+  ): Promise<NormResult<Row[]>> {
     const id = ulid();
     const c = this._compiled;
     const decrypt = options.decrypt !== false;
-    assertPaging(c.key, options.limit, options.offset);
+    assertPaging(
+      `${c.key}.${lock ? 'findAndLock' : 'find'}()`,
+      c.key,
+      options.limit,
+      options.offset,
+    );
 
     // 1. WHERE: guard + transparent hashed rewrite. An EMPTY filter
     //    ({}) means "all rows" — the translator rejects where:{}, so
@@ -1029,7 +1103,7 @@ export class ReadRepo<
       // projection keys are the GROUP BY, so only explicit ones count.
       effProject = {};
     }
-    if (effProject === undefined) {
+    if (effProject === undefined && !lock) {
       const eagerKeys = this._runtime.eager.get(c.key);
       if (eagerKeys !== undefined && eagerKeys.length > 0) {
         const synth: Record<string, true> = {};
@@ -1098,8 +1172,10 @@ export class ReadRepo<
     //    defaultPageSize (10 unless declared); 0 — declared OR passed
     //    — means UNBOUNDED, and every such read emits a warning event.
     const effLimit = options.limit ??
-      (c.def as { defaultPageSize?: number }).defaultPageSize ?? 10;
-    if (effLimit === 0) {
+      (lock
+        ? 0
+        : (c.def as { defaultPageSize?: number }).defaultPageSize ?? 10);
+    if (effLimit === 0 && !lock) {
       this._runtime.emit(
         'warning',
         c.key,
@@ -1109,6 +1185,8 @@ export class ReadRepo<
           `fetches every row.`,
       );
     }
+    const orderBy = options.orderBy ?? (lock ? pkOrderOf(c) : undefined);
+    const wholeDatabase = this._executor.capabilities.dialect === 'sqlite';
     const q = {
       type: 'SELECT',
       ...this._irBase(),
@@ -1121,9 +1199,10 @@ export class ReadRepo<
         ? { aggregates: plan.oqlAggregates }
         : {}),
       ...(plan.where ? { where: plan.where } : {}),
-      ...(options.orderBy ? { orderBy: options.orderBy } : {}),
+      ...(orderBy ? { orderBy } : {}),
       ...(effLimit !== 0 ? { limit: effLimit } : {}),
       ...(typeof options.offset === 'number' ? { offset: options.offset } : {}),
+      ...(lock && !wholeDatabase ? { forUpdate: true } : {}),
     } as NormDMLQuery;
 
     // 3b. Read cache: JOINED reads are never cached (a joined entry
@@ -1164,8 +1243,17 @@ export class ReadRepo<
     }
     const cacheKey = lookup.key;
 
-    // 4. Execute (tx-bound when this repo is tx-scoped).
+    // 4. Execute (tx-bound when this repo is tx-scoped). SQLite has no
+    //    row locks: the transaction takes the database's write lock first,
+    //    so the read sees what no other connection can change.
+    const held = lock && wholeDatabase
+      ? await this._executor.execute(lockDatabaseQuery(c))
+      : undefined;
     const res = await this._executor.execute<Row>(q);
+    if (held !== undefined) {
+      res.time += held.time;
+      res.isSlow ||= held.isSlow;
+    }
     this._emitCall('SELECT', res.time, res.isSlow, id);
     const rows = res.data;
 
@@ -2631,7 +2719,7 @@ export class ReadRepo<
       walkJoinRefs(where, (a, c, pos, op) => {
         if (
           pos === 'value' && PATTERN_OPERATORS.has(op ?? '') &&
-          !this.__namesRelationColumn(a, c)
+          !this._namesRelationColumn(a, c)
         ) return;
         visit(a, c, pos);
       });
@@ -2992,7 +3080,7 @@ export class ReadRepo<
       const dot = value.indexOf('.@');
       return dot === -1
         ? this._compiled.columnNames.includes(value.slice(1))
-        : this.__namesRelationColumn(value.slice(1, dot), value.slice(dot + 2));
+        : this._namesRelationColumn(value.slice(1, dot), value.slice(dot + 2));
     }
     if (value === null || typeof value !== 'object' || value instanceof Date) {
       return false;
@@ -3006,7 +3094,7 @@ export class ReadRepo<
   /** Whether `alias` is a relation of this entity and `col` a column of
    * it. A pattern operand `'@alias.@col'` that names none is text, as
    * oql reads a string that names no column. */
-  private __namesRelationColumn(alias: string, col: string): boolean {
+  protected _namesRelationColumn(alias: string, col: string): boolean {
     const fks = (this._compiled.def as {
       foreignKeys?: Record<string, EmittedForeignKey>;
     }).foreignKeys;
@@ -3689,6 +3777,134 @@ export class Repo<
     };
     // deno-lint-ignore no-explicit-any
     return out as any;
+  }
+
+  /**
+   * Read the matching rows and hold them: until the transaction ends, no
+   * other transaction can change or delete them. Read a row this way when
+   * what you write depends on what you read.
+   *
+   * Only inside `db.transaction()`. Reads as {@link find} does, scope,
+   * decryption, masks and hooks included, with these differences: the
+   * filter is required and may not be empty, every matching row comes
+   * back unless `limit` is set, the rows come by primary key unless
+   * `orderBy` says otherwise, and only this table is read, so no relation
+   * is added or accepted.
+   *
+   * When nothing matches it returns `data: []` with `count: 0` and does
+   * not throw. No row is held then, so another transaction can still
+   * insert such a row.
+   *
+   * Postgres, MariaDB and MySQL lock the rows. SQLite has no row locks:
+   * the transaction takes the write lock of the whole database, so call
+   * this before its other reads.
+   *
+   * @param filter - Own columns only, at least one.
+   * @throws {@link NormUnsupportedError} On an engine without transactions.
+   * @throws {@link NormQueryError} Outside a transaction
+   *   (`TRANSACTION_REQUIRED`), without a filter or with one that reads a
+   *   relation (`INVALID_FILTER`), with an option it does not take
+   *   (`INVALID_OPTION`), with a relation in `project` or `orderBy`
+   *   (`INVALID_PROJECTION`), and as {@link find} throws it.
+   * @throws {@link EngineError} `DEADLOCK` when two transactions wait for
+   *   each other's rows: run the transaction again.
+   * @throws {TypeError} From `@tundralibs/oql`'s query asserts when the
+   *   filter or ordering names a local column the entity does not have.
+   * @example
+   * ```ts
+   * import { Column, Entity, type Norm, Schema } from '@tundralibs/norm';
+   *
+   * const Payouts = Entity('payouts', {
+   *   id: Column.integer(),
+   *   status: Column.text(),
+   * }, { pk: ['id'] });
+   * declare const norm: Norm;
+   * const db = norm.use(Schema('App', { Payouts }));
+   * await db.transaction(async (tx) => {
+   *   const payouts = tx.repo('Payouts');
+   *   const { data } = await payouts.findAndLock({ '@id': 42 });
+   *   if (data[0]?.status !== 'pending') return;
+   *   await payouts.updateByPK({ status: 'sent' }, { id: 42 });
+   * }, { timeout: 10 });
+   * ```
+   * @since 1.19.0
+   */
+  public findAndLock(
+    filter: FilterOf<R, Self>,
+    options?: FindAndLockOptions<D> & { project?: never },
+  ): Promise<NormResult<ReadRowOf<D>[]>>;
+  /** Explicit projection of own columns and masks: the row type is
+   * derived from the literal, renames included. */
+  public findAndLock<
+    const P extends ProjectionInput & ValidOwnProjection<D, P>,
+  >(
+    filter: FilterOf<R, Self>,
+    options: FindAndLockOptions<D> & { project: P },
+  ): Promise<NormResult<ProjectedRowOf<R, Self, P>[]>>;
+  /** A projection whose keys are only known at run time, typed loosely. */
+  public findAndLock<P extends ProjectionInput & RuntimeProjection<P>>(
+    filter: FilterOf<R, Self>,
+    options: FindAndLockOptions<D> & { project: P },
+  ): Promise<NormResult<Record<string, unknown>[]>>;
+  public async findAndLock(
+    filter: FilterOf<R, Self>,
+    options: FindAndLockOptions<D> = {},
+  ): Promise<NormResult<Row[]>> {
+    const c = this._compiled;
+    const entity = c.key;
+    const call = `${entity}.findAndLock()`;
+    const { transactions, dialect } = this._executor.capabilities;
+    if (!transactions) {
+      throw new NormUnsupportedError({
+        feature: `${call}: a lock lasts until its transaction ends, and ` +
+          `this engine has no transactions`,
+        dialect,
+      });
+    }
+    if (this._txId === undefined) {
+      throw new NormQueryError(
+        `${call} works only inside a transaction, since the lock ends with ` +
+          `it: call it on the handle db.transaction() gives its callback.`,
+        { entity, code: 'TRANSACTION_REQUIRED' },
+      );
+    }
+    for (const [name, value] of Object.entries(options)) {
+      if (value === undefined || LOCK_OPTIONS.includes(name)) continue;
+      throw new NormQueryError(
+        `${call} does not take '${name}', only ${LOCK_OPTIONS.join(', ')}.`,
+        { entity, subject: name, code: 'INVALID_OPTION' },
+      );
+    }
+    if (Object.keys(Object(filter)).length === 0) {
+      throw new NormQueryError(
+        `${call} needs a filter: without one it would lock the whole table.`,
+        { entity, code: 'INVALID_FILTER' },
+      );
+    }
+    assertOwnColumns(c, this._runtime, 'findAndLock', filter);
+    const ownOnly = (alias: string, code: NormErrorCode) =>
+      new NormQueryError(
+        `${call} reads and locks rows of '${entity}' only, not of its ` +
+          `relation '${alias}': read that with find().`,
+        { entity, subject: alias, code },
+      );
+    const relations = [
+      ...Object.keys((c.def as TableDefinition).foreignKeys ?? {}),
+      ...this._runtime.reverseMap.get(entity)?.keys() ?? [],
+    ];
+    walkJoinRefs(filter, (alias, col) => {
+      if (this._namesRelationColumn(alias, col)) {
+        throw ownOnly(alias, 'INVALID_FILTER');
+      }
+    });
+    walkJoinRefs(options.orderBy, (alias) => {
+      if (relations.includes(alias)) throw ownOnly(alias, 'INVALID_PROJECTION');
+    });
+    for (const key of Object.keys(options.project ?? {})) {
+      const name = key.slice(1);
+      if (relations.includes(name)) throw ownOnly(name, 'INVALID_PROJECTION');
+    }
+    return await this._read(filter, options as FindOptions, true);
   }
 
   /**
@@ -6270,7 +6486,8 @@ export class QueryAccessor<D extends AnyDef> {
   ): Promise<NormResult<RowOf<D>[]>> {
     const id = ulid();
     const base = (this.__compiled.def as unknown as QueryDefinition).query;
-    assertPaging(this.__compiled.key, opts.limit, opts.offset);
+    const key = this.__compiled.key;
+    assertPaging(`${key}.find()`, key, opts.limit, opts.offset);
     // Caller override → stored IR's own limit → entity default (10);
     // 0 = UNBOUNDED with a warning event per read.
     const effLimit = opts.limit ?? base.limit ??
@@ -6457,7 +6674,12 @@ function withoutAlias(clause: unknown, alias: string): unknown {
  * or more.
  *
  * @throws {@link NormQueryError} `INVALID_PAGING` otherwise. */
-function assertPaging(entity: string, limit: unknown, offset: unknown): void {
+function assertPaging(
+  call: string,
+  entity: string,
+  limit: unknown,
+  offset: unknown,
+): void {
   const given = { limit: limit ?? undefined, offset: offset ?? undefined };
   for (const [name, value] of Object.entries(given)) {
     if (
@@ -6466,15 +6688,15 @@ function assertPaging(entity: string, limit: unknown, offset: unknown): void {
       continue;
     }
     throw new NormQueryError(
-      `${entity}.find(): ${name} must be a whole number, zero or more; ` +
+      `${call}: ${name} must be a whole number, zero or more; ` +
         `got ${String(value)}.`,
       { entity, subject: name, code: 'INVALID_PAGING' },
     );
   }
 }
 
-/** The error `find()`, `update()` and `delete()` share for an
- * `@Alias.@col` ref whose alias is no relation of the entity. */
+/** The error `find()`, `findAndLock()`, `update()` and `delete()` share
+ * for an `@Alias.@col` ref whose alias is no relation of the entity. */
 function unknownRelation(entity: string, alias: string): NormQueryError {
   return new NormQueryError(
     `Unknown relation alias '${alias}' on '${entity}': not a ` +
@@ -6483,9 +6705,10 @@ function unknownRelation(entity: string, alias: string): NormQueryError {
   );
 }
 
-/** An UPDATE or DELETE joins nothing, so its filter keys can only be
- * the entity's own columns. A value spelled `'@Alias.@col'` is not
- * checked: with no such column in the statement it is compared as text.
+/** An UPDATE, a DELETE or a locking read joins nothing, so its filter
+ * keys can only be the entity's own columns. A value spelled
+ * `'@Alias.@col'` is not checked here: an UPDATE or DELETE has no such
+ * column and compares it as text.
  *
  * @throws {@link NormQueryError} For an `@Alias.@col` key:
  *   `INVALID_FILTER` when `Alias` is a relation of the entity,
@@ -6493,7 +6716,7 @@ function unknownRelation(entity: string, alias: string): NormQueryError {
 function assertOwnColumns(
   compiled: CompiledEntity,
   runtime: Runtime,
-  op: 'update' | 'delete',
+  op: 'update' | 'delete' | 'findAndLock',
   filter: unknown,
 ): void {
   const entity = compiled.key;
@@ -6508,7 +6731,9 @@ function assertOwnColumns(
     throw new NormQueryError(
       `${entity}.${op}(): filter key '@${alias}.@${col}' reads through ` +
         `'${alias}'. ${op}() filters on the entity's own columns only: ` +
-        `find the rows first, then ${op} them by key.`,
+        `find the rows first, then ${
+          op === 'findAndLock' ? 'lock' : op
+        } them by key.`,
       { entity, subject: `${alias}.${col}`, code: 'INVALID_FILTER' },
     );
   });

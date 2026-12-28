@@ -587,6 +587,12 @@ await db.transaction(async (tx) => {
   } catch { /* only the inner block rolled back */ }
 });
 
+// Read a row and hold it: no other transaction can change it until this
+// one ends.
+await db.transaction(async (tx) => {
+  const { data } = await tx.repo('Users').findAndLock({ '@id': someId });
+}, { timeout: 10 });
+
 // Typed IR escape hatch — bind to an entity to ride decrypt/afterRead:
 await db.query({ type: 'SELECT', table: 'users', /* ... */ }, { entity: 'Users' });
 
@@ -595,6 +601,10 @@ await db.raw('SELECT count(*) AS n FROM users WHERE role = :role:', {
   role: 'admin',
 });
 ```
+
+`findAndLock` is for tables, on Postgres, MariaDB, MySQL and SQLite. What
+each engine holds, how long others wait and when you do not need it are in
+[Holding rows](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Guide#holding-rows).
 
 `raw()` and `query()` bypass the typed pipeline: no decrypt, no scope, no
 validation. `raw()` also emits a `warning` event on every call, so an
