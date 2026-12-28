@@ -204,7 +204,7 @@ usual, and none of them names the address. `app.onError` runs first and its
 reply wins.
 
 The address passes the same checks as a handler's redirect. If it is refused,
-that is logged and the error page goes out.
+that is logged and the error page goes out. An empty address counts as none.
 
 A refused `access` gets its `redirect` from the auth binding: see
 [Redirect a refused page](./Rapid-Auth.md#redirect-a-refused-page).

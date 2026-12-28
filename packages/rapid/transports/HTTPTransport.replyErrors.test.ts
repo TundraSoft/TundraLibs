@@ -494,6 +494,14 @@ describe('rapid.HTTPTransport: an error that carries a redirect', () => {
     }
   });
 
+  it('an empty target is no redirect: it would reload the refused page', async () => {
+    const res = await send(await refusing(''));
+    asserts.assertEquals([res.status, res.headers.get('location')], [
+      401,
+      null,
+    ]);
+  });
+
   it('a target that leaves the origin, or HTTP cannot carry, is logged and the error page goes out', async () => {
     for (const target of ['//evil.example', '/a\r\nset-cookie: b=1']) {
       const app = await refusing(target);

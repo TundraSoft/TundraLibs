@@ -357,7 +357,8 @@ export abstract class Transport<
    * `false` when the envelope is still to be sent.
    */
   private __redirected(ctx: Context<S, unknown>, err: RapidError): boolean {
-    if (err.redirect === undefined || ctx.type !== 'HTTP') return false;
+    // An empty address is the page itself: the browser would ask again forever.
+    if (!err.redirect || ctx.type !== 'HTTP') return false;
     // First: the redirect sets a cache header only where none is.
     this.__dropReplaced(ctx);
     const reply = redirectError(
