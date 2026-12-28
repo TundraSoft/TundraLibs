@@ -572,7 +572,7 @@ Once the thunk resolves successfully, the result is cached and never invoked aga
 
 > For a self-referencing target like `TreeSchema` above, that first successful resolution doesn't necessarily happen on the very first call: while `TreeSchema` is still being assigned, an internal async-capability probe may call the thunk before the binding exists, hit a "used before assignment" failure, and silently retry on the next probe — all before your code ever calls `.parse()`. This is invisible for a plain `() => TreeSchema` thunk, but if your thunk does more than return a binding (e.g. it increments a counter or has other side effects), don't assume it runs exactly once end-to-end — only the _outcome_ (one resolved guardian, reused forever) is guaranteed.
 
-Schema emit uses cycle detection: a `LazyGuardian` that emits itself emits `{ $ref: '#' }` (self-reference) on the second visit, breaking the recursion. Downstream codegen tools may want to lift the cycle into a named `$ref: '#/$defs/Tree'`; pass `name` via `.describe({ title: 'Tree' })` so it surfaces as the schema title.
+`toJSONSchema()` defines a recursive schema under `$defs` and refers to it by name: the schema's `title`, set with `.describe({ title: 'Tree' })`, or `Recursive1`. `toOpenAPI()` emits `{ $ref: '#' }` on the recursive visit, which is only right when the recursive schema is the whole fragment.
 
 ## `Guardian.preprocess`
 

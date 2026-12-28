@@ -10,7 +10,7 @@ import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
 import { coerceString } from '../helpers/coerce.ts';
 import { gateAsyncStepResult } from '../helpers/thenable.ts';
-import { withTypeMessage } from '../helpers/mod.ts';
+import { mergeLimits, withTypeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { NumberGuardian } from './NumberGuardian.ts';
 import { DateGuardian } from './DateGuardian.ts';
@@ -189,10 +189,7 @@ export class StringGuardian extends BaseGuardian<string> {
       }
       return str;
     }) as this;
-
-    // Store constraint for OpenAPI generation
-    result._metaData ??= {};
-    result._metaData.minLength = length;
+    result._metaData = mergeLimits(result._metaData, { minLength: length });
     return result;
   }
 
@@ -226,9 +223,7 @@ export class StringGuardian extends BaseGuardian<string> {
       }
       return str;
     }) as this;
-
-    result._metaData ??= {};
-    result._metaData.maxLength = length;
+    result._metaData = mergeLimits(result._metaData, { maxLength: length });
     return result;
   }
 
@@ -241,7 +236,7 @@ export class StringGuardian extends BaseGuardian<string> {
    * @throws {GuardianError} If string length does not match the specified length
    */
   length(length: number, errorMessage?: string): this {
-    return this.process(
+    const result = this.process(
       (value: string) => {
         if (value.length !== length) {
           throw new GuardianError(
@@ -257,6 +252,11 @@ export class StringGuardian extends BaseGuardian<string> {
         return value;
       },
     ) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      minLength: length,
+      maxLength: length,
+    });
+    return result;
   }
 
   /**
@@ -316,10 +316,7 @@ export class StringGuardian extends BaseGuardian<string> {
         return value;
       },
     ) as this;
-
-    // Store pattern for OpenAPI generation
-    result._metaData ??= {};
-    result._metaData.pattern = pattern.source;
+    result._metaData = mergeLimits(result._metaData, { pattern });
     return result;
   }
 
@@ -331,7 +328,7 @@ export class StringGuardian extends BaseGuardian<string> {
    * @throws {GuardianError} If string is empty or contains only whitespace
    */
   notEmpty(errorMessage?: string): this {
-    return this.process(
+    const result = this.process(
       (value: string) => {
         if (value.trim().length === 0) {
           throw new GuardianError(
@@ -347,6 +344,8 @@ export class StringGuardian extends BaseGuardian<string> {
         return value;
       },
     ) as this;
+    result._metaData = mergeLimits(result._metaData, { minLength: 1 });
+    return result;
   }
 
   /**
