@@ -1433,3 +1433,105 @@ describe({
     });
   },
 });
+
+// ---------------------------------------------------------------------------
+// A lock held by a second connection to the same file.
+// ---------------------------------------------------------------------------
+describe({
+  name: 'drivers.SQLiteEngine a connection that met a lock',
+  ignore: !sqliteAvailable,
+  sanitizeResources: false,
+  sanitizeOps: false,
+  fn: () => {
+    /** Two engines on one file, with rows 1 and 2 in `t`. */
+    const onOneFile = async (
+      journal: 'WAL' | 'DELETE',
+      run: (one: SQLiteEngine, two: SQLiteEngine) => Promise<void>,
+    ) => {
+      const path = await makeTempDir({ prefix: 'drivers-sqlite-lock-' });
+      const one = new SQLiteEngine('lock', { path });
+      const two = new SQLiteEngine('lock', { path });
+      try {
+        await one.connect();
+        await two.connect();
+        await one.execute({ sql: `PRAGMA journal_mode = ${journal}` });
+        await one.execute({
+          sql: 'CREATE TABLE t (id INT PRIMARY KEY, v INT)',
+        });
+        await one.execute({ sql: 'INSERT INTO t VALUES (1, 0), (2, 0)' });
+        await run(one, two);
+      } finally {
+        await one.disconnect();
+        await two.disconnect();
+        await removeDir(path, { recursive: true });
+      }
+    };
+    const READ = { sql: 'SELECT v FROM t WHERE id = 1' };
+    const set = (v: number) => ({ sql: `UPDATE t SET v = ${v} WHERE id = 1` });
+    const valueSeenBy = async (engine: SQLiteEngine) =>
+      (await engine.execute<{ v: number }>(READ)).data[0]!.v;
+    /** One transaction, a plain write, and what the other connection sees. */
+    const worksAgain = async (one: SQLiteEngine, two: SQLiteEngine) => {
+      await one.transaction(async (tx) => {
+        await tx.execute(set(7));
+      });
+      asserts.assertEquals(await valueSeenBy(two), 7);
+      await one.execute(set(8));
+      asserts.assertEquals(await valueSeenBy(two), 8);
+    };
+
+    it('works again after a write was refused', async () => {
+      await onOneFile('WAL', async (one, two) => {
+        const error = await asserts.assertRejects(
+          () =>
+            one.transaction(async (tx) => {
+              await tx.execute(READ);
+              await two.execute(set(1));
+              await tx.execute(set(2));
+            }),
+          EngineError,
+        );
+        asserts.assertStringIncludes(error.message, 'database is locked');
+        asserts.assertEquals(await valueSeenBy(one), 1);
+        await worksAgain(one, two);
+      });
+    });
+
+    it('works again after a commit was refused, and keeps nothing of it', async () => {
+      await onOneFile('DELETE', async (one, two) => {
+        const reader = await two.transaction();
+        await reader.execute(READ);
+        const error = await asserts.assertRejects(
+          () =>
+            one.transaction(async (tx) => {
+              await tx.execute(set(1));
+            }),
+          EngineError,
+        );
+        asserts.assertEquals(error.code, 'TRANSACTION_OPERATION_ERROR');
+        await reader.commit();
+        asserts.assertEquals(await valueSeenBy(two), 0);
+        await worksAgain(one, two);
+      });
+    });
+
+    it('works again after a deferred foreign key refused the commit', async () => {
+      await onOneFile('WAL', async (one, two) => {
+        await one.execute({
+          sql: 'CREATE TABLE c (t INT REFERENCES t (id) ' +
+            'DEFERRABLE INITIALLY DEFERRED)',
+        });
+        await asserts.assertRejects(
+          () =>
+            one.transaction(async (tx) => {
+              await tx.execute({ sql: 'INSERT INTO c VALUES (99)' });
+            }),
+          EngineError,
+        );
+        const { data } = await one.execute({ sql: 'SELECT t FROM c' });
+        asserts.assertEquals(data, []);
+        await worksAgain(one, two);
+      });
+    });
+  },
+});

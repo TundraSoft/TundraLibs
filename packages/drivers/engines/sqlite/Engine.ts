@@ -280,12 +280,21 @@ export class SQLiteEngine extends SQLEngine<SqliteDb, SQLiteEngineOptions> {
           // Cacheable path: borrow from the per-connection LRU. The
           // statement stays cached, no finalize.
           const stmt = this.__getOrPrepare(client, query.sql);
-          if (_isSelect(query.sql)) {
-            const rows = stmt.all(args) as R[];
-            resolve({ data: rows, count: rows.length });
-          } else {
-            const r = stmt.run(args);
-            resolve({ data: [], count: r.changes });
+          try {
+            if (_isSelect(query.sql)) {
+              const rows = stmt.all(args) as R[];
+              resolve({ data: rows, count: rows.length });
+            } else {
+              const r = stmt.run(args);
+              resolve({ data: [], count: r.changes });
+            }
+          } catch (e) {
+            // SQLite keeps a statement that met a lock open for a retry, and
+            // `@db/sqlite` does not reset it: no transaction could end or
+            // start on this connection again.
+            this.__preparedCache.get(client)?.delete(query.sql);
+            _finalizeQuietly(stmt);
+            throw e;
           }
           return;
         }
@@ -356,9 +365,23 @@ export class SQLiteEngine extends SQLEngine<SqliteDb, SQLiteEngineOptions> {
     client.exec('BEGIN');
   }
 
-  /** Issues `COMMIT` on the single shared handle. */
+  /**
+   * Issues `COMMIT` on the single shared handle. SQLite leaves the
+   * transaction open when that fails (another connection is reading, or a
+   * deferred foreign key is broken), and later writes would vanish into it,
+   * so a failed commit is rolled back.
+   */
   protected _commitTransaction(client: SqliteDb): void {
-    client.exec('COMMIT');
+    try {
+      client.exec('COMMIT');
+    } catch (e) {
+      try {
+        client.exec('ROLLBACK');
+      } catch {
+        // SQLite already rolled back; the commit's own error is reported.
+      }
+      throw e;
+    }
   }
 
   /** Issues `ROLLBACK` on the single shared handle. */
