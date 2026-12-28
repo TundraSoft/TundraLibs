@@ -65,7 +65,6 @@ export type GuardianMetaData = {
    */
   schemaEmit?: {
     openAPI?: () => Record<string, unknown>;
-    jsonSchema?: () => Record<string, unknown>;
     markdown?: () => string;
   };
 } & Record<string, unknown>;

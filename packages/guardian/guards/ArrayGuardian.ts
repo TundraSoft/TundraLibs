@@ -9,7 +9,11 @@
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
-import { gateAsyncStepResult, typeMessage } from '../helpers/mod.ts';
+import {
+  gateAsyncStepResult,
+  mergeLimits,
+  typeMessage,
+} from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { NumberGuardian } from './NumberGuardian.ts';
 import { StringGuardian } from './StringGuardian.ts';
@@ -197,7 +201,7 @@ export class ArrayGuardian<T = unknown> extends BaseGuardian<Array<T>> {
    * ```
    */
   length(length: number, message?: string): this {
-    return this.process(
+    const result = this.process(
       (value: Array<T>) => {
         if (value.length !== length) {
           throw new GuardianError(
@@ -213,6 +217,11 @@ export class ArrayGuardian<T = unknown> extends BaseGuardian<Array<T>> {
         return value;
       },
     ) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      minItems: length,
+      maxItems: length,
+    });
+    return result;
   }
 
   /**
@@ -250,10 +259,7 @@ export class ArrayGuardian<T = unknown> extends BaseGuardian<Array<T>> {
         return value;
       },
     ) as this;
-
-    // Store constraint for OpenAPI generation
-    result._metaData ??= {};
-    result._metaData.minItems = minLength;
+    result._metaData = mergeLimits(result._metaData, { minItems: minLength });
     return result;
   }
 
@@ -292,10 +298,7 @@ export class ArrayGuardian<T = unknown> extends BaseGuardian<Array<T>> {
         return value;
       },
     ) as this;
-
-    // Store constraint for OpenAPI generation
-    result._metaData ??= {};
-    result._metaData.maxItems = maxLength;
+    result._metaData = mergeLimits(result._metaData, { maxItems: maxLength });
     return result;
   }
 

@@ -9,7 +9,7 @@
 
 import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
-import { withTypeMessage } from '../helpers/mod.ts';
+import { isLazySchema, markNullable, withTypeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { StringGuardian } from './StringGuardian.ts';
 
@@ -332,7 +332,18 @@ export class UnknownGuardian<T = unknown> extends BaseGuardian<T> {
     // (so it survives `_cloneWith`); use it and layer the current doc
     // metadata (title / description set via `.describe()`) on top.
     const emit = this._metaData?.schemaEmit?.openAPI;
-    if (emit) return { ...emit(), ...this.__docMetaSchema() };
+    if (emit) {
+      let schema = emit();
+      const doc = this.__docMetaSchema();
+      const nullable = this._metaData?.isNullable;
+      // The wrapper keeps both off a definition other places share.
+      if (isLazySchema(schema) && (nullable || Object.keys(doc).length > 0)) {
+        schema = { allOf: [schema] };
+      }
+      if (nullable) markNullable(schema);
+      // Assigned, not spread: a copy would lose the `lazy()` mark.
+      return Object.assign(schema, doc);
+    }
 
     // Unknown type - return empty schema to allow anything
     // Don't call super.toOpenAPI() as we don't want type: 'unknown'
@@ -351,18 +362,6 @@ export class UnknownGuardian<T = unknown> extends BaseGuardian<T> {
     }
 
     return schema;
-  }
-
-  /**
-   * Emits the structural schema recorded by `Guardian.intersection` /
-   * `.instanceof` / `.never` / `.preprocess`, with `.describe()`
-   * metadata layered on top. Falls back to the base emit — an
-   * unconstrained schema — when no override was recorded.
-   */
-  override toJSONSchema(): Record<string, unknown> {
-    const emit = this._metaData?.schemaEmit?.jsonSchema;
-    if (emit) return { ...emit(), ...this.__docMetaSchema() };
-    return super.toJSONSchema();
   }
 
   /**

@@ -11,7 +11,7 @@ import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
 import { coerceNumber } from '../helpers/coerce.ts';
 import { gateAsyncStepResult } from '../helpers/thenable.ts';
-import { typeMessage, withTypeMessage } from '../helpers/mod.ts';
+import { mergeLimits, typeMessage, withTypeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 import { DateGuardian } from './DateGuardian.ts';
 import { StringGuardian } from './StringGuardian.ts';
@@ -191,10 +191,7 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-
-    // Store constraint for OpenAPI generation
-    result._metaData ??= {};
-    result._metaData.minimum = value;
+    result._metaData = mergeLimits(result._metaData, { minimum: value });
     return result;
   }
 
@@ -228,10 +225,7 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-
-    // Store constraint for OpenAPI generation
-    result._metaData ??= {};
-    result._metaData.maximum = value;
+    result._metaData = mergeLimits(result._metaData, { maximum: value });
     return result;
   }
 
@@ -267,11 +261,10 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-
-    // Store constraints for OpenAPI generation
-    result._metaData ??= {};
-    result._metaData.minimum = min;
-    result._metaData.maximum = max;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: min,
+      maximum: max,
+    });
     return result;
   }
 
@@ -301,11 +294,7 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-
-    // Store constraint for OpenAPI generation
-    result._metaData ??= {};
-    result._metaData.minimum = 0;
-    result._metaData.exclusiveMinimum = true;
+    result._metaData = mergeLimits(result._metaData, { exclusiveMinimum: 0 });
     return result;
   }
 
@@ -317,7 +306,7 @@ export class NumberGuardian extends BaseGuardian<number> {
    * @throws {GuardianError} If number is zero or positive
    */
   negative(errorMessage?: string): this {
-    return this.process((num: number) => {
+    const result = this.process((num: number) => {
       if (num >= 0) {
         throw new GuardianError(
           errorMessage || 'Number must be negative (< 0)',
@@ -331,6 +320,8 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, { exclusiveMaximum: 0 });
+    return result;
   }
 
   //#endregion
@@ -400,7 +391,7 @@ export class NumberGuardian extends BaseGuardian<number> {
    * @throws {GuardianError} If number is not within safe integer range
    */
   safeInteger(errorMessage?: string): this {
-    return this.process((num: number) => {
+    const result = this.process((num: number) => {
       if (!Number.isSafeInteger(num)) {
         throw new GuardianError(
           errorMessage ||
@@ -416,6 +407,12 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: Number.MIN_SAFE_INTEGER,
+      maximum: Number.MAX_SAFE_INTEGER,
+      integer: true,
+    });
+    return result;
   }
 
   /**
@@ -468,10 +465,7 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-    // Attach the multipleOf hint to the new instance, not the source —
-    // see `integer()` for the rationale.
-    result._metaData ??= {};
-    result._metaData.multipleOf = divisor;
+    result._metaData = mergeLimits(result._metaData, { multipleOf: divisor });
     return result;
   }
 
@@ -505,7 +499,7 @@ export class NumberGuardian extends BaseGuardian<number> {
    * @returns A new NumberGuardian with the validation applied (the receiver is never mutated)
    */
   even(errorMessage?: string): this {
-    return this.process((num: number) => {
+    const result = this.process((num: number) => {
       if (!Number.isInteger(num) || num % 2 !== 0) {
         throw new GuardianError(
           errorMessage || 'Number must be even',
@@ -519,6 +513,8 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, { multipleOf: 2 });
+    return result;
   }
 
   /**
@@ -604,7 +600,7 @@ export class NumberGuardian extends BaseGuardian<number> {
    * @returns A new NumberGuardian with the validation applied (the receiver is never mutated)
    */
   validPort(errorMessage?: string): this {
-    return this.process((num: number) => {
+    const result = this.process((num: number) => {
       if (!Number.isInteger(num) || num < 0 || num > 65535) {
         throw new GuardianError(
           errorMessage || 'Number must be a valid port (0-65535)',
@@ -618,6 +614,12 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: 0,
+      maximum: 65535,
+      integer: true,
+    });
+    return result;
   }
 
   /**
@@ -627,7 +629,7 @@ export class NumberGuardian extends BaseGuardian<number> {
    * @returns A new NumberGuardian with the validation applied (the receiver is never mutated)
    */
   timestamp(errorMessage?: string): this {
-    return this.process((num: number) => {
+    const result = this.process((num: number) => {
       if (!Number.isInteger(num) || num < 0) {
         throw new GuardianError(
           errorMessage ||
@@ -657,6 +659,12 @@ export class NumberGuardian extends BaseGuardian<number> {
 
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: 0,
+      maximum: 8.64e15,
+      integer: true,
+    });
+    return result;
   }
 
   /**
@@ -691,7 +699,11 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-    result._metaData ??= {};
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: 0,
+      maximum: MAX_SECONDS,
+      multipleOf: 1,
+    });
     result._metaData.format = 'unix-seconds';
     return result;
   }
@@ -735,7 +747,11 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-    result._metaData ??= {};
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: MIN_MILLIS,
+      maximum: MAX_MILLIS,
+      multipleOf: 1,
+    });
     result._metaData.format = 'unix-millis';
     return result;
   }
@@ -881,7 +897,7 @@ export class NumberGuardian extends BaseGuardian<number> {
     inclusive = true,
     errorMessage?: string,
   ): this {
-    return this.process((num: number) => {
+    const result = this.process((num: number) => {
       const withinBounds = inclusive
         ? (num >= min && num <= max)
         : (num > min && num < max);
@@ -905,6 +921,13 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(
+      result._metaData,
+      inclusive
+        ? { minimum: min, maximum: max }
+        : { exclusiveMinimum: min, exclusiveMaximum: max },
+    );
+    return result;
   }
 
   /**
@@ -914,7 +937,7 @@ export class NumberGuardian extends BaseGuardian<number> {
    * @returns A new NumberGuardian with the validation applied (the receiver is never mutated)
    */
   latitude(errorMessage?: string): this {
-    return this.process((num: number) => {
+    const result = this.process((num: number) => {
       if (num < -90 || num > 90) {
         throw new GuardianError(
           errorMessage || 'Number must be a valid latitude (-90 to 90)',
@@ -928,6 +951,11 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: -90,
+      maximum: 90,
+    });
+    return result;
   }
 
   /**
@@ -937,7 +965,7 @@ export class NumberGuardian extends BaseGuardian<number> {
    * @returns A new NumberGuardian with the validation applied (the receiver is never mutated)
    */
   longitude(errorMessage?: string): this {
-    return this.process((num: number) => {
+    const result = this.process((num: number) => {
       if (num < -180 || num > 180) {
         throw new GuardianError(
           errorMessage || 'Number must be a valid longitude (-180 to 180)',
@@ -951,6 +979,11 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: -180,
+      maximum: 180,
+    });
+    return result;
   }
 
   /**
@@ -989,9 +1022,10 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-    result._metaData ??= {};
-    result._metaData.minimum = 0;
-    if (!allowOver) result._metaData.maximum = 100;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: 0,
+      maximum: max,
+    });
     return result;
   }
 
@@ -1015,9 +1049,10 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-    result._metaData ??= {};
-    result._metaData.minimum = 0;
-    result._metaData.maximum = 1;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: 0,
+      maximum: 1,
+    });
     return result;
   }
 
@@ -1057,9 +1092,11 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-    result._metaData ??= {};
-    result._metaData.minimum = min;
-    result._metaData.maximum = max;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: min,
+      maximum: max,
+      integer: true,
+    });
     return result;
   }
 
@@ -1081,9 +1118,10 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-    result._metaData ??= {};
-    result._metaData.minimum = 0;
-    result._metaData.maximum = 10000;
+    result._metaData = mergeLimits(result._metaData, {
+      minimum: 0,
+      maximum: 10000,
+    });
     return result;
   }
 
@@ -1107,9 +1145,8 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
-    result._metaData ??= {};
+    result._metaData = mergeLimits(result._metaData, { minimum: 0 });
     result._metaData.format = 'integer';
-    result._metaData.minimum = 0;
     return result;
   }
 
@@ -1192,7 +1229,7 @@ export class NumberGuardian extends BaseGuardian<number> {
     if (divisors.length === 0) {
       throw new Error('evenlyDivisible requires at least one divisor');
     }
-    return this.process((num: number) => {
+    const result = this.process((num: number) => {
       for (const d of divisors) {
         if (d === 0 || num % d !== 0) {
           throw new GuardianError(
@@ -1211,6 +1248,13 @@ export class NumberGuardian extends BaseGuardian<number> {
       }
       return num;
     }) as this;
+    for (const d of divisors) {
+      // A float divisor is tested with `%`, which no schema reproduces.
+      if (Number.isInteger(d)) {
+        result._metaData = mergeLimits(result._metaData, { multipleOf: d });
+      }
+    }
+    return result;
   }
 
   //#endregion

@@ -780,10 +780,9 @@ export class Guardian {
    * sees the final schema value even though the binding wasn't
    * assigned yet at the moment `lazy(() => ...)` was constructed.
    *
-   * Schema emit handles self-recursion by inlining a JSON-Schema
-   * `{ $ref: '#' }` placeholder on the second visit — see
-   * {@link LazyGuardian.toJSONSchema}. Set a title via `.describe(...)`
-   * if you want a more readable identifier in generated docs.
+   * `toJSONSchema()` defines a recursive schema under `$defs`, named after
+   * the resolved guardian's `title` — set it with `.describe(...)` there.
+   * See {@link LazyGuardian.toOpenAPI} for what `toOpenAPI()` emits.
    *
    * @template T - The output type of the resolved guardian.
    * @throws {GuardianError} When `metaData` sets `requiredMessage` or
@@ -899,20 +898,6 @@ export class Guardian {
       ...nextMetaData,
       schemaEmit: {
         openAPI: () => ({ allOf: [a.toOpenAPI(), b.toOpenAPI()] }),
-        jsonSchema: () => ({
-          $schema: 'https://json-schema.org/draft/2020-12/schema',
-          allOf: [
-            // Strip the inner `$schema` headers — only the outermost has one.
-            (() => {
-              const { $schema: _drop, ...rest } = a.toJSONSchema();
-              return rest;
-            })(),
-            (() => {
-              const { $schema: _drop, ...rest } = b.toJSONSchema();
-              return rest;
-            })(),
-          ],
-        }),
       },
     });
     return guard;
@@ -1032,7 +1017,6 @@ export class Guardian {
       ...nextMetaData,
       schemaEmit: {
         openAPI: () => schema.toOpenAPI(),
-        jsonSchema: () => schema.toJSONSchema(),
         markdown: () => schema.toMarkdown(),
       },
     });
@@ -1158,11 +1142,6 @@ export class Guardian {
       ...metaData,
       schemaEmit: {
         openAPI: () => ({ type: 'object', className }),
-        jsonSchema: () => ({
-          $schema: 'https://json-schema.org/draft/2020-12/schema',
-          type: 'object',
-          className,
-        }),
       },
     });
     return guard;
@@ -1208,10 +1187,6 @@ export class Guardian {
       ...metaData,
       schemaEmit: {
         openAPI: () => ({ not: {} }),
-        jsonSchema: () => ({
-          $schema: 'https://json-schema.org/draft/2020-12/schema',
-          not: {},
-        }),
       },
     });
     return guard;
