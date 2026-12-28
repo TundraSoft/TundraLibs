@@ -470,16 +470,18 @@ or fails:
   those it returns.
 - **Call it before the transaction's other reads.** On SQLite in WAL mode
   it fails with "database is locked" when another connection wrote after
-  the transaction's first read. On MariaDB and MySQL a later `find` in the
-  transaction can still show the older value, so use the rows
-  `findAndLock` returned.
+  the transaction's first read. MariaDB 11.8 does the same with "Record has
+  changed since last read", because `innodb_snapshot_isolation` is on by
+  default there. It undoes the transaction, so run it again. On MariaDB and
+  MySQL a later `find` in the transaction can still show the older value,
+  so use the rows `findAndLock` returned.
 
 **Waiting.** On Postgres, set a limit on the wait with
 `tx.raw("SET LOCAL lock_timeout = '5s'")` before the call. The waiter then
 gets `LOCK_TIMEOUT`. The waiter's own transaction limit also ends the
 wait, with `QUERY_TIMEOUT` on MariaDB and MySQL and `CONNECTION_LOST` on
-Postgres. On Node.js always set `lock_timeout` for Postgres: a statement
-cut off by the transaction limit does not return there.
+Postgres. On Node.js and Bun always set `lock_timeout` for Postgres: a
+statement cut off by the transaction limit may not return there.
 
 **Deadlocks.** Two transactions that lock the same rows in opposite order
 wait for each other. The server ends one of them with `DEADLOCK`: run

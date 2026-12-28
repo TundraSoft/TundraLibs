@@ -15,7 +15,7 @@ import {
   it,
 } from '@tundralibs/compat/test';
 import { makeTempDir, removeDir } from '@tundralibs/compat/file';
-import { isNode } from '@tundralibs/compat/runtime';
+import { isBun, isNode } from '@tundralibs/compat/runtime';
 import * as asserts from '@std/asserts';
 import { envArgs } from '@tundralibs/utils';
 import '@tundralibs/norm/engines/sqlite';
@@ -323,7 +323,13 @@ for (const [i, fx] of FIXTURES.entries()) {
         await twenty(() => add(db, 'findAndLock'));
         asserts.assertEquals(await balance(db), 20);
         await db.repo('Accounts').update({ Balance: 0 }, { '@Id': 1 });
-        await twenty(() => add(db, 'find'));
+        // MariaDB 11.8 refuses a stale update; MariaDB 11.4 and MySQL lose it.
+        await twenty(() =>
+          add(db, 'find').catch((e) => {
+            asserts.assertEquals(dialect, 'maria');
+            asserts.assertEquals(engineCode(e), 'QUERY_EXECUTION_FAILED');
+          })
+        );
         asserts.assertLess((await balance(db))!, 20);
         return;
       }
@@ -591,6 +597,24 @@ for (const [i, fx] of FIXTURES.entries()) {
     });
 
     if (!sqlite) {
+      it('never returns an older value after an earlier read', async () => {
+        const db = live();
+        if (db === undefined) return;
+        const read = db.transaction(async (tx) => {
+          const accounts = tx.repo('Accounts');
+          await accounts.find({ '@Id': 1 });
+          await setBalance(1, 7);
+          return (await accounts.findAndLock({ '@Id': 1 })).data[0]!.Balance;
+        });
+        // MariaDB 11.8 refuses the call instead.
+        const outcome = await read.catch(engineCode);
+        asserts.assert(
+          outcome === 7 ||
+            (dialect === 'maria' && outcome === 'QUERY_EXECUTION_FAILED'),
+          `got ${outcome}`,
+        );
+      });
+
       it('two calls for the same rows do not deadlock', async () => {
         const db = live();
         if (db === undefined) return;
@@ -646,9 +670,10 @@ for (const [i, fx] of FIXTURES.entries()) {
         await db.transaction(async (tx) => {
           await tx.repo('Accounts').findAndLock({ '@Id': 1 });
           asserts.assertEquals(await wait(30, setting), 'LOCK_TIMEOUT');
-          // Not on Node with Postgres: compat's socket there never settles
-          // a read that closing it cut off, so the statement hangs.
-          if (isNode && dialect === 'postgres') return;
+          // Not on Node and Bun with Postgres: compat's socket there may
+          // never settle a read that closing it cut off, so the statement
+          // hangs.
+          if ((isNode || isBun) && dialect === 'postgres') return;
           asserts.assertEquals(
             await wait(1),
             dialect === 'postgres' ? 'CONNECTION_LOST' : 'QUERY_TIMEOUT',
