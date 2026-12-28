@@ -7,7 +7,7 @@
 
 import { OqlError } from '../../../errors/mod.ts';
 import type { Query, TableType } from '../../../types/mod.ts';
-import { assertSelectQuery } from '../DML/mod.ts';
+import { assertNestedSelect } from '../DML/mod.ts';
 import { validateIdentifierName } from './common.ts';
 
 const CREATE_VIEW_PROPS = new Set([
@@ -149,7 +149,7 @@ export const assertCreateView: (
     throw new TypeError('Invalid CREATE_VIEW query: query is required');
   }
   try {
-    assertSelectQuery(query.query);
+    assertNestedSelect(query.query);
   } catch (error) {
     if (error instanceof OqlError) throw error;
     throw new TypeError(
@@ -268,7 +268,7 @@ export const assertAlterView: (
 
   if ('query' in query && query.query !== undefined) {
     try {
-      assertSelectQuery(query.query);
+      assertNestedSelect(query.query);
     } catch (error) {
       if (error instanceof OqlError) throw error;
       throw new TypeError(

@@ -183,6 +183,24 @@ describe('oql.asserts.Query.DDL.View', () => {
       );
     });
 
+    it('invalid: query locks rows with forUpdate', () => {
+      asserts.assertThrows(
+        () =>
+          assertCreateView({
+            type: 'CREATE_VIEW',
+            view: 'v',
+            query: { ...validSelect, forUpdate: true },
+          }),
+        TypeError,
+        "'forUpdate' is only valid on a SELECT run on its own",
+      );
+      assertCreateView({
+        type: 'CREATE_VIEW',
+        view: 'v',
+        query: { ...validSelect, forUpdate: false },
+      });
+    });
+
     it('invalid: non-boolean materialized', () => {
       asserts.assertThrows(
         () =>
@@ -444,6 +462,19 @@ describe('oql.asserts.Query.DDL.View', () => {
           }),
         TypeError,
         'must be a valid SELECT query',
+      );
+    });
+
+    it('invalid: query locks rows with forUpdate', () => {
+      asserts.assertThrows(
+        () =>
+          assertAlterView({
+            type: 'ALTER_VIEW',
+            view: 'v',
+            query: { ...validSelect, forUpdate: true },
+          }),
+        TypeError,
+        "'forUpdate' is only valid on a SELECT run on its own",
       );
     });
 
