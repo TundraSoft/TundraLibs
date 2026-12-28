@@ -20,6 +20,7 @@
  * - HASH/ENCRYPT/DECRYPT: passthrough — the value is emitted as-is. SQLite
  *   has no built-in crypto; callers must hash/encrypt client-side.
  * - RETURNING: only emitted on INSERT/UPSERT, never on UPDATE/DELETE.
+ * - `forUpdate`: throws. SQLite has no row locks.
  *
  * @module translator/SQLiteTranslator
  */
@@ -168,6 +169,25 @@ export class SQLiteTranslator extends AbstractTranslator {
    * number of rows returned."
    */
   protected override readonly _offsetOnlyLimit: string | null = '-1';
+
+  /**
+   * Refuses `forUpdate`: SQLite has no row lock, and leaving the flag out
+   * would return rows another writer can still change.
+   *
+   * @throws {@link DialectUnsupportedError} When `q.forUpdate` is set.
+   */
+  protected override _buildSelect(
+    q: Query<'SELECT'>,
+    params: Parameters,
+  ): string {
+    if (q.forUpdate === true) {
+      throw new DialectUnsupportedError(
+        this.Dialect,
+        `SELECT with 'forUpdate' (SQLite has no row locks: a write in the transaction locks the whole database)`,
+      );
+    }
+    return super._buildSelect(q, params);
+  }
 
   /**
    * SQLite expression emitters. `HASH` / `ENCRYPT` / `DECRYPT` are

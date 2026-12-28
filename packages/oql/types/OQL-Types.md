@@ -169,6 +169,9 @@ preamble (`table`, optional `schema`, and `columns: Array<keyof PT>`).
   orderBy?: Record<ColumnIdentifier, 'ASC' | 'DESC'>;
   limit?: number;
   offset?: number;
+  // FOR UPDATE: locks the returned rows until the transaction ends.
+  // Rejected with joins, aggregates or distinct; SQLite and MongoDB throw.
+  forUpdate?: boolean;
 }
 ```
 

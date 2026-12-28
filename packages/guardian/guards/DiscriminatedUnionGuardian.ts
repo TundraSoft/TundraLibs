@@ -275,29 +275,25 @@ export class DiscriminatedUnionGuardian<
         const raw = String(value).replace(/\W/g, '_');
         name = raw && !defs[raw] ? raw : `Branch_${counter}`;
         counter++;
-        // Strip the inner $schema header — only the outermost schema
-        // needs it; nested $defs entries shouldn't carry it.
-        const branchSchema = branch.toJSONSchema();
-        const { $schema: _drop, ...inner } = branchSchema;
-        defs[name] = inner;
+        // Still 3.0: the whole document is converted once, below.
+        defs[name] = branch.toOpenAPI();
         memberRef.set(branch, name);
       }
       mapping[String(value)] = `#/$defs/${name}`;
     }
 
-    const out: Record<string, unknown> = {
-      $schema: 'https://json-schema.org/draft/2020-12/schema',
+    const out = this._toJSONSchemaDocument({
       oneOf: [...memberRef.values()].map((n) => ({ $ref: `#/$defs/${n}` })),
-      discriminator: {
-        propertyName: this.__discriminator,
-        mapping,
-      },
       $defs: defs,
-    };
-    if (this._metaData?.title) out.title = this._metaData.title;
-    if (this._metaData?.description) {
-      out.description = this._metaData.description;
-    }
+      ...(this._metaData?.title && { title: this._metaData.title }),
+      ...(this._metaData?.description && {
+        description: this._metaData.description,
+      }),
+      ...(this._metaData?.isNullable && { nullable: true }),
+    });
+    // Added after: the conversion drops OpenAPI's own `discriminator`.
+    const union = (out.anyOf as Record<string, unknown>[])?.[0] ?? out;
+    union.discriminator = { propertyName: this.__discriminator, mapping };
     return out;
   }
 
@@ -328,6 +324,7 @@ export class DiscriminatedUnionGuardian<
       ...(this._metaData?.description && {
         description: this._metaData.description,
       }),
+      ...(this._metaData?.isNullable && { nullable: true }),
     };
   }
 

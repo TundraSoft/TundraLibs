@@ -72,6 +72,36 @@ const validateDistinct = (query: Record<string, unknown>): void => {
 };
 
 /**
+ * Validates the optional `forUpdate` flag. Must be a boolean. `true` locks
+ * the rows it returns, so it is refused where a returned row does not stand
+ * for one row of the base table: with `joins`, `aggregates` or `distinct`.
+ *
+ * @internal
+ */
+const validateForUpdate = (query: Record<string, unknown>): void => {
+  if (query.forUpdate === undefined) return;
+  if (typeof query.forUpdate !== 'boolean') {
+    throw new TypeError(
+      `Invalid SELECT query: 'forUpdate' must be a boolean if provided, got ${typeof query
+        .forUpdate}`,
+    );
+  }
+  if (!query.forUpdate) return;
+  const clause = query.joins !== undefined
+    ? 'joins'
+    : query.aggregates !== undefined
+    ? 'aggregates'
+    : query.distinct
+    ? 'distinct'
+    : undefined;
+  if (clause !== undefined) {
+    throw new TypeError(
+      `Invalid SELECT query: 'forUpdate' cannot be combined with '${clause}' — it locks the rows of one table, each returned as it is`,
+    );
+  }
+};
+
+/**
  * Validates `query.aggregates` and pushes the resulting `@key` aggregate
  * keys into `availableKeys` (the projection-resolution scope).
  *
@@ -405,7 +435,8 @@ const validateOrderBy = (
 /**
  * Asserts a value is a valid `SELECT` query. Required: `type`, `table`,
  * `columns`, `projection`. Optional: `schema`, `distinct`, `aggregates`,
- * `expressions`, `joins`, `where`, `having`, `orderBy`, `limit`, `offset`.
+ * `expressions`, `joins`, `where`, `having`, `orderBy`, `limit`, `offset`,
+ * `forUpdate`.
  *
  * Scoping rules enforced here:
  * - `projection` keys must resolve to a column, expression, aggregate, or
@@ -418,6 +449,7 @@ const validateOrderBy = (
  *   (`@Alias.@col`, projected or not, but projected under `distinct`), or
  *   declared base columns (unprojected only without `distinct` or a
  *   GROUP BY).
+ * - `forUpdate: true` takes no `joins`, `aggregates` or `distinct`.
  */
 export const assertSelectQuery: <
   PT extends TableType = TableType,
@@ -476,6 +508,7 @@ export const assertSelectQuery: <
   const projectionKeys = validateProjection(query, availableKeys);
 
   validateDistinct(query);
+  validateForUpdate(query);
 
   if (query.where !== undefined) {
     const whereAllowedKeys = columnList.concat(
@@ -592,6 +625,23 @@ export const assertSelectQuery: <
         `Invalid SELECT query: '${prop}' is no longer supported. See migration guide.`,
       );
     }
+  }
+};
+
+/**
+ * {@link assertSelectQuery} for a SELECT inside another statement (a view
+ * body, the source of an `INSERT_FROM_QUERY`), which cannot lock rows.
+ */
+export const assertNestedSelect: (
+  x: unknown,
+) => asserts x is Query<'SELECT', TableType, Record<string, TableType>> = (
+  x: unknown,
+): asserts x is Query<'SELECT', TableType, Record<string, TableType>> => {
+  assertSelectQuery(x);
+  if (x.forUpdate) {
+    throw new TypeError(
+      `Invalid SELECT query: 'forUpdate' is only valid on a SELECT run on its own, not inside another statement`,
+    );
   }
 };
 

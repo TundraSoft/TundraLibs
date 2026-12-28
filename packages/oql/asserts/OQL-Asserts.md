@@ -135,6 +135,7 @@ const valid = isSelect(query); // Returns boolean
 - `limit`, if provided, must be a **positive integer** (`>= 1`; `0` is rejected).
 - `offset`, if provided, must be a **non-negative integer** (`>= 0`).
 - `distinct`, if provided, must be a boolean. `distinct: true` is rejected when combined with `aggregates` or a join-alias projection (`JSON_ROW` auto-expand) — the automatic GROUP BY those trigger already deduplicates rows.
+- `forUpdate`, if provided, must be a boolean. `forUpdate: true` is rejected with `joins`, `aggregates` or `distinct: true`, and on the SELECT inside a `CREATE_VIEW`, `ALTER_VIEW` or `INSERT_FROM_QUERY`.
 
 ### INSERT Query
 

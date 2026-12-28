@@ -380,7 +380,7 @@ CategorySchema.parse({
 });
 ```
 
-The `BaseGuardian<Category>` annotation is needed so the recursive type checks — TypeScript can't infer a self-referencing type from the literal alone. Schema emit produces `{ $ref: '#' }` on the recursive visit, so `.toJSONSchema()` and `.toOpenAPI()` stay finite.
+The `BaseGuardian<Category>` annotation is needed so the recursive type checks — TypeScript can't infer a self-referencing type from the literal alone. `.toJSONSchema()` defines the recursive schema under `$defs`. `.toOpenAPI()` emits `{ $ref: '#' }` on the recursive visit, which is only right when the recursive schema is the whole fragment.
 
 A `lazy()`-wrapped guardian carries its resolved schema's async-ness up to its parent container, so an async step behind `lazy()` is treated like any other async chain: `parse()` refuses with the "use `parseAsync()`" error and `parseAsync()` awaits and enforces it (rather than silently passing a pending `Promise` through).
 

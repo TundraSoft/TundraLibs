@@ -29,7 +29,7 @@ import {
   assertSchemaName,
   assertTableName,
 } from '../common.ts';
-import { assertSelectQuery } from './select.ts';
+import { assertNestedSelect } from './select.ts';
 
 /**
  * Asserts a value is a valid `INSERT_FROM_QUERY` (insert-from-select) query:
@@ -65,7 +65,7 @@ export const assertInsertFromQuery: <PT extends TableType = TableType>(
   }
 
   try {
-    assertSelectQuery(query.query);
+    assertNestedSelect(query.query);
   } catch (error) {
     if (error instanceof OqlError) throw error;
     throw new TypeError(
@@ -75,7 +75,7 @@ export const assertInsertFromQuery: <PT extends TableType = TableType>(
     );
   }
 
-  // Belt-and-braces: assertSelectQuery should have caught a missing projection
+  // Belt-and-braces: assertNestedSelect should have caught a missing projection
   // already, but check before we read its keys.
   const projection = (query.query as { projection?: unknown }).projection;
   if (typeof projection !== 'object' || projection === null) {

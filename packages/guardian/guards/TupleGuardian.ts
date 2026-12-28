@@ -347,10 +347,9 @@ export class TupleGuardian<
   }
 
   /**
-   * OpenAPI 3 / JSON Schema Draft 7 tuple form: `items` is an array
-   * of per-position schemas, with `additionalItems: false` to pin
-   * the length. Used by the OpenAPI emit path; the JSON Schema
-   * 2020-12 path overrides this to `prefixItems` instead.
+   * OpenAPI 3.0 tuple form: `items` is an array of per-position schemas,
+   * with `additionalItems: false` to pin the length. `toJSONSchema()`
+   * rewrites both to the 2020-12 keywords.
    */
   override toOpenAPI(): Record<string, unknown> {
     const base = super.toOpenAPI();
@@ -362,30 +361,6 @@ export class TupleGuardian<
       // With variadic rest, trailing items follow `__rest`'s schema;
       // otherwise the tuple is length-pinned.
       additionalItems: hasRest ? this.__rest!.toOpenAPI() : false,
-      minItems: this.__guardians.length,
-      ...(hasRest ? {} : { maxItems: this.__guardians.length }),
-    };
-  }
-
-  /**
-   * JSON Schema 2020-12 tuple form: `prefixItems` for the positional
-   * schemas + `items: false` to forbid trailing elements. This is
-   * the modern keyword; Draft 7's `items: [array]` overload is
-   * deprecated in 2020-12 in favour of separating the two cases.
-   */
-  override toJSONSchema(): Record<string, unknown> {
-    const base = super.toJSONSchema();
-    // Strip the Draft 7-shaped tuple keywords that `toOpenAPI()`
-    // produced — we replace them with the 2020-12 equivalents.
-    const { items: _items, additionalItems: _addl, ...rest } = base;
-    const hasRest = this.__rest !== undefined;
-    return {
-      ...rest,
-      type: 'array',
-      prefixItems: this.__guardians.map((g) => g.toJSONSchema()),
-      // 2020-12 `items` describes the variadic tail (or `false` for
-      // a fixed-length tuple).
-      items: hasRest ? this.__rest!.toJSONSchema() : false,
       minItems: this.__guardians.length,
       ...(hasRest ? {} : { maxItems: this.__guardians.length }),
     };

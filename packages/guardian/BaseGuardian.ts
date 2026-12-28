@@ -11,9 +11,11 @@ import { GuardianError } from './errors/Base.ts';
 import {
   equals,
   gateAsyncStepResult,
+  hoistLazy,
   isAdoptableThenable,
   isIn,
   isNotIn,
+  mapSchemas,
   notEquals,
   refuseTypeMessages,
   test,
@@ -1830,10 +1832,10 @@ export abstract class BaseGuardian<T> {
    * header.
    *
    * Note on what carries over:
-   * - Static constraints (`minLength`, `pattern`, `minimum`,
-   *   `enum`, `format`, `additionalProperties`, etc.) are emitted
-   *   faithfully — downstream validators (AJV, Pydantic, rjsf)
-   *   enforce them the same way Guardian does.
+   * - Bounds, sizes and multiples are emitted where a keyword states
+   *   them exactly, the tightest one when rules combine. Others, such
+   *   as a regex with the `i`, `m`, `s` or `v` flag, are omitted. A
+   *   rule chained before a transform is still emitted.
    * - **Procedural validation** (`.refine()`, `.test()`, custom
    *   predicates) is NOT expressible in JSON Schema and is omitted.
    *   The runtime Guardian remains stricter than the emitted schema.
@@ -1865,7 +1867,7 @@ export abstract class BaseGuardian<T> {
    * //   $schema: 'https://json-schema.org/draft/2020-12/schema',
    * //   type: 'object',
    * //   properties: {
-   * //     id:   { type: 'integer', minimum: 1 },
+   * //     id:   { type: 'integer', exclusiveMinimum: 0 },
    * //     name: { type: 'string', minLength: 1 },
    * //   },
    * //   required: ['id', 'name'],
@@ -1874,14 +1876,25 @@ export abstract class BaseGuardian<T> {
    * ```
    */
   toJSONSchema(): Record<string, unknown> {
-    const schema = this.toOpenAPI();
-    const adapted = adaptOpenAPIToJSONSchema2020(schema) as Record<
-      string,
-      unknown
-    >;
+    return this._toJSONSchemaDocument(this.toOpenAPI());
+  }
+
+  /**
+   * Turn a whole OpenAPI fragment into a JSON Schema 2020-12 document.
+   *
+   * @internal
+   */
+  protected _toJSONSchemaDocument(
+    openapi: Record<string, unknown>,
+  ): Record<string, unknown> {
+    // `$defs` is adapted apart, so a `null` union at the root cannot take it.
+    const { $defs, ...root } = hoistLazy(openapi);
     return {
       $schema: 'https://json-schema.org/draft/2020-12/schema',
-      ...adapted,
+      ...adaptOpenAPIToJSONSchema2020(root) as Record<string, unknown>,
+      ...($defs === undefined
+        ? {}
+        : adaptOpenAPIToJSONSchema2020({ $defs }) as Record<string, unknown>),
     };
   }
 
@@ -1890,16 +1903,14 @@ export abstract class BaseGuardian<T> {
 
 /**
  * Recursively rewrites an OpenAPI 3.0 schema fragment into JSON Schema
- * 2020-12 vocabulary. Walks the object tree, fixing up the small set
- * of incompatibilities — see the JSDoc on `toJSONSchema` for the
+ * 2020-12 vocabulary. Visits only the places a schema can be — names and
+ * data are copied untouched — fixing up the small set of
+ * incompatibilities — see the JSDoc on `toJSONSchema` for the
  * carryover contract.
  *
  * @internal
  */
 function adaptOpenAPIToJSONSchema2020(node: unknown): unknown {
-  if (Array.isArray(node)) {
-    return node.map(adaptOpenAPIToJSONSchema2020);
-  }
   if (node === null || typeof node !== 'object') return node;
 
   const src = node as Record<string, unknown>;
@@ -1909,16 +1920,19 @@ function adaptOpenAPIToJSONSchema2020(node: unknown): unknown {
     if (!_jsonSchemaKeepsKey(key, src)) continue;
     if (key === 'example' && src.examples === undefined) {
       out.examples = [value];
-      continue;
+    } else {
+      out[key] = mapSchemas(key, value, adaptOpenAPIToJSONSchema2020);
     }
-    out[key] = adaptOpenAPIToJSONSchema2020(value);
   }
 
   _applyIntegerFix(src, out);
-  _applyNullableFix(src, out);
+  _applyExclusiveFix(out, 'exclusiveMinimum', 'minimum');
+  _applyExclusiveFix(out, 'exclusiveMaximum', 'maximum');
   _applyConstFix(src, out);
+  _applyTupleFix(out);
 
-  return out;
+  // Last: it may wrap the finished schema.
+  return _applyNullableFix(src, out);
 }
 
 /**
@@ -1981,21 +1995,62 @@ function _applyIntegerFix(
 }
 
 /**
- * Rewrite OpenAPI 3.0's `nullable: true` into JSON Schema's
- * `type: [originalType, 'null']` union. If `type` is already a
- * union (an array), append `'null'`.
+ * OpenAPI 3.0 marks a bound exclusive with a boolean; in 2020-12
+ * `exclusiveMinimum` / `exclusiveMaximum` holds the number itself.
+ *
+ * @internal
+ */
+function _applyExclusiveFix(
+  out: Record<string, unknown>,
+  exclusive: 'exclusiveMinimum' | 'exclusiveMaximum',
+  inclusive: 'minimum' | 'maximum',
+): void {
+  const flag = out[exclusive];
+  if (typeof flag !== 'boolean') return;
+  delete out[exclusive];
+  if (flag && typeof out[inclusive] === 'number') {
+    out[exclusive] = out[inclusive];
+    delete out[inclusive];
+  }
+}
+
+/**
+ * A 3.0 tuple lists its schemas in `items`; 2020-12 lists them in
+ * `prefixItems` and keeps `items` for what follows.
+ *
+ * @internal
+ */
+function _applyTupleFix(out: Record<string, unknown>): void {
+  if (!Array.isArray(out.items)) return;
+  // `prefixItems` may not be empty.
+  if (out.items.length > 0) out.prefixItems = out.items;
+  out.items = out.additionalItems;
+  delete out.additionalItems;
+}
+
+/** Keywords that can refuse `null` however `type` is widened. */
+const NULL_REFUSING_KEYS = ['const', 'allOf', 'anyOf', 'oneOf', 'not', '$ref'];
+
+/**
+ * Rewrite OpenAPI 3.0's `nullable: true`: widen `type` to take `'null'`, or
+ * where that would not be enough, offer `null` beside the whole schema.
  *
  * @internal
  */
 function _applyNullableFix(
   src: Record<string, unknown>,
   out: Record<string, unknown>,
-): void {
-  if (src.nullable !== true) return;
-  const t = out.type ?? src.type;
-  if (typeof t === 'string') {
-    out.type = [t, 'null'];
-  } else if (Array.isArray(t)) {
-    out.type = [...t as string[], 'null'];
+): Record<string, unknown> {
+  if (src.nullable !== true) return out;
+  const { type } = out;
+  // An `enum` needs no check here: a nullable one already lists `null`.
+  if (NULL_REFUSING_KEYS.some((key) => key in out)) {
+    return { anyOf: [out, { type: 'null' }] };
   }
+  if (typeof type === 'string') {
+    out.type = [type, 'null'];
+  } else if (Array.isArray(type)) {
+    out.type = [...type as string[], 'null'];
+  }
+  return out;
 }

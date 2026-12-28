@@ -35,6 +35,7 @@ immediate.
 | `authenticate` `APIKEY` / `HMAC`           | `getApiKey`                                                                                                                                                            |
 | `authenticate` `SIGNATURE`                 | `getSigningKey`                                                                                                                                                        |
 | `authenticate` `OAUTH`                     | `getAccessToken`, and `getUser` or `getPrincipal` unless `ownerLimit.tokens` is `false` — checked at construction                                                      |
+| `oauthServer`, your own sign-in server     | nine hooks of its own, passed to it and not to pact ([OAuth server](Pact-OAuthServer.md#storing-codes-and-connections))                                                |
 | HMAC / SIGNATURE middleware, nonce signed  | `claimNonce` when more than one process runs (otherwise tracked per process)                                                                                           |
 | `issueApiKey` / `revokeApiKey`             | `saveApiKey` / `revokeApiKey`                                                                                                                                          |
 | `registerSigningKey` / `revokeSigningKey`  | `saveSigningKey` / `revokeSigningKey`                                                                                                                                  |
@@ -52,20 +53,22 @@ immediate.
 
 All shapes are exported from `@tundralibs/pact/types`.
 
-| Type                    | Purpose                                                                                                                 |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `PactStoredUser`        | `id`, `status`, `passwordHash?`, `mfaSecret?`, `grants`, `metadata?`                                                    |
-| `PactStoredApiKey`      | `id`, `userId?`, `status`, `secret` (raw at this boundary), `grants`, `metadata?`                                       |
-| `PactStoredSigningKey`  | `id`, `userId?`, `status`, `publicKey` (JWK string), `algorithm`, `grants`, `metadata?`                                 |
-| `PactStoredSession`     | `id` (token sha-256), `userId`, `expiresAt`, `generation?`, `rotatedAt?`, `metadata?`                                   |
-| `PactStoredAccessToken` | `id` (token sha-256), `connectionId`, `userId`, `clientId`, `resource`, `scopes`, `expiresAt`, `grants?`, `metadata?`   |
-| `PactStoredResetToken`  | `id` (token sha-256), `userId`, `purpose` (`PASSWORD_RESET` \| `EMAIL_VERIFICATION`), `expiresAt`, `code?`, `attempts?` |
-| `PactStoredMagicLink`   | `id` (token sha-256), `identifier`, `expiresAt`, `code?`, `attempts?`, `metadata?`                                      |
-| `PactVerifiedMagicLink` | `{ identifier, metadata? }` returned by `verifyMagicLink` / `verifyMagicLinkCode`                                       |
-| `PactStoredPasskey`     | `id` (credential id), `userId`, `publicKey` (JWK string), `algorithm`, `signCount`, `rpId?`, `transports?`, `metadata?` |
-| `PactUserQuery`         | `{by:'ID'}` \| `{by:'IDENTIFIER'}` \| `{by:'OAUTH', provider, subject}`                                                 |
-| `PactCreateUserInput`   | What `createUser` receives, including the OAuth link on JIT provisioning                                                |
-| `PactPrincipal`         | What `getPrincipal` returns: `kind`, `id`, per-module bigint `grants` (keys may be tenant-scoped)                       |
+| Type                        | Purpose                                                                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PactStoredUser`            | `id`, `status`, `passwordHash?`, `mfaSecret?`, `grants`, `metadata?`                                                                           |
+| `PactStoredApiKey`          | `id`, `userId?`, `status`, `secret` (raw at this boundary), `grants`, `metadata?`                                                              |
+| `PactStoredSigningKey`      | `id`, `userId?`, `status`, `publicKey` (JWK string), `algorithm`, `grants`, `metadata?`                                                        |
+| `PactStoredSession`         | `id` (token sha-256), `userId`, `expiresAt`, `generation?`, `rotatedAt?`, `metadata?`                                                          |
+| `PactStoredAccessToken`     | `id` (token sha-256), `connectionId`, `userId`, `clientId`, `resource`, `scopes`, `expiresAt`, `grants?`, `metadata?`                          |
+| `PactStoredOAuthCode`       | `id` (code sha-256), `issuer`, `clientId`, `userId`, `redirectUri`, `resource`, `scopes`, `codeChallenge`, `refresh`, `expiresAt`, `metadata?` |
+| `PactStoredOAuthConnection` | `id`, `issuer`, `clientId`, `userId`, `resource`, `scopes`, `refreshHash`, `previousRefreshHash`, `rotatedAt`, `expiresAt`, `metadata?`        |
+| `PactStoredResetToken`      | `id` (token sha-256), `userId`, `purpose` (`PASSWORD_RESET` \| `EMAIL_VERIFICATION`), `expiresAt`, `code?`, `attempts?`                        |
+| `PactStoredMagicLink`       | `id` (token sha-256), `identifier`, `expiresAt`, `code?`, `attempts?`, `metadata?`                                                             |
+| `PactVerifiedMagicLink`     | `{ identifier, metadata? }` returned by `verifyMagicLink` / `verifyMagicLinkCode`                                                              |
+| `PactStoredPasskey`         | `id` (credential id), `userId`, `publicKey` (JWK string), `algorithm`, `signCount`, `rpId?`, `transports?`, `metadata?`                        |
+| `PactUserQuery`             | `{by:'ID'}` \| `{by:'IDENTIFIER'}` \| `{by:'OAUTH', provider, subject}`                                                                        |
+| `PactCreateUserInput`       | What `createUser` receives, including the OAuth link on JIT provisioning                                                                       |
+| `PactPrincipal`             | What `getPrincipal` returns: `kind`, `id`, per-module bigint `grants` (keys may be tenant-scoped)                                              |
 
 `grants` on stored records is the serialized form — a JSON object of module
 name to decimal bit-string, produced by `serializeGrants` and parsed by
@@ -168,13 +171,14 @@ by construction; prefix your own ids if you mint them yourself).
 Each credential kind has one correct storage treatment, and pact's boundary
 shapes assume it:
 
-| Value                            | Treatment                                        | Why                                                              |
-| -------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------- |
-| Password                         | pbkdf2 hash (pact hashes it, or `hashPassword`)  | Verification only ever compares hashes                           |
-| API-key secret                   | Encrypt at rest, app-side                        | APIKEY comparison and HMAC recomputation both need the raw bytes |
-| Signing-key public key           | Nothing — it is not secret                       | Only the client holds the private key that signs                 |
-| TOTP seed (`mfaSecret`)          | Encrypt at rest, app-side                        | TOTP computation needs the raw seed                              |
-| Session / action / access tokens | Nothing — the stored `id` is the token's sha-256 | The raw token is shown once and never stored                     |
+| Value                                         | Treatment                                        | Why                                                              |
+| --------------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------- |
+| Password                                      | pbkdf2 hash (pact hashes it, or `hashPassword`)  | Verification only ever compares hashes                           |
+| API-key secret                                | Encrypt at rest, app-side                        | APIKEY comparison and HMAC recomputation both need the raw bytes |
+| Signing-key public key                        | Nothing — it is not secret                       | Only the client holds the private key that signs                 |
+| OAuth client secret                           | sha-256, app-side, as `secretHash`               | Generated, so a plain hash is enough                             |
+| TOTP seed (`mfaSecret`)                       | Encrypt at rest, app-side                        | TOTP computation needs the raw seed                              |
+| Session / action / access tokens, OAuth codes | Nothing — the stored `id` is the token's sha-256 | The raw token is shown once and never stored                     |
 
 Hooks return raw secrets: decrypt inside `getApiKey`/`getUser`, encrypt
 inside `saveApiKey`/your enrollment write. pact never sees or owns your

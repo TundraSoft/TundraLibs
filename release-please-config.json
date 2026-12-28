@@ -172,6 +172,18 @@
         }
       ]
     },
+    "packages/modulator": {
+      "release-type": "node",
+      "component": "modulator",
+      "bump-minor-pre-major": true,
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "deno.json",
+          "jsonpath": "$.version"
+        }
+      ]
+    },
     "packages/norm": {
       "release-type": "node",
       "component": "norm",

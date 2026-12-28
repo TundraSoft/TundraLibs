@@ -208,6 +208,13 @@ export const PactErrorCodes = {
     "No user is linked to OAuth identity '${provider}:${subject}'",
 
   /**
+   * The sign-in server was asked to approve or deny a request that breaks
+   * the protocol, or to approve a scope the client did not ask for.
+   * Variables: reason (context also carries the OAuth `error` code)
+   */
+  OAUTH_REQUEST_INVALID: 'The authorization request is refused: ${reason}',
+
+  /**
    * A passkey registration ceremony failed verification. Diagnostic by
    * design — registration is an authenticated flow, so the reason helps
    * the developer without enabling enumeration.

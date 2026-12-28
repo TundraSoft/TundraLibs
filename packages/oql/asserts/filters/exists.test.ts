@@ -102,6 +102,16 @@ describe('oql.asserts.Filters.Exists', () => {
       });
     });
 
+    it('invalid: forUpdate, which a subquery cannot honour', () => {
+      const filter = { table: 'orders', on: { '@userId': '@id' } };
+      asserts.assertThrows(
+        () => assertExistsFilter({ ...filter, forUpdate: true }),
+        TypeError,
+        "'forUpdate' is not supported",
+      );
+      assertExistsFilter({ ...filter, forUpdate: false });
+    });
+
     describe('invalid table / schema', () => {
       it('missing table', () => {
         asserts.assertThrows(
