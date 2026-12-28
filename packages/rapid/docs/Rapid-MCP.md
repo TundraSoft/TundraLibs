@@ -13,7 +13,8 @@ Each one is an action of the app, with its own `access`.
 - A tool is a name, a description, a schema for its input and a handler that
   returns data. It is public unless it declares `access`.
 - `access` is judged by the same `app.auth()` binding as a route's. A refusal
-  is an HTTP 401 or 403, which is what makes a client offer to sign in.
+  is an HTTP 401 or 403, which is what makes a client offer to
+  [sign in](#signing-in).
 - Input the schema refuses, and an error the handler throws, go back to the
   model as a failed result it can read and correct.
 - There are no sessions and no streams, so any replica can answer any request,
@@ -197,6 +198,82 @@ const ai = mcp(app, { path: '/mcp', filter: 'access' });
 
 It hides names and descriptions. Running a tool is judged either way. The lists
 are then marked private, so no shared cache gives one caller's list to another.
+
+## Signing in
+
+An AI client signs its user in with OAuth and calls with an access token. pact
+checks that token when `pactAuth` knows the address it is for. Creating tokens
+is the work of the authorization server you name.
+
+```ts
+import { Application } from '@tundralibs/rapid';
+import { mcp } from '@tundralibs/rapid/mcp';
+import { pactAuth } from '@tundralibs/rapid/middlewares/pact';
+import type { Pact } from '@tundralibs/pact';
+import {
+  resourceMetadata,
+  resourceMetadataUrl,
+} from '@tundralibs/pact/oauth/server';
+
+declare const app: Application;
+declare const pact: Pact<{ READ: 1n; CREATE: 2n }, 'Links'>;
+
+/** Exactly what people paste into their client. */
+const ADDRESS = 'https://links.example.com/mcp';
+
+app.auth(
+  pactAuth(pact, {
+    oauth: {
+      resources: [{ url: ADDRESS, scopes: ['links:read'] }],
+      scopesFor: (_auth, module, permission) =>
+        module === 'Links' && permission === 'CREATE'
+          ? ['links:write']
+          : undefined,
+    },
+  }).binding,
+);
+
+// Public: a client reads it to find out where to sign in.
+const metadata = resourceMetadata({
+  resource: ADDRESS,
+  authorizationServers: ['https://login.example.com'],
+  scopes: ['links:read', 'links:write'],
+});
+app.get(
+  new URL(resourceMetadataUrl(ADDRESS)).pathname,
+  () => ({ content: metadata }),
+);
+
+mcp(app, { path: '/mcp', access: 'signed-in' });
+```
+
+pact looks each token up through its `getAccessToken` hook, which you write
+over your own storage: see
+[Accepting access tokens](../../pact/docs/Pact-OAuthServer.md#the-hook).
+
+| The client                                      | Gets                                                                                               |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| calls without a token                           | 401, with the address of the metadata document and the scopes to ask for                           |
+| reads the document                              | the authorization server, where its user signs in                                                  |
+| calls with the token                            | what the token's grants allow, within what the person may do now                                   |
+| runs a tool the token's grants do not allow     | 403, naming the scopes from `scopesFor`, so it can ask the person for more. No header without them |
+| calls with an expired, revoked or foreign token | 401 with `error="invalid_token"`                                                                   |
+
+With `access: 'signed-in'` the client asks its user to sign in as it connects.
+Without it the public tools work at once, and the first guarded one asks.
+
+- **API keys and signed requests keep working at the address. Sessions do
+  not**: a session token is refused, and a session cookie is neither read nor
+  cleared. Both work on the app's other routes.
+- **List the address you hand out.** Another path to the same route, such as
+  one with or without the api prefix, another version or a parameter in
+  percent encoding, takes neither sessions nor access tokens.
+- **With a path parameter, list each address**: `https://…/acme/mcp` for
+  `/:org:/mcp`. One you do not list is an ordinary route: it takes sessions
+  and no access tokens.
+
+The option in full is under
+[OAuth access tokens](./Rapid-Auth.md#oauth-access-tokens).
 
 ## Several addresses
 

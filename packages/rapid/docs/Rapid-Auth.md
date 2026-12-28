@@ -161,9 +161,9 @@ permission)` remains as a route middleware for an extra check on top of
 
 The options are pact's own `PactMiddlewareOptions` — every carrier (header
 and scheme prefix) defaults to its standard and is overridable, plus `hmac`,
-`encryption`, `challenge` and `realm` — with rapid's additions, `bearer.cookie`,
-`tenant`, `surfaces` and `session` (below), and one changed default: `optional`
-is `true` here.
+`encryption`, `challenge`, `realm` and [`oauth`](#oauth-access-tokens) — with
+rapid's additions, `bearer.cookie`, `tenant`, `surfaces` and `session` (below),
+and one changed default: `optional` is `true` here.
 
 `surfaces` narrows what one surface accepts. Its `schemes` is a subset of the
 top-level `schemes` for requests on that surface, and a credential of any
@@ -186,6 +186,51 @@ Middleware guide; rapid's
 adapter is glue over the same neutral core as pact's express/fastify/oak/hono
 adapters, so a client written for one works against all of them.
 
+### OAuth access tokens
+
+`oauth` accepts access tokens at the addresses you list, each token at the one
+address it was issued for. It is how an AI client calls for a person: see
+[Signing in](./Rapid-MCP.md#signing-in) for a complete server.
+
+```ts ignore
+pactAuth(pact, {
+  bearer: { cookie: 'session' },
+  oauth: {
+    resources: [{ url: 'https://app.example.com/mcp', scopes: ['posts:read'] }],
+    scopesFor: (_auth, module) => module === 'Posts' ? ['posts:write'] : [],
+  },
+});
+```
+
+At `/mcp` and below it a bearer token is an access token, so sessions are
+refused there and their cookie is left alone. API keys and signed requests work
+as before, and so does everything on every other path.
+
+- **`ctx.auth`** has `via: 'OAUTH'` and the stored record as `token`. Its
+  `principal` has `kind: 'TOKEN'`, the record's id, and the person as `userId`.
+- **A token never does more than its person may do now.** That is pact's
+  [owner limit](../../pact/docs/Pact-Security.md#owner-limit), on by default
+  for tokens. If people's permissions are not in pact, switch it off there, or
+  every token is allowed nothing.
+- **An address without a path claims the whole app**, on every host: sessions
+  then work nowhere, sockets included. One that is only the api prefix, such as
+  `https://app.example.com/api`, claims that surface and leaves the pages their
+  sessions.
+- **Only the path you list takes the token.** Where rapid serves the same route
+  under another one (the api prefix, a path version, percent encoding in a
+  parameter), neither a session nor an access token is accepted.
+- **`scopesFor`** runs when an access token is refused with a 403, once per
+  clause of the `access` string until one answers scopes. Answer them only when
+  the person has the permission, or asking again changes nothing. Under a tenant
+  it gets the module as it was checked, `acme::Posts`. A filtered list or
+  document never runs it.
+- **Sockets refuse access tokens.** A socket runs every command of the app, and
+  a token is for one address.
+
+pact needs the `getAccessToken` hook for this. The hook, the metadata document
+and the exact headers are in
+[Accepting access tokens](../../pact/docs/Pact-OAuthServer.md).
+
 ### What `binding.authenticate` does
 
 It looks for a credential — `Authorization: Bearer <token>` (or the
@@ -195,7 +240,7 @@ API key with `basic.credential: 'apiKey'`), `Authorization: ApiKey
 `x-signature` + `x-timestamp`, when `hmac` is configured), or the
 `bearer.cookie` — runs `pact.authenticate()`, and answers pact's
 `PactAuthContext` as `ctx.auth`: `{ principal, via, sessionId? }`, where
-`principal` is the BOUND principal (`id`, `kind: 'USER' | 'APIKEY'`,
+`principal` is the BOUND principal (`id`, `kind: 'USER' | 'APIKEY' | 'TOKEN'`,
 `grants`, `hasPermission()`, `assert()`).
 
 - **No credential → the request continues anonymous** (`ctx.auth` unset) —
