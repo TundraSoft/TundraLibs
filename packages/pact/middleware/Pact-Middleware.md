@@ -8,7 +8,8 @@ permission)` is the per-route guard, typed by the instance. Every carrier
 (header, scheme prefix) defaults to the standard and is configurable; the
 HMAC scheme signs both directions over an RFC 9421-style template, and the
 SIGNATURE scheme verifies the same request template with a registered
-public key; API-key callers can exchange JWE-encrypted payloads. The
+public key; API-key callers can exchange JWE-encrypted payloads; the
+`oauth` option accepts OAuth access tokens at the addresses you name. The
 neutral core (`createPactMiddleware`) makes any other stack a few lines of
 glue. The adapters are structural: pact depends on none of the frameworks.
 
@@ -33,19 +34,19 @@ glue. The adapters are structural: pact depends on none of the frameworks.
 
 ## What every adapter does
 
-| Step          | Behavior                                                                                                                                                         |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Build         | `const { authenticate, authorize } = <framework>Pact(pact, options)` — once, at module load; a bad option or template throws here                                |
-| Extract       | `Authorization: Bearer` / `Basic` / `ApiKey key:secret`, plus `x-key-id` + `x-signature` + `x-timestamp` when HMAC/SIGNATURE is on — see [Carriers](#carriers)   |
-| No credential | 401 `{ "error": "NO_CREDENTIALS" }` — or pass through unauthenticated when `optional`                                                                            |
-| Authenticate  | `pact.authenticate(credential)`; the context attaches to the request (`req.pact`, `request.pact`, `ctx.state.pact`, `c.get('pact')`)                             |
-| Auth failure  | 401 with the stable code (`INVALID_CREDENTIALS`, `SESSION_EXPIRED`, `STALE_TIMESTAMP`, ...) — a presented credential that fails is NEVER downgraded to anonymous |
-| Challenge     | Every 401 carries `WWW-Authenticate` — one challenge per accepted scheme, `realm` when set (`challenge: false` to suppress)                                      |
-| Payload       | With `encryption` on, an API-key or HMAC `application/jose` body is decrypted for the handler (400 `ENCRYPTION_INVALID` when it cannot be)                       |
-| Guard         | `authorize(module, permission)` asserts on the attached bound principal — 403 `PERMISSION_DENIED` on refusal, 401 when unauthenticated                           |
-| Typing        | `authorize` takes the instance's own module names and permission keys; the catalog is checked when the guard is built, so a typo fails at boot                   |
-| Respond       | After the handler, an HMAC caller's response is signed and a JWE-capable caller's response is encrypted — same key, same template rules; nothing else is touched |
-| Other errors  | Handed to the framework (express `next(error)`; the rest rethrow)                                                                                                |
+| Step          | Behavior                                                                                                                                                                                                   |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Build         | `const { authenticate, authorize } = <framework>Pact(pact, options)` — once, at module load; a bad option or template throws here                                                                          |
+| Extract       | `Authorization: Bearer` / `Basic` / `ApiKey key:secret`, plus `x-key-id` + `x-signature` + `x-timestamp` when HMAC/SIGNATURE is on — see [Carriers](#carriers)                                             |
+| No credential | 401 `{ "error": "NO_CREDENTIALS" }` — or pass through unauthenticated when `optional`                                                                                                                      |
+| Authenticate  | `pact.authenticate(credential)`; the context attaches to the request (`req.pact`, `request.pact`, `ctx.state.pact`, `c.get('pact')`)                                                                       |
+| Auth failure  | 401 with the stable code (`INVALID_CREDENTIALS`, `SESSION_EXPIRED`, `STALE_TIMESTAMP`, ...) — a presented credential that fails is NEVER downgraded to anonymous                                           |
+| Challenge     | Every 401 carries `WWW-Authenticate` — one challenge per accepted scheme, `realm` when set (`challenge: false` to suppress); at an `oauth` resource the first names its metadata document                  |
+| Payload       | With `encryption` on, an API-key or HMAC `application/jose` body is decrypted for the handler (400 `ENCRYPTION_INVALID` when it cannot be)                                                                 |
+| Guard         | `authorize(module, permission)` asserts on the attached bound principal — 403 `PERMISSION_DENIED` on refusal, naming the missing scopes to an OAuth client when `scopesFor` does; 401 when unauthenticated |
+| Typing        | `authorize` takes the instance's own module names and permission keys; the catalog is checked when the guard is built, so a typo fails at boot                                                             |
+| Respond       | After the handler, an HMAC caller's response is signed and a JWE-capable caller's response is encrypted — same key, same template rules; nothing else is touched                                           |
+| Other errors  | Handed to the framework (express `next(error)`; the rest rethrow)                                                                                                                                          |
 
 The attached principal is a bound principal: route handlers can call
 `principal.hasPermission(...)`/`assert(...)` directly for checks beyond
@@ -55,17 +56,18 @@ the guard, at no store round-trip.
 
 The factory's `PactMiddlewareOptions` — one bag both halves share:
 
-| Option       | Default                                                      | Meaning                                                                                                  |
-| ------------ | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `schemes`    | `['BEARER', 'BASIC', 'APIKEY']` (+ `'HMAC'` when `hmac` set) | Accepted carriers; others read as absent; `'SIGNATURE'` only when listed                                 |
-| `optional`   | `false`                                                      | Missing credential continues unauthenticated (invalid ones still 401)                                    |
-| `challenge`  | `true`                                                       | Send `WWW-Authenticate` on every 401                                                                     |
-| `realm`      | —                                                            | The `realm` parameter of those challenges                                                                |
-| `bearer`     | `{ header: 'authorization', prefix: 'Bearer' }`              | Where the session token travels                                                                          |
-| `basic`      | `{ header, prefix: 'Basic', credential: 'user' }`            | Where the `id:secret` pair travels, and what it is (`'user'` or `'apiKey'`)                              |
-| `apiKey`     | `{ header: 'authorization', prefix: 'ApiKey' }`              | One prefixed header holding `keyId:secret`, or `{ keyHeader, secretHeader }` for two                     |
-| `hmac`       | —                                                            | Enables the HMAC scheme — headers, templates, algorithm, `maxSkew`; see [below](#signed-exchanges-hmac)  |
-| `encryption` | —                                                            | `{ enc?, required? }` — JWE payloads for API-key and HMAC requests; see [below](#encrypted-payloads-jwe) |
+| Option       | Default                                                      | Meaning                                                                                                                                 |
+| ------------ | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `schemes`    | `['BEARER', 'BASIC', 'APIKEY']` (+ `'HMAC'` when `hmac` set) | Accepted carriers; others read as absent; `'SIGNATURE'` only when listed; `'OAUTH'` is refused, use `oauth`                             |
+| `optional`   | `false`                                                      | Missing credential continues unauthenticated (invalid ones still 401)                                                                   |
+| `challenge`  | `true`                                                       | Send `WWW-Authenticate` on every 401                                                                                                    |
+| `realm`      | —                                                            | The `realm` parameter of those challenges                                                                                               |
+| `bearer`     | `{ header: 'authorization', prefix: 'Bearer' }`              | Where the session or access token travels                                                                                               |
+| `basic`      | `{ header, prefix: 'Basic', credential: 'user' }`            | Where the `id:secret` pair travels, and what it is (`'user'` or `'apiKey'`)                                                             |
+| `apiKey`     | `{ header: 'authorization', prefix: 'ApiKey' }`              | One prefixed header holding `keyId:secret`, or `{ keyHeader, secretHeader }` for two                                                    |
+| `hmac`       | —                                                            | Enables the HMAC scheme — headers, templates, algorithm, `maxSkew`; see [below](#signed-exchanges-hmac)                                 |
+| `encryption` | —                                                            | `{ enc?, required? }` — JWE payloads for API-key and HMAC requests; see [below](#encrypted-payloads-jwe)                                |
+| `oauth`      | —                                                            | `{ resources, scopesFor? }` — accept OAuth access tokens at these addresses; see [Accepting access tokens](../docs/Pact-OAuthServer.md) |
 
 ## Carriers
 
@@ -88,6 +90,10 @@ key (`via: 'APIKEY'`) — the `schemes` list still gates it under `'BASIC'`,
 the carrier's name. A key id + secret presented this way is a plain API-key
 call; a key id + signature with no secret on the wire is HMAC, or
 SIGNATURE when the signature opens with the `Signature` token.
+
+At an address listed in `oauth.resources`, and below it, the bearer carrier
+holds an OAuth access token instead of a session token
+([Accepting access tokens](../docs/Pact-OAuthServer.md#the-middleware-option)).
 
 ## express
 
@@ -430,7 +436,7 @@ async function myAuth(
     body: () => req.bytes(), // raw bytes, byte-exact; called at most once
   }); // throws only for non-pact errors — let the framework handle those
   if (!verdict.ok) {
-    const { status, body, headers } = verdict.denial; // headers: www-authenticate on 401
+    const { status, body, headers } = verdict.denial; // www-authenticate on a 401
     return res.send(status, body, headers);
   }
   req.auth = verdict.auth; // undefined when absent and optional
@@ -448,7 +454,11 @@ async function myAuth(
 
 const guard = core.authorize('Projects', 'READ'); // typed; catalog-checked here
 async function myGuard(req: MyRequest, res: MyResponse, pass: () => void) {
-  const denial = await guard(req.auth);
+  // The request lets a 401 name the `oauth` resource; optional without it.
+  const denial = await guard(req.auth, {
+    path: req.url.pathname,
+    authority: req.url.host,
+  });
   if (denial !== undefined) {
     return res.send(denial.status, denial.body, denial.headers);
   }
@@ -460,15 +470,23 @@ async function myGuard(req: MyRequest, res: MyResponse, pass: () => void) {
 the key was revoked between the request and the response — let the
 framework's error path take it; the handler has already run.
 
+With `oauth` on, two more members help a stack that answers by itself:
+`core.resourceOf({ path, authority })` is the `url` of the resource a request
+belongs to, and `core.challengeFor({ path, authority }, { error?, scopes? })`
+is the `WWW-Authenticate` value for it, whether or not `challenge` is off.
+`resourceOf` is `undefined` away from every resource and `null` when the path
+is a resource's but the request cannot be placed. Read a session cookie only
+on `undefined`.
+
 The lower-level pieces remain exported: `resolveOptions` fills the
 defaults and compiles the templates; `extractCredential` (async — the
 body digest) turns a request view into a `PactCredential` without applying
 the timestamp window — pair it with `isFreshTimestamp(value, maxSkew)`;
 `compileTemplate`/`contentDigest` are the template engine;
 `failureResponse` is the complete PactError → status mapping (401 for the
-auth-failure codes, 403 `PERMISSION_DENIED`, 409 `USER_EXISTS`, 400
-`ENCRYPTION_INVALID`, 429 `MFA_LOCKED`, 500 otherwise) and doubles as an
-app-level error boundary.
+auth-failure codes, 403 `PERMISSION_DENIED` and `GRANTS_EXCEED_OWNER`, 409
+`USER_EXISTS`, 400 `ENCRYPTION_INVALID`, 429 `MFA_LOCKED`, 500 otherwise)
+and doubles as an app-level error boundary.
 
 ---
 

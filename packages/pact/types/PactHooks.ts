@@ -1,6 +1,7 @@
 import type { PactCreateUserInput } from './PactCreateUserInput.ts';
 import type { PactOAuthProfile } from './PactOAuthProfile.ts';
 import type { PactPrincipal } from './PactPrincipal.ts';
+import type { PactStoredAccessToken } from './PactStoredAccessToken.ts';
 import type { PactStoredApiKey } from './PactStoredApiKey.ts';
 import type { PactStoredMagicLink } from './PactStoredMagicLink.ts';
 import type { PactStoredPasskey } from './PactStoredPasskey.ts';
@@ -17,8 +18,8 @@ import type { PactUserQuery } from './PactUserQuery.ts';
  * rest — as the application's concern.
  *
  * Actor ids share ONE namespace across principal kinds (user, API-key,
- * and signing-key ids must not collide — prefix them if needed); pact
- * uses the id verbatim as the principal cache key.
+ * signing-key and access-token ids must not collide — prefix them if
+ * needed); pact uses the id verbatim as the principal cache key.
  */
 export type PactHooks<M extends string = string> = {
   /**
@@ -105,10 +106,10 @@ export type PactHooks<M extends string = string> = {
   /**
    * Fetch a stored API key by id with `secret` DECRYPTED (see
    * `PactStoredApiKey`). Return `null` for no match — never throw for
-   * absence. The returned `grants` are what the key may do; pact does not
-   * compare them with the owner's. A key whose owner is inactive is
-   * already refused, but to bound a key by its owner's current grants
-   * (or its tenant's status), compute `grants` / `status` here.
+   * absence. The returned `grants` are what the key may do. pact refuses a
+   * key whose owner is inactive, and with `ownerLimit.keys` on limits the
+   * rest to what the owner holds now. To suspend a key with its tenant,
+   * compute `status` here.
    */
   getApiKey?: (
     keyId: string,
@@ -119,12 +120,27 @@ export type PactHooks<M extends string = string> = {
   revokeSigningKey?: (keyId: string) => void | Promise<void>;
   /**
    * Fetch a stored signing key by id. Return `null` for no match — never
-   * throw for absence. As with {@link getApiKey}, the returned `grants`
-   * are what the key may do, and its owner's status is checked by pact.
+   * throw for absence. `grants`, `status` and the owner work as for
+   * {@link getApiKey}.
    */
   getSigningKey?: (
     keyId: string,
   ) => PactStoredSigningKey | null | Promise<PactStoredSigningKey | null>;
+  /**
+   * Fetch an OAuth access token by id (the token's sha-256). Return `null`
+   * for an unknown or revoked one — never throw for absence. Called on
+   * every request and never cached, so a revoked token fails on the next
+   * request.
+   *
+   * Compute `grants` here from the token's scopes. pact checks the
+   * person's status and limits the token to what the person holds now; with
+   * `ownerLimit.tokens` off, limit `grants` here or a token can do more than
+   * the person who approved it. A record whose `id` is not the one asked
+   * for, or that has no `userId`, is refused.
+   */
+  getAccessToken?: (
+    id: string,
+  ) => PactStoredAccessToken | null | Promise<PactStoredAccessToken | null>;
   /** Delete one session by id (logout). Absence is not an error. */
   deleteSession?: (sessionId: string) => void | Promise<void>;
   /** Delete every session of a user (logout-all, password change). */

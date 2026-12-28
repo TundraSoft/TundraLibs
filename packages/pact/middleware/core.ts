@@ -32,6 +32,9 @@ import {
   signedCredential,
 } from './shared.ts';
 import { contentDigest } from './template.ts';
+import { resourceAt } from './resources.ts';
+// The file, not the barrel: the middleware needs nothing else from there.
+import { isQuotable } from '../oauth/server/resourceMetadata.ts';
 
 /** The scheme words a `WWW-Authenticate` challenge uses. */
 const CHALLENGE_NAME = {
@@ -40,24 +43,12 @@ const CHALLENGE_NAME = {
   APIKEY: 'ApiKey',
   HMAC: 'HMAC',
   SIGNATURE: 'Signature',
+  OAUTH: 'Bearer',
 } as const;
 const JOSE = 'application/jose';
 /** Longest nonce accepted: room for any random token, not for a payload. */
 const MAX_NONCE_LENGTH = 128;
 const DECODER = new TextDecoder();
-
-/** Build the `WWW-Authenticate` value: one challenge per scheme (RFC 7235). */
-function challengeFor(
-  config: PactMiddlewareConfig,
-  options: PactMiddlewareOptions,
-): string {
-  const param = options.realm === undefined
-    ? ''
-    : ` realm="${options.realm.replace(/["\\]/g, '')}"`;
-  return [...config.schemes].map((s) => `${CHALLENGE_NAME[s]}${param}`).join(
-    ', ',
-  );
-}
 
 /** The same view with `body()` read once, however many features need it. */
 function memoBody(req: PactMiddlewareRequest): PactMiddlewareRequest {
@@ -98,8 +89,8 @@ function mediaType(value: string | null): string {
  * }
  * ```
  *
- * @throws {PactError} INVALID_OPTION when a carrier or template option is
- *   malformed; UNKNOWN_MODULE / PERMISSION_NOT_IN_MODULE from
+ * @throws {PactError} INVALID_OPTION when a carrier, template or `oauth`
+ *   option is malformed; UNKNOWN_MODULE / PERMISSION_NOT_IN_MODULE from
  *   `authorize()` when the module or permission is not in the instance's
  *   catalog — at the call site, not on the first request.
  */
@@ -111,26 +102,96 @@ export function createPactMiddleware<
   options: PactMiddlewareOptions = {},
 ): PactMiddlewareCore<B, M> {
   const config = resolveOptions(options);
-  const challenge = challengeFor(config, options);
   const signsNonce = config.hmac.template.keys.includes('x-nonce');
-  const denialHeaders = (status: number): Readonly<Record<string, string>> =>
-    status === 401 && options.challenge !== false
-      ? { 'www-authenticate': challenge }
-      : {};
-  const deny = (
-    status: PactMiddlewareDenial['status'],
-    error: string,
-  ): PactMiddlewareDenial => ({
-    status,
-    body: { error },
-    headers: denialHeaders(status),
-  });
-  const denyFrom = (error: unknown): PactMiddlewareDenial => {
-    const failure = failureResponse(error);
-    if (failure === null) throw error; // not pact's — the framework's error path
-    return deny(
-      failure.status as PactMiddlewareDenial['status'],
-      failure.body.error,
+  const realm = options.realm === undefined
+    ? []
+    : [`realm="${options.realm.replace(/["\\]/g, '')}"`];
+
+  /** One challenge (RFC 7235). */
+  const challengeOf = (
+    scheme: PactCredential['scheme'],
+    params: readonly string[] = [],
+  ): string => {
+    const all = [...realm, ...params].join(', ');
+    return all === ''
+      ? CHALLENGE_NAME[scheme]
+      : `${CHALLENGE_NAME[scheme]} ${all}`;
+  };
+  const schemes = [...config.schemes];
+  const challenge = schemes.map((s) => challengeOf(s)).join(', ');
+
+  /** What an `oauth` resource sends: the metadata document first, so an
+   * OAuth client finds it before any other scheme. */
+  const challengeAt = (
+    resource: PactMiddlewareConfig['oauth'][number],
+    details: { error?: string; scopes?: readonly string[] },
+  ): string => {
+    const scope = (details.scopes ?? resource.scopes).filter(isQuotable)
+      .join(' ');
+    const scopes = scope === '' ? [] : [`scope="${scope}"`];
+    const metadata = `resource_metadata="${resource.metadataUrl}"`;
+    if (details.error === 'insufficient_scope') {
+      return challengeOf('OAUTH', [
+        'error="insufficient_scope"',
+        ...scopes,
+        metadata,
+      ]);
+    }
+    const error = details.error === 'invalid_token'
+      ? ['error="invalid_token"']
+      : [];
+    return [
+      challengeOf('OAUTH', [metadata, ...scopes, ...error]),
+      ...schemes.filter((s) => s !== 'BEARER').map((s) => challengeOf(s)),
+    ].join(', ');
+  };
+  const challengeFor: PactMiddlewareCore<B, M>['challengeFor'] = (
+    req,
+    details = {},
+  ) => {
+    const resource = resourceAt(req, config.oauth);
+    return resource ? challengeAt(resource, details) : challenge;
+  };
+
+  const challengeHeader = (value: string): Readonly<Record<string, string>> =>
+    options.challenge === false || value === ''
+      ? {}
+      : { 'www-authenticate': value };
+  /** Both ways to refuse, given the challenge a 401 carries. */
+  const denials = (challenged: () => string) => {
+    const deny = (
+      status: PactMiddlewareDenial['status'],
+      error: string,
+    ): PactMiddlewareDenial => ({
+      status,
+      body: { error },
+      headers: status === 401 ? challengeHeader(challenged()) : {},
+    });
+    const denyFrom = (error: unknown): PactMiddlewareDenial => {
+      const failure = failureResponse(error);
+      if (failure === null) throw error; // not pact's — the framework's error path
+      return deny(
+        failure.status as PactMiddlewareDenial['status'],
+        failure.body.error,
+      );
+    };
+    return { deny, denyFrom };
+  };
+
+  /** The headers of a 403: for an access token, the scopes to ask for. */
+  const stepUp = async (
+    auth: PactAuthContext<M, B>,
+    module: M,
+    permission: string,
+  ): Promise<Readonly<Record<string, string>>> => {
+    const resource = config.oauth.find(({ url }) =>
+      url === auth.token?.resource
+    );
+    if (resource === undefined) return {};
+    const needed = await options.oauth?.scopesFor?.(auth, module, permission);
+    const scopes = (needed ?? []).filter(isQuotable);
+    return scopes.length === 0 ? {} : challengeHeader(
+      challengeAt(resource, { error: 'insufficient_scope', scopes }),
     );
   };
 
@@ -198,6 +259,7 @@ export function createPactMiddleware<
   const openPayload = async (
     keyId: string,
     req: PactMiddlewareRequest,
+    { deny, denyFrom }: ReturnType<typeof denials>,
   ): Promise<Uint8Array | undefined | { denial: PactMiddlewareDenial }> => {
     if (config.encryption === null) return undefined;
     const raw = await req.body?.() ?? null;
@@ -223,9 +285,24 @@ export function createPactMiddleware<
 
   return {
     challenge,
+    challengeFor,
+    resourceOf: (req) => {
+      const resource = resourceAt(req, config.oauth);
+      return resource && resource.url;
+    },
     async authenticate(incoming) {
       const req = memoBody(incoming);
       const carrier = readCarrier(req, config);
+      const refused = denials(() =>
+        challengeFor(
+          req,
+          carrier?.kind === 'credential' &&
+            carrier.credential.scheme === 'OAUTH'
+            ? { error: 'invalid_token' }
+            : {},
+        )
+      );
+      const { deny, denyFrom } = refused;
       if (carrier === null) {
         if (options.optional === true) return { ok: true, auth: undefined };
         return { ok: false, denial: deny(401, 'NO_CREDENTIALS') };
@@ -289,7 +366,7 @@ export function createPactMiddleware<
       // pact holds no shared secret for a signing key: nothing to open
       // the payload with or to sign and encrypt the response with.
       if (credential.scheme === 'SIGNATURE') return { ok: true, auth };
-      const opened = await openPayload(keyId, req);
+      const opened = await openPayload(keyId, req, refused);
       if (opened !== undefined && !(opened instanceof Uint8Array)) {
         return { ok: false, denial: opened.denial };
       }
@@ -316,13 +393,19 @@ export function createPactMiddleware<
       if (!pact.getModulePermissions(module).includes(permission)) {
         throw new PactError('PERMISSION_NOT_IN_MODULE', { permission, module });
       }
-      return async (auth: PactAuthContext<M, B> | undefined) => {
+      return async (auth, req) => {
+        const { deny, denyFrom } = denials(() =>
+          req === undefined ? challenge : challengeFor(req)
+        );
         if (auth === undefined) return deny(401, 'NO_CREDENTIALS');
         try {
           await auth.principal.assert(module, permission);
           return undefined;
         } catch (error) {
-          return denyFrom(error);
+          const denial = denyFrom(error);
+          return denial.status === 403
+            ? { ...denial, headers: await stepUp(auth, module, permission) }
+            : denial;
         }
       };
     },

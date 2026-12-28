@@ -50,9 +50,9 @@ const KERNELS = new WeakMap<object, unknown>();
  *   reactivated actor recovers.
  */
 export class BoundPrincipal<B extends PermissionBits, M extends string> {
-  public readonly kind: 'USER' | 'APIKEY';
+  public readonly kind: 'USER' | 'APIKEY' | 'TOKEN';
   public readonly id: string;
-  /** Owning user, when the principal is a key that belongs to one. */
+  /** Owning user, when the principal is an access token or an owned key. */
   public readonly userId?: string;
   public readonly metadata?: Readonly<Record<string, unknown>>;
 
@@ -73,7 +73,7 @@ export class BoundPrincipal<B extends PermissionBits, M extends string> {
   ) {
     this.kind = source.kind;
     this.id = source.id;
-    if (source.kind === 'APIKEY') this.userId = source.userId;
+    if (source.kind !== 'USER') this.userId = source.userId;
     this.metadata = source.metadata;
     this.__grants = Object.freeze({ ...source.grants });
     this.__mintedAt = Date.now();

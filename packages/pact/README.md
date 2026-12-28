@@ -3,9 +3,10 @@
 **Permissions, Authentication, Control & Tokens** — a transport-agnostic
 **authentication and authorization toolkit** for Deno, Bun, Node, Cloudflare
 Workers, and the browser. It covers **RBAC** authorization over unbounded
-**BigInt bitmask** permissions; five credential schemes — password (**Basic**,
-PBKDF2), **Bearer** sessions, **API keys**, **HMAC** request signatures, and
-public-key request **signatures** (Ed25519, ECDSA, RSA);
+**BigInt bitmask** permissions; six credential schemes — password (**Basic**,
+PBKDF2), **Bearer** sessions, **API keys**, **HMAC** request signatures,
+public-key request **signatures** (Ed25519, ECDSA, RSA), and **OAuth access
+tokens** for a protected resource such as an **MCP server** (RFC 9728);
 **JWT** and opaque **sessions** with **refresh-token rotation** and reuse
 detection; **passkeys** (**WebAuthn / FIDO2**) for passwordless sign-in;
 **TOTP** as a second factor (**MFA / 2FA**); an **OAuth 2.0 /
@@ -43,19 +44,20 @@ or better-auth. All cryptography is delegated to
 
 ## Documentation
 
-| Topic                                                                                     | Description                                                                                      |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| [Hooks](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Hooks)                         | The storage seam — stored shapes, every hook, what each feature needs                            |
-| [Storage](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Storage)                     | A suggested table structure covering every pact capability                                       |
-| [Sessions](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Sessions)                   | Opaque vs JWT, refresh rotation, reuse detection, cache-only mode                                |
-| [OAuth](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuth)                         | Provider presets, PKCE/state/nonce, JIT provisioning, id_token policy                            |
-| [Multi-tenant OAuth](https://github.com/TundraSoft/TundraLibs/wiki/Pact-MultiTenantOAuth) | Per-tenant IdPs registered at runtime: `updateOAuth`/`removeOAuth`, propagation across instances |
-| [Tenants](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Tenants)                     | Tenant-scoped grants (`acme::Post`): building, checking and refreshing them; account models      |
-| [Caching](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Caching)                     | Opt-in caches, the instance name, TTLs, invalidation                                             |
-| [Security](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Security)                   | The error contract, enumeration resistance, bound principals, threat notes                       |
-| [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware)               | express / fastify / oak / hono adapters and the neutral core                                     |
-| [Passkeys](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Passkeys)                   | WebAuthn registration and login, usernameless sign-in, clone detection                           |
-| [Roadmap](https://github.com/TundraSoft/TundraLibs/blob/main/packages/pact/ROADMAP.md)    | Known limitations and planned work                                                               |
+| Topic                                                                                     | Description                                                                                               |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| [Hooks](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Hooks)                         | The storage seam — stored shapes, every hook, what each feature needs                                     |
+| [Storage](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Storage)                     | A suggested table structure covering every pact capability                                                |
+| [Sessions](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Sessions)                   | Opaque vs JWT, refresh rotation, reuse detection, cache-only mode                                         |
+| [OAuth](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuth)                         | Provider presets, PKCE/state/nonce, JIT provisioning, id_token policy                                     |
+| [Multi-tenant OAuth](https://github.com/TundraSoft/TundraLibs/wiki/Pact-MultiTenantOAuth) | Per-tenant IdPs registered at runtime: `updateOAuth`/`removeOAuth`, propagation across instances          |
+| [Accepting access tokens](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuthServer) | OAuth access tokens at your own API or MCP server: the hook, the middleware option, the metadata document |
+| [Tenants](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Tenants)                     | Tenant-scoped grants (`acme::Post`): building, checking and refreshing them; account models               |
+| [Caching](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Caching)                     | Opt-in caches, the instance name, TTLs, invalidation                                                      |
+| [Security](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Security)                   | The error contract, enumeration resistance, bound principals, threat notes                                |
+| [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware)               | express / fastify / oak / hono adapters and the neutral core                                              |
+| [Passkeys](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Passkeys)                   | WebAuthn registration and login, usernameless sign-in, clone detection                                    |
+| [Roadmap](https://github.com/TundraSoft/TundraLibs/blob/main/packages/pact/ROADMAP.md)    | Known limitations and planned work                                                                        |
 
 ## Installation
 
@@ -185,14 +187,24 @@ See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
 
 ## Highlights
 
-- **Five credential schemes** through one `authenticate()` — `BASIC`
+- **Six credential schemes** through one `authenticate()` — `BASIC`
   (identifier + password), `BEARER` (session token, opaque or JWT), `APIKEY`
   (key id + presented secret), `HMAC` (request signature; the secret never
   travels), `SIGNATURE` (Ed25519, ECDSA, or RSA request signature; pact
-  stores only the public key, registered with `registerSigningKey`). Junk
-  input collapses to a 401, never a crash. `signFor` /
-  `encryptFor` / `decryptFor` use a key's secret server-side without
-  exposing it.
+  stores only the public key, registered with `registerSigningKey`), `OAUTH`
+  (an access token issued for one address). Junk input collapses to a 401,
+  never a crash. `signFor` / `encryptFor` / `decryptFor` use a key's secret
+  server-side without exposing it.
+- **OAuth access tokens at your API** — the middleware's `oauth` option
+  accepts a token only at the address it was issued for, and tells a client
+  where to sign in and which scopes to ask for (RFC 6750, RFC 9728). The
+  `getAccessToken` hook decides what each token may do. See
+  [Accepting access tokens](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuthServer).
+- **Never more than the owner** — an access token can do only what its
+  person can do now, and `ownerLimit.keys` applies the same limit to API keys
+  and signing keys. An app that does not keep its users' permissions in pact
+  must set `ownerLimit.tokens` to `false`, or every token is allowed nothing.
+  See [Owner limit](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Security#owner-limit).
 - **Bound principals** — `authenticate` and `principalOf(id)` return a
   principal whose `hasPermission`/`assert` evaluate in memory, re-resolving
   only when stale or after a revocation call. Hand-built objects have no
@@ -267,6 +279,7 @@ See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
 | `@tundralibs/pact/middleware`         | The neutral core + every framework adapter               |
 | `@tundralibs/pact/middleware/express` | express adapter only (same for `fastify`, `oak`, `hono`) |
 | `@tundralibs/pact/oauth`              | Standalone `OAuthClient`, `PROVIDERS`, and OAuth types   |
+| `@tundralibs/pact/oauth/server`       | `resourceMetadata` and `resourceMetadataUrl` (RFC 9728)  |
 | `@tundralibs/pact/types`              | The type surface                                         |
 | `@tundralibs/pact/errors`             | `PactError`, codes, `PACT_AUTH_FAILURE_CODES`            |
 
