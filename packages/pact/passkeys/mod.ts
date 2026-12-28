@@ -7,6 +7,7 @@ export {
   COSE_BY_ALGORITHM,
   type NormalizedPasskeyConfig,
   normalizePasskeyConfig,
+  normalizePasskeySites,
   verifyAssertionCeremony,
   verifyRegistrationCeremony,
 } from './verify.ts';

@@ -67,11 +67,19 @@ export type PactOptions = {
   };
   /**
    * Passkey (WebAuthn) relying-party configuration — see
-   * {@link PactPasskeyConfig}. Configuring it enables the four ceremony
-   * methods and makes the passkey hooks required at construction, so
-   * misconfiguration fails at boot rather than mid-request.
+   * {@link PactPasskeyConfig}. Configuring it enables the passkey
+   * ceremony methods and makes the passkey hooks required at
+   * construction, so misconfiguration fails at boot rather than
+   * mid-request.
+   *
+   * One `Pact` serving several apps takes a map of site name to config.
+   * Every ceremony call must then name its `site`, and uses only that
+   * site's `rpId`, origins and settings. A map needs `rpId` stored on
+   * every passkey, see {@link PactStoredPasskey.rpId}. An object with any
+   * `PactPasskeyConfig` field is read as one config, so a site cannot
+   * take a field's name.
    */
-  passkeys?: PactPasskeyConfig;
+  passkeys?: PactPasskeyConfig | Readonly<Record<string, PactPasskeyConfig>>;
   /**
    * PBKDF2 settings for new password hashes (register, `setPassword`,
    * reset, and the dummy hash that equalizes unknown-user timing).
