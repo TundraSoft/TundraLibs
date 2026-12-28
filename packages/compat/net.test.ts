@@ -1270,6 +1270,27 @@ describe('compat.net', () => {
       }
     });
 
+    // Deno rejects such a read; Bun and Node end it as closed.
+    it('a waiting read() settles when its own side closes the connection', async () => {
+      const port = 9978;
+      const listener = await listen({ port, hostname: '127.0.0.1' });
+      try {
+        const client = await connect({ port, hostname: '127.0.0.1' });
+        const server = await listener.accept();
+        const read = client.read().then((v) => v, () => 'rejected');
+        await new Promise((r) => setTimeout(r, 20));
+        client.close();
+        asserts.assertEquals(
+          await withTimeout(read, 3000),
+          RUNTIME === 'DENO' ? 'rejected' : null,
+        );
+        server.close();
+      } finally {
+        listener.close();
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    });
+
     // #2 — an accepted socket erroring with no read pending used to emit an
     // unhandled 'error' that crashed the process. The durable error listener
     // must keep the process alive; reaching the assertions proves it.
