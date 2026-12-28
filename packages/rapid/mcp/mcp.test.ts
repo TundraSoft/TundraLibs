@@ -6,6 +6,7 @@ import { MemoryExporter } from '@tundralibs/tracer';
 import { Application } from '../Application.ts';
 import { RapidError } from '../errors/mod.ts';
 import type { RapidApplicationOptions, RapidSchema } from '../types/mod.ts';
+import { html, template } from '../ui/mod.ts';
 import { mcp } from './mcp.ts';
 
 const MODERN = '2026-07-28';
@@ -143,6 +144,9 @@ const refusedAs = (code: string, part: string, run: () => unknown) => {
   const error = asserts.assertThrows(run, RapidError, part);
   asserts.assertEquals(error.code, code);
 };
+
+/** What a page of the app shows for an error, never an MCP address. */
+const ErrorPage = template<Json>(() => html`<p>error page</p>`, 'ErrorPage');
 
 const LinkInput = Guardian.object({ slug: Guardian.string().minLength(3) });
 
@@ -669,6 +673,44 @@ describe('rapid.mcp', () => {
       ]);
     });
 
+    it('a refusal that carries a redirect stays a JSON-RPC error, on GET too', async () => {
+      const app = await boot({
+        ui: { prefer: 'html', errorTemplates: { default: ErrorPage } },
+      });
+      app.auth({
+        authenticate: () => undefined,
+        authorize: () => false,
+        onDenied: () => ({ redirect: '/login' }),
+      });
+      app.use(async (_ctx, next) => {
+        try {
+          await next();
+        } catch (error) {
+          throw new RapidError((error as RapidError).code, {
+            redirect: '/login',
+          });
+        }
+      });
+      mcp(app, { path: '/mcp' })
+        .tool('guarded', { description: 'x', access: 'Links:READ' }, () => 1);
+      const called = await modern(app, 'tools/call', { name: 'guarded' });
+      const got = await app.fetch(
+        new Request('http://rapid.test/mcp', {
+          headers: { accept: 'text/html' },
+        }),
+      );
+      const body = await got.text();
+      asserts.assertEquals(
+        [called.status, called.headers.get('location'), errorOf(called).code],
+        [401, null, 401],
+      );
+      asserts.assertEquals(
+        [got.status, got.headers.get('location'), JSON.parse(body).error.code],
+        [405, null, 405],
+      );
+      asserts.assertEquals(`${called.text}${body}`.includes('/login'), false);
+    });
+
     it('a guarded prompt is judged before its arguments are', async () => {
       const app = await boot();
       bindAuth(app);
@@ -948,72 +990,80 @@ describe('rapid.mcp', () => {
       );
     });
 
-    it('mapError turns an error rapid does not know into one the model can read, for tools and prompts alike', async () => {
+    it('app.mapError turns an error rapid does not know into one the model can read, for tools and prompts alike', async () => {
       class DomainError extends Error {}
       const seen: unknown[] = [];
       const app = await boot({ mode: 'PRODUCTION' });
-      const failing =
-        (message: string, error: Error = new Error(message)) => () => {
-          throw error;
-        };
-      mcp(app, {
-        path: '/mcp',
-        mapError: async (error) => {
-          seen.push(error);
-          await Promise.resolve();
-          if (error instanceof DomainError) {
-            return new RapidError('RAPID_CONFLICT', { message: error.message });
-          }
-          if (String(error).includes('mapper')) throw new Error('mapper broke');
-          if (String(error).includes('returned')) return error;
-        },
-      })
+      app.mapError(async (error, ctx) => {
+        seen.push([(error as Error).message, ctx.action]);
+        await Promise.resolve();
+        return error instanceof DomainError
+          ? new RapidError('RAPID_CONFLICT', { message: error.message })
+          : undefined;
+      });
+      const failing = (error: Error) => () => {
+        throw error;
+      };
+      mcp(app, { path: '/mcp' })
         .tool(
           'taken',
           { description: 'x' },
-          failing('', new DomainError('Slug is taken')),
+          failing(new DomainError('Slug is taken')),
         )
-        .tool('returned', { description: 'x' }, failing('returned 10.0.0.1'))
-        .tool('forgotten', { description: 'x' }, failing('forgotten 10.0.0.1'))
-        .tool('mapper', { description: 'x' }, failing('mapper 10.0.0.1'))
+        .tool('other', { description: 'x' }, failing(new Error('10.0.0.1')))
+        .tool('picky', { description: 'x', input: LinkInput }, () => 'ok')
         .tool('fine', { description: 'x' }, () => 'ok')
         .prompt(
           'gone',
           { description: 'x' },
-          failing('', new DomainError('No such team')),
+          failing(new DomainError('No such team')),
         );
       const lines = captureLog(app);
-      const taken = failureOf(
-        await modern(app, 'tools/call', { name: 'taken' }),
-      );
+      const call = (name: string) => modern(app, 'tools/call', { name });
+      const taken = failureOf(await call('taken'));
       asserts.assertEquals(
         [taken.code, taken.message],
         ['RAPID_CONFLICT', 'Slug is taken'],
       );
+      const other = await call('other');
+      asserts.assertEquals(failureOf(other).message, 'Internal server error');
+      asserts.assertEquals(other.text.includes('10.0.0.1'), false);
+      asserts.assertEquals(
+        failureOf(await call('picky')).code,
+        'RAPID_VALIDATION_FAILED',
+      );
+      asserts.assertEquals(resultOf(await call('fine')).isError, undefined);
       const gone = errorOf(await modern(app, 'prompts/get', { name: 'gone' }));
       asserts.assertEquals([gone.code, gone.message], [-32602, 'No such team']);
-      for (const name of ['returned', 'forgotten', 'mapper']) {
-        const reply = await modern(app, 'tools/call', { name });
-        asserts.assertEquals(failureOf(reply).message, 'Internal server error');
-        asserts.assertEquals(reply.text.includes('10.0.0.1'), false);
-      }
-      await modern(app, 'tools/call', { name: 'fine' });
-      asserts.assertEquals(seen.length, 5);
+      asserts.assertEquals(seen.map((row) => (row as string[])[1]), [
+        '/mcp taken',
+        '/mcp other',
+        '/mcp picky',
+        '/mcp gone',
+      ]);
       asserts.assertEquals(
         lines.filter((line) => line.level === 'error')
           .map((line) => line.meta.message),
-        ['returned 10.0.0.1', 'forgotten 10.0.0.1', 'mapper broke'],
+        ['10.0.0.1'],
       );
     });
 
-    it('mapError does not see a refused access, which stays an HTTP status', async () => {
+    it('app.mapError sees a refused access once, under the tool, and the answer stays an HTTP status', async () => {
       const app = await boot();
+      const seen: unknown[] = [];
       app.auth({ authenticate: () => undefined, authorize: () => false });
-      let calls = 0;
-      mcp(app, { path: '/mcp', mapError: () => calls++ })
+      app.mapError((error, ctx) => {
+        seen.push([(error as RapidError).code, ctx.action]);
+        return new RapidError('RAPID_NOT_FOUND', { message: 'No such tool' });
+      });
+      mcp(app, { path: '/mcp' })
         .tool('guarded', { description: 'x', access: 'Links:READ' }, () => 1);
       const reply = await modern(app, 'tools/call', { name: 'guarded' });
-      asserts.assertEquals([reply.status, calls], [401, 0]);
+      asserts.assertEquals([reply.status, errorOf(reply).message], [
+        404,
+        'No such tool',
+      ]);
+      asserts.assertEquals(seen, [['RAPID_UNAUTHENTICATED', '/mcp guarded']]);
     });
 
     it('an error from outside the tool keeps its HTTP status and takes the JSON-RPC body, never an error page', async () => {

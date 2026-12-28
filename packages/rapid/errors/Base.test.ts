@@ -42,6 +42,7 @@ class ForeignRapidLike extends Error {
       code: string;
       details?: Record<string, unknown>;
       debug?: Record<string, unknown>;
+      redirect?: string;
     },
   ) {
     super(message);
@@ -90,6 +91,29 @@ describe('rapid.errors.RapidError', () => {
       details: { field: 'role' },
       debug: { principal: 'anon' },
     });
+  });
+
+  it('redirect is readable, survives from(), and is in no payload', () => {
+    const own = new RapidError('RAPID_UNAUTHENTICATED', { redirect: '/login' });
+    const foreign = RapidError.from(
+      new ForeignRapidLike('no entry', {
+        code: 'RAPID_UNAUTHENTICATED',
+        redirect: '/login',
+      }),
+    );
+    for (const err of [own, foreign]) {
+      asserts.assertEquals(err.redirect, '/login');
+      for (const mode of ['DEVELOPMENT', 'PRODUCTION'] as const) {
+        asserts.assertEquals(
+          Object.keys(err.payload(mode)),
+          ['code', 'message'],
+        );
+      }
+    }
+    asserts.assertEquals(
+      new RapidError('RAPID_NOT_FOUND').redirect,
+      undefined,
+    );
   });
 
   it('DEVELOPMENT payload omits details/debug when they are absent', () => {

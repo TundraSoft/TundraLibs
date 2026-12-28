@@ -285,6 +285,37 @@ describe('rapid.middlewares.pact binding — the challenge on a guarded action',
     asserts.assertEquals(await challenges('/home'), [200, null]);
   });
 
+  it('a wrapped binding redirects pages and keeps the challenge for the rest', async () => {
+    const { binding } = pactAuth(await makePact());
+    const app = await Application.initialize({
+      name: 'pact-challenge-wrapped',
+      ui: { prefer: 'html' },
+      logger: { handlers: [] },
+    });
+    app.auth({
+      ...binding,
+      authorize: (ctx, access) =>
+        access === 'verified' ? false : binding.authorize(ctx, access),
+      onDenied: async (ctx, access) => {
+        if (access === 'verified') return { redirect: '/verify' };
+        await binding.onDenied?.(ctx, access);
+        if (ctx.auth === undefined) return { redirect: '/login' };
+      },
+    });
+    const page = template<{ name: string }>((d) => html`<p>${d.name}</p>`);
+    const reply = () => ({ content: { name: 'ada' } });
+    app.get('/page', { access: 'signed-in', template: page }, reply);
+    app.get('/data', { access: 'signed-in' }, reply);
+    app.get('/edit', { access: 'verified', template: page }, reply);
+    const outcome = async (path: string) => {
+      const res = await get(app, path);
+      return [res.status, res.headers.get('location'), challengeOf(res)];
+    };
+    asserts.assertEquals(await outcome('/page'), [302, '/login', null]);
+    asserts.assertEquals(await outcome('/data'), [401, null, ALL]);
+    asserts.assertEquals(await outcome('/edit'), [302, '/verify', null]);
+  });
+
   it('the openapi filter asks without refusing, so the document sends none', async () => {
     const pact = await makePact();
     const app = await Application.initialize({

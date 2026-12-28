@@ -679,8 +679,8 @@ org.get('/', {
   `access` it would need alone; `uiOnly: true` keeps it off the api surface,
   where its slot in a page is a 404 too, deferred or not.
 - **What of a part reaches the page.** Its content or markup and its status.
-  Its headers, cookies and redirect are dropped, and a part that answers
-  bytes or a stream is a 500 in its slot.
+  Its headers, cookies and redirect are dropped, its error's `redirect`
+  included, and a part that answers bytes or a stream is a 500 in its slot.
 - **Params.** A part takes the page's path params of the same name;
   `params: { code: 'team' }` fills the part's `code` from the page's `team`,
   and a param the page cannot supply fails the boot. Query, paging, headers,
@@ -1126,6 +1126,9 @@ surface), the JSON envelope is sent unchanged. A matched route WITHOUT
 a template is never a page, so its errors stay JSON even in a
 `prefer: 'html'` app — only the unmatched-URL 404 consults the app-level
 `prefer` (and `Accept`, as above).
+
+An error may [send the browser elsewhere](./Rapid-Errors.md#redirect-instead-of-an-error-page)
+instead of showing its page, such as a sign-in page for a 401.
 
 For failed SECTIONS there is deliberately no error template: recoverable
 input problems are the form union's own 200-state (`formState`), and a

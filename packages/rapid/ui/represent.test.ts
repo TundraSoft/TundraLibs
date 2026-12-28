@@ -607,6 +607,48 @@ describe('rapid.ui.tiers', () => {
     await app.stop();
   });
 
+  it('a page error is wrapped in the core and a swap error is not; a template that throws leaves the envelope with the same Vary', async () => {
+    const boot = async (render: () => string) => {
+      const app = await Application.initialize({
+        name: 'tiers-error-core',
+        server: { port: 0, hostname: '127.0.0.1' },
+        logger: { handlers: [] },
+        ui: {
+          prefer: 'html',
+          core: Core,
+          errorTemplate: template(() => html`<oops>${render()}</oops>`, 'Oops'),
+        },
+      });
+      app.get('/nf', { template: UserList }, () => {
+        throw new RapidError('RAPID_NOT_FOUND');
+      });
+      return async (headers: Record<string, string> = {}) => {
+        const res = await app.fetch(
+          new Request('http://app/nf', {
+            headers: { cookie: 'csrf=tok', ...headers },
+          }),
+        );
+        return { vary: res.headers.get('vary'), body: await res.text() };
+      };
+    };
+    const send = await boot(() => 'sorry');
+    const page = await send();
+    asserts.assertStringIncludes(page.body, '<html-doc title="404 Not found"');
+    asserts.assertStringIncludes(page.body, '<oops>sorry</oops>');
+    asserts.assertEquals(
+      (await send({ 'rapid-swap': '1' })).body,
+      '<oops>sorry</oops>',
+    );
+    const broken = await (await boot(() => {
+      throw new Error('template broke');
+    }))();
+    asserts.assertEquals(JSON.parse(broken.body).code, 'RAPID_NOT_FOUND');
+    asserts.assertEquals([page.vary, broken.vary], [
+      'rapid-swap, Cookie',
+      'rapid-swap, Cookie',
+    ]);
+  });
+
   it('ui.enabled false: every request is the api surface — pages and API-first routes serve JSON, no runtime route', async () => {
     const app = await Application.initialize({
       name: 'tiers-disabled',

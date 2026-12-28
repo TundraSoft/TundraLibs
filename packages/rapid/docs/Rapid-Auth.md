@@ -79,13 +79,39 @@ What rapid does with it, in chain order:
    `false` is a 401 for an anonymous caller and a 403 for an identified
    one. `onDenied(ctx, access)` runs before either is thrown and is awaited:
    an audit hook, and the place to set a header the refusal should carry,
-   such as `www-authenticate`. The refusal's `details` carry the
+   such as `www-authenticate`. It can also
+   [send a page's visitor elsewhere](#redirect-a-refused-page). The refusal's `details` carry the
    `access` string; the route pattern is in `debug.action`, which a
    PRODUCTION response never renders. The string reaches `authorize` as
    written — any-of, tenants, system identities are the binding's grammar.
 5. The action's own middleware and handler run.
 6. **`finish(ctx)`** runs after a chain that completed — the hook a scheme
    uses to sign or encrypt the response.
+
+### Redirect a refused page
+
+`onDenied` may return `{ redirect }`, so a browser lands on a page that helps
+instead of an error page:
+
+```ts
+import type { Application, RapidAuthBinding } from '@tundralibs/rapid';
+
+declare const app: Application;
+declare const binding: RapidAuthBinding;
+
+app.auth({
+  ...binding,
+  onDenied: (ctx) => ({
+    redirect: ctx.auth === undefined ? '/login' : '/upgrade',
+  }),
+});
+```
+
+Return it for every refusal. rapid follows it only for a page, or for any
+address a browser opens, and everything else gets its 401 or 403: see
+[Redirect instead of an error page](./Rapid-Errors.md#redirect-instead-of-an-error-page).
+A page that refuses the visitor it was sent makes the browser loop, so leave
+`/login` without `access`.
 
 ### The audit
 
@@ -156,6 +182,34 @@ which the `tenant` option supplies — see
 [Tenant-scoped permissions](#tenant-scoped-permissions). `authorize(module,
 permission)` remains as a route middleware for an extra check on top of
 `access`.
+
+Wrap the binding to add an `access` string of your own, or to
+[redirect a refused page](#redirect-a-refused-page). Pass what is not yours on
+to pact. Its `onDenied` sets the `www-authenticate` header an API client reads:
+
+```ts
+import type { Application } from '@tundralibs/rapid';
+import { pactAuth } from '@tundralibs/rapid/middlewares/pact';
+import type { Pact } from '@tundralibs/pact';
+
+declare const app: Application;
+declare const pact: Pact<{ READ: 1n; EDIT: 2n }, 'Posts'>;
+declare function isVerified(auth: unknown): boolean;
+
+const { binding } = pactAuth(pact);
+app.auth({
+  ...binding,
+  authorize: (ctx, access) =>
+    access === 'verified'
+      ? isVerified(ctx.auth)
+      : binding.authorize(ctx, access),
+  onDenied: async (ctx, access) => {
+    if (access === 'verified') return { redirect: '/verify' };
+    await binding.onDenied?.(ctx, access);
+    if (ctx.auth === undefined) return { redirect: '/login' };
+  },
+});
+```
 
 ### Options
 

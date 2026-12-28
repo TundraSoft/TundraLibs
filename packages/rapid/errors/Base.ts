@@ -13,6 +13,8 @@ export type RapidErrorMeta = {
    * logging. Never reaches a client in PRODUCTION.
    */
   debug?: Record<string, unknown>;
+  /** Where a page goes instead of showing the error (see {@link RapidError.redirect}). */
+  redirect?: string;
 };
 
 /**
@@ -36,11 +38,18 @@ export class RapidError extends BaseError<RapidErrorMeta> {
       details?: Record<string, unknown>;
       debug?: Record<string, unknown>;
       cause?: Error;
+      /** See {@link RapidError.redirect}. */
+      redirect?: string;
     } = {},
   ) {
     super(
       options.message ?? RAPID_ERROR_CODES[code].message,
-      { code, details: options.details, debug: options.debug },
+      {
+        code,
+        details: options.details,
+        debug: options.debug,
+        redirect: options.redirect,
+      },
       options.cause,
     );
   }
@@ -53,6 +62,17 @@ export class RapidError extends BaseError<RapidErrorMeta> {
   /** The HTTP status the code maps to — also the SOCKET outcome status. */
   public get status(): StatusCode {
     return RAPID_ERROR_CODES[this.context.code].status;
+  }
+
+  /**
+   * Where the browser goes instead of seeing the error: a 302 to this address,
+   * checked like a handler's redirect, for a GET or HEAD that rapid would
+   * answer with an error page, or whose `Accept` prefers `text/html`. Never for
+   * a swap or on the `api` surface. Any other request gets the envelope, which
+   * never names it.
+   */
+  public get redirect(): string | undefined {
+    return this.context.redirect;
   }
 
   /**
@@ -110,6 +130,7 @@ export class RapidError extends BaseError<RapidErrorMeta> {
         message: error.message,
         details: meta.details,
         debug: meta.debug,
+        redirect: meta.redirect,
         cause: error,
       });
     }

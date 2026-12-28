@@ -103,16 +103,19 @@ One spine, `Transport._invoke`, shared by both transports:
    and the app container — so `app.log` and `inject()` see the right request
    without any threading. **Tracer span** opened when a tracer is configured; nothing is
    paid when it is not.
-4. **The onion**: the universal chain (`app.use`) then the route/command
+4. **The onion**: the universal chain (`app.use`), the error mapping when
+   `app.mapError` is registered, then the route/command
    chain, each composed once at registration, then the handler. A **sync
    fast path** keeps a zero-middleware, synchronous handler promise-free.
 5. **Represent** (HTTP, templated routes only): the reply's `content` is
    rendered to HTML when the request is a swap or the route prefers a page;
    JSON passes through unchanged. Runs at the innermost point so every
    middleware's post-`next()` view sees the final body.
-6. **Disclosure** for anything thrown: `RapidError.from()` classifies, the
+6. **Disclosure** for anything thrown: `app.mapError` translates what it has
+   not seen yet, `RapidError.from()` classifies, the
    transport logs (5xx at `error` with stack and `debug`, 4xx at `debug`),
-   `app.onError` may override, `payload(mode)` shapes the body.
+   `app.onError` may override, the error's `redirect` may replace its page,
+   `payload(mode)` shapes the body.
 7. **Finalize**: HTTP materialises the `Response` (`respond()` is the point
    of no return), stamps the request id, echo headers and `x-response-time`;
    SOCKET returns the frame envelope.
@@ -269,6 +272,17 @@ is an ordinary route and the one shape).
   messages; anything else is an opaque 500 with the original in `debug` and
   `cause`. `validated()` opts any other validator into the 400 path. The
   asymmetry (guardian first-class, everything else explicit) is deliberate.
+- **One mapper for the app's own errors** (2026-12), `app.mapError`, so business
+  code needs no rapid import. It runs inside `app.use()`, where a middleware
+  that catches should meet the error the client will get, and again at the
+  disclosure for what is thrown further out. Each error is remembered per
+  invocation, so no path maps it twice. _Rejected_: a mapper per `mcp()`
+  server, which had to be repeated for the routes.
+- **An error may redirect a browser and nothing else** (2026-12). `redirect` on
+  the error is honoured where a GET or HEAD would get an error page, and where
+  a browser opens an address without one, such as a download. An API client, a
+  form or a socket needs the status, and following a redirect hides it. `authorize` stays boolean and `onDenied` names the address, so where a
+  refused caller goes never mixes with whether they are refused.
 - Realm-safe normalisation duck-types on `context.code`; `instanceof` proved
   unreliable across re-imports in both prior implementations.
 - The same envelope goes out on every transport (JSON, socket error frame) and, on the ui surface, as an HTML error page through a
