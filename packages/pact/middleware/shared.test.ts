@@ -451,6 +451,7 @@ describe('failureResponse', () => {
       ['GRANTS_EXCEED_OWNER', 403, 'GRANTS_EXCEED_OWNER'],
       ['USER_EXISTS', 409, 'USER_EXISTS'],
       ['ENCRYPTION_INVALID', 400, 'ENCRYPTION_INVALID'],
+      ['OAUTH_REQUEST_INVALID', 400, 'OAUTH_REQUEST_INVALID'],
       // Config/storage failures are 500 with the code hidden.
       ['MISSING_HOOK', 500, 'INTERNAL'],
     ];

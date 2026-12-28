@@ -11,7 +11,9 @@ tokens** for a protected resource such as an **MCP server** (RFC 9728);
 detection; **passkeys** (**WebAuthn / FIDO2**) for passwordless sign-in;
 **TOTP** as a second factor (**MFA / 2FA**); an **OAuth 2.0 /
 OpenID Connect** client with **PKCE**, `state`, and JWKS `id_token`
-verification; and drop-in **middleware** for express, fastify, oak, and hono.
+verification; an **OAuth 2.1 authorization server** that lets MCP clients
+connect to your app; and drop-in **middleware** for express, fastify, oak, and
+hono.
 Identity, credentials, and sessions live behind a flat set of **optional
 storage hooks** — plain functions, no adapter, no base class, no schema
 ownership — a lighter, bring-your-own-storage alternative to Passport, Lucia,
@@ -44,20 +46,20 @@ or better-auth. All cryptography is delegated to
 
 ## Documentation
 
-| Topic                                                                                     | Description                                                                                               |
-| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| [Hooks](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Hooks)                         | The storage seam — stored shapes, every hook, what each feature needs                                     |
-| [Storage](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Storage)                     | A suggested table structure covering every pact capability                                                |
-| [Sessions](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Sessions)                   | Opaque vs JWT, refresh rotation, reuse detection, cache-only mode                                         |
-| [OAuth](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuth)                         | Provider presets, PKCE/state/nonce, JIT provisioning, id_token policy                                     |
-| [Multi-tenant OAuth](https://github.com/TundraSoft/TundraLibs/wiki/Pact-MultiTenantOAuth) | Per-tenant IdPs registered at runtime: `updateOAuth`/`removeOAuth`, propagation across instances          |
-| [Accepting access tokens](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuthServer) | OAuth access tokens at your own API or MCP server: the hook, the middleware option, the metadata document |
-| [Tenants](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Tenants)                     | Tenant-scoped grants (`acme::Post`): building, checking and refreshing them; account models               |
-| [Caching](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Caching)                     | Opt-in caches, the instance name, TTLs, invalidation                                                      |
-| [Security](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Security)                   | The error contract, enumeration resistance, bound principals, threat notes                                |
-| [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware)               | express / fastify / oak / hono adapters and the neutral core                                              |
-| [Passkeys](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Passkeys)                   | WebAuthn registration and login, usernameless sign-in, clone detection                                    |
-| [Roadmap](https://github.com/TundraSoft/TundraLibs/blob/main/packages/pact/ROADMAP.md)    | Known limitations and planned work                                                                        |
+| Topic                                                                                     | Description                                                                                          |
+| ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| [Hooks](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Hooks)                         | The storage seam — stored shapes, every hook, what each feature needs                                |
+| [Storage](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Storage)                     | A suggested table structure covering every pact capability                                           |
+| [Sessions](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Sessions)                   | Opaque vs JWT, refresh rotation, reuse detection, cache-only mode                                    |
+| [OAuth](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuth)                         | Provider presets, PKCE/state/nonce, JIT provisioning, id_token policy                                |
+| [Multi-tenant OAuth](https://github.com/TundraSoft/TundraLibs/wiki/Pact-MultiTenantOAuth) | Per-tenant IdPs registered at runtime: `updateOAuth`/`removeOAuth`, propagation across instances     |
+| [OAuth server](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuthServer)            | Accepting OAuth access tokens at your own API or MCP server, and the sign-in server that issues them |
+| [Tenants](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Tenants)                     | Tenant-scoped grants (`acme::Post`): building, checking and refreshing them; account models          |
+| [Caching](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Caching)                     | Opt-in caches, the instance name, TTLs, invalidation                                                 |
+| [Security](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Security)                   | The error contract, enumeration resistance, bound principals, threat notes                           |
+| [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware)               | express / fastify / oak / hono adapters and the neutral core                                         |
+| [Passkeys](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Passkeys)                   | WebAuthn registration and login, usernameless sign-in, clone detection                               |
+| [Roadmap](https://github.com/TundraSoft/TundraLibs/blob/main/packages/pact/ROADMAP.md)    | Known limitations and planned work                                                                   |
 
 ## Installation
 
@@ -199,7 +201,13 @@ See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
   accepts a token only at the address it was issued for, and tells a client
   where to sign in and which scopes to ask for (RFC 6750, RFC 9728). The
   `getAccessToken` hook decides what each token may do. See
-  [Accepting access tokens](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuthServer).
+  [Accepting access tokens](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuthServer#accepting-access-tokens).
+- **A sign-in server of your own** — `oauthServer` checks a client's request,
+  issues codes, access tokens and rotating refresh tokens, and revokes them
+  (OAuth 2.1 with PKCE, RFC 7009, RFC 8414). `clientDocuments` reads the clients
+  that name themselves by an `https://` address, as MCP clients do. The routes,
+  the consent page and the storage are yours. See
+  [Issuing access tokens](https://github.com/TundraSoft/TundraLibs/wiki/Pact-OAuthServer#issuing-access-tokens).
 - **Never more than the owner** — an access token can do only what its
   person can do now, and `ownerLimit.keys` applies the same limit to API keys
   and signing keys. An app that does not keep its users' permissions in pact
@@ -273,15 +281,15 @@ See [Middleware](https://github.com/TundraSoft/TundraLibs/wiki/Pact-Middleware).
 
 ## Sub-paths
 
-| Import                                | Contents                                                 |
-| ------------------------------------- | -------------------------------------------------------- |
-| `@tundralibs/pact`                    | `Pact`, the grants codec, errors, all types              |
-| `@tundralibs/pact/middleware`         | The neutral core + every framework adapter               |
-| `@tundralibs/pact/middleware/express` | express adapter only (same for `fastify`, `oak`, `hono`) |
-| `@tundralibs/pact/oauth`              | Standalone `OAuthClient`, `PROVIDERS`, and OAuth types   |
-| `@tundralibs/pact/oauth/server`       | `resourceMetadata` and `resourceMetadataUrl` (RFC 9728)  |
-| `@tundralibs/pact/types`              | The type surface                                         |
-| `@tundralibs/pact/errors`             | `PactError`, codes, `PACT_AUTH_FAILURE_CODES`            |
+| Import                                | Contents                                                                                                                           |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `@tundralibs/pact`                    | `Pact`, the grants codec, errors, all types                                                                                        |
+| `@tundralibs/pact/middleware`         | The neutral core + every framework adapter                                                                                         |
+| `@tundralibs/pact/middleware/express` | express adapter only (same for `fastify`, `oak`, `hono`)                                                                           |
+| `@tundralibs/pact/oauth`              | Standalone `OAuthClient`, `PROVIDERS`, and OAuth types                                                                             |
+| `@tundralibs/pact/oauth/server`       | `oauthServer`, `clientDocuments`, `serverMetadataUrl`; `resourceMetadata` and `resourceMetadataUrl` for an API that accepts tokens |
+| `@tundralibs/pact/types`              | The type surface                                                                                                                   |
+| `@tundralibs/pact/errors`             | `PactError`, codes, `PACT_AUTH_FAILURE_CODES`                                                                                      |
 
 ## Examples
 

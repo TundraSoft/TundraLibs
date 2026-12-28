@@ -72,6 +72,7 @@ import { MemoryNonceStore } from './MemoryNonceStore.ts';
 import { deserializeGrants, serializeGrants } from './grants.ts';
 import { OAuthClient } from './oauth/mod.ts';
 import { normalizeSigningKey, verifyRequestSignature } from './signingKeys.ts';
+import { parseStoredDate } from './storedDate.ts';
 import {
   COSE_BY_ALGORITHM,
   type NormalizedPasskeyConfig,
@@ -111,10 +112,6 @@ const UNCACHED_FRESHNESS = 60;
 
 /** Guesses a verification code allows; the last wrong one burns it. */
 const CODE_ATTEMPTS = 5;
-
-/** ISO-8601 timestamp with an explicit timezone (never local-time ambiguous). */
-const ISO_TZ_DATE =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 /** Separates a tenant from a module in a grant key (`acme::POST`). */
 const TENANT_SEP = '::';
@@ -1376,14 +1373,14 @@ export class Pact<B extends PermissionBits, M extends string>
     // current-generation token look like theft).
     const session = await this.__getSessionAuthoritative(payload.sid);
     if (session === null) throw new PactError('INVALID_CREDENTIALS');
-    const expiresAt = this.__parseDate(session.expiresAt);
+    const expiresAt = parseStoredDate(session.expiresAt);
     if (expiresAt === null || expiresAt.getTime() <= Date.now()) {
       await this.__dropSession(payload.sid);
       throw new PactError('SESSION_EXPIRED');
     }
     const rotatedAt = session.rotatedAt === undefined
       ? null
-      : this.__parseDate(session.rotatedAt);
+      : parseStoredDate(session.rotatedAt);
     const presented = payload.gen ?? -1;
     const current = session.generation ?? 0;
     const graceMs = (cfg.refresh?.grace ?? 30) * 1000;
@@ -3416,7 +3413,7 @@ export class Pact<B extends PermissionBits, M extends string>
     if (token === null || token.resource !== credential.resource) {
       throw new PactError('INVALID_CREDENTIALS');
     }
-    const expiresAt = this.__parseDate(token.expiresAt);
+    const expiresAt = parseStoredDate(token.expiresAt);
     if (expiresAt === null) throw new PactError('INVALID_CREDENTIALS');
     if (expiresAt.getTime() <= Date.now()) {
       throw new PactError('SESSION_EXPIRED');
@@ -3702,19 +3699,6 @@ export class Pact<B extends PermissionBits, M extends string>
   }
 
   /**
-   * Parse a `Date` or explicit-timezone ISO-8601 string into a valid
-   * `Date`, or `null` for NaN, timezone-less strings, or corrupt values.
-   */
-  private __parseDate(raw: unknown): Date | null {
-    const at = raw instanceof Date
-      ? raw.getTime()
-      : typeof raw === 'string' && ISO_TZ_DATE.test(raw)
-      ? Date.parse(raw)
-      : Number.NaN;
-    return Number.isFinite(at) ? new Date(at) : null;
-  }
-
-  /**
    * A NaN or non-Date expiry (tampered/corrupt record) must count as
    * expired, not immortal or a raw TypeError: `NaN <= now` is false, so
    * the naive compare fails open. ISO-8601 strings with an explicit
@@ -3723,7 +3707,7 @@ export class Pact<B extends PermissionBits, M extends string>
    * and unparseable values fail closed as expired.
    */
   private __sessionExpired(record: { expiresAt: Date }): boolean {
-    const parsed = this.__parseDate(record.expiresAt);
+    const parsed = parseStoredDate(record.expiresAt);
     return parsed === null || parsed.getTime() <= Date.now();
   }
 
