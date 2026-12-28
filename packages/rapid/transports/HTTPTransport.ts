@@ -1233,9 +1233,9 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       });
     if (thrown === undefined) {
       const disclosed = this._disclose(ctx, err);
-      return isThenable(disclosed)
-        ? disclosed.then(() => this.__finalize(ctx, started, err))
-        : this.__finalize(ctx, started, err);
+      return disclosed instanceof Promise
+        ? disclosed.then((sent) => this.__finalize(ctx, started, sent))
+        : this.__finalize(ctx, started, disclosed);
     }
     this._app.log.error('response finalization failed', {
       requestId: ctx.requestId,

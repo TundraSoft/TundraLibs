@@ -74,6 +74,25 @@ describe('rapid.Transport._invoke', () => {
     asserts.assertEquals(out, 'FINALIZED');
   });
 
+  it('a sync throw is answered synchronously, without a mapper and with a sync one', async () => {
+    for (const mapped of [false, true]) {
+      const app = await Application.initialize({
+        name: 't',
+        mode: 'PRODUCTION',
+        logger: { handlers: [] },
+      });
+      if (mapped) app.mapError(() => new RapidError('RAPID_CONFLICT'));
+      const ctx = newCtx(app);
+      const out = new TestTransport(app).run(ctx, passthrough, () => {
+        throw new Error('boom');
+      }, () => 'FINALIZED');
+      asserts.assertEquals([out, ctx.status], [
+        'FINALIZED',
+        mapped ? 409 : 500,
+      ]);
+    }
+  });
+
   it('an async handler still returns a promise (resolves to finalize)', async () => {
     const app = await Application.initialize({ name: 't', mode: 'PRODUCTION' });
     const t = new TestTransport(app);

@@ -41,6 +41,7 @@ export type { RapidBoundReply } from './BoundReply.ts';
 export type { RapidBoundRouteOptions } from './BoundRouteOptions.ts';
 export type { RapidBoundSocketOptions } from './BoundSocketOptions.ts';
 export type { RapidErrorHandler } from './ErrorHandler.ts';
+export type { RapidErrorMapper } from './ErrorMapper.ts';
 export type { RapidNotice } from './Notice.ts';
 export type { RapidContextArgs } from './context/Args.ts';
 export type { RapidContextPaging } from './context/Paging.ts';

@@ -14,6 +14,9 @@ when it is raised, and how to raise and read errors in your own code.
   status and builds the response; you never write an error envelope by hand.
 - Anything else thrown becomes `RAPID_UNHANDLED` (500) with its message and
   stack kept in `debug`, which **never** reaches a client in PRODUCTION.
+- Your business code can throw error classes of its own:
+  [`app.mapError`](#your-own-error-classes) turns them into `RapidError`s in one
+  place.
 - **4xx `message` and `details` are public.** They describe the client's own
   request and are sent verbatim in PRODUCTION. Write them as client-facing
   text.
@@ -27,8 +30,9 @@ when it is raised, and how to raise and read errors in your own code.
 
 ## From a throw to a response
 
-`RapidError.from(error)` normalises whatever a handler, middleware or hook
-threw — in this order:
+[`app.mapError`](#your-own-error-classes) translates it first, when you
+registered one. `RapidError.from(error)` then normalises whatever a handler,
+middleware or hook threw — in this order:
 
 1. A `RapidError` is used as-is.
 2. An `Error` carrying `context.code` that is a registered code (a rapid error
@@ -204,6 +208,62 @@ that is logged and the error page goes out.
 
 A refused `access` gets its `redirect` from the auth binding: see
 [Redirect a refused page](./Rapid-Auth.md#redirect-a-refused-page).
+
+## Your own error classes
+
+Code that knows nothing of rapid throws errors of its own, with its own codes.
+Turn them into `RapidError`s once, before the app starts:
+
+```ts
+import { Application, RapidError } from '@tundralibs/rapid';
+
+class ShopError extends Error {
+  constructor(
+    readonly code: 'SOLD_OUT' | 'NO_SUCH_ITEM',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const RAPID_CODES = {
+  SOLD_OUT: 'RAPID_CONFLICT',
+  NO_SUCH_ITEM: 'RAPID_NOT_FOUND',
+} as const;
+
+const app = await Application.initialize({ name: 'shop' });
+app.mapError((error) =>
+  error instanceof ShopError
+    ? new RapidError(RAPID_CODES[error.code], {
+      message: error.message,
+      details: { reason: error.code },
+      cause: error,
+    })
+    : undefined
+);
+
+app.post('/buy', () => {
+  throw new ShopError('SOLD_OUT', 'The last one is gone');
+});
+// 409 {"code":"RAPID_CONFLICT","message":"The last one is gone","details":{"reason":"SOLD_OUT"},…}
+```
+
+It covers routes, socket commands, composed parts and the tools and prompts of
+[`mcp()`](./Rapid-MCP.md#errors). `ctx.action` names the one that failed.
+
+- **Return nothing to keep the error.** So does any value that is not an
+  `Error`. An error rapid still does not know is a 500.
+- **It gets rapid's own errors too.** Leave those alone unless you mean to
+  change them: `idempotency()`, for one, goes by `RAPID_TIMEOUT`.
+- **It runs inside every `app.use()` middleware**, around the `access` check,
+  the route's own middleware and the handler. A `catch` out there gets the
+  mapped error, and so does `app.onError`. What is thrown further out, such as
+  the 404 of an unknown URL, is mapped just before `app.onError`.
+- **It sees each error once** per request or socket frame, and may be async.
+- **If it throws, that is the error.** The one it was given is then logged,
+  unless you threw a `RapidError`.
+- **`authenticate` is judged before it.** Only a `RapidError` is a refusal there,
+  so an error class of yours counts as [an outage](./Rapid-Auth.md#bind-an-auth-platform).
 
 ## Reading errors
 

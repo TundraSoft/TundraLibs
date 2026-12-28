@@ -8,6 +8,7 @@ import { isThenable } from '../utils/isThenable.ts';
 import { isReplyContent } from '../utils/bindings.ts';
 import { redirectError, representError } from '../ui/represent.ts';
 import type { HTTPContext } from '../context/HTTPContext.ts';
+import { mapError } from '../utils/mapError.ts';
 import { type Meter, meterAction } from '../utils/Meter.ts';
 import { attachContainer } from '../utils/requestContainer.ts';
 import type {
@@ -228,9 +229,24 @@ export abstract class Transport<
    * Turn any throw from the onion into the disclosure override — legal
    * right up to respond(); echo headers survive. Synchronous (no await),
    * so it runs on both the sync and async paths without allocating a
-   * per-request closure on the happy path.
+   * per-request closure on the happy path. An error `app.mapError` has not
+   * seen on its way out is mapped first.
    */
   protected _disclose<C extends Context<S, unknown>>(
+    ctx: C,
+    error: unknown,
+  ): RapidError | Promise<RapidError> {
+    const mapped = mapError(
+      this._app,
+      error,
+      ctx as unknown as RapidContext<S>,
+    );
+    return mapped instanceof Promise
+      ? mapped.then((settled) => this.__disclose(ctx, settled.error))
+      : this.__disclose(ctx, mapped.error);
+  }
+
+  private __disclose<C extends Context<S, unknown>>(
     ctx: C,
     error: unknown,
   ): RapidError | Promise<RapidError> {

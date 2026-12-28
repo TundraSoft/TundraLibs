@@ -510,8 +510,11 @@ helpers) and \`@tundralibs/rapid/cli\`.
 - **Errors:** throw \`new RapidError(code, { message?, details?, debug? })\` for
   a known condition — the code maps to the status and a client-safe message. An
   unknown throw is an opaque 500 by design, and so is a domain error whose
-  code is not a \`RAPID_*\` code: map it (\`catch\` → \`new RapidError(
-  'RAPID_NOT_FOUND', { cause })\`); apps cannot register new codes. A \`@tundralibs/guardian\` failure is
+  code is not a \`RAPID_*\` code: map them all in ONE place, before start:
+  \`app.mapError((error) => error instanceof ShopError ? new RapidError(
+  'RAPID_NOT_FOUND', { message: error.message, cause: error }) : undefined)\`.
+  It covers routes, socket commands, composed parts and \`mcp()\` tools; apps
+  cannot register new codes. A \`@tundralibs/guardian\` failure is
   automatically a 400; wrap any OTHER validator in \`validated()\` for the same.
   \`redirect: '/path'\` on the error replaces the error page of a GET or HEAD.
   4xx \`message\`/\`details\` are PUBLIC in PRODUCTION; put internals in \`debug\`.
@@ -612,7 +615,7 @@ Registry (\`RAPID_ERROR_CODES\`): code → status → PRODUCTION message. In
 PRODUCTION every 500 reads \`Internal server error\` and \`debug\` never leaves
 the process; other 5xx keep their default message; 4xx send \`message\` and
 \`details\` verbatim. Every error body carries \`requestId\`. \`app.onError(fn)\`
-may replace the envelope (sync, one per app).
+may replace the envelope (sync or async, one per app).
 
 {{aiErrors}}
 

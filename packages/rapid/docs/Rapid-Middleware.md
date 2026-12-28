@@ -140,7 +140,8 @@ page's own and the universal chain have already run for the request.
   resets a 404 to 200 or wipes another middleware's headers.
 - **Throw** a `RapidError` (or let one propagate). It reaches disclosure
   like a handler's: logged, `app.onError` consulted, the mode-aware
-  envelope sent.
+  envelope sent. An `app.use()` middleware that catches one gets it after
+  [`app.mapError`](./Rapid-Errors.md#your-own-error-classes).
 
 **Transport awareness.** Branch on `ctx.type`, or wrap the middleware:
 

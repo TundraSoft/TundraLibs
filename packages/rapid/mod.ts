@@ -127,6 +127,7 @@ export type {
   RapidContextType,
   RapidCoreData,
   RapidErrorHandler,
+  RapidErrorMapper,
   RapidErrorTemplates,
   RapidHTTPHandler,
   RapidHTTPMiddleware,
