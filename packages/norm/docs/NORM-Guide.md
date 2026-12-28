@@ -480,8 +480,7 @@ or fails:
 `tx.raw("SET LOCAL lock_timeout = '5s'")` before the call. The waiter then
 gets `LOCK_TIMEOUT`. The waiter's own transaction limit also ends the
 wait, with `QUERY_TIMEOUT` on MariaDB and MySQL and `CONNECTION_LOST` on
-Postgres. On Node.js and Bun always set `lock_timeout` for Postgres: a
-statement cut off by the transaction limit may not return there.
+Postgres.
 
 **Deadlocks.** Two transactions that lock the same rows in opposite order
 wait for each other. The server ends one of them with `DEADLOCK`: run

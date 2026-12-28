@@ -15,7 +15,6 @@ import {
   it,
 } from '@tundralibs/compat/test';
 import { makeTempDir, removeDir } from '@tundralibs/compat/file';
-import { isBun, isNode } from '@tundralibs/compat/runtime';
 import * as asserts from '@std/asserts';
 import { envArgs } from '@tundralibs/utils';
 import '@tundralibs/norm/engines/sqlite';
@@ -670,10 +669,6 @@ for (const [i, fx] of FIXTURES.entries()) {
         await db.transaction(async (tx) => {
           await tx.repo('Accounts').findAndLock({ '@Id': 1 });
           asserts.assertEquals(await wait(30, setting), 'LOCK_TIMEOUT');
-          // Not on Node and Bun with Postgres: compat's socket there may
-          // never settle a read that closing it cut off, so the statement
-          // hangs.
-          if ((isNode || isBun) && dialect === 'postgres') return;
           asserts.assertEquals(
             await wait(1),
             dialect === 'postgres' ? 'CONNECTION_LOST' : 'QUERY_TIMEOUT',
