@@ -181,7 +181,8 @@ export function oakPact<B extends PermissionBits, M extends string>(
     authorize: (module, permission) => {
       const guard = core.authorize(module, permission);
       return async (ctx, next) => {
-        const denial = await guard(ctx.state.pact);
+        const { pathname: path, host: authority } = ctx.request.url;
+        const denial = await guard(ctx.state.pact, { path, authority });
         if (denial !== undefined) return send(ctx, denial);
         await next();
       };

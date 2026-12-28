@@ -90,13 +90,13 @@ export class RedisConnection {
     } catch (e) {
       // A rejected write (ECONNRESET, EPIPE, broken TLS) leaves this socket
       // unusable — on Node/Bun permanently so, since compat's
-      // `wrapNodeSocket` stores the error and rejects every later call. Mark
-      // it closed so `_validateResource` (`!conn.closed`) rejects it and the
+      // `wrapNodeSocket` stores the error and rejects every later call. Close
+      // it so `_validateResource` (`!conn.closed`) rejects it and the
       // pool destroys it. Without this the flag only ever flipped on a clean
       // EOF or a buffer overflow, so any caller that releases rather than
       // destroys — `BaseEngine.ping()` always does — would put the corpse
       // back in the idle list, where it validates true forever.
-      this.__closed = true;
+      this.close();
       throw this.__lost(e);
     }
   }
@@ -129,14 +129,14 @@ export class RedisConnection {
         chunk = await this.conn.read();
       } catch (e) {
         // A rejected read (transport reset, aborted timeout) — same reasoning
-        // as the write above: mark closed so the poisoned connection fails
+        // as the write above: close it so the poisoned connection fails
         // validation and is destroyed instead of being handed back out
         // mid-protocol.
-        this.__closed = true;
+        this.close();
         throw this.__lost(e);
       }
       if (chunk === null) {
-        this.__closed = true;
+        this.close();
         throw new EngineError('CONNECTION_LOST', {
           instanceId: this.__instanceId,
           reason: 'Redis connection closed mid-reply',
@@ -178,6 +178,11 @@ export class RedisConnection {
     }, cause instanceof Error ? cause : undefined);
   }
 
+  /**
+   * Close the socket, once. The only place that sets `__closed`: a server
+   * that closed its side leaves this side open on Deno, so a connection
+   * found dead must be closed too, not only marked.
+   */
   close(): void {
     if (this.__closed) return;
     this.__closed = true;

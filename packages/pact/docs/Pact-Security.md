@@ -11,6 +11,8 @@ where the trust boundaries sit.
 - [Bound principals](#bound-principals)
 - [HMAC requests](#hmac-requests)
 - [Public-key signed requests](#public-key-signed-requests)
+- [Owner limit](#owner-limit)
+- [OAuth access tokens](#oauth-access-tokens)
 - [TOTP](#totp)
 - [Magic links & email OTP](#magic-links--email-otp)
 - [Password hashing](#password-hashing)
@@ -28,9 +30,9 @@ the shipped [middleware](../middleware/Pact-Middleware.md) does via
 | Codes                                                                                               | Response                                         |
 | --------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
 | `PACT_AUTH_FAILURE_CODES`: `INVALID_CREDENTIALS`, `NOT_ACTIVE`, `SESSION_EXPIRED`, `REFRESH_REUSED` | 401                                              |
-| `PERMISSION_DENIED`                                                                                 | 403                                              |
+| `PERMISSION_DENIED`, `GRANTS_EXCEED_OWNER`                                                          | 403                                              |
 | `USER_EXISTS`                                                                                       | 409                                              |
-| `ENCRYPTION_INVALID`                                                                                | 400                                              |
+| `ENCRYPTION_INVALID`, `OAUTH_REQUEST_INVALID`                                                       | 400                                              |
 | `MFA_LOCKED`                                                                                        | 429                                              |
 | Everything else (`MISSING_HOOK`, `INVALID_GRANTS`, ...)                                             | 500 — config/storage faults, never auth verdicts |
 
@@ -69,7 +71,7 @@ than the day-long `verification.ttl`.
 model is "an object is a proof with a shelf life":
 
 - **Fresh** (within the freshness budget — the `principal` cache TTL, or
-  60 seconds uncached) a check is pure bit math, no I/O.
+  60 seconds uncached, which an access token always is) a check is pure bit math, no I/O.
 - **Stale**, or after `invalidatePrincipal`/`revokeApiKey`/
   `revokeSigningKey`/`clearCache` bump the revocation epoch, the object transparently re-resolves by its
   id and swaps its grants — a long-held reference (a WebSocket
@@ -124,6 +126,84 @@ unchanged; the differences:
   pact stores only the public key members.
 - **No response signature or JWE**: both need a secret shared with the
   server, and a signing key has none. Rely on TLS for the response.
+
+## Owner limit
+
+A key or access token acts for the user it belongs to. Under the owner limit
+it never does more than that user can: a check passes only when its own
+grants pass it and the owner's current grants do too. `principal.grants`
+shows what is left.
+
+| `options.ownerLimit` | Covers                    | Default |
+| -------------------- | ------------------------- | ------- |
+| `tokens`             | OAuth access tokens       | `true`  |
+| `keys`               | API keys and signing keys | `false` |
+
+- **If your users' permissions are not in pact, set `tokens: false`.** To
+  pact those users hold nothing, so every token would be allowed nothing.
+- **A key without a `userId` is a service key** and is never limited.
+- **The owner is read through `getPrincipal` or `getUser`.** Construction
+  throws `MISSING_HOOK` when a limit applies and neither exists. The status
+  check already loads the owner, so there is no extra hook call. The one
+  exception is a key your own `getPrincipal` answers for.
+- **A change to the owner** counts from the next request, or as
+  [Caching](Pact-Caching.md#invalidation-is-freshness) describes when
+  principals are cached.
+
+With `keys` on, `issueApiKey` and `registerSigningKey` throw
+`GRANTS_EXCEED_OWNER` for grants the owner does not hold, and save nothing.
+When you change a key's grants in your own storage, make the same check with
+`assertWithinOwner`, which works whatever `ownerLimit` says:
+
+```ts
+import { Pact, PactError } from '@tundralibs/pact';
+import type { PactStoredUser } from '@tundralibs/pact/types';
+
+declare const db: { userById(id: string): Promise<PactStoredUser | null> };
+
+const pact = Pact.create({
+  bits: { READ: 1n, EDIT: 2n },
+  modulePermissions: { Post: ['READ', 'EDIT'] },
+  hooks: {
+    getUser: (query) => query.by === 'ID' ? db.userById(query.id) : null,
+  },
+  options: { ownerLimit: { keys: true } },
+});
+
+try {
+  await pact.assertWithinOwner('user-1', { Post: 1n | 2n });
+} catch (error) {
+  if (error instanceof PactError && error.code === 'GRANTS_EXCEED_OWNER') {
+    console.log(error.context.excess); // { Post: ['EDIT'] } for a reader
+  }
+}
+```
+
+It reads the owner from your storage, never from the cache. A user who is
+missing or inactive holds nothing. A global grant covers every tenant, and a
+tenant's grant covers only that tenant.
+
+## OAuth access tokens
+
+The OAUTH scheme looks an access token up by its sha-256 on every request
+([Accepting access tokens](Pact-OAuthServer.md#accepting-access-tokens)):
+
+- **Audience**: a token is accepted only at the address it was issued for,
+  compared exactly. One stolen from another service, or from another
+  resource of yours, is `INVALID_CREDENTIALS`.
+- **No mixing with sessions**: a session token never passes as an access
+  token, nor the reverse. They come from different hooks.
+- **Never more than the person**: the [owner limit](#owner-limit) is on for
+  tokens. If you switch it off, `getAccessToken` has to limit `grants`, or a
+  token can do more than the person.
+- **Expiry**: a request with an expired token is `SESSION_EXPIRED`. A
+  principal held across requests can outlive the token by up to 60 seconds.
+
+Your own [sign-in server](Pact-OAuthServer.md#issuing-access-tokens) can be
+called by strangers. It accepts PKCE with S256 only, ends a connection when a
+used code or an old refresh token comes back, and answers only at addresses the
+client is known to have. The [consent page](Pact-OAuthServer.md#the-consent-page)
+is yours, and so is limiting how often its routes are called.
 
 ## TOTP
 

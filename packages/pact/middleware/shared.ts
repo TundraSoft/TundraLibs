@@ -19,6 +19,7 @@ import {
   REQUEST_TEMPLATE,
   RESPONSE_TEMPLATE,
 } from './template.ts';
+import { resolveResources, resourceAt } from './resources.ts';
 
 /** Schemes accepted when `options.schemes` is not given (HMAC joins
  * them only when `options.hmac` is configured). */
@@ -89,10 +90,14 @@ function rejectShadowingPrefix(config: PactMiddlewareConfig): void {
       config.apiKey.prefix,
     ]);
   }
+  // The bearer carrier is read at an `oauth` resource even when unlisted.
+  const enabled = (scheme: PactCredential['scheme']): boolean =>
+    config.schemes.has(scheme) ||
+    (scheme === 'BEARER' && config.oauth.length > 0);
   for (const [scheme, option, name, value] of prefixed) {
-    if (value !== '' || !config.schemes.has(scheme)) continue;
+    if (value !== '' || !enabled(scheme)) continue;
     const clash = prefixed.find(([other, , otherName]) =>
-      other !== scheme && otherName === name && config.schemes.has(other)
+      other !== scheme && otherName === name && enabled(other)
     );
     if (clash !== undefined) {
       throw new PactError('INVALID_OPTION', {
@@ -111,8 +116,9 @@ function rejectShadowingPrefix(config: PactMiddlewareConfig): void {
  *
  * @throws {PactError} INVALID_OPTION on a malformed header name, a
  *   prefix containing whitespace, an empty prefix on a header another
- *   enabled carrier also reads, a non-positive `maxSkew`, or a template
- *   that fails to compile.
+ *   enabled carrier also reads, a non-positive `maxSkew`, a template that
+ *   fails to compile, `'OAUTH'` in `schemes`, or an `oauth` resource with
+ *   an address or scope that cannot be used.
  */
 export function resolveOptions(
   options: PactMiddlewareOptions = {},
@@ -137,6 +143,9 @@ export function resolveOptions(
       'hmac.maxSkew',
       `${String(maxSkew)} is not a positive number of seconds`,
     );
+  }
+  if (options.schemes?.includes('OAUTH')) {
+    invalid('schemes', "'OAUTH' is turned on by the oauth option");
   }
   const apiKey = options.apiKey ?? {};
   const config: PactMiddlewareConfig = {
@@ -189,6 +198,7 @@ export function resolveOptions(
       enc: options.encryption.enc ?? 'A256GCM',
       required: options.encryption.required ?? false,
     },
+    oauth: resolveResources(options.oauth),
   };
   rejectShadowingPrefix(config);
   return config;
@@ -243,14 +253,24 @@ function carried(
   return value === null ? null : afterPrefix(value, carrier.prefix);
 }
 
-/** Bearer: `undefined` = not presented, null = presented but empty. */
+/**
+ * Bearer: `undefined` = not presented or not accepted, null = presented but
+ * empty. A session token, except at an `oauth` resource, where it is an
+ * access token for it; one that cannot be placed is for the empty address,
+ * which pact always refuses.
+ */
 function readBearer(
   req: PactMiddlewareRequest,
   config: PactMiddlewareConfig,
 ): PactCredential | null | undefined {
+  const resource = resourceAt(req, config.oauth);
+  if (resource === undefined && !config.schemes.has('BEARER')) return undefined;
   const token = carried(req, config.bearer);
   if (token === null) return undefined;
-  return token === '' ? null : { scheme: 'BEARER', token };
+  if (token === '') return null;
+  return resource === undefined
+    ? { scheme: 'BEARER', token }
+    : { scheme: 'OAUTH', token, resource: resource?.url ?? '' };
 }
 
 /** Basic: a user pair, or an API key pair when so configured. */
@@ -315,7 +335,7 @@ export function readCarrier(
   }
   | null {
   for (const scheme of ['BEARER', 'BASIC', 'APIKEY'] as const) {
-    if (!config.schemes.has(scheme)) continue;
+    if (scheme !== 'BEARER' && !config.schemes.has(scheme)) continue;
     const credential = READERS[scheme](req, config);
     if (credential === null) return null;
     if (credential !== undefined) return { kind: 'credential', credential };
@@ -392,7 +412,7 @@ export async function requestPayload(
  * Extract one {@link PactCredential} from a request, or null when none
  * is presented. Carriers, each on its configured header and prefix:
  *
- * - Bearer token → BEARER
+ * - Bearer token → BEARER, or OAUTH at an `oauth` resource
  * - Basic `base64(id:secret)` → BASIC, or APIKEY when
  *   `basic.credential` is `'apiKey'`
  * - `ApiKey keyId:secret`, or the two-header form → APIKEY
@@ -446,10 +466,11 @@ export function signedCredential(
 /**
  * Map a thrown error to the HTTP response an auth boundary should send:
  * authentication failures (`PACT_AUTH_FAILURE_CODES`) are 401,
- * `PERMISSION_DENIED` is 403, `USER_EXISTS` is 409, `ENCRYPTION_INVALID`
- * is 400, `MFA_LOCKED` is 429, any other PactError is 500 with the code
- * hidden. Returns null for non-pact errors — the adapter rethrows those
- * to the framework's own error handling.
+ * `PERMISSION_DENIED` and `GRANTS_EXCEED_OWNER` are 403, `USER_EXISTS` is
+ * 409, `ENCRYPTION_INVALID` and `OAUTH_REQUEST_INVALID` are 400, `MFA_LOCKED`
+ * is 429, any other PactError is 500 with the code hidden. Returns null for
+ * non-pact errors — the adapter rethrows those to the framework's own error
+ * handling.
  */
 export function failureResponse(
   error: unknown,
@@ -458,13 +479,18 @@ export function failureResponse(
   if (PACT_AUTH_FAILURE_CODES.has(error.code)) {
     return { status: 401, body: { error: error.code } };
   }
-  if (error.code === 'PERMISSION_DENIED') {
+  if (
+    error.code === 'PERMISSION_DENIED' || error.code === 'GRANTS_EXCEED_OWNER'
+  ) {
     return { status: 403, body: { error: error.code } };
   }
   if (error.code === 'USER_EXISTS') {
     return { status: 409, body: { error: error.code } };
   }
-  if (error.code === 'ENCRYPTION_INVALID') {
+  if (
+    error.code === 'ENCRYPTION_INVALID' ||
+    error.code === 'OAUTH_REQUEST_INVALID'
+  ) {
     return { status: 400, body: { error: error.code } };
   }
   if (error.code === 'MFA_LOCKED') {

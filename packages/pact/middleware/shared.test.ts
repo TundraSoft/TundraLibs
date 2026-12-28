@@ -16,7 +16,10 @@ import {
 } from './shared.ts';
 import { contentDigest } from './template.ts';
 import { PactError } from '../errors/mod.ts';
-import type { PactMiddlewareRequest } from './types/mod.ts';
+import type {
+  PactMiddlewareOptions,
+  PactMiddlewareRequest,
+} from './types/mod.ts';
 
 function request(
   headers: Record<string, string>,
@@ -279,6 +282,22 @@ describe('extractCredential', () => {
       { scheme: 'APIKEY', keyId: 'k', secret: 's' },
     );
   });
+
+  it('should read a bearer token as OAUTH for the resource a request belongs to', async () => {
+    const oauth = { resources: ['https://api.dev/mcp'] };
+    const bearer = { authorization: 'Bearer t' };
+    asserts.assertEquals(
+      await extractCredential(request(bearer, { path: '/mcp/tools' }), {
+        schemes: ['APIKEY'],
+        oauth,
+      }),
+      { scheme: 'OAUTH', token: 't', resource: 'https://api.dev/mcp' },
+    );
+    asserts.assertEquals(await extractCredential(request(bearer), { oauth }), {
+      scheme: 'BEARER',
+      token: 't',
+    });
+  });
 });
 
 describe('resolveOptions', () => {
@@ -329,6 +348,73 @@ describe('resolveOptions', () => {
       asserts.assertStringIncludes(error.message, reason);
     }
   });
+
+  it('should reject an oauth option that could never work or that a header cannot carry', () => {
+    const at = 'https://api.dev/mcp';
+    const cases: [PactMiddlewareOptions, string][] = [
+      [{ schemes: ['BEARER', 'OAUTH'] }, "option 'schemes'"],
+      [{ oauth: { resources: [] } }, "option 'oauth.resources'"],
+      [{ oauth: {} as never }, "option 'oauth.resources'"],
+      [
+        { oauth: { resources: [at, 'http://api.dev/x'] } },
+        "option 'oauth.resources[1].url'",
+      ],
+      [
+        { oauth: { resources: [`${at}#a`] } },
+        "option 'oauth.resources[0].url'",
+      ],
+      [
+        { oauth: { resources: ['https://u:p@api.dev/mcp'] } },
+        "option 'oauth.resources[0].url'",
+      ],
+      [
+        { oauth: { resources: [{ url: at, scopes: ['a"b'] }] } },
+        "option 'oauth.resources[0].scopes'",
+      ],
+      [
+        { oauth: { resources: [{ url: at, scopes: ['offline_access'] }] } },
+        "option 'oauth.resources[0].scopes'",
+      ],
+      [
+        { oauth: { resources: [{ url: at, metadataUrl: `${at}"` }] } },
+        "option 'oauth.resources[0].metadataUrl'",
+      ],
+      // The same host and path, spelled differently.
+      [
+        { oauth: { resources: [at, 'https://API.dev:443/mcp?x=1'] } },
+        'another resource already has the address api.dev/mcp',
+      ],
+      // The bearer carrier is read at the resource, so it can be shadowed.
+      [
+        {
+          schemes: ['APIKEY'],
+          apiKey: { prefix: '' },
+          oauth: { resources: [at] },
+        },
+        'would shadow the BEARER carrier',
+      ],
+    ];
+    for (const [options, reason] of cases) {
+      const error = asserts.assertThrows(
+        () => resolveOptions(options),
+        PactError,
+      );
+      asserts.assertStrictEquals(error.code, 'INVALID_OPTION');
+      asserts.assertStringIncludes(error.message, reason);
+    }
+    for (
+      const url of [
+        'http://localhost:3000/mcp',
+        'http://127.0.0.1/mcp',
+        'http://[::1]:3000/mcp',
+      ]
+    ) {
+      asserts.assertStrictEquals(
+        resolveOptions({ oauth: { resources: [url] } }).oauth[0]?.url,
+        url,
+      );
+    }
+  });
 });
 
 describe('queryOf and isFreshTimestamp', () => {
@@ -362,8 +448,10 @@ describe('failureResponse', () => {
       ['SESSION_EXPIRED', 401, 'SESSION_EXPIRED'],
       ['REFRESH_REUSED', 401, 'REFRESH_REUSED'],
       ['PERMISSION_DENIED', 403, 'PERMISSION_DENIED'],
+      ['GRANTS_EXCEED_OWNER', 403, 'GRANTS_EXCEED_OWNER'],
       ['USER_EXISTS', 409, 'USER_EXISTS'],
       ['ENCRYPTION_INVALID', 400, 'ENCRYPTION_INVALID'],
+      ['OAUTH_REQUEST_INVALID', 400, 'OAUTH_REQUEST_INVALID'],
       // Config/storage failures are 500 with the code hidden.
       ['MISSING_HOOK', 500, 'INTERNAL'],
     ];

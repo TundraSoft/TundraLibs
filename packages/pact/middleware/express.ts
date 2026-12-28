@@ -76,10 +76,17 @@ function rawBodyOf(req: PactExpressRequest): Uint8Array | string | null {
   return typeof raw === 'string' || raw instanceof Uint8Array ? raw : null;
 }
 
-/** Path and raw query (with `?`) of a request target. */
-function splitTarget(target: string): [string, string] {
+/** What the request asked for: path, raw query (with `?`), and host. */
+function targetOf(
+  req: PactExpressRequest,
+): { path: string; query: string; authority: string | undefined } {
+  const target = req.originalUrl ?? req.url;
   const at = target.indexOf('?');
-  return at === -1 ? [target, ''] : [target.slice(0, at), target.slice(at)];
+  return {
+    path: at === -1 ? target : target.slice(0, at),
+    query: at === -1 ? '' : target.slice(at),
+    authority: headerOf(req, 'host') ?? undefined,
+  };
 }
 
 function send(res: PactExpressResponse, denial: PactMiddlewareDenial): void {
@@ -160,12 +167,9 @@ export function expressPact<B extends PermissionBits, M extends string>(
     authenticate: async (req, res, next) => {
       let verdict: Awaited<ReturnType<typeof core.authenticate>>;
       try {
-        const [path, query] = splitTarget(req.originalUrl ?? req.url);
         verdict = await core.authenticate({
+          ...targetOf(req),
           method: req.method,
-          path,
-          query,
-          authority: headerOf(req, 'host') ?? undefined,
           scheme: req.protocol,
           header: (name) => headerOf(req, name),
           body: () => Promise.resolve(rawBodyOf(req)),
@@ -184,7 +188,7 @@ export function expressPact<B extends PermissionBits, M extends string>(
       return async (req, res, next) => {
         let denial: PactMiddlewareDenial | undefined;
         try {
-          denial = await guard(req.pact);
+          denial = await guard(req.pact, targetOf(req));
         } catch (error) {
           return next(error);
         }

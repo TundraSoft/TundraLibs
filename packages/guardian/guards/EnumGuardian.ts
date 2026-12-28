@@ -9,7 +9,7 @@
 
 import { BaseGuardian } from '../BaseGuardian.ts';
 import { GuardianError } from '../errors/Base.ts';
-import { typeMessage } from '../helpers/mod.ts';
+import { markNullable, typeMessage } from '../helpers/mod.ts';
 import type { GuardianMetaData, GuardianTransform } from '../types/mod.ts';
 
 /**
@@ -242,6 +242,7 @@ export class EnumGuardian<const T> extends BaseGuardian<T> {
 
     // Add enum values
     schema.enum = [...this.__allowedValues];
+    if (this._metaData?.isNullable) markNullable(schema);
 
     // Infer type from values
     const types = new Set(this.__allowedValues.map((v) => typeof v));

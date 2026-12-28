@@ -57,6 +57,7 @@ describe('PACT_AUTH_FAILURE_CODES', () => {
 
   it('should exclude config/storage failures from the 401 set', () => {
     asserts.assertFalse(PACT_AUTH_FAILURE_CODES.has('MISSING_HOOK' as never));
+    asserts.assertFalse(PACT_AUTH_FAILURE_CODES.has('GRANTS_EXCEED_OWNER'));
     asserts.assertFalse(
       PACT_AUTH_FAILURE_CODES.has('PERMISSION_DENIED' as never),
     );

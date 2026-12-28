@@ -24,7 +24,7 @@
  */
 
 import { type AsyncProbeTarget, BaseGuardian } from '../BaseGuardian.ts';
-import { refuseTypeMessages } from '../helpers/mod.ts';
+import { markLazy, markNullable, refuseTypeMessages } from '../helpers/mod.ts';
 import type {
   FinishedGuardian,
   GuardianMetaData,
@@ -36,12 +36,10 @@ import type {
  * is invoked once and the result cached; subsequent parses go
  * straight through.
  *
- * Schema emit (`toOpenAPI` / `toJSONSchema`) uses a per-call cycle
- * detection set: a recursive `LazyGuardian` that emits itself emits
- * `{ $ref: '#' }` (self-reference) on the second visit, breaking the
- * recursion. Downstream codegen tools may need to rewrite this into
- * a named `$ref: '#/$defs/<name>'` form; pass `name` via metadata
- * (`.describe({ title: 'Tree' })`) to surface it as the schema title.
+ * `toJSONSchema()` defines a recursive schema under `$defs`, named after the
+ * resolved guardian's `title`, else `Recursive1`, `Recursive2`, ….
+ * `toOpenAPI()` emits `{ $ref: '#' }` on the recursive visit — see
+ * {@link toOpenAPI}.
  *
  * @template T - The output type of the resolved inner guardian.
  *
@@ -66,7 +64,7 @@ export class LazyGuardian<T> extends BaseGuardian<T> {
    */
   protected override readonly _type = 'lazy';
   /** Per-emit cycle detection — shared across the call tree of a single
-   * `toOpenAPI` / `toJSONSchema` call. WeakSet keyed by instance. */
+   * `toOpenAPI` / `toMarkdown` call. WeakSet keyed by instance. */
   private static readonly __emitStack = new WeakSet<LazyGuardian<unknown>>();
 
   private readonly __thunk: () => FinishedGuardian<T>;
@@ -105,9 +103,9 @@ export class LazyGuardian<T> extends BaseGuardian<T> {
    * @param thunk    - Function returning the guardian to delegate to.
    *                   Invoked at the first `.parse()` / `.parseAsync()`
    *                   call; result is cached.
-   * @param metaData - Optional metadata. Sets `title`/`description` on
-   *                   the schema-emit surface so recursive types can
-   *                   surface a useful identifier in generated docs.
+   * @param metaData - Optional metadata. The schema emitters describe the
+   *                   resolved guardian, so set `title` / `description`
+   *                   there.
    * @throws {GuardianError} When `metaData` sets `requiredMessage` or
    *   `typeMessage`: set them on the guardian the thunk returns.
    */
@@ -145,37 +143,21 @@ export class LazyGuardian<T> extends BaseGuardian<T> {
   }
 
   /**
-   * Inline the resolved schema, with cycle detection. On a recursive
-   * visit (same `LazyGuardian` already on the emit stack), returns
-   * `{ $ref: '#' }` — a JSON-Schema-compatible self-reference that
-   * breaks the loop. Downstream tools may need to lift this into a
-   * named `$ref` (`#/$defs/Tree`); we don't auto-name because there's
-   * no reliable way to derive an identifier without user input.
+   * Inline the resolved schema, with cycle detection: a recursive visit
+   * (same `LazyGuardian` already on the emit stack) returns
+   * `{ $ref: '#' }`, which is right only when the recursive schema is the
+   * whole fragment — OpenAPI 3.0 has nowhere to put a definition inside
+   * one. `toJSONSchema()` moves the schema into `$defs` instead.
    */
   override toOpenAPI(): Record<string, unknown> {
     if (LazyGuardian.__emitStack.has(this)) {
-      return { $ref: '#' };
+      return markLazy({ $ref: '#' }, this);
     }
     LazyGuardian.__emitStack.add(this);
     try {
-      return this.__resolve().toOpenAPI();
-    } finally {
-      LazyGuardian.__emitStack.delete(this);
-    }
-  }
-
-  /**
-   * Inline the resolved schema, emitting `{ $ref: '#' }` on a
-   * recursive visit — see {@link toOpenAPI} for the cycle-detection
-   * caveat.
-   */
-  override toJSONSchema(): Record<string, unknown> {
-    if (LazyGuardian.__emitStack.has(this)) {
-      return { $ref: '#' };
-    }
-    LazyGuardian.__emitStack.add(this);
-    try {
-      return this.__resolve().toJSONSchema();
+      const schema = this.__resolve().toOpenAPI();
+      if (this._metaData?.isNullable) markNullable(schema);
+      return markLazy(schema, this);
     } finally {
       LazyGuardian.__emitStack.delete(this);
     }

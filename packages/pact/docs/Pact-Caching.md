@@ -36,7 +36,8 @@ Four cache types exist — `principal` (resolved actors with grants),
 `apiKey` (API-key records), `signingKey` (signing-key records, public keys
 only), `session` (session records). A type without a TTL
 (or with `0`) gets no cache instance and always hits the hook; TTLs are
-minutes, fixed per entry, capped at 30 days.
+minutes, fixed per entry, capped at 30 days. OAuth access tokens are never
+cached: `getAccessToken` runs on every request.
 
 ## The instance name is the namespace
 
@@ -73,6 +74,11 @@ Call `invalidatePrincipal` after any grants or status write and the change
 is immediate; forget it and the change lands within the TTL. All four
 calls also bump the epoch that forces
 [bound principals](Pact-Security.md) to re-resolve at their next check.
+
+The [owner limit](Pact-Security.md#owner-limit) is worked out after the cache
+is read. A change to an owner's grants therefore reaches their keys and
+access tokens when the owner's `principal` entry expires, or at once with
+`invalidatePrincipal(ownerId)`; the keys' own entries can stay warm.
 
 ## What lands in the cache
 

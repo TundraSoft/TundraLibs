@@ -124,9 +124,17 @@ export const PactErrorCodes = {
     "${kind} '${principal}' does not hold '${permission}' in module '${module}'",
 
   /**
-   * A bearer session exists but its window has closed. Distinct from
-   * INVALID_CREDENTIALS because it carries distinct UX value (prompt a
-   * re-login) and is post-lookup — no enumeration risk.
+   * `assertWithinOwner`, or creating a key with `ownerLimit.keys` on, was
+   * given grants the owner does not hold.
+   * Variables: userId, excess (grant key to the permission names that are
+   * too much; bits no permission names appear together as one hex mask)
+   */
+  GRANTS_EXCEED_OWNER: "Grants exceed what user '${userId}' holds: ${excess}",
+
+  /**
+   * A bearer session or an OAuth access token exists but its window has
+   * closed. Distinct from INVALID_CREDENTIALS because it carries distinct
+   * UX value (prompt a re-login) and is post-lookup — no enumeration risk.
    * Variables: none
    */
   SESSION_EXPIRED: 'Session has expired',
@@ -198,6 +206,13 @@ export const PactErrorCodes = {
    */
   OAUTH_UNLINKED:
     "No user is linked to OAuth identity '${provider}:${subject}'",
+
+  /**
+   * The sign-in server was asked to approve or deny a request that breaks
+   * the protocol, or to approve a scope the client did not ask for.
+   * Variables: reason (context also carries the OAuth `error` code)
+   */
+  OAUTH_REQUEST_INVALID: 'The authorization request is refused: ${reason}',
 
   /**
    * A passkey registration ceremony failed verification. Diagnostic by
