@@ -63,6 +63,7 @@ import {
   currentContainer,
   describeCache,
   djb2,
+  errorMapping,
   ifNoneMatch,
   invalidateRoute,
   isTemplate,
@@ -106,6 +107,7 @@ import type {
   RapidClusterSnapshot,
   RapidContextState,
   RapidErrorHandler,
+  RapidErrorMapper,
   RapidHTTPHandler,
   RapidHTTPMiddleware,
   RapidMiddleware,
@@ -430,6 +432,8 @@ export class Application<S extends RapidContextState = RapidContextState>
   private readonly __container: DoctorContainer = Doctor.createContainer();
   /** The optional per-request error hook (see {@link onError}). */
   private __onError?: RapidErrorHandler<S>;
+  /** The app's one error mapper (see {@link mapError}). */
+  private __mapError?: RapidErrorMapper<S>;
   private readonly __stopHooks: (() => void | Promise<void>)[] = [];
   /** `server.static` normalized to ordered mounts (empty = none). */
   private __staticMounts: readonly StaticMount[] = [];
@@ -1084,8 +1088,9 @@ export class Application<S extends RapidContextState = RapidContextState>
   /**
    * The full middleware list for one registration, in the order every
    * transport composes it: the pre-auth phase, the auth binding's
-   * `authenticate` step, the app's `use()` middleware, the entry's access
-   * guard (when it declares `access`), then the entry's own middleware.
+   * `authenticate` step, the app's `use()` middleware, the error mapping
+   * (when {@link mapError} is registered), the entry's access guard (when it
+   * declares `access`), then the entry's own middleware.
    * Base-typed: a transport casts to its context type.
    *
    * @internal The transports' one source of chain order.
@@ -1097,11 +1102,15 @@ export class Application<S extends RapidContextState = RapidContextState>
   ): readonly RapidMiddleware[] {
     // Composed at prepare, after every registration closed, so the binding
     // is final here: without one there is no authenticate step at all (the
-    // bare sync handler keeps its promise-free hot path).
+    // bare sync handler keeps its promise-free hot path). The same goes for
+    // the mapper. An unmatched request (no `action`) has nothing inside it.
     return [
       ...this.__preAuth,
       ...(this.__auth === undefined ? [] : [authPrelude(this)]),
       ...this.__middleware,
+      ...(this.__mapError === undefined || action === ''
+        ? []
+        : [errorMapping(this)]),
       ...(access === undefined ? [] : [accessGuard(this, access, action)]),
       ...own,
     ];
@@ -1844,6 +1853,37 @@ export class Application<S extends RapidContextState = RapidContextState>
    */
   public get socketMetrics(): ServerMetrics['websocket'] | undefined {
     return this.__http?.metrics?.websocket;
+  }
+
+  /**
+   * Turn the app's own errors into rapid's, ONCE for every route, socket
+   * command, composed part and `mcp()` action. `mapper` gets what was thrown
+   * and returns the error to go on with, or nothing to keep it. Middleware
+   * registered with {@link use} and the {@link onError} hook see the result.
+   * See {@link RapidErrorMapper}.
+   *
+   * @throws {RapidError} RAPID_CONFIG when called twice, after the app
+   *   started, or with something that is not a function.
+   */
+  public mapError(mapper: RapidErrorMapper<S>): this {
+    this.__assertRegistrable('app.mapError()');
+    if (this.__mapError !== undefined) {
+      throw new RapidError('RAPID_CONFIG', {
+        message: 'app.mapError() registers once — one mapper for the app',
+      });
+    }
+    if (typeof mapper !== 'function') {
+      throw new RapidError('RAPID_CONFIG', {
+        message: 'app.mapError() takes a function (error, ctx) => error',
+      });
+    }
+    this.__mapError = mapper;
+    return this;
+  }
+
+  /** The registered {@link mapError} function, or `undefined`. */
+  public get errorMapper(): RapidErrorMapper<S> | undefined {
+    return this.__mapError;
   }
 
   /**

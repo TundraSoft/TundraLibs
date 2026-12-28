@@ -9,11 +9,14 @@ when it is raised, and how to raise and read errors in your own code.
 
 ## TL;DR
 
-- Throw `new RapidError('RAPID_…', { message?, details?, debug?, cause? })`
-  anywhere — handler, middleware, hook. Rapid maps the code to a status and
-  builds the response; you never write an error envelope by hand.
+- Throw `new RapidError('RAPID_…', { message?, details?, debug?, cause?,
+  redirect? })` anywhere — handler, middleware, hook. Rapid maps the code to a
+  status and builds the response; you never write an error envelope by hand.
 - Anything else thrown becomes `RAPID_UNHANDLED` (500) with its message and
   stack kept in `debug`, which **never** reaches a client in PRODUCTION.
+- Your business code can throw error classes of its own:
+  [`app.mapError`](#your-own-error-classes) turns them into `RapidError`s in one
+  place.
 - **4xx `message` and `details` are public.** They describe the client's own
   request and are sent verbatim in PRODUCTION. Write them as client-facing
   text.
@@ -27,13 +30,14 @@ when it is raised, and how to raise and read errors in your own code.
 
 ## From a throw to a response
 
-`RapidError.from(error)` normalises whatever a handler, middleware or hook
-threw — in this order:
+[`app.mapError`](#your-own-error-classes) translates it first, when you
+registered one. `RapidError.from(error)` then normalises whatever a handler,
+middleware or hook threw — in this order:
 
 1. A `RapidError` is used as-is.
 2. An `Error` carrying `context.code` that is a registered code (a rapid error
    re-imported across a realm boundary) is re-wrapped with its message,
-   `details` and `debug`.
+   `details`, `debug` and `redirect`.
 3. A `@tundralibs/guardian` validation failure — recognised structurally, no
    import — becomes `RAPID_VALIDATION_FAILED` (400) with one client-safe
    message per failing field under `details.fields`.
@@ -118,7 +122,7 @@ mismatch); they are only ever thrown by name.
 | Code                            | Status | PRODUCTION message                                       | Raised when                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------------------------- | ------ | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `RAPID_UNHANDLED`               | 500    | Internal server error                                    | Anything thrown that is not a `RapidError` or a guardian failure. The real message/stack live in `debug`.                                                                                                                                                                                                                                                                                                                          |
-| `RAPID_CONFIG`                  | 500    | Internal server error                                    | A bad option at boot or at a factory (`cors({ maxAge: -1 })`, `timeout(0)`, an unknown `authorize()` module). Usually at `initialize()`/`start()` or when a factory is called; a few misuses surface per request instead: a signing feature (`session()`, `csrf()`, `{ signed: true }`) with no app `secret`, `fetch()` on an app with socket commands.                                                                            |
+| `RAPID_CONFIG`                  | 500    | Internal server error                                    | A bad option at boot or at a factory (`cors({ maxAge: -1 })`, `timeout(0)`, an unknown `authorize()` module). Usually at `initialize()`/`start()` or when a factory is called; a few misuses surface per request instead: a signing feature (`session()`, `csrf()`, `{ signed: true }`) with no app `secret`, a `rateLimit()` `max` function that returns no positive integer, `fetch()` on an app with socket commands.           |
 | `RAPID_VALIDATION_FAILED`       | 400    | Request validation failed                                | A guardian schema failed (`details.fields`), a malformed JSON/form body, a rejected encrypted payload (`details.reason`).                                                                                                                                                                                                                                                                                                          |
 | `RAPID_QUERY_INVALID`           | 400    | Invalid query                                            | The query string breached `server.query` caps (filters, sorts, value length, array items).                                                                                                                                                                                                                                                                                                                                         |
 | `RAPID_RESPONSE_INVALID`        | 500    | Internal server error                                    | A reply rapid cannot send: a redirect that would leave the origin, a 1xx status, a bad cookie name, a handler returning something that is not a reply, content that cannot be serialised, a header name or value HTTP cannot carry, a handler writing after `respond()`.                                                                                                                                                           |
@@ -176,6 +180,95 @@ async function loadOrder(id: string) {
 and turns the response into a 500; functions and `undefined` are silently
 dropped).
 `cause` keeps the original error for the server log.
+
+### Redirect instead of an error page
+
+`redirect` names where a browser goes instead of seeing the error page:
+
+```ts
+import { RapidError } from '@tundralibs/rapid';
+
+function requireCart(cart: string | undefined): string {
+  if (cart !== undefined) return cart;
+  throw new RapidError('RAPID_NOT_FOUND', {
+    message: 'No open cart',
+    redirect: '/shop',
+  });
+}
+```
+
+It answers a GET or HEAD with a 302 in two cases:
+
+- rapid would have answered with an [error page](./Rapid-UI.md#errors);
+- a browser opened the address, whatever the route returns: a download, an
+  image, JSON. rapid can tell by the `Accept` header, where a browser names
+  `text/html`. A script's `fetch()` and an `<img>` do not.
+
+A POST, a swap, the `api` surface, a socket frame, a composed part and an MCP
+call get the error as usual, and none of them names the address. `app.onError`
+runs first and its reply wins.
+
+The address passes the same checks as a handler's redirect. If it is refused,
+that is logged and the error page goes out. An empty address counts as none.
+
+A refused `access` gets its `redirect` from the auth binding: see
+[Redirect a refused page](./Rapid-Auth.md#redirect-a-refused-page).
+
+## Your own error classes
+
+Code that knows nothing of rapid throws errors of its own, with its own codes.
+Turn them into `RapidError`s once, before the app starts:
+
+```ts
+import { Application, RapidError } from '@tundralibs/rapid';
+
+class ShopError extends Error {
+  constructor(
+    readonly code: 'SOLD_OUT' | 'NO_SUCH_ITEM',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const RAPID_CODES = {
+  SOLD_OUT: 'RAPID_CONFLICT',
+  NO_SUCH_ITEM: 'RAPID_NOT_FOUND',
+} as const;
+
+const app = await Application.initialize({ name: 'shop' });
+app.mapError((error) =>
+  error instanceof ShopError
+    ? new RapidError(RAPID_CODES[error.code], {
+      message: error.message,
+      details: { reason: error.code },
+      cause: error,
+    })
+    : undefined
+);
+
+app.post('/buy', () => {
+  throw new ShopError('SOLD_OUT', 'The last one is gone');
+});
+// 409 {"code":"RAPID_CONFLICT","message":"The last one is gone","details":{"reason":"SOLD_OUT"},…}
+```
+
+It covers routes, socket commands, composed parts and the tools and prompts of
+[`mcp()`](./Rapid-MCP.md#errors). `ctx.action` names the one that failed.
+
+- **Return nothing to keep the error.** So does any value that is not an
+  `Error`. An error rapid still does not know is a 500.
+- **It gets rapid's own errors too.** Leave those alone unless you mean to
+  change them: `idempotency()`, for one, goes by `RAPID_TIMEOUT`.
+- **It runs inside every `app.use()` middleware**, around the `access` check,
+  the route's own middleware and the handler. A `catch` out there gets the
+  mapped error, and so does `app.onError`. What is thrown further out, such as
+  the 404 of an unknown URL, is mapped just before `app.onError`.
+- **It sees each error once** per request or socket frame, and may be async.
+- **If it throws, that is the error.** The one it was given is then logged,
+  unless you threw a `RapidError`.
+- **`authenticate` is judged before it.** Only a `RapidError` is a refusal there,
+  so an error class of yours counts as [an outage](./Rapid-Auth.md#bind-an-auth-platform).
 
 ## Reading errors
 

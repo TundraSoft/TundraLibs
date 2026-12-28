@@ -140,7 +140,8 @@ page's own and the universal chain have already run for the request.
   resets a 404 to 200 or wipes another middleware's headers.
 - **Throw** a `RapidError` (or let one propagate). It reaches disclosure
   like a handler's: logged, `app.onError` consulted, the mode-aware
-  envelope sent.
+  envelope sent. An `app.use()` middleware that catches one gets it after
+  [`app.mapError`](./Rapid-Errors.md#your-own-error-classes).
 
 **Transport awareness.** Branch on `ctx.type`, or wrap the middleware:
 
@@ -477,7 +478,7 @@ Fixed-window limiting keyed per client address (HTTP; an IPv6 client by its
 
 | Option    | Type                                                                                                                        | Default                                                               |
 | --------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `max`     | positive integer hits per window                                                                                            | `60`                                                                  |
+| `max`     | positive integer hits per window, or `(ctx) => number`, sync or async: [a limit per caller](#a-limit-per-caller)            | `60`                                                                  |
 | `window`  | positive integer **seconds**                                                                                                | `60`                                                                  |
 | `key`     | `(ctx) => string \| null` — `null` exempts the invocation; `''` is a real key (every caller returning it shares ONE bucket) | address / connection id                                               |
 | `maxKeys` | positive integer — bound on distinct keys in the memory default                                                             | `100000`                                                              |
@@ -497,6 +498,37 @@ with `retry-after` in seconds.
 `server.trustProxy` is set to the hop count — every client then shares one
 budget. A fixed window allows up to `2 × max` hits across a window boundary;
 use a smaller `window` if that matters.
+
+### A limit per caller
+
+`max` may be a function, for a plan or a role that allows more:
+
+```ts
+import type { Application } from '@tundralibs/rapid';
+import { rateLimit } from '@tundralibs/rapid/middlewares';
+
+declare const app: Application;
+
+app.get(
+  '/search',
+  { access: 'signed-in' },
+  rateLimit({
+    key: (ctx) => `user:${ctx.auth!['id']}`,
+    max: (ctx) => ctx.auth!['plan'] === 'pro' ? 600 : 60,
+  }),
+  () => ({ content: [] }),
+);
+```
+
+Give it a `key` for the same caller. The default key is an address, so two
+people behind one would share a count and each be held to their own limit.
+`ctx.auth` is set in a route's own middleware and in `app.use()`, but not yet
+in `app.preAuth()`.
+
+The function runs on every call that `key` does not exempt, before the hit is
+counted. If it throws, the call fails with that error. Anything but a positive
+integer is a 500 `RAPID_CONFIG`, and the log line names the value. There is no
+number for "no limit": return `null` from `key`.
 
 ## idempotency
 

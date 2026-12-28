@@ -79,6 +79,7 @@ export {
   invalidateRoute,
   storableReply,
 } from './cache.ts';
+export { errorMapping, mapError } from './mapError.ts';
 export { memoryStore } from './memoryStore.ts';
 export {
   chosenParts,

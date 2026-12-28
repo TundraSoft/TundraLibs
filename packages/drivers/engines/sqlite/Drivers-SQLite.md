@@ -68,6 +68,9 @@ Extends [`SQLEngineOptions`](../../docs/Drivers-SQLEngine.md#configuration).
 | `create`        | `boolean` | `true`  | Create file if missing (ignored for `:memory:`).                                                          |
 | `busyTimeoutMs` | `number`  | `0`     | Wait this long for another process's lock (`PRAGMA busy_timeout`). Blocking — no help within one process. |
 
+A write or commit that meets another connection's lock fails with `database is
+locked`. Its transaction is rolled back, so run it again from the start.
+
 ## Storage layout
 
 `path` selects one of two modes:

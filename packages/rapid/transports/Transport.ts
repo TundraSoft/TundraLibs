@@ -6,8 +6,9 @@ import type { Context } from '../context/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import { isThenable } from '../utils/isThenable.ts';
 import { isReplyContent } from '../utils/bindings.ts';
-import { representError } from '../ui/represent.ts';
+import { redirectError, representError } from '../ui/represent.ts';
 import type { HTTPContext } from '../context/HTTPContext.ts';
+import { mapError } from '../utils/mapError.ts';
 import { type Meter, meterAction } from '../utils/Meter.ts';
 import { attachContainer } from '../utils/requestContainer.ts';
 import type {
@@ -228,9 +229,24 @@ export abstract class Transport<
    * Turn any throw from the onion into the disclosure override — legal
    * right up to respond(); echo headers survive. Synchronous (no await),
    * so it runs on both the sync and async paths without allocating a
-   * per-request closure on the happy path.
+   * per-request closure on the happy path. An error `app.mapError` has not
+   * seen on its way out is mapped first.
    */
   protected _disclose<C extends Context<S, unknown>>(
+    ctx: C,
+    error: unknown,
+  ): RapidError | Promise<RapidError> {
+    const mapped = mapError(
+      this._app,
+      error,
+      ctx as unknown as RapidContext<S>,
+    );
+    return mapped instanceof Promise
+      ? mapped.then((settled) => this.__disclose(ctx, settled.error))
+      : this.__disclose(ctx, mapped.error);
+  }
+
+  private __disclose<C extends Context<S, unknown>>(
     ctx: C,
     error: unknown,
   ): RapidError | Promise<RapidError> {
@@ -286,8 +302,9 @@ export abstract class Transport<
   }
 
   /**
-   * Commit what the hook returned, or the default envelope when it returned
-   * nothing or something that is not an error reply.
+   * Commit what the hook returned. When it returned nothing, or something that
+   * is not an error reply, commit the error's own redirect or the default
+   * envelope.
    */
   private __override<C extends Context<S, unknown>>(
     ctx: C,
@@ -327,12 +344,41 @@ export abstract class Transport<
           );
         }
       }
-      this._applyEnvelope(ctx, err);
+      if (!this.__redirected(ctx, err)) this._applyEnvelope(ctx, err);
     } catch {
       // The context was already finalized (a middleware called respond()
       // early). The committed response stands; the failure is logged above.
     }
     return err;
+  }
+
+  /**
+   * Commit the error's own `redirect`, where rapid would answer with a page.
+   * `false` when the envelope is still to be sent.
+   */
+  private __redirected(ctx: Context<S, unknown>, err: RapidError): boolean {
+    // An empty address is the page itself: the browser would ask again forever.
+    if (!err.redirect || ctx.type !== 'HTTP') return false;
+    // First: the redirect sets a cache header only where none is.
+    this.__dropReplaced(ctx);
+    const reply = redirectError(
+      err.redirect,
+      ctx as unknown as HTTPContext<S>,
+    );
+    if (reply === undefined) return false;
+    try {
+      ctx.response = reply;
+      return true;
+    } catch (refused) {
+      this._app.log.error(
+        "an error's redirect was refused — using the default disclosure",
+        {
+          requestId: ctx.requestId,
+          error: refused instanceof Error ? refused.message : String(refused),
+        },
+      );
+      return false;
+    }
   }
 
   /**

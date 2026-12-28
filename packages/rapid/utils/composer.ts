@@ -31,6 +31,7 @@ import { accessGuard, type AccessHost } from './access.ts';
 import { checkReturned } from './bindings.ts';
 import type { CacheHost } from './cache.ts';
 import { compose } from './compose.ts';
+import { type ErrorMapperHost, mapError } from './mapError.ts';
 import { attachContainer } from './requestContainer.ts';
 import { runHandler } from './runHandler.ts';
 import { isStreamBody, toReadableStream } from './streams.ts';
@@ -262,8 +263,8 @@ type Outcome = {
 
 /** What {@link runCompose} needs from the request beyond the context. */
 export type ComposeRun = {
-  /** The app: its cache store, auth binding and container. */
-  app: CacheHost & AccessHost & {
+  /** The app: its cache store, auth binding, error mapper and container. */
+  app: CacheHost & AccessHost & ErrorMapperHost & {
     readonly container: DoctorContainer;
   };
   limits: ComposeLimits;
@@ -287,14 +288,36 @@ function partsUrl(
   return `${url.pathname}${url.search}`;
 }
 
-/** The outcome of a throw: the mode-collapsed envelope the API would answer. */
-function failed(
+/** The page's context as the part's own request. */
+function partView(
   ctx: HTTPContext<RapidContextState>,
-  run: ComposeRun,
+  { action, route, params: mapped }: ComposePlanPart,
+): HTTPContext<RapidContextState> {
+  const params = Object.fromEntries(
+    Object.entries(mapped).map(([own, page]) => [own, ctx.params[page]!]),
+  );
+  return ctx._part({
+    action,
+    path: route.path.replace(
+      PATH_PARAM,
+      (_, name) => encodeURIComponent(params[name]!),
+    ),
+    params,
+    template: route.template,
+  });
+}
+
+/** The outcome of a throw: the mode-collapsed envelope the API would answer. */
+async function failed(
+  ctx: HTTPContext<RapidContextState>,
+  view: HTTPContext<RapidContextState>,
   part: ComposePlanPart,
+  run: ComposeRun,
   error: unknown,
-): Outcome {
-  const err = RapidError.from(error);
+): Promise<Outcome> {
+  const err = RapidError.from(
+    (await mapError(run.app, error, view, ctx)).error,
+  );
   const server = err.status >= 500;
   ctx.app.log[server ? 'error' : 'warn'](
     `compose part '${part.name}' (${part.action}) ${
@@ -331,6 +354,7 @@ const hiddenOnApi = (
  */
 async function serve(
   ctx: HTTPContext<RapidContextState>,
+  view: HTTPContext<RapidContextState>,
   part: ComposePlanPart,
   { app }: ComposeRun,
 ): Promise<Outcome> {
@@ -338,18 +362,6 @@ async function serve(
     throw new RapidError('RAPID_NOT_FOUND', { message: 'Not found' });
   }
   const { route, action } = part;
-  const params = Object.fromEntries(
-    Object.entries(part.params).map(([own, page]) => [own, ctx.params[page]!]),
-  );
-  const view = ctx._part({
-    action,
-    path: route.path.replace(
-      PATH_PARAM,
-      (_, name) => encodeURIComponent(params[name]!),
-    ),
-    params,
-    template: route.template,
-  });
   let handled = false;
   const chain = [
     ...(route.access === undefined
@@ -388,6 +400,7 @@ async function serve(
 /** Run one part within its time budget; a throw becomes its error envelope. */
 async function runPart(
   ctx: HTTPContext<RapidContextState>,
+  view: HTTPContext<RapidContextState>,
   part: ComposePlanPart,
   run: ComposeRun,
 ): Promise<Outcome> {
@@ -407,7 +420,7 @@ async function runPart(
   // Its own ambient scope, so the part's log lines name the part.
   const served = ambient.child({ action: part.action }, () => {
     attachContainer(run.app.container);
-    return serve(ctx, part, run);
+    return serve(ctx, view, part, run);
   });
   // A part that outlives its budget keeps running; its late result is
   // simply never read.
@@ -415,7 +428,7 @@ async function runPart(
   try {
     return await Promise.race([served, expiry]);
   } catch (error) {
-    return failed(ctx, run, part, error);
+    return await failed(ctx, view, part, run, error);
   } finally {
     clearTimeout(timer);
   }
@@ -469,12 +482,13 @@ export async function runCompose(
     }
   }
   const retrying = new URL(ctx.url).searchParams.has('retry');
+  const views = active.map((part) => partView(ctx, part));
   const outcomes = new Array<Outcome>(active.length);
   let next = 0;
   const worker = async (): Promise<void> => {
     while (next < active.length) {
       const i = next++;
-      outcomes[i] = await runPart(ctx, active[i]!, run);
+      outcomes[i] = await runPart(ctx, views[i]!, active[i]!, run);
     }
   };
   await Promise.all(
@@ -484,16 +498,16 @@ export async function runCompose(
     ),
   );
   const slots: Record<string, RapidComposeSlot> = {};
-  active.forEach((part, i) => {
+  for (const [i, part] of active.entries()) {
     let out = outcomes[i]!;
     if (!run.asHtml) {
       slots[part.name] = { status: out.status, content: out.content };
-      return;
+      continue;
     }
     if (out.ok) {
       if (part.route.template === undefined) {
         slots[part.name] = { status: out.status, content: out.content };
-        return;
+        continue;
       }
       try {
         slots[part.name] = {
@@ -504,10 +518,10 @@ export async function runCompose(
             renderFragment(part.route.template, out.content, ctx, out.paging),
           ),
         };
-        return;
+        continue;
       } catch (error) {
         // A template that throws fails its own part, as its handler would.
-        out = failed(ctx, run, part, error);
+        out = await failed(ctx, views[i]!, part, run, error);
       }
     }
     const retry = out.status === 504 && !retrying
@@ -533,7 +547,7 @@ export async function runCompose(
         retry,
       ),
     };
-  });
+  }
   if (run.select === undefined) {
     const deferred = plan.parts.filter((p) => later(p) && chosen(p));
     const loader = deferred.length === 0

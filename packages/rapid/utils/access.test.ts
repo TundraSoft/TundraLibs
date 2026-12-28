@@ -8,6 +8,7 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import { Application } from '../Application.ts';
+import { docs, openapi } from '../endpoints/mod.ts';
 import { RapidError } from '../errors/mod.ts';
 import { withSocket } from '../fixtures/withSocket.ts';
 import type { RapidAuthBinding, RapidContext } from '../types/mod.ts';
@@ -196,6 +197,121 @@ describe('rapid.access: the binding identifies, access strings gate', () => {
     await get(app, '/ok');
     await get(app, '/boom');
     asserts.assertEquals(finished, ['GET /ok']);
+  });
+});
+
+describe('rapid.access: onDenied answers a redirect', () => {
+  const Page = template<Record<string, unknown>>(
+    (data) => html`<p>${JSON.stringify(data.parts ?? {})}</p>`,
+    'Page',
+  );
+  const boot = async (onDenied: RapidAuthBinding['onDenied']) => {
+    const app = await Application.initialize({
+      name: 'acc-redirect',
+      server: { port: 0 },
+      ui: { prefer: 'html' },
+      ...QUIET,
+    });
+    app.auth({ ...binding, onDenied });
+    app.get('/edit', { access: 'Posts:EDIT', template: Page }, () => ({
+      content: {},
+    }));
+    return app;
+  };
+
+  it('a page goes there, for a 401 and a 403, and whether the hook is async or not', async () => {
+    const answers: RapidAuthBinding['onDenied'][] = [
+      (ctx) => ({ redirect: ctx.auth === undefined ? '/login' : '/upgrade' }),
+      async (ctx) => {
+        await Promise.resolve();
+        return { redirect: ctx.auth === undefined ? '/login' : '/upgrade' };
+      },
+    ];
+    for (const onDenied of answers) {
+      const app = await boot(onDenied);
+      for (
+        const [headers, target] of [
+          [{}, '/login'],
+          [{ 'x-user': 'member' }, '/upgrade'],
+        ] as const
+      ) {
+        const res = await get(app, '/edit', headers);
+        asserts.assertEquals([res.status, res.headers.get('location')], [
+          302,
+          target,
+        ]);
+      }
+      asserts.assertEquals(
+        (await get(app, '/edit', { 'x-user': 'admin' })).status,
+        200,
+      );
+    }
+  });
+
+  it('any other answer is ignored: the refusal is the error page', async () => {
+    const answers: unknown[] = [
+      undefined,
+      null,
+      7,
+      '/login',
+      ['/login'],
+      { redirect: 7 },
+      { redirect: { url: '/login' } },
+    ];
+    for (const answer of answers) {
+      const app = await boot(() => answer as undefined);
+      const res = await get(app, '/edit');
+      asserts.assertEquals(
+        [res.status, res.headers.get('location')],
+        [401, null],
+        JSON.stringify(answer),
+      );
+      asserts.assertStringIncludes(await res.text(), 'Authentication required');
+    }
+  });
+
+  it('a socket frame gets the refusal, not the redirect', async () => {
+    const app = await boot(() => ({ redirect: '/login' }));
+    app.socket('edit', { access: 'Posts:EDIT' }, () => ({ content: 'ran' }));
+    await withSocket(app, async (call) => {
+      asserts.assertEquals(await call('edit'), {
+        ok: false,
+        code: 'RAPID_ACCESS_DENIED',
+      });
+    });
+  });
+
+  it('a composed part is refused in its slot and the page stays', async () => {
+    const app = await boot(() => ({ redirect: '/login' }));
+    app.get('/page', { template: Page, compose: { edit: '/edit' } }, () => ({
+      content: {},
+    }));
+    const res = await get(app, '/page');
+    asserts.assertEquals([res.status, res.headers.get('location')], [
+      200,
+      null,
+    ]);
+    const body = await res.text();
+    asserts.assertStringIncludes(body, 'status&quot;:401');
+    asserts.assertEquals(body.includes('/login'), false);
+  });
+
+  it('a filtered API document only asks, so it neither runs the hook nor redirects', async () => {
+    let denied = 0;
+    const app = await boot(() => {
+      denied++;
+      return { redirect: '/login' };
+    });
+    app.get('/openapi.json', openapi({ expose: 'ALL', filter: 'access' }));
+    docs(app, { expose: 'ALL', filter: 'access' });
+    const doc = await get(app, '/openapi.json');
+    asserts.assertEquals(
+      Object.keys((await doc.json()).paths).includes('/edit'),
+      false,
+    );
+    const page = await get(app, '/docs');
+    asserts.assertEquals([doc.status, page.status, denied], [200, 200, 0]);
+    await page.body?.cancel();
   });
 });
 

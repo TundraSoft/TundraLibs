@@ -30,13 +30,6 @@ export type McpOptions = {
    */
   ttl?: number;
   /**
-   * Turns the error a tool or prompt failed with, refused input included, into
-   * the one to answer with, usually a `RapidError`. An error rapid does not know is a 500, whose message the
-   * model never sees; `app.use()` and `app.onError` do not get to change that,
-   * since the request itself succeeds. Returning nothing keeps the error.
-   */
-  mapError?: (error: unknown) => unknown;
-  /**
    * The web origins whose pages may call, for example
    * `https://app.example`. A request with any other `Origin` is a 403; one
    * without the header, as every client outside a browser sends, is let in.

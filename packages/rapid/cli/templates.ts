@@ -510,9 +510,13 @@ helpers) and \`@tundralibs/rapid/cli\`.
 - **Errors:** throw \`new RapidError(code, { message?, details?, debug? })\` for
   a known condition — the code maps to the status and a client-safe message. An
   unknown throw is an opaque 500 by design, and so is a domain error whose
-  code is not a \`RAPID_*\` code: map it (\`catch\` → \`new RapidError(
-  'RAPID_NOT_FOUND', { cause })\`); apps cannot register new codes. A \`@tundralibs/guardian\` failure is
+  code is not a \`RAPID_*\` code: map them all in ONE place, before start:
+  \`app.mapError((error) => error instanceof ShopError ? new RapidError(
+  'RAPID_NOT_FOUND', { message: error.message, cause: error }) : undefined)\`.
+  It covers routes, socket commands, composed parts and \`mcp()\` tools; apps
+  cannot register new codes. A \`@tundralibs/guardian\` failure is
   automatically a 400; wrap any OTHER validator in \`validated()\` for the same.
+  \`redirect: '/path'\` on the error sends a browser there on a GET or HEAD.
   4xx \`message\`/\`details\` are PUBLIC in PRODUCTION; put internals in \`debug\`.
 - **Secrets:** the app \`secret\` option (≥ 32 chars, from the environment —
   never committed) is the one HMAC key for signed cookies, \`session()\` and
@@ -527,6 +531,8 @@ helpers) and \`@tundralibs/rapid/cli\`.
   declares \`access: '<string>'\` in the binding's grammar
   (\`'Posts:READ'\`, \`'a|b'\`); rapid passes it as written to \`authorize(ctx,
   access)\` on a request and on a composed part alike — 401 anonymous / 403 identified when it answers false.
+  \`onDenied(ctx, access)\` may return \`{ redirect: '/login' }\`: a page's
+  visitor goes there, every other request keeps its 401 or 403.
   Absent \`access\` = PUBLIC. The one boot failure: an \`access\` with no
   binding (\`RAPID_AUTH_UNBOUND\`). \`authenticate\` throwing a 4xx RapidError
   is a refusal (answered as thrown); any other throw marks \`ctx.authFailed\`:
@@ -609,7 +615,7 @@ Registry (\`RAPID_ERROR_CODES\`): code → status → PRODUCTION message. In
 PRODUCTION every 500 reads \`Internal server error\` and \`debug\` never leaves
 the process; other 5xx keep their default message; 4xx send \`message\` and
 \`details\` verbatim. Every error body carries \`requestId\`. \`app.onError(fn)\`
-may replace the envelope (sync, one per app).
+may replace the envelope (sync or async, one per app).
 
 {{aiErrors}}
 
@@ -1450,7 +1456,7 @@ export const MIDDLEWARE_CATALOG: readonly (readonly [
   ],
   [
     'rateLimit({ max, window, key, headers, hooks, maxKeys })',
-    'fixed window per address/connection; x-ratelimit-* + retry-after; hooks.increment is atomic',
+    'fixed window per address/connection; max is a number or (ctx) => number, with a key for the same caller; x-ratelimit-* + retry-after; hooks.increment is atomic',
   ],
   [
     'compress({ threshold })',
