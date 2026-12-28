@@ -88,6 +88,7 @@ export type {
   ProjectedRowOf,
   ProjectionInput,
   RuntimeProjection,
+  ValidOwnProjection,
   ValidProjection,
 } from './projected.ts';
 export type { FilterOf, FilterShapeOf } from './filter.ts';

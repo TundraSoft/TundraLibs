@@ -636,6 +636,23 @@ describe('norm read cache', () => {
         asserts.assertEquals(exec.selects(), 3, 'in-tx reads never populate');
       });
     });
+
+    it('findAndLock neither reads, fills nor prunes the cache', async () => {
+      const { db, exec } = setup({ Users }, { engine: 'MEMORY' });
+      exec.selectRows = [{ id: 1, name: 'old' }];
+      const read = () =>
+        db.repo('Users').find({ '@id': 1 }, {
+          orderBy: { '@id': 'ASC' },
+          limit: 5,
+        });
+      await read();
+      exec.selectRows = [{ id: 1, name: 'new' }];
+      const locked = await db.transaction((tx) =>
+        tx.repo('Users').findAndLock({ '@id': 1 }, { limit: 5 })
+      );
+      asserts.assertEquals(locked.data, [{ id: 1, name: 'new' }]);
+      asserts.assertEquals((await read()).data, [{ id: 1, name: 'old' }]);
+    });
   });
 
   describe('transaction pruning', () => {

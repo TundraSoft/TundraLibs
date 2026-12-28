@@ -1190,13 +1190,14 @@ function tagged(e: unknown, name: string | undefined): unknown {
 /**
  * The accessor methods that count as operations. Everything else —
  * getters, internal helpers — passes through the proxy untouched.
- * Covers Repo (all nine), ReadRepo (find/findOne/count) and
+ * Covers Repo (all ten), ReadRepo (find/findOne/count) and
  * QueryAccessor (find); a name missing from a given accessor kind is
  * simply never hit.
  */
 const WITNESSED_OPS = new Set([
   'find',
   'findOne',
+  'findAndLock',
   'count',
   'getByPK',
   'insert',
@@ -1210,7 +1211,7 @@ const WITNESSED_OPS = new Set([
  * Wrap an accessor so its operation methods run through `witness` and
  * reject with norm errors stamped with the instance `name`.
  *
- * A Proxy at the accessor boundary instead of edits inside nine method
+ * A Proxy at the accessor boundary instead of edits inside ten method
  * bodies: one implementation point covers Repo, ReadRepo and
  * QueryAccessor alike, and internal calls (an operation invoking a
  * sibling on `this`) run against the RAW target — so an operation is

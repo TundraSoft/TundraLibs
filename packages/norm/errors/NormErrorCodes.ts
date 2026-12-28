@@ -52,9 +52,9 @@ export type NormErrorCode =
    * start of the version it would supersede (it must fall strictly
    * inside the open period). */
   | 'TEMPORAL_OVERLAP'
-  /** A filter cannot be run as written — an empty list of values, or
-   * an `update()` / `delete()` filter key that reads through a
-   * relation. */
+  /** A filter cannot be run as written — an empty list of values, an
+   * `update()` / `delete()` / `findAndLock()` filter that reads through
+   * a relation, or `findAndLock()` without a filter. */
   | 'INVALID_FILTER'
   /** A `limit` or `offset` is not a whole number, zero or more. */
   | 'INVALID_PAGING'
@@ -64,6 +64,11 @@ export type NormErrorCode =
   /** An `update()` on an audited entity sets a primary-key column from
    * an expression, so norm cannot know the new key to mirror. */
   | 'AUDIT_KEY_EXPRESSION'
+  /** `findAndLock()` was called outside a transaction. */
+  | 'TRANSACTION_REQUIRED'
+  /** `findAndLock()` was given an option it does not take, such as
+   * `offset` or `total`. */
+  | 'INVALID_OPTION'
   // ── Crypto surface ({@link NormCryptoError}) ───────────────────────
   /** Encryption / decryption was requested but no `secret` was
    * supplied to `new Norm({ secret })`. */
