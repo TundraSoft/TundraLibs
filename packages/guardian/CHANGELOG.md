@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.1](https://github.com/TundraSoft/TundraLibs/compare/guardian-v1.6.0...guardian-v1.6.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **guardian:** published schemas match what parse() accepts ([#1322](https://github.com/TundraSoft/TundraLibs/issues/1322)) ([b4242b0](https://github.com/TundraSoft/TundraLibs/commit/b4242b0a2354bb65037db4c6d4281bd31018096e))
+
 ## [1.6.0](https://github.com/TundraSoft/TundraLibs/compare/guardian-v1.5.0...guardian-v1.6.0) (2026-12-16)
 
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.17.0](https://github.com/TundraSoft/TundraLibs/compare/pact-v0.16.0...pact-v0.17.0) (2026-12-28)
+
+
+### Features
+
+* **pact:** a sign-in server for AI clients ([#1324](https://github.com/TundraSoft/TundraLibs/issues/1324)) ([c37ade5](https://github.com/TundraSoft/TundraLibs/commit/c37ade5df77bb15c1260efd8966332c7a2c152bc))
+* **pact:** accept OAuth access tokens, and keep keys and tokens within their owner ([#1320](https://github.com/TundraSoft/TundraLibs/issues/1320)) ([d46dc58](https://github.com/TundraSoft/TundraLibs/commit/d46dc58d41df374cd8ac41c0bb35e183535dbc1a))
+* **pact:** one Pact serves passkeys for several sites ([#1319](https://github.com/TundraSoft/TundraLibs/issues/1319)) ([47c59b1](https://github.com/TundraSoft/TundraLibs/commit/47c59b1d5394bc605c40be46c7c09a9af40d9a97))
+
 ## [0.16.0](https://github.com/TundraSoft/TundraLibs/compare/pact-v0.15.1...pact-v0.16.0) (2026-12-16)
 
 

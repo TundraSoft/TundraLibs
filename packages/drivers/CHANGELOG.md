@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.13.0](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.12.0...drivers-v1.13.0) (2026-12-28)
+
+
+### Features
+
+* **drivers:** the Redis engine subscribes to channels ([#1317](https://github.com/TundraSoft/TundraLibs/issues/1317)) ([37b254d](https://github.com/TundraSoft/TundraLibs/commit/37b254dc5d2f4f75e46a25c998d7829f04019e22))
+
+
+### Bug Fixes
+
+* **drivers:** a Redis or Postgres connection found dead closes its socket ([#1318](https://github.com/TundraSoft/TundraLibs/issues/1318)) ([bb7dfb9](https://github.com/TundraSoft/TundraLibs/commit/bb7dfb95df6a88e8e369a0edcdf95207a556c712))
+* **drivers:** a SQLite connection that met a lock works again ([#1327](https://github.com/TundraSoft/TundraLibs/issues/1327)) ([a852e5e](https://github.com/TundraSoft/TundraLibs/commit/a852e5eb946a1283018abdc57c6d24540a6f5bb1))
+
 ## [1.12.0](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.11.0...drivers-v1.12.0) (2026-12-16)
 
 

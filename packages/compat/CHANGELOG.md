@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.9.0](https://github.com/TundraSoft/TundraLibs/compare/compat-v2.8.5...compat-v2.9.0) (2026-12-28)
+
+
+### Features
+
+* **compat:** argv takes a list of boolean flags ([#1313](https://github.com/TundraSoft/TundraLibs/issues/1313)) ([8042cfa](https://github.com/TundraSoft/TundraLibs/commit/8042cfa8573ff108a9bf7b76a7abbd8202c0d62e))
+
+
+### Bug Fixes
+
+* **compat:** on Node a cancelled or unread request body no longer crashes the server or fills memory ([#1308](https://github.com/TundraSoft/TundraLibs/issues/1308)) ([6578db4](https://github.com/TundraSoft/TundraLibs/commit/6578db4e5e44820bf3228117446e80526ad10a99))
+* **compat:** on Node closing a connection ends a read that is waiting ([#1329](https://github.com/TundraSoft/TundraLibs/issues/1329)) ([0de5e0d](https://github.com/TundraSoft/TundraLibs/commit/0de5e0d20ddae51ab035da8500c934fae3e8eaea))
+
 ## [2.8.5](https://github.com/TundraSoft/TundraLibs/compare/compat-v2.8.4...compat-v2.8.5) (2026-12-16)
 
 
