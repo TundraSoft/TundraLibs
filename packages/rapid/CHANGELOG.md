@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.21.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.20.0...rapid-v0.21.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **rapid:** Module, GET and its siblings, SOCKET, JOB, app.module, emit, invoke and harness are gone, without a shim. A version that is sent and has no route is a 404. A handler that returns something that is not a reply is a 500. docs/Rapid-Migration.md lists every change and what replaces it.
+
+### Features
+
+* **rapid:** mcp() serves tools and prompts to AI clients ([#1321](https://github.com/TundraSoft/TundraLibs/issues/1321)) ([86c3054](https://github.com/TundraSoft/TundraLibs/commit/86c3054471d1c849ac4355551c971bb3d7331efd))
+* **rapid:** pactAuth accepts OAuth access tokens ([#1323](https://github.com/TundraSoft/TundraLibs/issues/1323)) ([3797e9c](https://github.com/TundraSoft/TundraLibs/commit/3797e9c9f1b7ea201e752f522fd005b567fd7089))
+* **rapid:** rapid is a transport only, without modules, decorators or jobs ([#1314](https://github.com/TundraSoft/TundraLibs/issues/1314)) ([6f3ed46](https://github.com/TundraSoft/TundraLibs/commit/6f3ed468f7ec4739043071e17643751b45b79fd2))
+* **rapid:** redirect a refused page, map the app's own errors, and limit per caller ([#1325](https://github.com/TundraSoft/TundraLibs/issues/1325)) ([34a0c57](https://github.com/TundraSoft/TundraLibs/commit/34a0c57c1b21cf2f6cc6ce79dea75d13653194b1))
+
 ## [0.20.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.19.0...rapid-v0.20.0) (2026-12-16)
 
 

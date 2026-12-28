@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.0](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.8.0...oql-v1.9.0) (2026-12-28)
+
+
+### Features
+
+* **oql:** SELECT takes forUpdate to lock the rows it returns ([#1326](https://github.com/TundraSoft/TundraLibs/issues/1326)) ([275e4e3](https://github.com/TundraSoft/TundraLibs/commit/275e4e31bbd5be76fdb0ad5fc1e04055124c3a14))
+
 ## [1.8.0](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.7.0...oql-v1.8.0) (2026-12-16)
 
 
