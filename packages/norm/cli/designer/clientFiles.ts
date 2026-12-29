@@ -660,6 +660,8 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
 }
 
 .nd-ins-panel {
+  /* Holds the switches' hidden inputs, which would stretch the page. */
+  position: relative;
   flex: 1;
   min-height: 0;
   padding: var(--space-2) var(--space-3) var(--space-5);
@@ -7898,7 +7900,7 @@ export const withPlaces = (design, places) => ({
 // ------------------------------------------------------------------ view
 
 /** The zoom levels the buttons step through; the ends are the limits. */
-export const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.8, 1, 1.25, 1.5, 2];
+export const ZOOMS = [0.1, 0.17, 0.25, 0.33, 0.5, 0.67, 0.8, 1, 1.25, 1.5, 2];
 
 const clampZoom = (k) => Math.min(ZOOMS.at(-1), Math.max(ZOOMS[0], k));
 

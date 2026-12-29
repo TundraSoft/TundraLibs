@@ -435,10 +435,10 @@ describe('layout: zoom and pan', () => {
   });
 
   it('stays between 25% and 200%', () => {
-    asserts.assertEquals(l.zoomAt(view, 0.01, at).k, 0.25);
+    asserts.assertEquals(l.zoomAt(view, 0.01, at).k, 0.1);
     asserts.assertEquals(l.zoomAt(view, 9, at).k, 2);
     asserts.assertEquals(l.nextZoom(2, 1), 2);
-    asserts.assertEquals(l.nextZoom(0.25, -1), 0.25);
+    asserts.assertEquals(l.nextZoom(0.1, -1), 0.1);
   });
 
   it('steps from any zoom to the level next to it', () => {
@@ -473,7 +473,7 @@ describe('layout: zoom and pan', () => {
     const small = { x: 0, y: 0, width: 200, height: 100 };
     asserts.assertEquals(l.fitView(small, size).k, 1);
     const huge = { x: 0, y: 0, width: 90000, height: 100 };
-    asserts.assertEquals(l.fitView(huge, size).k, 0.25);
+    asserts.assertEquals(l.fitView(huge, size).k, 0.1);
   });
 
   it('brings a card into view, and moves nothing when it is in view', () => {
