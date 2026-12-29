@@ -864,6 +864,8 @@ where each dialect runs.
   relations, hooks, validators.
 - [Querying](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Querying): filters, projections, relations,
   aggregates, pagination.
+- [NORM + OQL](https://github.com/TundraSoft/TundraLibs/wiki/NORM-OQL): choosing between repos,
+  OQL IR (`db.query`), and raw SQL; row locking (`findAndLock` vs `FOR NO KEY UPDATE`); and Workers portability.
 - [Dates and time zones](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Dates): how each date and
   time column is stored, and the UTC database session rule.
 - [Read caching](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Caching): per-entity TTLs, per-table
