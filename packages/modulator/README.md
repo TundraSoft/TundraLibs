@@ -23,6 +23,35 @@ bunx jsr add @tundralibs/modulator
 npx jsr add @tundralibs/modulator
 ```
 
+Or let the CLI write a workspace of several apps over one shared `core/`:
+
+```bash
+deno run -A jsr:@tundralibs/modulator/cli init my-product --rapid --worker --docker
+```
+
+## CLI
+
+`@tundralibs/modulator/cli` writes a workspace and maintains it. The domain is
+in `core/`, as modules, and each app in `apps/` boots it: an HTTP API or a web
+app on `@tundralibs/rapid`, or a worker on `@tundralibs/cronus`. It runs on
+Deno, Bun and Node. The other entry points do not import it.
+
+| Command                                                                                           | Does                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `init [name] [--norm] [--rapid] [--ui] [--worker] [--docker] [--runtime deno\|bun\|node] [--yes]` | Writes `core/`, the apps asked for and `modulator.agent.md`. Asks for what is not given. `--yes` takes the defaults: an API, without a database or Docker files.         |
+| `add <app-name> [--type api\|ui\|worker] [--dir .]`                                               | Adds an app on a port of its own, with its package and `dev:<app-name>` task in `deno.json` and `package.json`, and its service in `docker-compose.yml` if there is one. |
+| `upgrade [--dir .]`                                                                               | Raises `@tundralibs/*` in `deno.json` and `package.json` to the latest release, and refreshes `modulator.agent.md` and the sections in the agent files that point to it. |
+
+With `--norm` the example module keeps its data in a database through
+`@tundralibs/norm`, SQLite in `data/` unless `configs/Norm.yaml` names another.
+The schema is `core/norm.design.json`: `db:design` edits it in a browser,
+`db:generate` writes the models from it, and `db:snapshot` writes the migration
+that each app applies when it boots.
+
+With `--docker` one `Dockerfile` builds any of the apps, on the runtime that
+`--runtime` names, and `docker-compose.yml` runs them all. With SQLite they
+share one volume, so keep them on one host.
+
 ## Usage
 
 A module declares its name once, as `static module`, and
