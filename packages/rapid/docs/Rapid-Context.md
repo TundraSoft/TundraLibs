@@ -253,7 +253,7 @@ body-inspecting middleware: `etag` skips them, `compress` pipes them.
 | `app.mapError(mapper)`                                                                                                | [Turns your own errors into rapid's](./Rapid-Errors.md#your-own-error-classes), for every action; once, before start.                                                       |
 | `app.onError(handler)`                                                                                                | One hook, sync or async, that may replace an error envelope.                                                                                                                |
 | `app.onFinish(hook)`                                                                                                  | [Runs after every request and socket command](#when-a-request-has-finished), with the status that was sent; before start.                                                   |
-| `app.onStop(hook)`                                                                                                    | Awaited by `app.stop()` after the transports drain, last registered first.                                                                                                  |
+| `app.onStop(hook)`                                                                                                    | Awaited by `app.stop()` after the transports drain and `app.onFinish` work ends, last registered first.                                                                     |
 | `app.start()` · `app.stop()` · `app.fetch(request, info?)`                                                            | Listen; drain and stop (`shutdownTimeout` seconds); serve one request with no listener. `info` takes `remoteAddress` and a Worker's `waitUntil`.                            |
 | `await app.websocket()`                                                                                               | The socket handler for your own compat `WebServer`, beside `app.fetch()`; call it after registering.                                                                        |
 | `app.address` · `app.port` · `app.running`                                                                            | Listener facts after `start()`.                                                                                                                                             |
@@ -302,11 +302,22 @@ app.onFinish(({ ctx, status, durationMs, error }) => {
   the 4xx or 5xx itself.
 
 Hooks start in the order they were registered, in the request's ambient scope.
-They do not touch the reply: setting one throws, and a throw or a rejection is
-logged at `error`. A returned promise is not waited for, but synchronous work
-runs before the reply leaves, so keep it short. On Cloudflare Workers
-unfinished work can be cancelled once the response is out, so hand it to
-`waitUntil` from `cloudflare:workers`.
+They cannot touch the reply: setting one throws, and editing the objects in
+`ctx.response` does not change what is sent. A throw or a rejection is logged
+at `error`. Synchronous work runs before the reply leaves, so keep it short.
+
+The reply does not wait for a promise a hook returns, but the work is not
+dropped, so **return the promise** instead of starting it and walking away:
+
+- `app.stop()` waits for it before the `app.onStop` hooks close anything, for
+  as long as `shutdownTimeout` has left after the drain. Work still running
+  then is given up with a warning.
+  A socket command that is still running when the app stops is not drained, so
+  neither is its hook.
+- `app.fetch(request, { waitUntil })` hands it to the host, one promise per
+  hook that returned one. A Worker cancels what is still running after the
+  response unless it was handed over; rapid warns once when `waitUntil` is
+  missing.
 
 ### Channels across replicas, and your own server
 

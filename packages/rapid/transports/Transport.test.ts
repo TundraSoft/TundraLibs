@@ -662,6 +662,53 @@ describe('rapid Transport — app.onFinish', () => {
     asserts.assertEquals(lines.filter((l) => l.level === 'error').length, 1);
   });
 
+  it('cannot edit a socket frame through the objects the context still holds', async () => {
+    const app = await boot();
+    const edit = (value: unknown): void => {
+      const fields = Object(value) as Record<string, unknown>;
+      for (const [key, field] of Object.entries(fields)) {
+        if (typeof field === 'object') edit(field);
+        else fields[key] = 'edited';
+      }
+    };
+    app.onFinish(({ ctx }) => {
+      edit(ctx.response!.content);
+      edit(ctx.response!.paging);
+    }).onFinish(async ({ ctx }) => {
+      await null;
+      edit(ctx.response!.content);
+    });
+    app.socket('page', () => ({
+      content: [{ user: { name: 'ada' } }],
+      paging: { total: 3 },
+    }));
+    app.socket('refused', () => ({ status: 422, content: { why: ['x'] } }));
+    app.socket('denied', () => {
+      throw new RapidError('RAPID_QUERY_INVALID', {
+        details: { need: 'admin' },
+      });
+    });
+    const text = await withSocket(app, async () => {
+      const ws = new WebSocket(`ws://localhost:${app.port}/ws`);
+      await new Promise((opened) => ws.addEventListener('open', opened));
+      const frames: string[] = [];
+      for (const cmd of ['page', 'refused', 'denied']) {
+        const answer = new Promise<string>((resolve) =>
+          ws.addEventListener('message', (e) => resolve(e.data), { once: true })
+        );
+        ws.send(JSON.stringify({ id: cmd, type: 'cmd', cmd }));
+        frames.push(await answer);
+      }
+      ws.close();
+      return frames;
+    });
+    const [page, refused, denied] = text.map((frame) => JSON.parse(frame));
+    asserts.assertEquals(page.data, [{ user: { name: 'ada' } }]);
+    asserts.assertEquals(page.meta.paging.total, 3);
+    asserts.assertEquals(refused.error.data, { why: ['x'] });
+    asserts.assertEquals(denied.error.data.details, { need: 'admin' });
+  });
+
   it('reports the outcome of a socket command, a reply that could not be sent included', async () => {
     const app = await boot();
     const seen = record(app);

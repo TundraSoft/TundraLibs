@@ -21,6 +21,7 @@ import {
   compose,
   type ComposePlan,
   type ComposeRun,
+  detachJSON,
   isSocketOriginAllowed,
   isSwap,
   isThenable,
@@ -47,6 +48,7 @@ import {
   responseFor,
 } from '../utils/routeResponse.ts';
 import type {
+  RapidApplicationFetchInfo,
   RapidApplicationServerOptions,
   RapidApplicationSocketData,
   RapidChannelOptions,
@@ -126,12 +128,13 @@ type ComposedSocketChain<S extends RapidContextState> = (
   next: () => void | Promise<void>,
 ) => void | Promise<void>;
 
-/** What a socket command's frame answers, and the paging window it was asked for. */
+/** A socket command's reply, in the parts rpc makes its frame of. */
 type FrameReply = {
   status: StatusCode;
-  content: unknown;
-  paging?: RapidContextResponse['paging'];
-  window?: { page: number; size: number };
+  data: unknown;
+  meta?: Record<string, unknown>;
+  /** Set when the command failed: `data` then rides the error. */
+  failed?: { code: string; message: string };
 };
 
 /** Per-connection websocket data — see {@link RapidApplicationSocketData}. */
@@ -455,7 +458,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
           payload: c.payload,
           frameId: c.id,
         });
-        const outcome = await this._invoke<SOCKETContext<S>, FrameReply>(
+        const reply = await this._invoke<SOCKETContext<S>, FrameReply>(
           ctx,
           chain,
           async () => {
@@ -472,35 +475,14 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
           undefined,
           () => this.__finalizeFrame(ctx),
         );
-        if (outcome.status >= 400) {
-          // Ride rpc's error envelope. A FRAMEWORK failure carries its
-          // own code/message; a HANDLER-authored one (a 422 with field
-          // errors) gets a status-derived code and keeps its content as
-          // `data`, so sockets and HTTP report the same thing.
-          const envelope = socketOutcome(outcome.status, outcome.content);
-          throw Object.assign(new Error(envelope.message), {
-            code: envelope.code,
-            ...(envelope.data === undefined ? {} : { data: envelope.data }),
+        if (reply.failed !== undefined) {
+          throw Object.assign(new Error(reply.failed.message), {
+            code: reply.failed.code,
+            ...(reply.data === undefined ? {} : { data: reply.data }),
           });
         }
-        // The reply's window rides the frame's `meta`, beside `data` —
-        // the socket's answer to the HTTP paging headers, which a frame
-        // has no equivalent of. Page and size fall back to the resolved
-        // request window exactly as the HTTP side does, so a
-        // multi-transport handler reports the same thing either way.
-        const { window } = outcome;
-        if (outcome.paging !== undefined && window !== undefined) {
-          c.meta = {
-            paging: {
-              page: outcome.paging.page ?? window.page,
-              size: outcome.paging.size ?? window.size,
-              ...(outcome.paging.total === undefined
-                ? {}
-                : { total: outcome.paging.total }),
-            },
-          };
-        }
-        return outcome.content;
+        if (reply.meta !== undefined) c.meta = reply.meta;
+        return reply.data;
       });
     }
     // Pub/sub channels declared via app.channel() — adapt each rapid
@@ -513,7 +495,10 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     return rpc.handlers();
   }
 
-  /** The reply a command's frame carries; from here on nothing can change it. */
+  /**
+   * The reply a command's frame carries. rpc encodes it after the
+   * `app.onFinish` hooks ran, so with a hook it shares no object with `ctx`.
+   */
   private __finalizeFrame(ctx: SOCKETContext<S>): FrameReply {
     if (!ctx.responded) {
       // rpc drops a frame it cannot encode and the client waits out its
@@ -544,15 +529,19 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
         };
       }
     }
+    let outcome: {
+      status: StatusCode;
+      content: unknown;
+      paging?: RapidContextResponse['paging'];
+    };
+    // The request window for the frame's paging meta — resolved INSIDE
+    // the guarded block, because ctx.args validates the frame payload
+    // on first read and a short-circuiting middleware may have left
+    // that unvalidated; a throw here must become the same envelope.
+    let window: { page: number; size: number } | undefined;
     try {
-      const outcome: FrameReply = ctx.respond();
-      // The request window for the frame's paging meta — resolved INSIDE
-      // the guarded block, because ctx.args validates the frame payload
-      // on first read and a short-circuiting middleware may have left
-      // that unvalidated; a throw here must become the same envelope.
-      return outcome.paging === undefined
-        ? outcome
-        : { ...outcome, window: ctx.args.paging };
+      outcome = ctx.respond();
+      if (outcome.paging !== undefined) window = ctx.args.paging;
     } catch (error) {
       // Parity with HTTP __finalize: an early
       // respond() (a middleware breaking the contract) becomes a
@@ -564,11 +553,41 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
         command: ctx.command,
         code: err.code,
       });
-      return {
+      outcome = {
         status: err.status,
         content: { code: err.code, message: 'Internal server error' },
       };
     }
+    const { status, content, paging } = outcome;
+    const own = (data: unknown): unknown =>
+      this._app._finishHooks.length === 0 ? data : detachJSON(data);
+    if (status >= 400) {
+      // Ride rpc's error envelope. A FRAMEWORK failure carries its
+      // own code/message; a HANDLER-authored one (a 422 with field
+      // errors) gets a status-derived code and keeps its content as
+      // `data`, so sockets and HTTP report the same thing.
+      const { data, ...failed } = socketOutcome(status, content);
+      return { status, data: own(data), failed };
+    }
+    if (paging === undefined || window === undefined) {
+      return { status, data: own(content) };
+    }
+    // The reply's window rides the frame's `meta`, beside `data` —
+    // the socket's answer to the HTTP paging headers, which a frame
+    // has no equivalent of. Page and size fall back to the resolved
+    // request window exactly as the HTTP side does, so a
+    // multi-transport handler reports the same thing either way.
+    return {
+      status,
+      data: own(content),
+      meta: {
+        paging: {
+          page: paging.page ?? window.page,
+          size: paging.size ?? window.size,
+          ...(paging.total === undefined ? {} : { total: paging.total }),
+        },
+      },
+    };
   }
 
   /**
@@ -655,6 +674,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   public handle(
     request: Request,
     remoteAddress: string | null,
+    waitUntil?: RapidApplicationFetchInfo['waitUntil'],
   ): Response | Promise<Response> {
     if (!this.__prepared) {
       throw new RapidError('RAPID_CONFIG', {
@@ -763,6 +783,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       // The transport knows WHERE to look; the app owns the POLICY.
       requestId: this._app.newRequestId(request.headers.get(requestIdHeader)),
     });
+    ctx._waitUntil = waitUntil;
 
     // Correlation echo at cycle START — every response carries it,
     // including 404s and errors (framework-owned, no middleware needed).

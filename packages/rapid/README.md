@@ -886,7 +886,8 @@ A signing feature used without a configured `secret` fails loudly with
 - **Your own numbers go in `app.onFinish(hook)`.** It runs after every request
   and socket command, with the status that was sent: a middleware unwinds
   before an unmatched URL or a thrown error becomes a reply, and reads 200 for
-  both. The reply does not wait for a hook's promise
+  both. The reply does not wait for a promise the hook returns; `app.stop()`
+  and a Worker's `waitUntil` do
   ([details](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Context#when-a-request-has-finished)):
 
   ```ts
@@ -912,7 +913,10 @@ runtime:
   still gets the reply. End the process after `await app.stop()` if that must
   not happen. WebSockets close when the drain begins, not when it ends.
 
-The `app.onStop(hook)` hooks run after the drain, last registered first, and
+What is left of the window then goes to work an `app.onFinish` hook still has
+running; what outlasts it is given up with a warning.
+
+The `app.onStop(hook)` hooks run after that, last registered first, and
 share a full `shutdownTimeout` of their own, so a stop can take twice the
 window. A process-exit backstop (`shutdownTimeout × 1.1`, unref'd) is armed for
 the drain and again when the hooks begin; it fires only if one of them wedges.
@@ -996,7 +1000,8 @@ capabilities:
   Build the app at module scope as above; `app.instanceId` draws random
   values on first read, so read it inside a request. Pass `waitUntil`: a
   Worker's timers do not fire after the response, so rapid flushes a tracer
-  exporter through it after each request, and warns once without it.
+  exporter through it after each request and hands it the work of
+  `app.onFinish` hooks. Without it, rapid warns once when either is at stake.
 
   `fetch()` serves HTTP only — socket commands need a listener (and error if
   registered), and file uploads degrade gracefully: with `uploads.path` unset

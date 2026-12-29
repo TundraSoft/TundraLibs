@@ -466,19 +466,28 @@ export abstract class Transport<
       error: ctx._failure,
     };
     this.__access(ctx, started, status, thrown);
-    const failed = (error: unknown): void =>
-      this._app.log.error('app.onFinish hook failed', {
-        requestId: ctx.requestId,
-        error: error instanceof Error ? error.message : String(error),
-      });
     for (const hook of hooks) {
       try {
-        const pending: unknown = hook(info);
-        if (isThenable(pending)) Promise.resolve(pending).catch(failed);
+        const pending = hook(info);
+        if (isThenable(pending)) {
+          this._app._keepFinishWork(
+            Promise.resolve(pending)
+              .catch((error) => this.__finishFailed(ctx, error)),
+            ctx._waitUntil,
+          );
+        }
       } catch (error) {
-        failed(error);
+        this.__finishFailed(ctx, error);
       }
     }
+  }
+
+  /** Log an `app.onFinish` hook that threw or rejected. */
+  private __finishFailed(ctx: Context<S, unknown>, error: unknown): void {
+    this._app.log.error('app.onFinish hook failed', {
+      requestId: ctx.requestId,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 
   /** Run optional finalization, then {@link __report}. */

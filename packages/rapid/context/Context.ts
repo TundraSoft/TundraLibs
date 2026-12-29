@@ -18,6 +18,7 @@ import {
   strayKeys,
 } from '../utils/stateDefaults.ts';
 import type {
+  RapidApplicationFetchInfo,
   RapidContextArgs,
   RapidContextResponse,
   RapidContextState,
@@ -160,6 +161,8 @@ export abstract class Context<
   protected _responded = false;
   /** The error the invocation is answered for, set by the transport. @internal */
   public _failure?: RapidError;
+  /** The host's `waitUntil`, when `app.fetch()` got one. @internal */
+  public _waitUntil?: RapidApplicationFetchInfo['waitUntil'];
 
   /**
    * Whether the response has already been materialised — after this the
