@@ -118,7 +118,7 @@ directory matches the design.
 | `format`   | yes      | `1`, the only format so far.                                                                                 |
 | `name`     | yes      | The schema name: an uppercase letter, then letters and digits. `mod.ts` exports it as `<name>Schema`.        |
 | `entities` | yes      | The entities, in the order the files and the schema list them.                                               |
-| `layout`   | no       | Entity key → `{ "x": number, "y": number }`, a position for a diagram. Checked for shape, otherwise ignored. |
+| `layout`   | no       | Entity key → `{ "x": number, "y": number }`, its place in the diagram. Checked for shape, otherwise ignored. |
 
 Every object in the file is strict: a key it does not know is an error.
 Problems are reported by path, built from keys and names rather than
@@ -280,22 +280,40 @@ editing it.
 ## The designer
 
 `norm design` opens a design file in a browser page: a diagram of the
-entities and their foreign keys, an editor for every field above, a live
-problem list from the same checks `norm generate` runs, and a preview of
-the files it would write.
+entities and their foreign keys, an inspector that edits every field
+above, a live problem list from the same checks `norm generate` runs, and
+a preview of the files it would write.
 
 ```sh
 deno run -A jsr:@tundralibs/norm/cli design design.json
 ```
+
+- **Diagram.** Cards arrange themselves by their relations until you move
+  one; positions are stored in `layout`. Ctrl or Cmd with the wheel zooms,
+  the wheel alone pans. The ends of a line show one or many, and a circle
+  where a nullable column makes the relation optional. Drag from the
+  handle on a column to another column, or to a card with one primary-key
+  column, to add a foreign key. "Keys only" leaves the other columns out.
+- **Inspector.** Selecting an entity opens it beside the diagram: its
+  columns, its keys and relations, and its settings. A column row opens
+  for the rest of its fields. Enter in the last column's name adds the
+  next one. The handle moves a row by drag, or with Space and the arrow
+  keys.
+- **Code and JSON.** Code shows the file of the selected entity, or
+  `mod.ts`. JSON shows the design file as text, to edit and apply.
+- **Keys.** Ctrl or Cmd with Z undoes, and with Shift too redoes, the last
+  100 changes. With S it saves, and with K it goes to the filter, which
+  finds tables and columns.
 
 The file defaults to `./norm.design.json`. A missing or empty file opens
 as an empty design; a missing one is created on the first save, and its
 folder must exist, or the command exits 1 naming it. A path that is a
 symlink is followed, and saves write the file it points to. A file that
 is not valid JSON, not valid UTF-8, or not a design, still opens: the
-page shows its text and the problems so you can fix it. Saves write that one file, atomically, and
-refuse to overwrite it when it changed on disk since it was loaded. The
-designer writes no model files; run `norm generate` for those.
+page shows its text and the problems so you can fix it. Saves write that
+one file, atomically, and refuse to overwrite it when it changed on disk
+since it was loaded. The designer writes no model files; run
+`norm generate` for those.
 
 The server binds `127.0.0.1` on a free port (`--port` picks one) and
 prints the address to open, which ends with a token made for this launch;
