@@ -947,6 +947,9 @@ export function composeService(app: App, norm: boolean): string {
   ].join('\n');
 }
 
+/** Deno fetches SQLite's library on first use, which may have no network. */
+const SQLITE_LIBRARY = `RUN deno eval 'await import("$sqlite_deno")'\n`;
+
 function dockerFiles(
   { apps, norm, runtime }: ScaffoldOptions,
 ): Record<string, string> {
@@ -964,7 +967,8 @@ COPY ${own} . .
 ${norm ? 'RUN mkdir -p data\n' : ''}ARG APP
 ${
       runtime === 'deno'
-        ? 'RUN deno cache apps/${APP}/main.ts\n'
+        ? 'RUN deno cache apps/${APP}/main.ts\n' +
+          (norm ? SQLITE_LIBRARY : '')
         : ''
     }ENV APP_NAME=\${APP} APP_HOST=0.0.0.0
 CMD ["sh", "-c", "exec ${run} apps/\${APP_NAME}/main.ts"]

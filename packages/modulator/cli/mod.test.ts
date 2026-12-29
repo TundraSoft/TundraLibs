@@ -23,7 +23,6 @@ import {
 } from '@tundralibs/compat/file';
 import { isBun, isDeno } from '@tundralibs/compat/runtime';
 import { describe, it } from '@tundralibs/compat/test';
-import { getFreePort } from '@tundralibs/utils';
 import { addCommand } from './commands/add.ts';
 import { initCommand } from './commands/init.ts';
 import { upgradeCommand } from './commands/upgrade.ts';
@@ -140,27 +139,34 @@ async function succeeds(cwd: string, ...args: string[]): Promise<string> {
 }
 
 /**
- * Start an app, run `work` once it has printed `ready`, then send SIGTERM. The
- * app has to end by itself with code 0.
+ * Start an app on any free port, run `work` once it has printed `ready`, then
+ * send SIGTERM. The app has to end by itself with code 0.
  */
 async function withApp(
   root: string,
   app: string,
-  ready: string,
-  work: () => Promise<void> = () => Promise.resolve(),
+  ready: RegExp,
+  work: (port: number) => Promise<void> = () => Promise.resolve(),
   env = {},
 ): Promise<void> {
+  const config = `${root}/apps/${app}/configs/Application.yaml`;
+  if (await pathExists(config)) {
+    await writeTextFile(
+      config,
+      (await readTextFile(config)).replace(/port: \d+/, 'port: 0'),
+    );
+  }
   const { child, output } = start(root, [...RUN, `apps/${app}/main.ts`], env);
   const closed = exitCode(child);
   try {
     let running = true;
     closed.then(() => running = false);
     const deadline = Date.now() + 30_000;
-    while (!output().includes(ready)) {
+    while (!ready.test(output())) {
       asserts.assert(running && Date.now() < deadline, `${app}: ${output()}`);
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    await work();
+    await work(Number(ready.exec(output())![1]));
     child.kill('SIGTERM');
     asserts.assertEquals(await closed, 0, `${app}: ${output()}`);
   } finally {
@@ -176,16 +182,8 @@ const portOf = async (root: string, app: string): Promise<number> =>
     )![1],
   );
 
-/** Give an app a free port in its own config, and return it. */
-async function freePort(root: string, app: string): Promise<number> {
-  const path = `${root}/apps/${app}/configs/Application.yaml`;
-  const port = await getFreePort();
-  await writeTextFile(
-    path,
-    (await readTextFile(path)).replace(/port: \d+/, `port: ${port}`),
-  );
-  return port;
-}
+const LOCAL = /listening on \S*localhost:(\d+)\s/;
+const WORKER = /worker started/;
 
 /** Create an item through the API on `port`, and find it in the list. */
 async function callApi(port: number): Promise<void> {
@@ -324,6 +322,21 @@ describe('modulator.cli commands', () => {
     });
   });
 
+  it('upgrade never goes back to an older version', async () => {
+    await withDir(async (dir) => {
+      asserts.assertEquals(await init('shop', {}, dir), 0);
+      const manifest = await readTextFile(`${dir}/shop/deno.json`);
+      const lines: string[] = [];
+      const older = () => Promise.resolve('0.10.0');
+      await upgradeCommand(`${dir}/shop`, older, (line) => lines.push(line));
+      asserts.assertEquals(lines, ['✓ already up to date']);
+      asserts.assertEquals(
+        await readTextFile(`${dir}/shop/deno.json`),
+        manifest,
+      );
+    });
+  });
+
   it('upgrade raises the versions, refreshes the guide and keeps your notes', async () => {
     await withDir(async (dir) => {
       asserts.assertEquals(await upgradeCommand(dir, pinned, quiet), 1);
@@ -367,8 +380,7 @@ describe('modulator.cli workspaces', () => {
     await withWorkspace({}, async (root) => {
       await checks(root);
       await succeeds(root, ...TEST);
-      const port = await freePort(root, 'api');
-      await withApp(root, 'api', `localhost:${port}`, () => callApi(port));
+      await withApp(root, 'api', LOCAL, callApi);
     });
   });
 
@@ -378,17 +390,15 @@ describe('modulator.cli workspaces', () => {
       await succeeds(root, ...TEST);
       asserts.assertFalse(await pathExists(`${root}/data`), 'a test wrote it');
 
-      const api = await freePort(root, 'api');
-      const web = await freePort(root, 'web');
-      await withApp(root, 'api', `localhost:${api}`, async () => {
+      await withApp(root, 'api', LOCAL, async (api) => {
         await callApi(api);
         // As the Docker image starts it.
-        await withApp(root, 'web', `0.0.0.0:${web}`, async () => {
+        await withApp(root, 'web', /0\.0\.0\.0:(\d+)\s/, async (web) => {
           const page = await fetch(`http://127.0.0.1:${web}/`);
           asserts.assertEquals(page.status, 200);
           asserts.assertStringIncludes(await page.text(), '<li>a chair</li>');
         }, { APP_HOST: '0.0.0.0' });
-        await withApp(root, 'worker', 'worker started');
+        await withApp(root, 'worker', WORKER);
       });
     });
   });
@@ -463,9 +473,8 @@ describe('modulator.cli workspaces', () => {
 
       await checks(root);
       await succeeds(root, ...TEST);
-      const port = await freePort(root, 'api');
-      await withApp(root, 'api', `localhost:${port}`, () => callApi(port));
-      await withApp(root, 'jobs', 'worker started');
+      await withApp(root, 'api', LOCAL, callApi);
+      await withApp(root, 'jobs', WORKER);
     });
   });
 
@@ -488,6 +497,11 @@ describe('modulator.cli workspaces', () => {
         }
         // The apps listen on localhost unless this is set.
         asserts.assertStringIncludes(dockerfile, 'APP_HOST=0.0.0.0');
+        // Deno would fetch SQLite's library when the container starts.
+        asserts.assertEquals(
+          dockerfile.includes('sqlite_deno'),
+          runtime === 'deno',
+        );
 
         const compose = await readTextFile(`${root}/docker-compose.yml`);
         asserts.assertEquals(
