@@ -1407,11 +1407,26 @@ describe('rapid.ui runtime — form submission (fake DOM)', () => {
     new Function(...Object.keys(globals), UI_RUNTIME)(
       ...Object.values(globals),
     );
-    const submit = async (form: FakeForm) => {
+    // Resolves whether the runtime took the submit over from the browser.
+    const submit = async (
+      form: FakeForm,
+      button: Record<string, string> = {},
+    ) => {
+      let taken = false;
       for (const fn of listeners.submit ?? []) {
-        fn({ defaultPrevented: false, target: form, preventDefault() {} });
+        fn({
+          defaultPrevented: false,
+          target: form,
+          submitter: {
+            getAttribute: (name: string) => button[name] ?? null,
+            // The page address when the attribute is absent, as in a browser.
+            formAction: button.formaction ?? 'https://app.test/',
+          },
+          preventDefault: () => taken = true,
+        });
       }
       await new Promise((r) => setTimeout(r, 0));
+      return taken;
     };
     return { FakeForm, fetched, submit, warned };
   };
@@ -1436,6 +1451,86 @@ describe('rapid.ui runtime — form submission (fake DOM)', () => {
     asserts.assertEquals(fetched[0]!.url, '/notes');
     asserts.assertEquals(fetched[0]!.init.method, 'POST');
     asserts.assertEquals(fetched[0]!.init.body, 'text=hi');
+  });
+
+  // form dataset, button attributes → the request that leaves.
+  for (
+    const [name, dataset, button, method, url] of [
+      [
+        'a button without either attribute leaves the form as it is',
+        { action: '/thing', method: 'put' },
+        { name: 'intent' },
+        'PUT',
+        '/thing',
+      ],
+      [
+        'formaction wins over data-action and keeps the form method',
+        { action: '/thing', method: 'put' },
+        { formaction: '/thing/delete' },
+        'PUT',
+        '/thing/delete',
+      ],
+      [
+        'formmethod wins over data-method',
+        { action: '/thing', method: 'get' },
+        { formmethod: 'POST' },
+        'POST',
+        '/thing',
+      ],
+      [
+        'a GET button sends the fields as the query of its own address',
+        { action: '/thing' },
+        { formaction: '/thing/preview?old=1#top', formmethod: 'get' },
+        'GET',
+        '/thing/preview?text=hi',
+      ],
+      [
+        'a formmethod HTML does not know is a GET, as in a browser',
+        { action: '/thing' },
+        { formmethod: 'delete' },
+        'GET',
+        '/thing?text=hi',
+      ],
+      [
+        'an empty formaction is the address of the page, as in a browser',
+        { action: '/thing' },
+        { formaction: '' },
+        'POST',
+        'https://app.test/',
+      ],
+    ] as [
+      string,
+      Record<string, string>,
+      Record<string, string>,
+      string,
+      string,
+    ][]
+  ) {
+    it(`the pressed button: ${name}`, async () => {
+      const { FakeForm, fetched, submit } = boot();
+      await submit(new FakeForm(dataset, [['text', 'hi']]), button);
+      asserts.assertEquals(
+        fetched.map(({ url, init }) => [init.method, url, init.body]),
+        [[method, url, method === 'GET' ? undefined : 'text=hi']],
+      );
+    });
+  }
+
+  it('the pressed button: a cross-origin formaction is refused, not sent and not swapped for data-action', async () => {
+    const { FakeForm, fetched, submit } = boot();
+    const form = new FakeForm({ action: '/thing' }, [['text', 'hi']]);
+    asserts.assertEquals(
+      await submit(form, { formaction: 'https://evil.test/thing' }),
+      true,
+    );
+    asserts.assertEquals(fetched, []);
+  });
+
+  it('the pressed button: formmethod="dialog" is left to the browser, which closes the dialog', async () => {
+    const { FakeForm, fetched, submit } = boot();
+    const form = new FakeForm({ action: '/thing' }, [['text', 'hi']]);
+    asserts.assertEquals(await submit(form, { formmethod: 'dialog' }), false);
+    asserts.assertEquals(fetched, []);
   });
 
   it('data-swap-status on the form lets its listed refusal swap in; a token that is not a status warns', async () => {

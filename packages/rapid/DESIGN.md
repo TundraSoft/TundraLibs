@@ -401,7 +401,8 @@ Decisions that define it:
   pages carry `rapid-error: 1`, so the runtime never swaps one over a form.
 - **The runtime is small and frozen**: `data-action` / `data-method` /
   `data-target` / `data-swap` / `data-swap-status` / `data-load` /
-  `data-push`, no inline
+  `data-push` (a submit button's `formaction` / `formmethod` win over the
+  form's first two, as in the browser), no inline
   handlers (`script-src 'self'` suffices), same-origin only, CSRF cookie
   echoed, View Transitions when available, `rapid.swap()` / `rapid.refresh()`
   as the two programmatic hooks, events (`rapid:swapped`, `rapid:notice`,
