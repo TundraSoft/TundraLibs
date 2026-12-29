@@ -6814,6 +6814,8 @@ const FIELDS = new WeakMap();
 const TYPED = new WeakSet();
 /** Fields whose text was refused and is still shown. */
 const REFUSED = new Set();
+/** Whether a rebuild is replacing controls (see \`keepFocus\`). */
+let rebuilding = false;
 
 /**
  * Whether undo belongs to the text in \`node\`, not to the design: a field
@@ -6824,6 +6826,13 @@ export function hasOwnUndo(node) {
   if (!node?.matches?.(TEXTUAL)) return false;
   const field = FIELDS.get(node);
   return field === undefined ? node.value !== '' : node.value !== field.read();
+}
+
+/** Open the tab that \`node\` is on, when another one is shown. */
+function reveal(node) {
+  const tab = node.closest('[role="tabpanel"][hidden]')
+    ?.getAttribute('aria-labelledby');
+  if (tab) document.getElementById(tab)?.click();
 }
 
 /**
@@ -6843,6 +6852,7 @@ export function settleFields(active = globalThis.document?.activeElement) {
     if (node !== active) {
       FIELDS.get(node).report();
       if (!REFUSED.has(node)) continue;
+      reveal(node);
       node.focus({ preventScroll: false });
     }
     return false;
@@ -6872,8 +6882,10 @@ export function commitOnLeave(node, read, onCommit) {
     }
   };
   const report = () => {
-    // A control a rebuild took away hands its text to its replacement.
-    if (!node.isConnected) return;
+    // A control a rebuild takes away hands its text to its replacement. It
+    // loses focus while still in the page, and the design may be another
+    // one by then (after undo): its text must not go into that.
+    if (rebuilding || !node.isConnected) return;
     if (node.value === read()) {
       TYPED.delete(node);
       if (node.hasAttribute('data-refused')) refused(false);
@@ -7158,14 +7170,22 @@ const TEXTUAL =
   'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), textarea';
 
 /**
- * Run \`change\`, which replaces \`scope\` or what is inside it, and hand the
+ * Run \`replace\`, which replaces \`scope\` or what is inside it, and hand the
  * control that had focus in \`scope\` to its replacement (the control with
  * the same id): with the text typed into it (text it had committed gives
  * way to the design's), the caret, and its list open again if it was open.
  * Every control has an id from its place in the design (entity, section,
  * item, field), so a replacement is always found.
  */
-export function keepFocus(scope, change) {
+export function keepFocus(scope, replace) {
+  const change = () => {
+    rebuilding = true;
+    try {
+      replace();
+    } finally {
+      rebuilding = false;
+    }
+  };
   const active = document.activeElement;
   if (
     active === null || active === document.body || !scope.contains(active)

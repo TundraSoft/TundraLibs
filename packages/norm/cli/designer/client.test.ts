@@ -23,12 +23,19 @@ describe('client modules', () => {
 /** A text field as commitOnLeave uses it: value, attributes, focus. */
 function fakeField(value: string) {
   const attrs = new Set<string>();
+  const listeners: Record<string, () => void> = {};
   return {
     value,
+    id: '',
+    listeners,
+    closest: (_selector: string): unknown => null,
+    matches: () => true,
     isConnected: true,
     tagName: 'INPUT',
     focused: 0,
-    addEventListener() {},
+    addEventListener: (type: string, fn: () => void) => {
+      listeners[type] = fn;
+    },
     toggleAttribute: (a: string, on: boolean) =>
       on ? attrs.add(a) : attrs.delete(a),
     setAttribute: (a: string) => attrs.add(a),
@@ -38,6 +45,18 @@ function fakeField(value: string) {
       this.focused++;
     },
   };
+}
+
+/** Run `fn` with `fake` as the page's `document`. */
+function withDocument(fake: unknown, fn: () => void) {
+  const scope = globalThis as { document?: unknown };
+  const had = scope.document;
+  scope.document = fake;
+  try {
+    fn();
+  } finally {
+    scope.document = had;
+  }
 }
 
 describe('client: settleFields before an action', () => {
@@ -73,5 +92,41 @@ describe('client: settleFields before an action', () => {
     asserts.assertEquals(kit.settleFields(field), true);
     asserts.assertEquals(model.key, 'Invoices');
     asserts.assert(!field.hasAttribute('aria-invalid'));
+  });
+
+  it('opens the tab of a refused field that is out of sight', async () => {
+    const kit = await import('./client/kit.js');
+    const field = fakeField('Orders');
+    const did: string[] = [];
+    field.closest = () => ({ getAttribute: () => 'tab-settings' });
+    field.focus = () => did.push('focus');
+    kit.commitOnLeave(field, () => 'Accounts', () => false);
+    asserts.assertEquals(kit.settleFields(field), false);
+    withDocument({
+      getElementById: (id: string) => ({ click: () => did.push(id) }),
+    }, () => asserts.assertEquals(kit.settleFields(undefined), false));
+    asserts.assertEquals(did, ['tab-settings', 'focus']);
+    field.isConnected = false;
+  });
+});
+
+describe('client: keepFocus', () => {
+  it('commits nothing from the field a rebuild takes away', async () => {
+    const kit = await import('./client/kit.js');
+    const model = { name: 'fullName' };
+    const field = fakeField('fullName');
+    kit.commitOnLeave(field, () => model.name, (v: string) => {
+      model.name = v;
+    });
+    const undo = () => {
+      model.name = 'name';
+      // Browsers fire blur for a removed field while it is in the page.
+      kit.keepFocus({ contains: () => true }, () => field.listeners.blur!());
+    };
+    withDocument({ activeElement: field, body: {} }, undo);
+    asserts.assertEquals(model.name, 'name');
+    // The person leaving the field still commits.
+    field.listeners.blur!();
+    asserts.assertEquals(model.name, 'fullName');
   });
 });
