@@ -1440,7 +1440,8 @@ async function withProject(
   flags: object,
   work: (root: string) => Promise<void>,
 ): Promise<void> {
-  const dir = await makeTempDir({ dir: REPO, prefix: '.rapid-scaffold-run-' });
+  // With a space: the project finds its configs/ from any folder.
+  const dir = await makeTempDir({ dir: REPO, prefix: '.rapid scaffold run-' });
   try {
     asserts.assertEquals(
       await initCommand(

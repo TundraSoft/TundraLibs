@@ -185,11 +185,12 @@ const PLAIN_ROUTE = `app.get('/', { response: Home }, () => ({
 
 const GUARDIAN_IMPORT = `import { Guardian } from '@tundralibs/guardian';`;
 
-const MAIN_PLAIN = `${GUARDIAN_IMPORT}
+const MAIN_PLAIN = `import { fileURLToPath } from 'node:url';
+${GUARDIAN_IMPORT}
 import { Application } from '@tundralibs/rapid';
 import { health } from '@tundralibs/rapid/endpoints';
 
-const configDir = new URL('./configs', import.meta.url).pathname;
+const configDir = fileURLToPath(new URL('./configs', import.meta.url));
 // Exported for \`rapid access\` and \`rapid sdk\`, which read the app.
 export const app = await Application.initialize(configDir);
 
@@ -235,11 +236,12 @@ const DB =
   `// sqlite registers via its own import (the other dialects come from the
 // barrel norm's root import already pulls in).
 import '@tundralibs/norm/engines/sqlite';
+import { fileURLToPath } from 'node:url';
 import { Norm } from '@tundralibs/norm';
 import { loadConfig } from '@tundralibs/utils';
 import { AppSchema } from './models/mod.ts';
 
-const configDir = new URL('./configs', import.meta.url).pathname;
+const configDir = fileURLToPath(new URL('./configs', import.meta.url));
 const config = await loadConfig({ path: configDir, env: true });
 
 /** One connected Norm instance for the app. */
