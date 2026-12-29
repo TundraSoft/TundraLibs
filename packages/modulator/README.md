@@ -49,8 +49,10 @@ The schema is `core/norm.design.json`: `db:design` edits it in a browser,
 that each app applies when it boots.
 
 With `--docker` one `Dockerfile` builds any of the apps, on the runtime that
-`--runtime` names, and `docker-compose.yml` runs them all. With SQLite they
-share one volume, so keep them on one host.
+`--runtime` names, and `docker-compose.yml` runs them all. It builds on
+`tundrasoft/deno`, `tundrasoft/bun` or `tundrasoft/node`, which run the app as
+the user `tundra` and start it again if it crashes. With SQLite they share one
+volume, so keep them on one host.
 
 ## Usage
 

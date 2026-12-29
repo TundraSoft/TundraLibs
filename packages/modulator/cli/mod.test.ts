@@ -300,7 +300,7 @@ describe('modulator.cli commands', () => {
       asserts.assertEquals(await typed(answers.length), 0);
       asserts.assertStringIncludes(
         await readTextFile(`${dir}/app/Dockerfile`),
-        'FROM oven/bun',
+        'FROM tundrasoft/bun',
       );
       asserts.assertFalse(await pathExists(`${dir}/app/apps/web`));
     });
@@ -495,6 +495,12 @@ describe('modulator.cli workspaces', () => {
         for (const path of copied) {
           asserts.assert(await pathExists(`${root}/${path}`), path);
         }
+        // What the image runs, for the app `api`.
+        const file = /\bFILE=(\S+)/.exec(dockerfile)![1]!;
+        asserts.assert(
+          await pathExists(`${root}/${file.replace('${APP}', 'api')}`),
+          file,
+        );
         // The apps listen on localhost unless this is set.
         asserts.assertStringIncludes(dockerfile, 'APP_HOST=0.0.0.0');
         // Deno would fetch SQLite's library when the container starts.

@@ -900,33 +900,33 @@ export function appFiles(app: App, norm: boolean): Record<string, string> {
 
 // ── Docker ──────────────────────────────────────────────────────────────
 
+/**
+ * The base image of each runtime. It starts as root and runs `FILE` as its
+ * user `tundra`, so the packages are installed as that user.
+ */
 const DOCKER: Readonly<
   Record<
     DockerRuntime,
-    { image: string; user: string; copy: string; install: string; run: string }
+    { image: string; copy: string; install: string; env: string }
   >
 > = {
-  // There is no `denoland/deno:2` tag, so this one is raised by hand.
   deno: {
-    image: 'denoland/deno:2.9.8',
-    user: 'deno',
+    image: 'tundrasoft/deno:2',
     copy: 'deno.json deno.lock*',
     install: 'deno install',
-    run: 'deno run -A',
+    env: 'ALLOW_ALL=1 ',
   },
   bun: {
-    image: 'oven/bun:1',
-    user: 'bun',
+    image: 'tundrasoft/bun:1',
     copy: 'package.json bun.lock* .npmrc',
     install: 'bun install',
-    run: 'bun run',
+    env: '',
   },
   node: {
-    image: 'node:24-slim',
-    user: 'node',
+    image: 'tundrasoft/node:24',
     copy: 'package.json package-lock.json* .npmrc',
     install: 'npm install',
-    run: NODE,
+    env: 'NODE_OPTIONS="--import tsx" ',
   },
 };
 
@@ -953,14 +953,13 @@ const SQLITE_LIBRARY = `RUN deno eval 'await import("$sqlite_deno")'\n`;
 function dockerFiles(
   { apps, norm, runtime }: ScaffoldOptions,
 ): Record<string, string> {
-  const { image, user, copy, install, run } = DOCKER[runtime];
-  const own = `--chown=${user}:${user}`;
+  const { image, copy, install, env } = DOCKER[runtime];
+  const own = '--chown=tundra:tundra';
   return {
     Dockerfile: `# One image per app: docker build --build-arg APP=<name> .
 FROM ${image}
-WORKDIR /app
-RUN chown ${user}:${user} /app
-USER ${user}
+RUN chown tundra:tundra /app
+USER tundra
 COPY ${own} ${copy} ./
 RUN ${install}
 COPY ${own} . .
@@ -970,8 +969,9 @@ ${
         ? 'RUN deno cache apps/${APP}/main.ts\n' +
           (norm ? SQLITE_LIBRARY : '')
         : ''
-    }ENV APP_NAME=\${APP} APP_HOST=0.0.0.0
-CMD ["sh", "-c", "exec ${run} apps/\${APP_NAME}/main.ts"]
+    }# The image starts as root, and runs FILE as tundra.
+USER root
+ENV ${env}FILE=apps/\${APP}/main.ts APP_HOST=0.0.0.0
 `,
     '.dockerignore': `.git
 **/.env
