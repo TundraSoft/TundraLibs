@@ -28,36 +28,50 @@ export {
 } from './templates.ts';
 export { designCommand, generateCommand };
 
-const HELP = `norm <command>
+// One entry per command: `<command> --help` prints its own.
+const USAGE: Record<string, string> = {
+  init: `init [--yes]
+      scaffold a norm project in the current directory, or add norm to
+      one that already exists; no dialect/runtime prompt — the dialect
+      lives in configs/Norm.yaml (data, never code), and both deno.json
+      and package.json are written/merged unconditionally`,
+  upgrade: `upgrade [--dir .]
+      bump @tundralibs/* dependencies to their latest release, and
+      refresh norm.agent.md + the AGENTS.md/CLAUDE.md pointer to it (only
+      the section norm generated — everything else is left alone)`,
+  ping: `ping [dir]
+      open the connection described by configs/Norm.yaml and report
+      success/failure; exit 0/1 — a connectivity smoke test, not a query`,
+  generate: `generate <design.json> [--out ./models] [--force]
+      write norm model files (one per entity, plus mod.ts) from a design
+      file; an invalid design prints its problems, exits 1 and writes
+      nothing. A file changed by hand or not written by norm generate is
+      kept unless --force, and the run exits 1; nothing is ever deleted`,
+  design: `design [design.json] [--port <n>]
+      serve a schema designer page on http://127.0.0.1 for a design file
+      (default ./norm.design.json, created on the first save); prints a
+      URL with a per-launch token; needs network access at launch to
+      load the UI kit files; a development aid, stop it with Ctrl+C`,
+};
 
-  init [--yes]
-        scaffold a norm project in the current directory, or add norm to
-        one that already exists; no dialect/runtime prompt — the dialect
-        lives in configs/Norm.yaml (data, never code), and both deno.json
-        and package.json are written/merged unconditionally
-  upgrade [--dir .]
-        bump @tundralibs/* dependencies to their latest release, and
-        refresh norm.agent.md + the AGENTS.md/CLAUDE.md pointer to it (only
-        the section norm generated — everything else is left alone)
-  ping [dir]
-        open the connection described by configs/Norm.yaml and report
-        success/failure; exit 0/1 — a connectivity smoke test, not a query
-  generate <design.json> [--out ./models] [--force]
-        write norm model files (one per entity, plus mod.ts) from a design
-        file; an invalid design prints its problems, exits 1 and writes
-        nothing. A file changed by hand or not written by norm generate is
-        kept unless --force, and the run exits 1; nothing is ever deleted
-  design [design.json] [--port <n>]
-        serve a schema designer page on http://127.0.0.1 for a design file
-        (default ./norm.design.json, created on the first save); prints a
-        URL with a per-launch token; needs network access at launch to
-        load the UI kit files; a development aid, stop it with Ctrl+C
+const HELP = `norm <command> [--help]
+
+${Object.values(USAGE).join('\n').replace(/^/gm, '  ')}
 `;
 
+// Every command's flags that take no value; a flag that takes one stays out.
+const SWITCHES = ['yes', 'force', 'help', 'h'];
+
 /** Parse args and dispatch. Returns the exit code. */
-export function run(args: ParsedArgs = argv()): Promise<number> {
+export function run(
+  args: ParsedArgs = argv(undefined, { boolean: SWITCHES }),
+): Promise<number> {
   const cmd = args._[0] as string | undefined;
   const rest: ParsedArgs = { ...args, _: args._.slice(1) };
+  if ((args.help || args.h) && cmd !== undefined && Object.hasOwn(USAGE, cmd)) {
+    console.log(`norm ${USAGE[cmd]}`);
+    return Promise.resolve(0);
+  }
   switch (cmd) {
     case 'init':
       return initCommand(rest);
@@ -71,7 +85,6 @@ export function run(args: ParsedArgs = argv()): Promise<number> {
       return designCommand(rest);
     case undefined:
     case 'help':
-    case '--help':
       console.log(HELP);
       return Promise.resolve(0);
     default:
