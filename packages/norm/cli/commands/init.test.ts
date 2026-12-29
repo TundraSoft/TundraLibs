@@ -4,6 +4,7 @@
  * @module
  */
 import * as asserts from '@std/asserts';
+import { symlink } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, it } from '@tundralibs/compat/test';
 import {
@@ -158,6 +159,9 @@ describe('norm.cli init', () => {
 
   it('writes a db.ts that connects, in a folder with a space in its path', async () => {
     await withTempDir(async (dir) => {
+      // A plain install does not link the workspace's packages at the root.
+      await makeDir(`${dir}/node_modules`);
+      await symlink(`${REPO}packages`, `${dir}/node_modules/@tundralibs`);
       await initCommand({ _: [], yes: true }, dir, fakeResolver);
       const yaml = `${dir}/configs/Norm.yaml`;
       await writeTextFile(
@@ -173,7 +177,7 @@ describe('norm.cli init', () => {
       } finally {
         await norm.disconnect();
       }
-      // In the repository, where @tundralibs/* resolves to the packages here.
+      // In the repository, for the packages' own dependencies.
     }, { dir: REPO, prefix: '.norm cli init-' });
   });
 
