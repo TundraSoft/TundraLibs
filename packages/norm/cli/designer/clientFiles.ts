@@ -2096,6 +2096,8 @@ const inspector = {
   fresh: undefined,
   /** The names in the file of the columns renamed since, by the new one. */
   origins: new Map(),
+  /** The tables sayOrderStays has spoken about. */
+  orderSaid: new Set(),
   /** Runs when another column's details open, or none. */
   onColumn: () => markColumn(),
   commit,
@@ -2109,6 +2111,7 @@ const inspector = {
     show(regionsFor({ what: 'entity-field' }), { id });
   },
   note: (message) => toast(message, 'info'),
+  warn: (message) => toast(message, 'warning', 12_000),
   /** Say something that \`label\` does more about. */
   suggest: (message, label, run) =>
     toast(message, 'info', 15_000, { label, run }),
@@ -4307,7 +4310,7 @@ function columnsSection(ctx, entity) {
         // done with the drop.
         'sortable:change': (e) => {
           const { fromIndex: from, toIndex: to } = e.detail;
-          setTimeout(() =>
+          setTimeout(() => {
             ctx.commit(
               moveColumn(
                 ctx.design,
@@ -4316,7 +4319,9 @@ function columnsSection(ctx, entity) {
                 to - from,
               ),
               { what: 'columns', focus: { id: \`ed-col-\${to}-handle\` } },
-            ), 0);
+            );
+            sayOrderStays(ctx);
+          }, 0);
         },
       },
     },
@@ -4842,6 +4847,20 @@ function keepTableData(ctx, from) {
         editEntity(ctx.design, key, (e) => (e.renamedFrom = from)),
         { what: 'options' },
       ),
+  );
+}
+
+/**
+ * No migration moves a column. Said once per table, and only for one the
+ * saved file has: a database may have it too.
+ */
+function sayOrderStays(ctx) {
+  const { name, type = 'TABLE' } = live(ctx);
+  if (type !== 'TABLE' || ctx.orderSaid.has(name)) return;
+  if (!ctx.saved?.entities.some((e) => e.name === name)) return;
+  ctx.orderSaid.add(name);
+  ctx.warn(
+    \`If a database already has table \${name}, its columns stay in the order they have there. The new order is used in the generated code.\`,
   );
 }
 

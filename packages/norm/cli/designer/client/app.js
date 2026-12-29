@@ -579,6 +579,8 @@ const inspector = {
   fresh: undefined,
   /** The names in the file of the columns renamed since, by the new one. */
   origins: new Map(),
+  /** The tables sayOrderStays has spoken about. */
+  orderSaid: new Set(),
   /** Runs when another column's details open, or none. */
   onColumn: () => markColumn(),
   commit,
@@ -592,6 +594,7 @@ const inspector = {
     show(regionsFor({ what: 'entity-field' }), { id });
   },
   note: (message) => toast(message, 'info'),
+  warn: (message) => toast(message, 'warning', 12_000),
   /** Say something that `label` does more about. */
   suggest: (message, label, run) =>
     toast(message, 'info', 15_000, { label, run }),

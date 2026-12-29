@@ -309,7 +309,9 @@ deno run -A jsr:@tundralibs/norm/cli design design.json
   columns, its keys and relations, and its settings. A column row opens
   for the rest of its fields. Enter in the last column's name adds the
   next one; Enter again without a name, or Escape, takes that one back.
-  The handle moves a row by drag, or with Space and the arrow keys.
+  The handle moves a row by drag, or with Space and the arrow keys. The
+  order is that of the generated code: no migration moves a column of a
+  table that a database already has, and the page says so.
 - **Problems.** A field that holds a problem says what is wrong under it.
   "Problems" lists them all, and choosing one goes to its field.
 - **Renames.** Renaming a column or a table that is in the saved file
