@@ -63,7 +63,7 @@ NORM_DB:
 #   neon://user:pass@host/db                           (Postgres over HTTP)
 #   libsql://host     + options.database.authToken: \${TURSO_AUTH_TOKEN}
 #   d1://<accountId>/<databaseId> + options.database.apiToken: \${D1_API_TOKEN}
-#   sqlite://:memory:                                  (in-memory, e.g. tests)
+#   'sqlite://:memory:'                                (in-memory, e.g. tests; YAML needs the quotes)
 `;
 
 export const DB =
@@ -72,11 +72,12 @@ export const DB =
 // sqlite registers via its own import (the other dialects come from the
 // barrel norm's root import already pulls in).
 import '@tundralibs/norm/engines/sqlite';
+import { fileURLToPath } from 'node:url';
 import { Norm } from '@tundralibs/norm';
 import { loadConfig } from '@tundralibs/utils';
 import { AppSchema } from './models/mod.ts';
 
-const configDir = new URL('./configs', import.meta.url).pathname;
+const configDir = fileURLToPath(new URL('./configs', import.meta.url));
 const config = await loadConfig({ path: configDir, env: true });
 
 /** One connected Norm instance for the project. */

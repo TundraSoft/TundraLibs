@@ -4,6 +4,8 @@
  * @module
  */
 import * as asserts from '@std/asserts';
+import { symlink } from 'node:fs/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, it } from '@tundralibs/compat/test';
 import {
   makeDir,
@@ -17,10 +19,13 @@ import { loadConfig } from '@tundralibs/utils';
 import { configFromUrl } from '../../configFromUrl.ts';
 import { initCommand } from './init.ts';
 
+const REPO = fileURLToPath(new URL('../../../../', import.meta.url));
+
 const withTempDir = async (
   fn: (dir: string) => Promise<void>,
+  at: { dir?: string; prefix: string } = { prefix: 'norm-cli-init-' },
 ): Promise<void> => {
-  const dir = await makeTempDir({ prefix: 'norm-cli-init-' });
+  const dir = await makeTempDir(at);
   try {
     await fn(dir);
   } finally {
@@ -150,6 +155,30 @@ describe('norm.cli init', () => {
       const denoJson = JSON.parse(await readTextFile(`${dir}/deno.json`));
       asserts.assertEquals(denoJson.name, 'acme-schema');
     });
+  });
+
+  it('writes a db.ts that connects, in a folder with a space in its path', async () => {
+    await withTempDir(async (dir) => {
+      // A plain install does not link the workspace's packages at the root.
+      await makeDir(`${dir}/node_modules`);
+      await symlink(`${REPO}packages`, `${dir}/node_modules/@tundralibs`);
+      await initCommand({ _: [], yes: true }, dir, fakeResolver);
+      const yaml = `${dir}/configs/Norm.yaml`;
+      await writeTextFile(
+        yaml,
+        (await readTextFile(yaml)).replace(
+          /^( +url: ).*$/m,
+          "$1'sqlite://:memory:'",
+        ),
+      );
+      const { norm, db } = await import(pathToFileURL(`${dir}/db.ts`).href);
+      try {
+        asserts.assertExists(db.repo('Users'));
+      } finally {
+        await norm.disconnect();
+      }
+      // In the repository, for the packages' own dependencies.
+    }, { dir: REPO, prefix: '.norm cli init-' });
   });
 
   it('is idempotent — a second run adds nothing further', async () => {
