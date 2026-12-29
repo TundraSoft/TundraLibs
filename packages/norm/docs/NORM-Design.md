@@ -296,7 +296,8 @@ deno run -A jsr:@tundralibs/norm/cli design design.json
 - **Tables.** The list on the left is a tree of schemas, tables and
   columns. Choosing a column opens its table and scrolls to the column's
   definition. The `+` beside a schema adds a table to it, and the one at
-  the top makes a schema. A design file knows a schema only by the
+  the top makes a schema. "Add table" uses the schema of the selected
+  table. A design file knows a schema only by the
   `dbSchema` of its tables, so a new schema starts with one table.
 - **Diagram.** Cards arrange themselves by their relations until you move
   one; positions are stored in `layout`. Ctrl or Cmd with the wheel zooms,

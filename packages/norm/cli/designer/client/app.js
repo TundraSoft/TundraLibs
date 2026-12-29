@@ -575,6 +575,10 @@ const inspector = {
   },
   column: undefined,
   revealed: new Set(),
+  /** The last change when it added a column: `{ run }`, see appendColumn. */
+  fresh: undefined,
+  /** The names in the file of the columns renamed since, by the new one. */
+  origins: new Map(),
   /** Runs when another column's details open, or none. */
   onColumn: () => markColumn(),
   commit,
@@ -649,6 +653,7 @@ const closeInspector = settled(() => {
 function setSelected(key) {
   if (key === state.selected) return;
   state.selected = key;
+  inspector.fresh = undefined;
   inspector.column = undefined;
   inspector.revealed.clear();
 }
@@ -824,7 +829,10 @@ function renderMarkers() {
       explain(node, wrong.get(path));
       // One field says it, where several stand for the same path.
       wrong.set(path, []);
-    } else node.removeAttribute('aria-invalid');
+    } else {
+      node.removeAttribute('aria-invalid');
+      node.removeAttribute('aria-errormessage');
+    }
   }
 }
 
@@ -986,6 +994,7 @@ const step = settled((move) => {
   const before = state.design;
   const next = move(state.history, snapshot());
   if (next === undefined) return;
+  inspector.fresh = undefined;
   const { design, raw, places, issues } = next.state;
   const key = raw === undefined
     ? entityToShow(before, design, state.selected)

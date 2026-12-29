@@ -2092,6 +2092,10 @@ const inspector = {
   },
   column: undefined,
   revealed: new Set(),
+  /** The last change when it added a column: \`{ run }\`, see appendColumn. */
+  fresh: undefined,
+  /** The names in the file of the columns renamed since, by the new one. */
+  origins: new Map(),
   /** Runs when another column's details open, or none. */
   onColumn: () => markColumn(),
   commit,
@@ -2166,6 +2170,7 @@ const closeInspector = settled(() => {
 function setSelected(key) {
   if (key === state.selected) return;
   state.selected = key;
+  inspector.fresh = undefined;
   inspector.column = undefined;
   inspector.revealed.clear();
 }
@@ -2341,7 +2346,10 @@ function renderMarkers() {
       explain(node, wrong.get(path));
       // One field says it, where several stand for the same path.
       wrong.set(path, []);
-    } else node.removeAttribute('aria-invalid');
+    } else {
+      node.removeAttribute('aria-invalid');
+      node.removeAttribute('aria-errormessage');
+    }
   }
 }
 
@@ -2503,6 +2511,7 @@ const step = settled((move) => {
   const before = state.design;
   const next = move(state.history, snapshot());
   if (next === undefined) return;
+  inspector.fresh = undefined;
   const { design, raw, places, issues } = next.state;
   const key = raw === undefined
     ? entityToShow(before, design, state.selected)
@@ -4779,23 +4788,43 @@ function askToRemove(ctx, node, name) {
 }
 
 /**
- * Column \`from\` of the saved file is now \`to\`: to a migration that is a
- * column to drop, data and all, unless \`renamedFrom\` says otherwise.
+ * Column \`from\` is now \`to\`. When the saved file knows it by its old name, a
+ * migration sees a column to drop, data and all, unless \`renamedFrom\` says
+ * otherwise.
  */
 function keepColumnData(ctx, i, from, to) {
-  const key = ctx.entityKey;
-  const known = findEntity(ctx.saved ?? { entities: [] }, key)?.columns
-    .some((c) => c.name === from);
-  if (!known || kindOf(live(ctx)) !== 'TABLE') return;
-  if (liveColumn(ctx, i).renamedFrom !== undefined) return;
+  const entity = live(ctx);
+  // By the name in the database: that one stays when the key changes.
+  const saved = ctx.saved?.entities.find((e) => e.name === entity.name);
+  const known = (name) => saved?.columns.some((c) => c.name === name);
+  const id = (name) => \`\${entity.name}.\${name}\`;
+  const origin = known(from) ? from : ctx.origins.get(id(from));
+  if (origin === undefined || origin === to) return;
+  // An undo brought that column back: this is another one.
+  if (entity.columns.some((c) => c.name === origin)) return;
+  ctx.origins.set(id(to), origin);
+  if (kindOf(entity) !== 'TABLE' || known(to)) return;
+  if (entity.columns[i].renamedFrom !== undefined) return;
   ctx.suggest(
-    \`If a database has this table, its next migration would drop column \${from} and its data.\`,
+    \`If a database has this table, its next migration would drop column \${origin} and its data.\`,
     'Rename it instead',
-    () =>
+    () => {
+      // It may have been renamed again since.
+      const now = ctx.design.entities.find((e) => e.name === entity.name);
+      const column = now?.columns.find((c) =>
+        c.name === to || ctx.origins.get(id(c.name)) === origin
+      );
+      if (column === undefined) return;
       ctx.commit(
-        editColumn(ctx.design, key, to, (c) => (c.renamedFrom = from)),
-        { what: 'column-flags', i },
-      ),
+        editColumn(
+          ctx.design,
+          now.key,
+          column.name,
+          (c) => (c.renamedFrom = origin),
+        ),
+        { what: 'column-flags' },
+      );
+    },
   );
 }
 

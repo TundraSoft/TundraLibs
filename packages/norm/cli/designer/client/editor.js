@@ -1010,23 +1010,43 @@ function askToRemove(ctx, node, name) {
 }
 
 /**
- * Column `from` of the saved file is now `to`: to a migration that is a
- * column to drop, data and all, unless `renamedFrom` says otherwise.
+ * Column `from` is now `to`. When the saved file knows it by its old name, a
+ * migration sees a column to drop, data and all, unless `renamedFrom` says
+ * otherwise.
  */
 function keepColumnData(ctx, i, from, to) {
-  const key = ctx.entityKey;
-  const known = findEntity(ctx.saved ?? { entities: [] }, key)?.columns
-    .some((c) => c.name === from);
-  if (!known || kindOf(live(ctx)) !== 'TABLE') return;
-  if (liveColumn(ctx, i).renamedFrom !== undefined) return;
+  const entity = live(ctx);
+  // By the name in the database: that one stays when the key changes.
+  const saved = ctx.saved?.entities.find((e) => e.name === entity.name);
+  const known = (name) => saved?.columns.some((c) => c.name === name);
+  const id = (name) => `${entity.name}.${name}`;
+  const origin = known(from) ? from : ctx.origins.get(id(from));
+  if (origin === undefined || origin === to) return;
+  // An undo brought that column back: this is another one.
+  if (entity.columns.some((c) => c.name === origin)) return;
+  ctx.origins.set(id(to), origin);
+  if (kindOf(entity) !== 'TABLE' || known(to)) return;
+  if (entity.columns[i].renamedFrom !== undefined) return;
   ctx.suggest(
-    `If a database has this table, its next migration would drop column ${from} and its data.`,
+    `If a database has this table, its next migration would drop column ${origin} and its data.`,
     'Rename it instead',
-    () =>
+    () => {
+      // It may have been renamed again since.
+      const now = ctx.design.entities.find((e) => e.name === entity.name);
+      const column = now?.columns.find((c) =>
+        c.name === to || ctx.origins.get(id(c.name)) === origin
+      );
+      if (column === undefined) return;
       ctx.commit(
-        editColumn(ctx.design, key, to, (c) => (c.renamedFrom = from)),
-        { what: 'column-flags', i },
-      ),
+        editColumn(
+          ctx.design,
+          now.key,
+          column.name,
+          (c) => (c.renamedFrom = origin),
+        ),
+        { what: 'column-flags' },
+      );
+    },
   );
 }
 
