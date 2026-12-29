@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.22.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.21.0...rapid-v0.22.0) (2026-12-29)
+
+
+### Features
+
+* **rapid:** add --modulator, --docker and a schema design file to rapid init ([#1341](https://github.com/TundraSoft/TundraLibs/issues/1341)) ([bc9ebc9](https://github.com/TundraSoft/TundraLibs/commit/bc9ebc9378ddde126e72749536068720bf2820a5))
+* **rapid:** app.onFinish runs a hook with the status that was sent ([#1353](https://github.com/TundraSoft/TundraLibs/issues/1353)) ([bec52bc](https://github.com/TundraSoft/TundraLibs/commit/bec52bcd2fb047fd6ddecbc74b99829c274399a3))
+* **rapid:** init --docker builds on the tundrasoft images ([#1349](https://github.com/TundraSoft/TundraLibs/issues/1349)) ([aa6c142](https://github.com/TundraSoft/TundraLibs/commit/aa6c14212b7ef2ed7bff07c6dfc235b2ac67e3da))
+
+
+### Bug Fixes
+
+* **rapid:** a form button's own address and method are used ([#1351](https://github.com/TundraSoft/TundraLibs/issues/1351)) ([a2403da](https://github.com/TundraSoft/TundraLibs/commit/a2403da284fcf75fa504316c7c88ac0a40eeec60))
+* **rapid:** html values compose across two copies of rapid ([#1334](https://github.com/TundraSoft/TundraLibs/issues/1334)) ([9039185](https://github.com/TundraSoft/TundraLibs/commit/903918505a03555375ed3557ab68b175b861d2a7))
+* **rapid:** init writes projects that install on Deno and start without a network ([#1346](https://github.com/TundraSoft/TundraLibs/issues/1346)) ([0c1190a](https://github.com/TundraSoft/TundraLibs/commit/0c1190a16c565c8bb819b4196450a3539c8b6f9a))
+
+
+### Documentation
+
+* **rapid:** point migration guide and README to @tundralibs/modulator ([#1338](https://github.com/TundraSoft/TundraLibs/issues/1338)) ([3319260](https://github.com/TundraSoft/TundraLibs/commit/3319260e5d974d70199e5f967e0697a6999aa73e))
+
 ## [0.21.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.20.0...rapid-v0.21.0) (2026-12-28)
 
 

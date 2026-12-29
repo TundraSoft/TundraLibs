@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.20.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.19.0...norm-v1.20.0) (2026-12-29)
+
+
+### Features
+
+* **norm:** a new page for norm design, with undo and a full-page diagram ([#1343](https://github.com/TundraSoft/TundraLibs/issues/1343)) ([7b74636](https://github.com/TundraSoft/TundraLibs/commit/7b746369c8e43b71165d34a0e82be85596612094))
+* **norm:** a new table is created with its columns in the declared order ([#1352](https://github.com/TundraSoft/TundraLibs/issues/1352)) ([8035da8](https://github.com/TundraSoft/TundraLibs/commit/8035da8621c6496c4dd0c9260cfb671ccb9d01ca))
+* **norm:** the designer lists tables as a tree and explains problems at the field ([#1350](https://github.com/TundraSoft/TundraLibs/issues/1350)) ([acd8bed](https://github.com/TundraSoft/TundraLibs/commit/acd8bed12a89ab6e44830c2ff2dfd15d190549b9))
+
+
+### Bug Fixes
+
+* **norm:** a command's --help prints its options instead of running it ([#1337](https://github.com/TundraSoft/TundraLibs/issues/1337)) ([b67d4df](https://github.com/TundraSoft/TundraLibs/commit/b67d4df492b14340311fa613e332275154352de0))
+* **norm:** a project from norm init connects from a folder with a space in its path ([#1344](https://github.com/TundraSoft/TundraLibs/issues/1344)) ([c2a8952](https://github.com/TundraSoft/TundraLibs/commit/c2a8952ee7d5b9028f76d2c6b5e1c7d91b926ab3))
+* **norm:** init and upgrade pick versions that Deno installs ([#1347](https://github.com/TundraSoft/TundraLibs/issues/1347)) ([f971d6f](https://github.com/TundraSoft/TundraLibs/commit/f971d6f6d52498d6a7fd2e003bdebb79f690ad47))
+* **norm:** validate findAndLock query before SQLite lock and narrow filter type ([#1336](https://github.com/TundraSoft/TundraLibs/issues/1336)) ([cc39274](https://github.com/TundraSoft/TundraLibs/commit/cc392748a0724e37b05567441d3e8fd5bc4b8a65))
+
+
+### Documentation
+
+* **norm:** highlight visual schema designer in main README ([#1339](https://github.com/TundraSoft/TundraLibs/issues/1339)) ([39e3e66](https://github.com/TundraSoft/TundraLibs/commit/39e3e662d608fc1cf2a56de64cc6fbd46156b6a8))
+
 ## [1.19.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.18.0...norm-v1.19.0) (2026-12-28)
 
 

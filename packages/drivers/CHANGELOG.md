@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.0](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.13.0...drivers-v1.14.0) (2026-12-29)
+
+
+### Features
+
+* **drivers:** use version 8 of the MongoDB driver ([#1332](https://github.com/TundraSoft/TundraLibs/issues/1332)) ([60401f9](https://github.com/TundraSoft/TundraLibs/commit/60401f99a7732c4f50a49921847c79d2d2fdcea2))
+
 ## [1.13.0](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.12.0...drivers-v1.13.0) (2026-12-28)
 
 
