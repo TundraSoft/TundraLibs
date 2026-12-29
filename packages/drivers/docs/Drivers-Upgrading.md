@@ -6,6 +6,8 @@ not listed; the changelog has those.
 
 ## Table of Contents
 
+- [1.14.0](#1140)
+  - [The MongoDB engine uses version 8 of the `mongodb` package](#the-mongodb-engine-uses-version-8-of-the-mongodb-package)
 - [1.12.0](#1120)
   - [A MongoDB TLS failure fails the connect at once](#a-mongodb-tls-failure-fails-the-connect-at-once)
   - [The maria engine writes MySQL's SQL to a MySQL server](#the-maria-engine-writes-mysqls-sql-to-a-mysql-server)
@@ -25,6 +27,22 @@ not listed; the changelog has those.
   - [A colon after a colon never opens a placeholder](#a-colon-after-a-colon-never-opens-a-placeholder)
   - [Error codes and messages](#error-codes-and-messages)
   - [SQLite binds `-0` as `0` and whole numbers as integers](#sqlite-binds--0-as-0-and-whole-numbers-as-integers)
+
+## 1.14.0
+
+### The MongoDB engine uses version 8 of the `mongodb` package
+
+- An `ObjectId`, `Long`, `Binary` or other BSON object made by `mongodb` 7
+  or `bson` 7 is refused with a `BSONVersionError`. An app that installs
+  either package itself moves it to version 8 with this upgrade.
+- A document that holds a JavaScript `Symbol` is refused. The field was
+  left out before.
+- On Node.js the engine needs 22.24 or later; npm prints an `EBADENGINE`
+  warning on an older one. The other engines still run on any Node.js 22.
+
+Code that uses `client()`, `db()` or `collection()` calls the package
+directly: read its
+[8.0.0 release notes](https://github.com/mongodb/node-mongodb-native/releases/tag/v8.0.0).
 
 ## 1.12.0
 
