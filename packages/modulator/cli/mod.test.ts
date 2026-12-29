@@ -91,6 +91,13 @@ describe('modulator CLI', () => {
       asserts.assert(await pathExists(`${root}/configs/Norm.yaml`));
       asserts.assert(await pathExists(`${root}/core/norm.design.json`));
       asserts.assert(await pathExists(`${root}/core/models/Items.ts`));
+      asserts.assert(await pathExists(`${root}/norm.agent.md`));
+      asserts.assert(await pathExists(`${root}/rapid.agent.md`));
+      const claude = await readTextFile(`${root}/CLAUDE.md`);
+      asserts.assertStringIncludes(claude, '@AGENTS.md');
+      asserts.assertStringIncludes(claude, '@modulator.agent.md');
+      asserts.assertStringIncludes(claude, '@norm.agent.md');
+      asserts.assertStringIncludes(claude, '@rapid.agent.md');
       asserts.assert(await pathExists(`${root}/apps/api/main.ts`));
       asserts.assert(await pathExists(`${root}/apps/web/main.ts`));
       asserts.assert(await pathExists(`${root}/apps/worker/main.ts`));
@@ -250,5 +257,60 @@ describe('modulator CLI', () => {
       const guide = await readTextFile(`${root}/modulator.agent.md`);
       asserts.assertStringIncludes(guide, 'v0.2.0');
     });
+  });
+
+  it({
+    name:
+      'scaffolded full workspace passes deno check against workspace packages',
+    bun: false,
+    node: false,
+    fn: async () => {
+      const repoRoot = new URL('../../../', import.meta.url).pathname;
+      const dir = await makeTempDir({
+        dir: repoRoot,
+        prefix: '.modulator-scaffold-check-',
+      });
+      try {
+        const code = await initCommand(
+          {
+            _: ['checked'],
+            yes: true,
+            norm: true,
+            rapid: true,
+            ui: true,
+            worker: true,
+          },
+          dir,
+          stubVersion,
+          () => {},
+        );
+        asserts.assertEquals(code, 0);
+        const root = `${dir}/checked`;
+        const out = await new Deno.Command(Deno.execPath(), {
+          args: [
+            'check',
+            '--config',
+            `${repoRoot}deno.json`,
+            `${root}/core/services/boot.ts`,
+            `${root}/core/modules/mod.ts`,
+            `${root}/core/cli/seed.ts`,
+            `${root}/core/models/mod.ts`,
+            `${root}/apps/_shared/createApp.ts`,
+            `${root}/apps/api/main.ts`,
+            `${root}/apps/web/main.ts`,
+            `${root}/apps/worker/main.ts`,
+          ],
+          stdout: 'piped',
+          stderr: 'piped',
+        }).output();
+        asserts.assertEquals(
+          out.code,
+          0,
+          new TextDecoder().decode(out.stderr),
+        );
+      } finally {
+        await removeDir(dir, { recursive: true });
+      }
+    },
   });
 });

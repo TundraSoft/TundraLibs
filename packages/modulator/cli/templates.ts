@@ -4,6 +4,7 @@
  * commands stay pure and testable without touching real network or global state.
  * @module
  */
+import { AI_GUIDE_LINK, AI_GUIDE_SECTION } from '@tundralibs/norm/cli';
 
 /** Runtime target for the generated multi-stage Dockerfile. */
 export type DockerRuntime = 'deno' | 'bun' | 'node';
@@ -136,6 +137,32 @@ ${
       : ''
   }`;
 
+  const files: Record<string, string> = { 'modulator.agent.md': guide };
+
+  if (layers.norm) {
+    files['norm.agent.md'] = AI_GUIDE_SECTION;
+  }
+  if (layers.rapid) {
+    files['rapid.agent.md'] = `# rAPId App Shell Guide
+
+Each HTTP/UI/WS/MCP app under \`apps/*\` is a thin \`@tundralibs/rapid\` shell
+over \`core/\`:
+
+- **Bootstrap once via \`apps/_shared/createApp.ts\`:** calls
+  \`Application.initialize(...)\`, boots \`core/\`, attaches \`seedAmbient\`,
+  registers \`app.mapError(mapAppError)\`, and wires
+  \`app.onStop(async () => { await core.close(); })\`.
+- **Routes stay thin:** use \`app.group('/prefix')\`, binders from
+  \`@tundralibs/rapid/binders\` (\`param\`, \`query\`, \`payload\`), declare
+  \`{ response }\` schemas on data routes and \`{ access }\` on guarded routes,
+  delegate to \`core.modules.getModule(...)\`, and return \`{ content }\` (or
+  \`ctx.redirect(...)\`).
+- **UI pages:** use \`html\` / \`template\` from \`@tundralibs/rapid/ui\` with
+  shared components from \`packages/ui/\` (or \`apps/_shared/ui/\`).
+- **Testing:** use \`client(app)\` from \`@tundralibs/rapid/testing\`.
+`;
+  }
+
   const agents = `## Modulator workspace
 
 Read [modulator.agent.md](./modulator.agent.md) before changing \`core/\` or \`apps/*\`.
@@ -144,7 +171,11 @@ Read [modulator.agent.md](./modulator.agent.md) before changing \`core/\` or \`a
 - Read caller/request context via \`@tundralibs/ambient\` getters, never module fields.
 - Validate config in \`core/config/schema.ts\` and wire services in \`core/services/boot.ts\`.${
     layers.norm
-      ? '\n- Edit schema visually with `deno task db:design` (`norm design`) and regenerate with `deno task db:generate` (`norm generate`).'
+      ? `\n- Edit schema visually with \`deno task db:design\` (\`norm design\`) and regenerate with \`deno task db:generate\` (\`norm generate\`).\n\n${AI_GUIDE_LINK}`
+      : ''
+  }${
+    layers.rapid
+      ? '\n- Read [rapid.agent.md](./rapid.agent.md) when adding routes, UI pages, sockets, or MCP tools in `apps/*`.'
       : ''
   }${
     layers.worker
@@ -152,10 +183,13 @@ Read [modulator.agent.md](./modulator.agent.md) before changing \`core/\` or \`a
       : ''
   }`;
 
-  const claude = `@modulator.agent.md`;
+  const claudeLines = ['@AGENTS.md', '@modulator.agent.md'];
+  if (layers.norm) claudeLines.push('@norm.agent.md');
+  if (layers.rapid) claudeLines.push('@rapid.agent.md');
+  const claude = claudeLines.join('\n');
 
   return {
-    files: { 'modulator.agent.md': guide },
+    files,
     agents,
     claude,
   };
@@ -302,10 +336,10 @@ export function mapAppError(error: unknown): unknown {
 }
 `,
     'apps/_shared/ambient.ts': `import { ambient } from '@tundralibs/ambient';
-import type { RapidHTTPMiddleware } from '@tundralibs/rapid';
+import type { RapidMiddleware } from '@tundralibs/rapid';
 
 /** Seed request-scoped ambient context before route handlers run. */
-export const seedAmbient: RapidHTTPMiddleware = (ctx, next) =>
+export const seedAmbient: RapidMiddleware = (ctx, next) =>
   ambient.run(
     {
       requestId: ctx.requestId,
@@ -328,7 +362,9 @@ export async function createRapidApp(
   const app = configDir
     ? await Application.initialize(configDir)
     : await Application.initialize({ name });
-  const core = await bootCore(app.config.all());
+  const core = await bootCore(
+    app.config.get<Record<string, unknown>>('core', {}),
+  );
 
   app.use(seedAmbient);
   app.mapError(mapAppError);
@@ -388,8 +424,20 @@ if (import.meta.main) {
 server:
   port: ${port}
 `,
-      [`${dir}/main.ts`]: `import { html } from '@tundralibs/rapid/ui';
+      [`${dir}/main.ts`]:
+        `import { html, template } from '@tundralibs/rapid/ui';
 import { createRapidApp } from '../_shared/createApp.ts';
+
+const ItemsPage = template<readonly { id: string; title: string }[]>(
+  (items) =>
+    html\`<main>
+      <h1>${toPascal(appName)}</h1>
+      <ul>
+        \${items.map((item) => html\`<li>\${item.title}</li>\`)}
+      </ul>
+    </main>\`,
+  'ItemsPage',
+);
 
 export async function buildApp() {
   const { app, core } = await createRapidApp('${appName}');
@@ -397,17 +445,7 @@ export async function buildApp() {
 
   app.get(
     '/',
-    {
-      template: {
-        render: (items: readonly { id: string; title: string }[]) =>
-          html\`<main>
-            <h1>${toPascal(appName)}</h1>
-            <ul>
-              \${items.map((item) => html\`<li>\${item.title}</li>\`)}
-            </ul>
-          </main>\`,
-      },
-    },
+    { template: { render: ItemsPage } },
     async () => ({
       content: await core.modules.getModule('app:Items').list(),
     }),
@@ -443,7 +481,7 @@ const ItemSchema = Guardian.object({
 });
 
 const CreateItemSchema = Guardian.object({
-  title: Guardian.string().min(1),
+  title: Guardian.string().minLength(1),
 });
 
 export function itemRoutes(app: Application, modules: AppModules): void {
@@ -604,9 +642,9 @@ data/
 
 /** Shared domain configuration validated once at boot. */
 export const CoreConfigSchema = Guardian.object({
-  appName: Guardian.string().default('${name}'),${
+  appName: Guardian.string().optional('${name}'),${
       norm
-        ? "\n  databaseUrl: Guardian.string().default('sqlite://./data/app.db'),"
+        ? "\n  databaseUrl: Guardian.string().optional('sqlite://./data/app.db'),"
         : ''
     }
 });
@@ -719,10 +757,10 @@ export abstract class ProductModule<
     'core/modules/Items.ts': `import { AppError } from '../errors/AppError.ts';
 import { ProductModule } from './ProductModule.ts';
 
-export interface Item {
+export type Item = {
   readonly id: string;
   readonly title: string;
-}
+};
 
 export class Items extends ProductModule<{ created: Item }> {
   public static readonly module = 'app:Items';
