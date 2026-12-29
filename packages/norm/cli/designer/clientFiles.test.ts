@@ -38,6 +38,9 @@ describe('CLIENT_FILES', () => {
         'kit.js',
         'editor.js',
         'diagram.js',
+        'layout.js',
+        'history.js',
+        'jsonText.js',
       ]
     ) {
       asserts.assert(Object.hasOwn(CLIENT_FILES, name), name);
