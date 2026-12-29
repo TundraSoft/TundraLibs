@@ -8,7 +8,7 @@
 import { digest } from '@tundralibs/crypt/digest';
 
 /** The kit version the page is written against. */
-export const UI_KIT_VERSION = '0.40.0';
+export const UI_KIT_VERSION = '0.41.0';
 
 /** One kit file: its name under `/ui/`, its pinned URL and hash. */
 export type UiKitFile = {
@@ -27,21 +27,21 @@ export const UI_KIT_FILES: readonly UiKitFile[] = [
     file: 'ui.css',
     url: `${CDN}/ui.css`,
     integrity:
-      'sha384-nxyH3ie+QqatOJU8d6UsiG0diV8+CFKCaQmOY550Ozf7eeQ1sC4IjFOZUIq/5kLA',
+      'sha384-1CmU1q0Yd3dfcTGVpg0zYpT7pS29zsdqRos3izyKFpS/+UN09bT+h7sRv62uRkCz',
     contentType: 'text/css; charset=utf-8',
   },
   {
     file: 'ui.js',
     url: `${CDN}/ui.js`,
     integrity:
-      'sha384-11O7FOt8qhdVNii7loNVbFdtN63Gj/u0uasSl6sUJZJvwprDFasMJDolcRB7lFTU',
+      'sha384-b/OhNtctS2fw5sZCeIQLdc5cscvjKCLRaYkJDh+923CUn1oj9xxNNI352M4ru+/D',
     contentType: 'text/javascript; charset=utf-8',
   },
   {
     file: 'icons.svg',
     url: `${CDN}/icons.svg`,
     integrity:
-      'sha384-nbEcxaYEgIuHqaTmtm9MDRy2e+xVqAILzXbI1uxlTfXIJvbWrM959rw9nWM+LxrG',
+      'sha384-Qe1g4+FzPpdBWh5xea8+uN9lK20ASVUhSX2t/z4xiyUY37XkF4WpO+3TUOPiYC+J',
     contentType: 'image/svg+xml',
   },
 ];

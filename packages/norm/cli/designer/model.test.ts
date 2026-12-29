@@ -1,8 +1,8 @@
 /**
  * @fileoverview Tests for the page's pure design logic (client/model.js):
  * entity and column add, remove, reorder, the rename and delete
- * consistency rules, flag states, layout, and an edit session the real
- * `parseDesign` and `checkDesign` accept.
+ * consistency rules, flag states and marks, the filter, and an edit
+ * session the real `parseDesign` and `checkDesign` accept.
  * @module
  */
 import * as asserts from '@std/asserts';
@@ -10,6 +10,7 @@ import { describe, it } from '@tundralibs/compat/test';
 import { checkDesign, parseDesign } from '../../design/mod.ts';
 import { designerCatalogue } from './catalogue.ts';
 import * as m from './client/model.js';
+import { placesOf, withPlaces } from './client/layout.js';
 
 /** The catalogue as the page receives it: through JSON. */
 const CATALOGUE = JSON.parse(JSON.stringify(designerCatalogue()));
@@ -104,6 +105,18 @@ describe('model: entities', () => {
     asserts.assertEquals(d.layout.Members, { x: 10, y: 20 });
     asserts.assertEquals(d.layout.Users, undefined);
     asserts.assertStrictEquals(m.renameEntity(SHOP, 'Users', 'Users'), SHOP);
+  });
+
+  it('names the table of a new entity after its key, once', () => {
+    const { design, key } = m.addEntity(SHOP, 'TABLE', CATALOGUE);
+    const name = (d: Any, k: string) => m.findEntity(d, k).name;
+    const named = m.renameEntity(design, key, 'OrderItems');
+    asserts.assertEquals(name(named, 'OrderItems'), 'order_items');
+    // A name that was given stays.
+    const again = m.renameEntity(named, 'OrderItems', 'Lines');
+    asserts.assertEquals(name(again, 'Lines'), 'order_items');
+    design.entities.at(-1).name = 'mine';
+    asserts.assertEquals(name(m.renameEntity(design, key, 'X'), 'X'), 'mine');
   });
 
   it('moves an entity in the list, and ignores a move past either end', () => {
@@ -346,6 +359,133 @@ describe('model: columns', () => {
   });
 });
 
+describe('model: encrypt and hash', () => {
+  const column = (d: Any, name: string): Any =>
+    entity(d, 'T').columns.find((c: Any) => c.name === name);
+  const T = {
+    format: 1,
+    name: 'App',
+    entities: [{
+      key: 'T',
+      name: 't',
+      columns: [
+        { name: 'id', use: 'integer' },
+        {
+          name: 'code',
+          use: 'varchar',
+          length: 40,
+          nullable: true,
+          hidden: true,
+          default: { value: 'x' },
+          comment: 'c',
+        },
+      ],
+      pk: ['id'],
+    }],
+  };
+
+  it('turns on encryption and its search column in one change, keeping the rest', () => {
+    const d = m.encryptWithHash(T, 'T', 'code');
+    asserts.assertEquals(column(d, 'code'), {
+      ...column(T, 'code'),
+      encrypt: true,
+      hash: true,
+    });
+    asserts.assertEquals(m.hashSiblingOf(entity(d, 'T'), 'code'), 'code_hash');
+    asserts.assertEquals(column(T, 'code').encrypt, undefined);
+    asserts.assertEquals(parseDesign(d).issues, []);
+  });
+
+  it('changing the type to hash drops the size and what a digest refuses', () => {
+    const encrypted = m.encryptWithHash(T, 'T', 'code');
+    const d = m.setColumnType(encrypted, 'T', 'code', 'hash', CATALOGUE);
+    asserts.assertEquals(column(d, 'code'), {
+      name: 'code',
+      use: 'hash',
+      nullable: true,
+      hidden: true,
+      default: { value: 'x' },
+      comment: 'c',
+    });
+    asserts.assertEquals(parseDesign(d).issues, []);
+  });
+
+  it('lists the digest types apart, each type once', () => {
+    const groups = m.typeGroups(CATALOGUE);
+    const digest = groups.find((g: Any) => g.names.includes('hash'))!;
+    asserts.assertEquals(digest.names.toSorted(), ['hash', 'password']);
+    asserts.assertMatch(digest.label, /cannot be read back/);
+    asserts.assertEquals(
+      groups.flatMap((g: Any) => g.names).toSorted(),
+      CATALOGUE.factories.map((f: Any) => f.name).toSorted(),
+    );
+  });
+});
+
+describe('model: what a column row shows', () => {
+  it('marks its relations and each flag set that has no control there', () => {
+    const labels = (name: string, set: Any = {}, key = 'Orders') => {
+      const e = entity(SHOP, key);
+      const col = { ...e.columns.find((c: Any) => c.name === name), ...set };
+      return m.columnMarks(CATALOGUE, e, col).map((k: Any) => k.label);
+    };
+    asserts.assertEquals(labels('userId'), ['Relation to Users']);
+    asserts.assertEquals(labels('note'), [], 'nullable has its toggle');
+    asserts.assertEquals(labels('email', {}, 'Users'), [
+      'Encrypt',
+      'Search column',
+    ]);
+    asserts.assertEquals(
+      labels('note', { comment: 'x', guard: { code: 'g' }, hidden: true }),
+      ['Guard', 'Hidden', 'Comment'],
+    );
+  });
+
+  it('names and marks every flag of the catalogue', () => {
+    asserts.assertEquals(
+      CATALOGUE.flags.map((f: Any) => f.name).filter((n: string) =>
+        !Object.hasOwn(m.FLAGS, n)
+      ),
+      [],
+    );
+  });
+
+  it('shows the type with its sizes, values or source', () => {
+    const cases: [Any, string][] = [
+      [{ use: 'varchar', length: 255 }, 'varchar(255)'],
+      [{ use: 'decimal', precision: 12, scale: 0 }, 'decimal(12,0)'],
+      [{ use: 'enum', values: ['a', 'b'] }, 'enum(a, b)'],
+      [{ use: 'mask', source: 'email', fn: { code: 'f' } }, 'mask(email)'],
+      [{ use: 'text' }, 'text'],
+    ];
+    for (const [col, label] of cases) {
+      asserts.assertEquals(m.typeLabel(col), label);
+    }
+  });
+});
+
+describe('model: the sidebar', () => {
+  it('finds entities by key and table, else by the column that holds the text', () => {
+    const d = m.editEntity(SHOP, 'Orders', (e: Any) => (e.name = 'sales'));
+    const found = (text: string) => [...m.filterEntities(d, text)];
+    asserts.assertEquals(found('ORD'), [['Orders', undefined]]);
+    asserts.assertEquals(found('Sales'), [['Orders', undefined]]);
+    asserts.assertEquals(found(' last '), [['Users', 'last4']]);
+    asserts.assertEquals(
+      found('user'),
+      [['Users', undefined], ['Orders', 'userId']],
+    );
+    asserts.assertEquals(found('nothing'), []);
+    asserts.assertEquals(found('').length, 2);
+  });
+
+  it('counts a table name as the same whatever its case and separators', () => {
+    asserts.assert(m.sameName('OrderLines', 'order_lines'));
+    asserts.assert(!m.sameName('OrderLines', 'lines'));
+    asserts.assert(!m.sameName('Order', 'orders'));
+  });
+});
+
 describe('model: defaults', () => {
   const columns: Any[] = [
     { name: 'a', use: 'varchar', length: 10 },
@@ -429,7 +569,7 @@ describe('model: pick to add', () => {
   });
 });
 
-describe('model: keys, groups, layout, paths', () => {
+describe('model: keys, groups, paths', () => {
   it('adds a foreign key on the target primary key, with a fresh alias', () => {
     let d = m.addForeignKey(SHOP, 'Orders', 'Users');
     asserts.assertEquals(entity(d, 'Orders').fk[1], {
@@ -439,6 +579,32 @@ describe('model: keys, groups, layout, paths', () => {
     });
     d = m.addForeignKey(d, 'Orders', 'Users');
     asserts.assertEquals(entity(d, 'Orders').fk[2].alias, 'Users1');
+    // Dragged from a column to a column: the same naming, that pair.
+    d = m.addForeignKey(d, 'Orders', 'Users', ['userId', 'last4']);
+    asserts.assertEquals(entity(d, 'Orders').fk[3], {
+      alias: 'Users2',
+      model: 'Users',
+      on: { userId: 'last4' },
+    });
+  });
+
+  it('puts a column in the primary key, last, and takes it out again', () => {
+    const on = m.setPrimaryKey(SHOP, 'Orders', 'userId', true);
+    asserts.assertEquals(entity(on, 'Orders').pk, ['id', 'userId']);
+    const off = m.setPrimaryKey(on, 'Orders', 'id', false);
+    asserts.assertEquals(entity(off, 'Orders').pk, ['userId']);
+  });
+
+  it('opens an issue in the tab that holds its field', () => {
+    const tabs = [['columns', 'id'], ['pk'], ['fk', 'user'], ['query'], []]
+      .map((rest) => m.tabOfIssue(rest as Any));
+    asserts.assertEquals(tabs, [
+      'columns',
+      'keys',
+      'keys',
+      'settings',
+      'settings',
+    ]);
   });
 
   it('names a new index or unique constraint after the table', () => {
@@ -470,22 +636,6 @@ describe('model: keys, groups, layout, paths', () => {
         'Table1',
       ]]],
     );
-  });
-
-  it('arranges only unplaced cards, or all with reset, and rounds stored positions', () => {
-    const added = m.addEntity(SHOP, 'TABLE', CATALOGUE).design;
-    const placed = m.autoArrange(added);
-    asserts.assertEquals(placed.layout.Users, { x: 10, y: 20 });
-    asserts.assert(placed.layout.Table1 !== undefined);
-    const reset = m.autoArrange(added, { reset: true });
-    asserts.assertEquals(reset.layout.Users, {
-      x: m.CARD.gapX,
-      y: m.CARD.gapY,
-    });
-    asserts.assertEquals(m.setLayout(SHOP, 'Users', 1.6, 2.4).layout.Users, {
-      x: 2,
-      y: 2,
-    });
   });
 
   it('splits an issue path into its entity and the rest', () => {
@@ -545,7 +695,7 @@ describe('model: an edit session', () => {
       e.fk[0].on = { userId: 'id' };
       e.fk[0].onDelete = 'CASCADE';
     });
-    d = m.setLayout(m.autoArrange(d), 'Posts', 300, 40);
+    d = withPlaces(d, placesOf(d));
 
     const parsed = parseDesign(JSON.parse(JSON.stringify(d)));
     asserts.assertEquals(parsed.issues, []);
@@ -640,6 +790,8 @@ describe('model: regions a change touches', () => {
       'column-value': 'columns',
       'key-name': 'keys',
       'key-value': 'keys',
+      'column-key': 'columns',
+      'column-param': 'columns',
     };
     for (const [what, section] of Object.entries(home)) {
       const r = m.regionsFor({ what, i: 0 });
@@ -650,6 +802,7 @@ describe('model: regions a change touches', () => {
     // Options and details hold only fields whose changes show nowhere else.
     asserts.assertEquals(m.regionsFor({ what: 'entity-field' }).sections, []);
     asserts.assertEquals(m.regionsFor({ what: 'column-detail' }).sections, []);
+    asserts.assertEquals(m.regionsFor({ what: 'column-detail' }).detail, false);
   });
 
   it('a rename reaches the regions that show the name', () => {
@@ -671,7 +824,7 @@ describe('model: regions a change touches', () => {
     ]);
     asserts.assertEquals(m.regionsFor({ what: 'entity' }).sections, m.SECTIONS);
     asserts.assertEquals(
-      m.regionsFor({ what: 'column-detail-form' }).sheet,
+      m.regionsFor({ what: 'column-detail-form' }).detail,
       true,
     );
     asserts.assertThrows(() => m.regionsFor({ what: 'nope' }));

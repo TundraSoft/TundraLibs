@@ -1,256 +1,545 @@
-// The relationship diagram: plain SVG, one card per entity and one line
-// per foreign-key pair, coloured by the kit's tokens through app.css.
-// Pointer-only: drag a card to move it, drag the background to pan.
-import { icon, svg } from './kit.js';
-import { autoArrange, CARD, cardHeight, kindOf } from './model.js';
+// The relationship diagram: plain SVG, one card per entity and one line per
+// foreign-key pair, coloured by the kit's tokens through app.css. The SVG
+// and its listeners stay; `render` refills it. Dragging needs a pointer:
+// moving cards has no keyboard way, relating columns has one in the
+// inspector (Add a relation to…).
+import { button, el, segmented, svg } from './kit.js';
+import {
+  boundsOf,
+  canRelate,
+  CARD,
+  cardHeight,
+  fitLine,
+  fitView,
+  neighboursOf,
+  nextZoom,
+  relationsOf,
+  reveal,
+  router,
+  shownColumns,
+  toDesign,
+  wheelZoom,
+  zoomAt,
+} from './layout.js';
+import { kindOf, typeLabel } from './model.js';
 
-/** The pan offset survives re-renders; `resetView` puts it back. */
-const view = { x: 0, y: 0 };
+/** How far a pointer moves before a press becomes a drag. */
+const DRAG_START = 4;
+const DOTS = 22;
+const PAN_STEP = 60;
 
-export function resetView() {
-  view.x = 0;
-  view.y = 0;
-}
-
-const DOUBLE_CLICK_MS = 400;
-let lastClick = { key: '', at: 0 };
-
-/** A column's type as the card prints it: `varchar(255)`, `decimal(12,2)`. */
-function typeLabel(col) {
-  const args = [col.length, col.size, col.precision, col.scale].filter((v) =>
-    typeof v === 'number'
-  );
-  return `${col.use}${args.length > 0 ? `(${args.join(',')})` : ''}${
-    col.nullable === true ? '?' : ''
-  }`;
-}
-
-/** The y of a column row's middle, relative to its card. */
-const rowY = (entity, column) => {
-  const i = entity.columns.findIndex((c) => c.name === column);
-  return CARD.header + CARD.row * Math.max(0, i) + CARD.row / 2;
+const text = (cls, x, y, content, attrs = {}) => {
+  const node = svg('text', { class: cls, x, y, ...attrs });
+  node.textContent = content;
+  return node;
 };
 
-function edgePath(from, fromY, to, toY, self) {
-  if (self) {
-    const x = from.x + CARD.width;
-    const a = from.y + fromY;
-    const b = from.y + toY;
-    return `M${x},${a} C${x + 50},${a} ${x + 50},${b} ${x},${b}`;
-  }
-  const rightward = to.x >= from.x + CARD.width / 2;
-  const x1 = rightward ? from.x + CARD.width : from.x;
-  const x2 = rightward ? to.x : to.x + CARD.width;
-  const bend = Math.max(40, Math.abs(x2 - x1) / 2) * (rightward ? 1 : -1);
-  const y1 = from.y + fromY;
-  const y2 = to.y + toY;
-  return `M${x1},${y1} C${x1 + bend},${y1} ${x2 - bend},${y2} ${x2},${y2}`;
-}
+const titled = (content) => {
+  const node = svg('title');
+  node.textContent = content;
+  return node;
+};
 
-function drawEdges(group, design, positions) {
-  group.replaceChildren();
-  for (const e of design.entities) {
-    for (const fk of e.fk ?? []) {
-      const target = design.entities.find((t) => t.key === fk.model);
-      if (target === undefined) continue;
-      for (const [local, remote] of Object.entries(fk.on ?? {})) {
-        const path = svg('path', {
-          class: 'dg-edge',
-          d: edgePath(
-            positions[e.key],
-            rowY(e, local),
-            positions[target.key],
-            rowY(target, remote),
-            target === e,
-          ),
-          'marker-end': 'url(#dg-arrow)',
-        });
-        path.append(svg('title'));
-        path.firstChild.textContent =
-          `${e.key}.${local} → ${target.key}.${remote} (${fk.alias})`;
-        group.append(path);
-      }
-    }
-  }
-}
+/** The mark at an end: a crow's foot for many, a bar for one. */
+const endMark = ({ x, y, out }, many) =>
+  many
+    ? `M${x},${y - 6} L${x + out * 11},${y} L${x},${y + 6}`
+    : `M${x + out * 9},${y - 6} V${y + 6}`;
 
-function drawCard(entity, at, opts) {
-  const pk = new Set(Array.isArray(entity.pk) ? entity.pk : []);
-  const fkCols = new Set(
-    (entity.fk ?? []).flatMap((fk) => Object.keys(fk.on ?? {})),
+function drawEdge(r, [local, remote], { d, ends: [start, end] }, selected) {
+  const state = selected === undefined
+    ? ''
+    : r.from === selected || r.to === selected
+    ? ' is-related'
+    : ' is-dim';
+  return svg(
+    'g',
+    { class: `dg-edge${state}` },
+    titled(
+      `${r.alias}: ${r.from}.${local} → ${r.to}.${remote}. ${
+        r.many ? 'Many' : 'One'
+      } to ${r.optional ? 'one or none' : 'one'}.`,
+    ),
+    svg('path', { class: 'dg-edge__hit', d }),
+    svg('path', { d }),
+    svg('path', { d: endMark(start, r.many) }),
+    svg('path', { d: endMark(end, false) }),
+    r.optional
+      ? svg('circle', { cx: end.x + end.out * 16, cy: end.y, r: 4 })
+      : undefined,
   );
-  const height = cardHeight(entity);
-  const classes = ['dg-card', `nd-tint-${opts.tint(entity)}`];
-  if (entity.key === opts.selected) classes.push('is-selected');
-  if (opts.errorKeys.has(entity.key)) classes.push('has-error');
-  const card = svg('g', {
-    class: classes.join(' '),
-    transform: `translate(${at.x},${at.y})`,
-    'data-key': entity.key,
-  });
-  const title = svg('text', { class: 'dg-title', x: 14, y: 20 });
-  title.textContent = entity.key;
-  const sub = svg('text', { class: 'dg-sub', x: 14, y: 36 });
-  sub.textContent = [
-    kindOf(entity).toLowerCase(),
-    entity.name,
-    entity.dbSchema ? `schema ${entity.dbSchema}` : '',
-  ].filter(Boolean).join(' · ');
-  card.append(
-    svg('rect', { class: 'dg-card__box', width: CARD.width, height, rx: 6 }),
+}
+
+function drawRow(col, i, keys) {
+  const y = CARD.header + CARD.row * i;
+  const pk = keys.pk.has(col.name);
+  const fk = keys.fk.has(col.name);
+  const type = typeLabel(col);
+  const [name, short] = fitLine(col.name, type, 26);
+  return svg(
+    'g',
+    { class: 'dg-row', 'data-column': col.name },
+    titled(
+      [
+        `${col.name} ${type}`,
+        pk ? 'primary key' : '',
+        fk ? 'foreign key' : '',
+        col.nullable === true ? 'nullable' : '',
+        col.encrypt === true ? 'encrypted' : '',
+      ].filter(Boolean).join(', '),
+    ),
     svg('rect', {
-      class: 'dg-card__head',
-      width: CARD.width,
-      height: CARD.header,
-      rx: 6,
-    }),
-    svg('rect', { class: 'dg-card__stripe', width: 4, height, rx: 2 }),
-    title,
-    sub,
-  );
-  entity.columns.forEach((col, i) => {
-    const y = CARD.header + CARD.row * i + 15;
-    const row = svg('g', {});
-    const tip = svg('title');
-    tip.textContent = [
-      col.name,
-      typeLabel(col),
-      pk.has(col.name) ? 'primary key' : '',
-      fkCols.has(col.name) ? 'foreign key' : '',
-      col.encrypt === true ? 'encrypted' : '',
-      col.nullable === true ? 'nullable' : '',
-    ].filter(Boolean).join(', ');
-    row.append(tip);
-    const mark = pk.has(col.name) && fkCols.has(col.name)
-      ? ['PF', 'pk']
-      : pk.has(col.name)
-      ? ['PK', 'pk']
-      : fkCols.has(col.name)
-      ? ['FK', 'fk']
-      : undefined;
-    if (mark !== undefined) {
-      const m = svg('text', { class: `dg-mark dg-mark--${mark[1]}`, x: 12, y });
-      m.textContent = mark[0];
-      row.append(m);
-    }
-    if (col.encrypt === true) {
-      const lock = icon('lock', 11);
-      lock.setAttribute('x', '30');
-      lock.setAttribute('y', String(y - 9));
-      lock.setAttribute('class', 'dg-mark--enc');
-      row.append(lock);
-    }
-    const name = svg('text', { class: 'dg-col', x: 44, y });
-    name.textContent = col.name;
-    const type = svg('text', {
-      class: 'dg-type',
-      x: CARD.width - 10,
+      class: 'dg-row__hit',
+      x: 1,
       y,
-      'text-anchor': 'end',
-    });
-    type.textContent = typeLabel(col);
-    row.append(name, type);
-    card.append(row);
-  });
-  return card;
+      width: CARD.width - 2,
+      height: CARD.row,
+    }),
+    pk ? text('dg-mark dg-mark--pk', 12, y + 14, 'PK') : undefined,
+    fk ? text('dg-mark dg-mark--fk', pk ? 28 : 12, y + 14, 'FK') : undefined,
+    text('dg-col', 46, y + 14, name),
+    text(
+      'dg-type',
+      CARD.width - 12,
+      y + 14,
+      short + (col.nullable === true ? '?' : ''),
+      { 'text-anchor': 'end' },
+    ),
+  );
+}
+
+function drawCard(entity, columns, at, opts) {
+  const keys = {
+    pk: new Set(Array.isArray(entity.pk) ? entity.pk : []),
+    fk: new Set((entity.fk ?? []).flatMap((fk) => Object.keys(fk.on ?? {}))),
+  };
+  const kind = kindOf(entity);
+  const [title, sub] = fitLine(
+    entity.key,
+    kind === 'TABLE' ? entity.name : `${kind.toLowerCase()} · ${entity.name}`,
+    29,
+  );
+  const w = CARD.width;
+  return svg(
+    'g',
+    {
+      class: `dg-card nd-tint-${opts.tint(entity)}`,
+      transform: `translate(${at.x},${at.y})`,
+      'data-key': entity.key,
+    },
+    svg('rect', {
+      class: 'dg-card__box',
+      width: w,
+      height: cardHeight(columns.length),
+      rx: 8,
+    }),
+    svg('path', {
+      class: 'dg-card__head',
+      d: `M0,8 a8,8 0 0 1 8,-8 h${w - 16} a8,8 0 0 1 8,8 v28 h${-w} z`,
+    }),
+    text('dg-title', 13, 23, title),
+    text('dg-sub', w - 12, 23, sub, { 'text-anchor': 'end' }),
+    ...columns.map((col, i) => drawRow(col, i, keys)),
+    ...(canRelate(entity)
+      ? columns.map((col, i) =>
+        svg(
+          'g',
+          {
+            class: 'dg-handle',
+            'data-column': col.name,
+            transform: `translate(${w},${
+              CARD.header + CARD.row * i + CARD.row / 2
+            })`,
+          },
+          titled('Drag to a column or a table to relate them'),
+          svg('circle', { class: 'dg-handle__hit', r: 10 }),
+          svg('circle', { class: 'dg-handle__dot', r: 4 }),
+        )
+      )
+      : []),
+    svg(
+      'g',
+      { class: 'dg-problem', transform: `translate(${w - 8},0)` },
+      titled('Has problems'),
+      svg('circle', { r: 8 }),
+      text('dg-problem__mark', 0, 4, '!', { 'text-anchor': 'middle' }),
+    ),
+  );
 }
 
 /**
- * Draw `design` into `container`. `opts`: `selected` (entity key),
- * `errorKeys` (Set of keys with an error), `tint(entity)` (a tint index),
- * `onSelect(key)`, `onOpen(key)` (a double click), `onMove(key, x, y)`.
+ * The diagram in `container`. `on`: `select(key)` (undefined: the empty
+ * canvas was clicked), `move(places)` (a card was dropped; every card's
+ * place), `relate(from, to)` (`{ key, column? }` each), `keysOnly(on)` and
+ * `arrange()`.
  */
-export function renderDiagram(container, design, opts) {
-  const positions = Object.fromEntries(
-    Object.entries(autoArrange(design).layout ?? {}).map((
-      [k, v],
-    ) => [k, { ...v }]),
-  );
-  const marker = svg(
-    'marker',
-    {
-      id: 'dg-arrow',
-      viewBox: '0 0 10 10',
-      refX: 9,
-      refY: 5,
-      markerWidth: 7,
-      markerHeight: 7,
-      orient: 'auto-start-reverse',
-    },
-    svg('path', { class: 'dg-edge-end', d: 'M0,0 L10,5 L0,10 z' }),
-  );
-  const edges = svg('g', { class: 'dg-edges' });
-  const cards = svg('g', { class: 'dg-cards' });
-  const viewport = svg(
-    'g',
-    { transform: `translate(${view.x},${view.y})` },
-    edges,
-    cards,
-  );
+export function createDiagram(container, on) {
+  const dots = svg('pattern', {
+    id: 'dg-dots',
+    patternUnits: 'userSpaceOnUse',
+  });
+  dots.append(svg('circle', { class: 'dg-dot', cx: 1, cy: 1, r: 1 }));
+  const edges = svg('g');
+  const cards = svg('g');
+  const link = svg('path', { class: 'dg-link' });
+  const viewport = svg('g', {}, edges, cards, link);
   const root = svg(
     'svg',
-    { role: 'img', 'aria-label': 'Relationship diagram of the design' },
-    svg('defs', {}, marker),
+    {
+      class: 'dg',
+      id: 'nd-diagram-view',
+      tabindex: 0,
+      role: 'group',
+      'aria-label':
+        'Relationship diagram. Arrow keys move it, plus and minus zoom.',
+    },
+    svg('defs', {}, dots),
+    svg('rect', { width: '100%', height: '100%', fill: 'url(#dg-dots)' }),
     viewport,
   );
-  for (const e of design.entities) {
-    cards.append(drawCard(e, positions[e.key], opts));
-  }
-  drawEdges(edges, design, positions);
+  const percent = el('button', {
+    type: 'button',
+    class: 'nd-zoom__percent',
+    id: 'nd-zoom-reset',
+    attrs: { 'data-tip': 'Back to 100%' },
+    on: { click: () => zoom(1) },
+  });
+  const step = (label, glyph, id, direction) =>
+    button(label, {
+      variant: 'ghost',
+      size: 'sm',
+      iconOnly: true,
+      icon: glyph,
+      id,
+      onClick: () => zoom(nextZoom(view.k, direction)),
+    });
+  container.replaceChildren(
+    root,
+    el(
+      'div',
+      { class: 'nd-canvas-bar' },
+      segmented({
+        id: 'nd-columns-shown',
+        ariaLabel: 'Columns shown',
+        value: 'all',
+        options: [
+          { value: 'all', label: 'All columns' },
+          { value: 'keys', label: 'Keys only' },
+        ],
+        onChange: (v) => on.keysOnly(v === 'keys'),
+      }),
+      button('Auto-arrange', {
+        size: 'sm',
+        variant: 'outline',
+        id: 'nd-arrange',
+        onClick: () => on.arrange(),
+      }),
+    ),
+    el(
+      'div',
+      { class: 'nd-zoom', attrs: { role: 'group', 'aria-label': 'Zoom' } },
+      step('Zoom out', 'minus', 'nd-zoom-out', -1),
+      percent,
+      step('Zoom in', 'plus', 'nd-zoom-in', 1),
+      button('Fit', {
+        size: 'sm',
+        variant: 'ghost',
+        id: 'nd-zoom-fit',
+        onClick: () => fit(),
+      }),
+    ),
+  );
 
+  let view = { x: 0, y: 0, k: 1 };
+  let shown; // what `render` was last given
+  let places = {};
+  let columns = new Map();
+  let relations = [];
+  let unseen = true; // no view chosen yet: fit at the first chance
   let drag;
-  root.addEventListener('pointerdown', (ev) => {
-    if (ev.button !== 0) return;
+
+  const size = () => ({
+    width: container.clientWidth,
+    height: container.clientHeight,
+  });
+  const boxOf = (key) => ({
+    ...places[key],
+    width: CARD.width,
+    height: cardHeight(columns.get(key).length),
+  });
+  const bounds = () => boundsOf(shown.design, places, columns);
+
+  function setView(next) {
+    view = next;
+    const { x, y, k } = view;
+    viewport.setAttribute('transform', `translate(${x},${y}) scale(${k})`);
+    // The dots keep their distance on screen between one and two steps.
+    let gap = DOTS * k;
+    while (gap < DOTS * 0.75) gap *= 2;
+    dots.setAttribute('width', gap);
+    dots.setAttribute('height', gap);
+    dots.setAttribute('patternTransform', `translate(${x},${y})`);
+    const label = `${Math.round(k * 100)}%`;
+    percent.textContent = label;
+    percent.setAttribute('aria-label', `Zoom ${label}, back to 100%`);
+  }
+
+  /** Zoom to `k` around `at` (a point of the container; its middle). */
+  function zoom(k, at) {
+    const { width, height } = size();
+    setView(zoomAt(view, k, at ?? { x: width / 2, y: height / 2 }));
+  }
+
+  function fit() {
+    const box = bounds();
+    if (box !== undefined) setView(fitView(box, size()));
+  }
+
+  function drawEdges() {
+    const rowY = (key, column) => {
+      const i = columns.get(key).findIndex((c) => c.name === column);
+      return i < 0
+        ? CARD.header / 2 + places[key].y
+        : places[key].y + CARD.header + CARD.row * i + CARD.row / 2;
+    };
+    const way = router([...columns.keys()].map(boxOf));
+    const lines = relations.flatMap((r) =>
+      r.pairs.map((p) =>
+        drawEdge(
+          r,
+          p,
+          way(
+            { ...places[r.from], row: rowY(r.from, p[0]) },
+            { ...places[r.to], row: rowY(r.to, p[1]) },
+          ),
+          shown.selected,
+        )
+      )
+    );
+    // Those of the selected card last, over the others.
+    const top = (n) => n.classList.contains('is-related');
+    edges.replaceChildren(
+      ...lines.filter((n) => !top(n)),
+      ...lines.filter(top),
+    );
+  }
+
+  /** Mark the selected card, its neighbours, and dim the others. */
+  function drawSelection() {
+    const near = neighboursOf(relations, shown.selected);
+    for (const card of cards.children) {
+      const key = card.getAttribute('data-key');
+      card.classList.toggle('is-selected', key === shown.selected);
+      card.classList.toggle(
+        'is-dim',
+        shown.selected !== undefined && key !== shown.selected &&
+          !near.has(key),
+      );
+    }
+  }
+
+  /**
+   * Draw `next`: `design`, `places` (by key), `selected` (a key), `tint(entity)`
+   * and `keysOnly`.
+   */
+  function render(next) {
+    shown = next;
+    places = { ...next.places };
+    columns = shownColumns(next.design, next.keysOnly);
+    relations = relationsOf(next.design);
+    cards.replaceChildren(
+      ...next.design.entities.map((e) =>
+        drawCard(e, columns.get(e.key), places[e.key], next)
+      ),
+    );
+    drawSelection();
+    drawEdges();
+    if (unseen && size().width > 0 && next.design.entities.length > 0) {
+      unseen = false;
+      fit();
+    }
+  }
+
+  // ------------------------------------------------------------- pointer
+
+  const pointOf = (ev) => {
+    const box = container.getBoundingClientRect();
+    return { x: ev.clientX - box.left, y: ev.clientY - box.top };
+  };
+
+  /** What a relation dropped at the pointer would land on. */
+  function targetAt(ev) {
+    const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+    const card = root.contains(hit) ? hit.closest('.dg-card') : null;
+    return card === null ? undefined : {
+      node: hit.closest('.dg-row') ?? card,
+      key: card.getAttribute('data-key'),
+      column: hit.closest('[data-column]')?.getAttribute('data-column'),
+    };
+  }
+
+  const markTarget = (node) => {
+    for (const n of cards.querySelectorAll('.is-target')) {
+      n.classList.remove('is-target');
+    }
+    node?.classList.add('is-target');
+  };
+
+  function begin(ev) {
+    if (ev.button !== 0 || drag !== undefined) return;
     const card = ev.target.closest('.dg-card');
+    const key = card?.getAttribute('data-key');
+    const column = ev.target.closest('.dg-handle')?.getAttribute('data-column');
     drag = {
-      key: card?.getAttribute('data-key'),
+      kind: card === null ? 'pan' : column === undefined ? 'card' : 'link',
+      id: ev.pointerId,
+      from: { x: ev.clientX, y: ev.clientY },
+      view,
       card,
-      startX: ev.clientX,
-      startY: ev.clientY,
-      origin: card
-        ? { ...positions[card.getAttribute('data-key')] }
-        : { ...view },
+      key,
+      column,
+      at: places[key],
       moved: false,
     };
     root.setPointerCapture(ev.pointerId);
-    if (card === null) root.classList.add('is-panning');
-  });
-  root.addEventListener('pointermove', (ev) => {
-    if (drag === undefined) return;
-    const dx = ev.clientX - drag.startX;
-    const dy = ev.clientY - drag.startY;
-    if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
-    if (!drag.moved) return;
-    if (drag.card) {
-      const at = positions[drag.key];
-      at.x = Math.max(0, drag.origin.x + dx);
-      at.y = Math.max(0, drag.origin.y + dy);
-      drag.card.setAttribute('transform', `translate(${at.x},${at.y})`);
-      drawEdges(edges, design, positions);
+  }
+
+  function move(ev) {
+    if (drag?.id !== ev.pointerId) return;
+    const dx = ev.clientX - drag.from.x;
+    const dy = ev.clientY - drag.from.y;
+    if (!drag.moved && Math.hypot(dx, dy) < DRAG_START) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      root.classList.add(`is-${drag.kind}`);
+    }
+    if (drag.kind === 'pan') {
+      setView({ ...drag.view, x: drag.view.x + dx, y: drag.view.y + dy });
+    } else if (drag.kind === 'card') {
+      place(drag, {
+        x: Math.round(drag.at.x + dx / view.k),
+        y: Math.round(drag.at.y + dy / view.k),
+      });
     } else {
-      view.x = drag.origin.x + dx;
-      view.y = drag.origin.y + dy;
-      viewport.setAttribute('transform', `translate(${view.x},${view.y})`);
+      const i = columns.get(drag.key).findIndex((c) => c.name === drag.column);
+      const x = drag.at.x + CARD.width;
+      const y = drag.at.y + CARD.header + CARD.row * i + CARD.row / 2;
+      const to = toDesign(view, pointOf(ev));
+      link.setAttribute('d', `M${x},${y} L${to.x},${to.y}`);
+      markTarget(targetAt(ev)?.node);
     }
-  });
-  const end = (ev) => {
-    if (drag === undefined) return;
-    const { key, moved, card } = drag;
+  }
+
+  function place({ card, key }, at) {
+    places[key] = at;
+    card.setAttribute('transform', `translate(${at.x},${at.y})`);
+    drawEdges();
+  }
+
+  /** The drag is over: tidy up, and hand it back when it happened. */
+  function finish() {
+    const done = drag;
     drag = undefined;
-    root.classList.remove('is-panning');
-    if (ev.type === 'pointercancel') return;
-    if (card && moved) {
-      opts.onMove(key, positions[key].x, positions[key].y);
-    } else if (card) {
-      const now = Date.now();
-      const double = lastClick.key === key &&
-        now - lastClick.at < DOUBLE_CLICK_MS;
-      lastClick = { key: double ? '' : key, at: now };
-      if (double) opts.onOpen(key);
-      else opts.onSelect(key);
-    }
-  };
+    root.classList.remove('is-pan', 'is-card', 'is-link');
+    link.removeAttribute('d');
+    markTarget();
+    return done;
+  }
+
+  function end(ev) {
+    if (drag?.id !== ev.pointerId) return;
+    const target = drag.kind === 'link' ? targetAt(ev) : undefined;
+    const { kind, key, column, moved } = finish();
+    if (kind === 'card' && moved) on.move(places);
+    else if (kind === 'link' && moved) {
+      if (target !== undefined) {
+        on.relate({ key, column }, { key: target.key, column: target.column });
+      }
+    } else if (!moved) on.select(key);
+  }
+
+  function cancel() {
+    if (drag === undefined) return;
+    const { kind, card, key, at, view: before, moved } = finish();
+    if (!moved) return;
+    if (kind === 'card') place({ card, key }, at);
+    else if (kind === 'pan') setView(before);
+  }
+
+  root.addEventListener('pointerdown', begin);
+  root.addEventListener('pointermove', move);
   root.addEventListener('pointerup', end);
-  root.addEventListener('pointercancel', end);
-  container.replaceChildren(root);
+  root.addEventListener('pointercancel', cancel);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape' || !drag?.moved) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    cancel();
+  }, true);
+
+  // ------------------------------------------------------ wheel, keyboard
+
+  root.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    if (drag !== undefined) return;
+    const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1;
+    const dx = ev.deltaX * unit;
+    const dy = ev.deltaY * unit;
+    // A trackpad pinch arrives as a wheel with ctrlKey set.
+    if (ev.ctrlKey || ev.metaKey) {
+      return zoom(wheelZoom(view.k, dy), pointOf(ev));
+    }
+    const sideways = ev.shiftKey && dx === 0;
+    setView({
+      ...view,
+      x: view.x - (sideways ? dy : dx),
+      y: view.y - (sideways ? 0 : dy),
+    });
+  }, { passive: false });
+  // Safari reports a pinch as gesture events instead.
+  let pinch;
+  root.addEventListener('gesturestart', (ev) => {
+    ev.preventDefault();
+    pinch = view.k;
+  });
+  root.addEventListener('gesturechange', (ev) => {
+    ev.preventDefault();
+    zoom(pinch * ev.scale, pointOf(ev));
+  });
+  root.addEventListener('keydown', (ev) => {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const by = ev.shiftKey ? PAN_STEP * 4 : PAN_STEP;
+    const pan = {
+      ArrowLeft: [by, 0],
+      ArrowRight: [-by, 0],
+      ArrowUp: [0, by],
+      ArrowDown: [0, -by],
+    }[ev.key];
+    const direction = { '+': 1, '=': 1, '-': -1, '_': -1 }[ev.key];
+    if (pan !== undefined) {
+      setView({ ...view, x: view.x + pan[0], y: view.y + pan[1] });
+    } else if (direction !== undefined) zoom(nextZoom(view.k, direction));
+    else if (ev.key === '0') zoom(1);
+    else return;
+    ev.preventDefault();
+  });
+
+  setView(view);
+  return {
+    render,
+    fit,
+    /** Forget the view: the next render fits the whole design. */
+    reset: () => (unseen = true),
+    /** Bring the card of `key` into view when it is not. */
+    show: (key) => {
+      if (places[key] !== undefined && size().width > 0) {
+        setView(reveal(view, boxOf(key), size()));
+      }
+    },
+    /** The design point in the middle of what is in view. */
+    middle: () => {
+      const { width, height } = size();
+      return toDesign(view, { x: width / 2, y: height / 2 });
+    },
+  };
 }

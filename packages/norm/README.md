@@ -196,8 +196,9 @@ deno run -A jsr:@tundralibs/norm/cli generate ./norm.design.json --out ./models
 ```
 
 `norm design` binds to `127.0.0.1` with a per-launch token (a local development
-aid, not for deployment) and validates every change against norm's real schema
-builders before saving. See [NORM-Design](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Design#the-designer)
+aid, not for deployment). It checks every change with norm's real schema
+builders and lists the problems, and it can save a design that still has some.
+See [NORM-Design](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Design#the-designer)
 for the full workflow.
 
 ## Choosing an entry point

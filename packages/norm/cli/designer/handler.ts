@@ -11,6 +11,7 @@ import {
   generateModels,
   parseDesign,
 } from '../../design/mod.ts';
+import { basename } from '@tundralibs/compat/path';
 import { designerCatalogue } from './catalogue.ts';
 import { CLIENT_FILES } from './clientFiles.ts';
 import { readDesignFile, writeDesignFile } from './designFile.ts';
@@ -169,8 +170,9 @@ export function createDesignerHandler(
 
   const getDesign = async (): Promise<Response> => {
     const file = await readDesignFile(options.path);
+    const about = { file: basename(options.path), etag: file.etag };
     if (file.text === undefined || file.text.trim() === '') {
-      return json(200, { design: EMPTY_DESIGN, issues: [], etag: file.etag });
+      return json(200, { design: EMPTY_DESIGN, issues: [], ...about });
     }
     if (file.utf8 === false) {
       return json(200, {
@@ -180,7 +182,7 @@ export function createDesignerHandler(
           message: 'the file is not valid UTF-8',
           severity: 'error',
         }],
-        etag: file.etag,
+        ...about,
       });
     }
     let input: unknown;
@@ -194,15 +196,15 @@ export function createDesignerHandler(
           message: `the file is not valid JSON: ${(e as Error).message}`,
           severity: 'error',
         }],
-        etag: file.etag,
+        ...about,
       });
     }
     const { design, issues } = issuesOf(input);
     return json(
       200,
       design === undefined
-        ? { text: file.text, issues, etag: file.etag }
-        : { design, issues, etag: file.etag },
+        ? { text: file.text, issues, ...about }
+        : { design, issues, ...about },
     );
   };
 
