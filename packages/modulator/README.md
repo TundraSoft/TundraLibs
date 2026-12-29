@@ -13,7 +13,7 @@ Cloudflare Workers and in the browser, and uses no runtime-specific API.
 ![Cloudflare Workers](https://img.shields.io/badge/Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white)
 ![Browsers](https://img.shields.io/badge/Browsers-4285F4?logo=googlechrome&logoColor=white)
 
-It has no host, decorators, permissions, input validation or jobs. See the [runnable example](https://github.com/TundraSoft/TundraLibs/tree/main/packages/modulator/examples/notes).
+It has no host, decorators, permissions, input validation or jobs. See the [runnable example](https://github.com/TundraSoft/TundraLibs/tree/main/packages/modulator/examples/notes) and the [full-stack architecture guide](https://github.com/TundraSoft/TundraLibs/wiki/Modulator-Architecture).
 
 ## Installation
 
