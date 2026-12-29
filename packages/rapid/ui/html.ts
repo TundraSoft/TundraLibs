@@ -14,12 +14,17 @@
 import type { RapidTemplate, RapidView } from '../types/mod.ts';
 
 /**
- * Module-private brand. An `Html` is recognized by this symbol-keyed
- * property, NOT a string key like `__html` — an object literal parsed
- * from a JSON body can never carry a symbol, so untrusted data cannot
- * impersonate trusted markup.
+ * The brand. An `Html` is recognized by this symbol-keyed property, NOT a
+ * string key like `__html` — an object literal parsed from a JSON body can
+ * never carry a symbol, so untrusted data cannot impersonate trusted
+ * markup.
+ *
+ * Registered (`Symbol.for`), so every copy of rapid in one app shares it: a
+ * component library resolved to another version still composes. That makes
+ * this key and the `__value` field a contract between versions — renaming
+ * either splits them again.
  */
-const BRAND: unique symbol = Symbol('rapid.ui.Html');
+const BRAND: unique symbol = Symbol.for('rapid.ui.Html');
 
 /**
  * Trusted markup: a string that has already been escaped (built by
