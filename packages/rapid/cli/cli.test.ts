@@ -21,7 +21,6 @@ import {
   removeDir,
   writeTextFile,
 } from '@tundralibs/compat/file';
-import { getFreePort } from '@tundralibs/utils';
 import { Application } from '../Application.ts';
 import * as bindersBarrel from '../binders/mod.ts';
 import * as endpointsBarrel from '../endpoints/mod.ts';
@@ -32,6 +31,7 @@ import { initCommand } from './commands/init.ts';
 import { accessCommand, formatAccessReport } from './commands/access.ts';
 import { routesCommand } from './commands/routes.ts';
 import { sdkCommand } from './commands/sdk.ts';
+import { upgradeCommand } from './commands/upgrade.ts';
 import { run as cli } from './mod.ts';
 
 /**
@@ -1219,6 +1219,21 @@ describe('rapid.cli upgrade', () => {
     }
   });
 
+  it('never goes back to an older version', async () => {
+    const base = await makeTempDir({ prefix: 'rapid-cli-upgrade-' });
+    try {
+      const newer = () => Promise.resolve('1.10.0');
+      await initCommand({ _: ['shop'], yes: true }, base, newer, quiet);
+      const path = `${base}/shop/deno.json`;
+      const manifest = await readTextFile(path);
+      const older = () => Promise.resolve('1.9.0');
+      asserts.assertEquals(await upgradeCommand(`${base}/shop`, older), 0);
+      asserts.assertEquals(await readTextFile(path), manifest);
+    } finally {
+      await removeDir(base, { recursive: true });
+    }
+  });
+
   it('writes the copilot pointer in a project that has no .github/', async () => {
     const base = await makeTempDir({ prefix: 'rapid-cli-upgrade-' });
     try {
@@ -1463,8 +1478,8 @@ async function withProject(
 }
 
 /**
- * Give the project's own config a free port, start it as the README says, run
- * `work`, then send SIGTERM. The app has to end by itself with code 0.
+ * Start the project as the README says, on any free port, run `work`, then
+ * send SIGTERM. The app has to end by itself with code 0.
  */
 async function withServer(
   root: string,
@@ -1472,10 +1487,9 @@ async function withServer(
   host = 'localhost',
 ): Promise<void> {
   const yaml = `${root}/configs/Application.yaml`;
-  const port = await getFreePort();
   await writeTextFile(
     yaml,
-    (await readTextFile(yaml)).replace(/port: \d+/, `port: ${port}`),
+    (await readTextFile(yaml)).replace(/port: \d+/, 'port: 0'),
   );
   const { child, closed, output } = start(
     root,
@@ -1485,13 +1499,14 @@ async function withServer(
   try {
     let running = true;
     closed.then(() => running = false);
-    const ready = `listening on ${host}:${port}`;
+    const port = () =>
+      new RegExp(`listening on ${host}:(\\d+)\\D`).exec(output())?.[1];
     const deadline = Date.now() + 30_000;
-    while (!output().includes(ready)) {
+    while (port() === undefined) {
       asserts.assert(running && Date.now() < deadline, output());
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    await work(`http://localhost:${port}`);
+    await work(`http://localhost:${port()}`);
     child.kill('SIGTERM');
     asserts.assertEquals(await closed, 0, output());
   } finally {
@@ -1600,6 +1615,11 @@ describe('rapid.cli init scaffold — run as written', () => {
       );
       // The app listens on localhost unless this is set.
       asserts.assertStringIncludes(dockerfile, 'APP_HOST=0.0.0.0');
+      // Deno would fetch SQLite's library when the container starts.
+      asserts.assertEquals(
+        dockerfile.includes('sqlite_deno'),
+        runtime === 'deno',
+      );
     }
   });
 });

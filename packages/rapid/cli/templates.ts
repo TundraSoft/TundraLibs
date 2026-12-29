@@ -1503,8 +1503,10 @@ COPY ${own} ${copy} ./
 RUN ${install}
 COPY ${own} . .
 ${runtime === 'deno' ? 'RUN deno cache main.ts\n' : ''}${
-    norm ? 'RUN mkdir -p data\n' : ''
-  }ENV APP_HOST=0.0.0.0
+    // Deno fetches SQLite's library on first use, which may have no network.
+    runtime === 'deno' && norm
+      ? `RUN deno eval 'await import("$sqlite_deno")'\n`
+      : ''}${norm ? 'RUN mkdir -p data\n' : ''}ENV APP_HOST=0.0.0.0
 EXPOSE 3000
 CMD [${run}, "main.ts"]
 `;
