@@ -56,6 +56,19 @@ describe('norm.cli upgrade', () => {
     });
   });
 
+  it('never goes back to an older version', async () => {
+    await withTempDir(async (dir) => {
+      const path = `${dir}/deno.json`;
+      const manifest = JSON.stringify({
+        imports: { '@tundralibs/norm': 'jsr:@tundralibs/norm@^1.10.0' },
+      });
+      await writeTextFile(path, manifest);
+      const older = () => Promise.resolve('1.9.0');
+      asserts.assertEquals(await upgradeCommand(dir, older, quiet), 0);
+      asserts.assertEquals(await readTextFile(path), manifest);
+    });
+  });
+
   it('bumps a package.json npm-style @tundralibs/* version too', async () => {
     await withTempDir(async (dir) => {
       const path = `${dir}/package.json`;
