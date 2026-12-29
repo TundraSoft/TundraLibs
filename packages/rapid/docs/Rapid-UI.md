@@ -457,6 +457,19 @@ Requests carry `rapid-swap: 1` (the only header the representer reads) plus
 `x-csrf-token` — matching `csrf()`'s defaults; both names are overridable via
 `data-csrf-cookie` / `data-csrf-header` on `<body>`.
 
+- **Submit buttons:** as without JavaScript, the pressed button's
+  `formaction` wins over the form's `data-action` and its `formmethod` over
+  `data-method`, so one form can hold Save and
+  `<button formaction="/thing/delete">Delete</button>`. The runtime's rules
+  apply to the address used: a cross-origin one sends nothing, a GET carries
+  the fields as its query string, a bare `data-push` records it.
+  `formmethod` takes HTML's values only: `get`, `post`, and `dialog`, which
+  closes the `<dialog>` and sends nothing. Any other value is a GET, so a
+  `put` or `delete` needs the form's `data-method`. `formtarget` and
+  `formenctype` are not read: the reply swaps into the form's `data-target`,
+  and only a file input makes the body multipart. A button with its own
+  `data-action` does not submit the form: it sends that request, without the
+  fields.
 - **Redirects:** a swap response carrying `redirect` becomes `200` +
   `rapid-redirect: <url>` (a `fetch()` would transparently follow the 3xx and
   hand back the target's body — the wrong thing to swap); the runtime follows

@@ -104,9 +104,14 @@ describe('rapid.ui.history — restore selector', () => {
   });
 });
 
-describe('rapid.ui.history — GET form push', () => {
-  it('pushes a GET form swap whose URL gained a query string', () => {
-    // Runs the real module against the few browser globals a push touches.
+describe('rapid.ui.history — form push', () => {
+  /** Runs the real module against the few browser globals a push touches:
+   * submits the form, then reports the runtime's request and its swap. */
+  const push = (
+    dataset: Record<string, string>,
+    button: Record<string, string>,
+    detail: { url: string; method: string },
+  ) => {
     const listeners: Record<string, ((e: unknown) => void)[]> = {};
     const pushed: string[] = [];
     class FakeElement {
@@ -135,16 +140,45 @@ describe('rapid.ui.history — GET form push', () => {
     const fire = (type: string, event: unknown) => {
       for (const fn of listeners[type] ?? []) fn(event);
     };
-    const form = new FakeElement({
-      action: '/search',
-      method: 'get',
-      push: '',
+    fire('submit', {
+      defaultPrevented: false,
+      target: new FakeElement(dataset),
+      submitter: { getAttribute: (name: string) => button[name] ?? null },
     });
-    fire('submit', { defaultPrevented: false, target: form });
-    const detail = { url: '/search?q=hi', method: 'GET' };
     fire('rapid:request', { detail });
     fire('rapid:swapped', { detail, target: new FakeElement({}, 'results') });
-    asserts.assertEquals(pushed, ['/search?q=hi']);
+    return pushed;
+  };
+
+  it('pushes a GET form swap whose URL gained a query string', () => {
+    asserts.assertEquals(
+      push({ action: '/search', method: 'get', push: '' }, {}, {
+        url: '/search?q=hi',
+        method: 'GET',
+      }),
+      ['/search?q=hi'],
+    );
+  });
+
+  it("pushes the address of the pressed button's formaction and formmethod", () => {
+    asserts.assertEquals(
+      push(
+        { action: '/search', push: '' },
+        { formaction: '/search/all', formmethod: 'get' },
+        { url: '/search/all?q=hi', method: 'GET' },
+      ),
+      ['/search/all?q=hi'],
+    );
+  });
+
+  it('a formmethod="dialog" button sends nothing, so a later swap of the same address is not pushed', () => {
+    asserts.assertEquals(
+      push({ action: '/search', push: '' }, { formmethod: 'dialog' }, {
+        url: '/search',
+        method: 'GET',
+      }),
+      [],
+    );
   });
 });
 

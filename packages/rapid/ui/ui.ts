@@ -26,9 +26,31 @@
 import { djb2 } from '../utils/hash.ts';
 
 /**
+ * Where submitting a `data-action` form goes, spliced into the runtime and
+ * the history module: the address the module arms must be the one the
+ * runtime requests. The pressed button's `formaction` / `formmethod` win,
+ * read as ATTRIBUTES — the `formAction` property is the page's address when
+ * the attribute is absent.
+ */
+export const SUBMIT_TO: string = `const submitTo = (form, button) => {
+    const action = button ? button.getAttribute('formaction') : null;
+    const method = button ? button.getAttribute('formmethod') : null;
+    return {
+      // As in the browser: an empty formaction is the page's own address,
+      // and a formmethod that is not post or dialog is a GET.
+      url: action === null ? form.dataset.action : action || location.href,
+      method: method === null
+        ? (form.dataset.method || 'post').toLowerCase()
+        : (/^(post|dialog)$/i.test(method) ? method.toLowerCase() : 'get'),
+    };
+  };`;
+
+/**
  * The swap runtime. Attributes: `data-action` (URL), `data-method`
  * (default `get`; forms default `post`; a GET form sends its fields as
- * the query string, replacing any on the action, like a native form),
+ * the query string, replacing any on the action, like a native form; the
+ * pressed button's `formaction` / `formmethod` win over both, and a
+ * `formmethod="dialog"` button is left to the browser),
  * `data-target` (selector;
  * default: the element itself), `data-swap` = `replace` (default) |
  * `outer` | `append` | `prepend`, `data-swap-status` (statuses besides
@@ -416,6 +438,8 @@ export const UI_RUNTIME: string = `(() => {
     }
   };
 
+  ${SUBMIT_TO}
+
   const perform = (el, form, submitter) => {
     let target = el;
     if (el.dataset.target) {
@@ -436,9 +460,10 @@ export const UI_RUNTIME: string = `(() => {
         return Promise.resolve(false);
       }
     }
-    const method = (el.dataset.method || (form ? 'post' : 'get'))
-      .toLowerCase();
-    let url = el.dataset.action;
+    let { url, method } = form ? submitTo(form, submitter) : {
+      url: el.dataset.action,
+      method: (el.dataset.method || 'get').toLowerCase(),
+    };
     let body;
     if (form) {
       const data = new FormData(form, submitter);
@@ -566,6 +591,8 @@ export const UI_RUNTIME: string = `(() => {
     if (e.defaultPrevented) return;
     const form = e.target;
     if (!(form instanceof HTMLFormElement) || !form.dataset.action) return;
+    // Closes the <dialog> and sends nothing — the browser's to do.
+    if (submitTo(form, e.submitter).method === 'dialog') return;
     e.preventDefault();
     perform(form, form, e.submitter);
   });

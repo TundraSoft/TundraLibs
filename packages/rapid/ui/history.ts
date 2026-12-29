@@ -25,7 +25,7 @@
  * @module
  */
 
-import { scriptEtag } from './ui.ts';
+import { scriptEtag, SUBMIT_TO } from './ui.ts';
 
 /**
  * The history module. Load-order-safe with the runtime and the live
@@ -61,6 +61,8 @@ export const UI_HISTORY: string = `(() => {
     pending !== null &&
     (pending.url === url || (pending.query && bare(pending.url) === bare(url)));
 
+  ${SUBMIT_TO}
+
   // Capture phase: runs BEFORE the runtime's own listeners, so the
   // pending marker is set when the swap starts.
   doc.addEventListener('click', (e) => {
@@ -80,8 +82,9 @@ export const UI_HISTORY: string = `(() => {
       form instanceof HTMLFormElement && form.dataset.action &&
       form.dataset.push !== undefined
     ) {
-      const method = (form.dataset.method || 'post').toLowerCase();
-      arm(form.dataset.action, form.dataset.push, method === 'get');
+      const { url, method } = submitTo(form, e.submitter);
+      if (method === 'dialog') return; // sends nothing
+      arm(url, form.dataset.push, method === 'get');
     }
   }, true);
   // The arm is set BEFORE the runtime decides whether to send. Every
