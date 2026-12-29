@@ -1552,6 +1552,9 @@ function generalSection(ctx, entity) {
         select: to,
         rename: [`entities.${from}`, `entities.${to}`],
       });
+      // A new table's name follows (renameEntity): show it beside the key.
+      const name = document.getElementById('ed-name');
+      if (name !== null) name.value = live(ctx).name;
     },
   });
   keyInput.maxLength = ctx.catalogue.maxKeyLength;

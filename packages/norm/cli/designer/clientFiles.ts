@@ -4859,6 +4859,9 @@ function generalSection(ctx, entity) {
         select: to,
         rename: [\`entities.\${from}\`, \`entities.\${to}\`],
       });
+      // A new table's name follows (renameEntity): show it beside the key.
+      const name = document.getElementById('ed-name');
+      if (name !== null) name.value = live(ctx).name;
     },
   });
   keyInput.maxLength = ctx.catalogue.maxKeyLength;
@@ -8131,12 +8134,24 @@ export function removeEntity(design, key) {
   return next;
 }
 
-/** Rename an entity key, with the foreign keys that target it and its layout. */
+/** \`OrderItems\` as a table is named: \`order_items\`. */
+const snakeCase = (key) =>
+  key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+
+/**
+ * Rename an entity key, with the foreign keys that target it and its
+ * layout. The name in the database follows only while both are still the
+ * ones \`addEntity\` gave.
+ */
 export function renameEntity(design, from, to) {
   if (from === to) return design;
   const next = copy(design);
+  const placeholder = /^(Table|View|Query)\\d+$/.test(from);
   for (const e of next.entities) {
-    if (e.key === from) e.key = to;
+    if (e.key === from) {
+      e.key = to;
+      if (placeholder && e.name === from.toLowerCase()) e.name = snakeCase(to);
+    }
     for (const fk of e.fk ?? []) if (fk.model === from) fk.model = to;
   }
   if (next.layout?.[from] !== undefined) {

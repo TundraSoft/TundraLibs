@@ -107,6 +107,18 @@ describe('model: entities', () => {
     asserts.assertStrictEquals(m.renameEntity(SHOP, 'Users', 'Users'), SHOP);
   });
 
+  it('names the table of a new entity after its key, once', () => {
+    const { design, key } = m.addEntity(SHOP, 'TABLE', CATALOGUE);
+    const name = (d: Any, k: string) => m.findEntity(d, k).name;
+    const named = m.renameEntity(design, key, 'OrderItems');
+    asserts.assertEquals(name(named, 'OrderItems'), 'order_items');
+    // A name that was given stays.
+    const again = m.renameEntity(named, 'OrderItems', 'Lines');
+    asserts.assertEquals(name(again, 'Lines'), 'order_items');
+    design.entities.at(-1).name = 'mine';
+    asserts.assertEquals(name(m.renameEntity(design, key, 'X'), 'X'), 'mine');
+  });
+
   it('moves an entity in the list, and ignores a move past either end', () => {
     asserts.assertEquals(
       m.moveEntity(SHOP, 'Orders', -1).entities.map((e: Any) => e.key),
