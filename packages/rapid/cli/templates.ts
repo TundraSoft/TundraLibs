@@ -392,7 +392,7 @@ starts the app under \`import.meta.main\`, which other versions do not have.
   see above)
 - \`test\` — Deno: \`deno task test\`; Node: \`npm test\`; Bun: \`bun test\`
 - \`routes\` — list every route: verb, path, surface and access
-- \`upgrade\` — bump \`@tundralibs/*\` to the latest release
+- \`upgrade\` — bump \`@tundralibs/*\` to the latest release{{readmeExtras}}
 `;
 
 const RAPID_AGENT_MD = `# rapid — AI guide
@@ -1586,6 +1586,14 @@ export function scaffold(
       utils: extraVersions?.utils ?? null,
     }),
     ...modulatorScaffoldVars(answers, extraVersions?.modulator ?? null),
+    readmeExtras: [
+      answers.norm
+        ? '\n- `db:design` / `db:generate` — open NORM’s visual schema designer (`norm.design.json`) and regenerate `models/`'
+        : '',
+      answers.modulator === true
+        ? '\n- `modules/` — `@tundralibs/modulator` domain modules wired into `main.ts` via `app.mapError()` and `app.onStop()`'
+        : '',
+    ].join(''),
     aiCommands: AI_COMMANDS,
   };
   vars.rapidVersionLabel = rapidVersion ?? 'latest';

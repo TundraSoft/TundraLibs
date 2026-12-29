@@ -18,6 +18,10 @@ import { healthCommand } from './commands/health.ts';
 import { accessCommand } from './commands/access.ts';
 import { sdkCommand } from './commands/sdk.ts';
 
+// Re-exported so companion CLIs (e.g. `@tundralibs/modulator/cli`) can embed
+// rapid's own AI guide directly without duplicating prose.
+export { agentDocs } from './templates.ts';
+
 // One entry per command: `<command> --help` prints its own.
 const USAGE: Record<string, string> = {
   init:
