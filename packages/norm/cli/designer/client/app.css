@@ -94,7 +94,7 @@
 
 .nd-body {
   display: grid;
-  grid-template-columns: 13.5rem minmax(0, 1fr);
+  grid-template-columns: 17rem minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -155,27 +155,11 @@
   padding: var(--space-2);
 }
 
-.nd-group ul,
 .nd-problems,
 .nd-refused ul {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.nd-group__title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: var(--space-3) var(--space-2) var(--space-1);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-normal);
-  letter-spacing: normal;
-}
-
-.nd-group:first-child .nd-group__title {
-  margin-top: var(--space-1);
 }
 
 .nd-swatch {
@@ -185,69 +169,160 @@
   background: var(--nd-tint);
 }
 
-.nd-entity {
+/* The tree: schemas, tables, columns. */
+.nd-tree-head {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  min-height: calc(var(--control-height-sm) - var(--border-width));
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--color-text);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  text-align: start;
-  cursor: pointer;
+  justify-content: space-between;
+  padding: 0 var(--space-2) 0 var(--space-4);
 }
 
-.nd-entity:hover {
+.nd-tree-head__title {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-normal);
+}
+
+.nd-new-schema:not([hidden]) {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3) var(--space-3);
+}
+
+.nd-new-schema :is(.form-field__help, .form-field__error) {
+  margin: 0;
+}
+
+.nd-new-schema__end {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+.nd-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: calc(var(--control-height-sm) - var(--space-1));
+  padding-inline: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  user-select: none;
+}
+
+.nd-row:hover {
   background: var(--color-hover, var(--color-surface-sunken));
 }
 
-.nd-entity:focus-visible {
+.nd-row:focus-visible {
+  outline: var(--ring-width) solid var(--ring-color);
   outline-offset: var(--ring-offset-inset);
 }
 
-.nd-entity[aria-current="true"] {
+.nd-row--schema {
+  padding-inline-end: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.nd-row--schema:not(:first-child) {
+  margin-top: var(--space-2);
+}
+
+.nd-row--schema .nd-swatch {
+  flex-shrink: 0;
+  margin-inline-end: var(--space-1);
+}
+
+.nd-row--entity {
+  padding-inline-start: var(--space-3);
+}
+
+.nd-row--column {
+  min-height: 1.5rem;
+  padding-inline-start: calc(var(--space-3) + 1.5rem);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.nd-row[aria-selected="true"] {
   background: var(--color-surface-sunken);
+  color: var(--color-text);
   font-weight: var(--font-weight-semibold);
 }
 
-.nd-entity__name,
-.nd-entity__sub {
+.nd-row__fold {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-inline-start: calc(var(--space-1) * -1);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-subtle);
+}
+
+.nd-row__fold:hover {
+  color: var(--color-text);
+}
+
+.nd-row__fold svg {
+  transition: rotate var(--transition-fast);
+}
+
+.nd-row[aria-expanded="true"] .nd-row__fold svg {
+  rotate: 90deg;
+}
+
+.nd-row__name,
+.nd-row__sub,
+.nd-row__type {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.nd-entity__sub,
-.nd-entity__end {
+.nd-row__sub,
+.nd-row__end,
+.nd-row__type {
   color: var(--color-text-subtle);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-2xs);
   font-weight: var(--font-weight-normal);
 }
 
-.nd-entity__sub {
+.nd-row__sub {
   flex: 0 100 auto;
 }
 
-.nd-entity__end {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-  max-width: 55%;
+.nd-row__end,
+.nd-row__type {
   margin-inline-start: auto;
 }
 
-.nd-entity__end svg {
+/* The name comes first: the type gives way. */
+.nd-row--column .nd-row__name {
   flex-shrink: 0;
+  max-width: calc(100% - 1rem - var(--space-1));
 }
 
-.nd-entity__problem {
+.nd-row__type {
+  padding-inline-start: var(--space-2);
+  font-family: var(--font-family-mono);
+}
+
+.nd-row__key {
   display: inline-flex;
+  flex-shrink: 0;
+  width: 1rem;
+  color: var(--color-text-subtle);
+}
+
+.nd-row__problem {
+  display: inline-flex;
+  flex-shrink: 0;
   color: var(--color-danger);
 }
 
@@ -585,6 +660,17 @@
   pointer-events: none;
 }
 
+.dg-link__text {
+  fill: var(--color-text);
+  stroke: var(--color-surface);
+  stroke-width: 6;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  pointer-events: none;
+}
+
 /* One tint per database schema, from the kit's palette. */
 .nd-tint-0 {
   --nd-tint: var(--color-text-subtle);
@@ -656,7 +742,18 @@
   padding: var(--space-2) var(--space-3) var(--space-5);
   overflow-y: auto;
   scrollbar-gutter: stable;
-  scroll-padding-block: var(--space-6) calc(var(--space-8) + var(--space-2));
+  scroll-padding-block: var(--space-6);
+}
+
+/* The rows scroll in it, not the panel. */
+#panel-columns {
+  padding: 0;
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+#panel-columns > * {
+  height: 100%;
 }
 
 .nd-ins-panel:is(#panel-keys, #panel-settings) {
@@ -669,6 +766,19 @@
 
 .nd-inspector .select {
   min-width: 0;
+}
+
+.nd-issue {
+  margin: var(--space-1) 0 0;
+}
+
+.nd-col__row + .nd-issue {
+  padding: 0 var(--space-2) var(--space-2) 2.25rem;
+}
+
+/* The kit's own ground is too faint to see on the inspector's. */
+.nd-inspector .switch__input:not(:checked) ~ .switch__track {
+  background: var(--color-border-control);
 }
 
 .nd-note,
@@ -880,6 +990,29 @@
   padding: 1px var(--space-1);
 }
 
+.nd-cols__pane {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Its columns line up with the rows, whose scrollbar has room kept. */
+.nd-cols__top {
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  overflow-y: hidden;
+  scrollbar-gutter: stable;
+  border-bottom: var(--border-width) solid var(--color-border-subtle);
+}
+
+.nd-cols__scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-1) var(--space-3) var(--space-5);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scroll-padding-block: var(--space-2) var(--space-6);
+}
+
 .nd-cols__head {
   color: var(--color-text-subtle);
   font-size: var(--font-size-2xs);
@@ -912,6 +1045,18 @@
   margin-block: var(--space-1);
 }
 
+/* The column just chosen in the tree. */
+.nd-col.is-found > .nd-col__row {
+  border-radius: var(--radius-sm);
+  animation: nd-found 1.2s var(--ease-out, ease-out);
+}
+
+@keyframes nd-found {
+  from {
+    background: var(--color-warning-soft);
+  }
+}
+
 .nd-col__handle {
   display: inline-flex;
   align-items: center;
@@ -926,7 +1071,7 @@
 }
 
 .nd-col:not(:hover) .nd-col__handle:not(:focus-visible, [aria-pressed="true"]) {
-  color: var(--color-border-strong);
+  color: var(--color-border-control);
 }
 
 .nd-col__name {
@@ -996,7 +1141,7 @@
   display: none;
 }
 
-.nd-col__row .combobox__field:has([aria-invalid="true"]) {
+.nd-inspector .combobox__field:has([aria-invalid="true"]) {
   border-color: var(--color-danger);
 }
 
@@ -1004,7 +1149,7 @@
   width: 1.75rem;
   height: 1.5rem;
   padding: 0;
-  color: var(--color-border-control);
+  color: var(--color-text-subtle);
   font-family: var(--font-family-mono);
   font-size: var(--font-size-2xs);
   font-weight: var(--font-weight-bold);
@@ -1105,17 +1250,22 @@
 }
 
 #cd-remove {
-  margin-inline-start: auto;
+  align-self: flex-end;
+  margin-block: calc(var(--space-2) * -1);
+  margin-inline-end: calc(var(--space-2) * -1);
   color: var(--color-danger);
 }
 
-/* In reach however long the table is. */
 .nd-addbar {
-  position: sticky;
-  bottom: calc(var(--space-5) * -1);
-  margin-top: var(--space-1);
-  padding: var(--space-2) var(--space-1) var(--space-3);
-  background: var(--color-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-1) var(--space-2);
+}
+
+.nd-addbar__count {
+  color: var(--color-text-subtle);
+  font-size: var(--font-size-xs);
 }
 
 /* --------------------------------------------------------------- chips */
@@ -1301,7 +1451,7 @@
   }
 
   .nd-body {
-    grid-template-columns: 12rem minmax(0, 1fr);
+    grid-template-columns: 14rem minmax(0, 1fr);
   }
 
   /* Save itself still shows whether there is something to save. */
@@ -1343,7 +1493,12 @@
 @media (prefers-reduced-motion: reduce) {
   .dg-card,
   .dg-edge,
-  .nd-col__more svg {
+  .nd-col__more svg,
+  .nd-row__fold svg {
     transition: none;
+  }
+
+  .nd-col.is-found > .nd-col__row {
+    animation: none;
   }
 }

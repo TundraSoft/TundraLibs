@@ -15,6 +15,7 @@ import {
   MAX_KEY_LENGTH,
   RESERVED_KEYS,
 } from '../../design/mod.ts';
+import type { Expressions } from '@tundralibs/oql/types';
 
 type DefaultForm = Exclude<
   DesignDefault extends infer D ? D extends unknown ? keyof D : never : never,
@@ -46,6 +47,16 @@ const DEFAULT_FORMS: Record<DefaultForm, true> = {
   code: true,
 };
 
+/** The database expressions that need no arguments, offered as defaults. */
+const EXPRESSIONS = [
+  'NOW',
+  'CURRENT_DATE',
+  'CURRENT_TIME',
+  'CURRENT_TIMESTAMP',
+  'CURRENT_TIMESTAMPTZ',
+  'UUID',
+] as const satisfies readonly Expressions['$$_expression'][];
+
 /** The catalogue as the page receives it. */
 export function designerCatalogue(): Record<string, unknown> {
   return {
@@ -55,6 +66,7 @@ export function designerCatalogue(): Record<string, unknown> {
     fkActions: Object.keys(FK_ACTIONS),
     reverseCardinalities: Object.keys(CARDINALITIES),
     defaultForms: Object.keys(DEFAULT_FORMS),
+    expressions: EXPRESSIONS,
     digestAlgorithms: COLUMN_CATALOGUE.find((f) => f.name === 'hash')!
       .params.find((p) => p.name === 'algorithm')!.choices,
     // The literal default each value kind takes (parseDesign's rule):

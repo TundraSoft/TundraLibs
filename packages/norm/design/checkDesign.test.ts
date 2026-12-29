@@ -54,6 +54,19 @@ describe('norm.design checkDesign', () => {
     asserts.assertEquals(checkDesign(design!), []);
   });
 
+  it('refuses a default expression oql does not know', () => {
+    const at = (given: Json) =>
+      check(users({}, [{ name: 'at', use: 'timestamp', default: given }]));
+    asserts.assertEquals(at({ expression: 'NOW' }), []);
+    const [issue, ...more] = at({ expression: 'now()' });
+    asserts.assertEquals(more, []);
+    asserts.assertEquals(
+      issue!.path,
+      'entities.Users.columns.at.default.expression',
+    );
+    asserts.assertMatch(issue!.message, /now\(\)/);
+  });
+
   it('finds nothing wrong with the example in NORM-Design.md', async () => {
     const doc = await readTextFile(
       new URL('../docs/NORM-Design.md', import.meta.url).pathname,

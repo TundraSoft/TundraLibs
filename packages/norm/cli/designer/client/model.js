@@ -99,10 +99,11 @@ function newColumn(catalogue, name, use) {
 }
 
 /**
- * Add an entity of `type` with one column. TABLE takes that column as
- * its primary key; VIEW and QUERY get an empty OQL SELECT to fill in.
+ * Add an entity of `type` with one column, in the database schema `schema`
+ * (none: the default one). TABLE takes that column as its primary key; VIEW
+ * and QUERY get an empty OQL SELECT to fill in.
  */
-export function addEntity(design, type, catalogue) {
+export function addEntity(design, type, catalogue, schema) {
   const next = copy(design);
   const base = { TABLE: 'Table', VIEW: 'View', QUERY: 'Query' }[type];
   const key = freshName(base, next.entities.map((e) => e.key));
@@ -114,6 +115,7 @@ export function addEntity(design, type, catalogue) {
     key,
     name: key.toLowerCase(),
     ...(type === 'TABLE' ? {} : { type }),
+    ...(schema ? { dbSchema: schema } : {}),
     columns: [newColumn(catalogue, 'id', firstFactory)],
   };
   if (type === 'TABLE') entity.pk = ['id'];
@@ -432,6 +434,36 @@ export function removeColumn(design, key, name) {
   return next;
 }
 
+/** What else changes when column `name` of entity `key` is removed, in
+ * words: the keys, relations and indexes that use it. */
+export function usesOf(design, key, name) {
+  const after = removeColumn(design, key, name);
+  const uses = [];
+  for (const e of design.entities) {
+    const left = findEntity(after, e.key);
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const lists = [['fk', 'relation', 'alias']];
+    if (e.key === key) {
+      if (!same(e.pk, left.pk)) uses.push('the primary key');
+      lists.push(['index', 'index', 'name'], ['unique', 'unique key', 'name']);
+    }
+    for (const [list, noun, id] of lists) {
+      for (const item of e[list] ?? []) {
+        const now = left[list]?.find((x) => x[id] === item[id]);
+        if (same(item, now)) continue;
+        uses.push(
+          `${noun} ${item[id]}${e.key === key ? '' : ` of ${e.key}`}`,
+        );
+      }
+    }
+    if (!same(e.temporal, left.temporal)) uses.push('the temporal key');
+    if (!same([e.insert, e.update], [left.insert, left.update])) {
+      uses.push('the columns set on insert or update');
+    }
+  }
+  return uses;
+}
+
 /** The refusals of `factory` for `column`, with its forms applied. */
 function refusalsOf(factory, column) {
   const refuses = { ...factory.refuses };
@@ -559,6 +591,12 @@ export const encryptWithHash = (design, key, name) =>
     c.encrypt = true;
     c.hash = true;
   });
+
+/** The first parameter `setColumnType` would fill with an example, as
+ * `column` has none that carries over: `values` for an enum, say. */
+export const paramToFill = (catalogue, column, use) =>
+  catalogueFactory(catalogue, use)?.params
+    .find((p) => p.required && column[p.name] === undefined)?.name;
 
 /**
  * Give column `name` the factory `use`: parameters the new factory shares
@@ -689,7 +727,7 @@ export const sameName = (key, name) => {
 
 /**
  * The entities `text` finds, by key: in the key or the table name (value
- * undefined), else by column (value: the first column name that holds
+ * undefined), else by column (value: the names of the columns that hold
  * it). Case is ignored; an empty text finds every entity.
  */
 export function filterEntities(design, text) {
@@ -699,8 +737,8 @@ export function filterEntities(design, text) {
   for (const e of design.entities) {
     if (holds(e.key) || holds(e.name)) found.set(e.key, undefined);
     else {
-      const column = e.columns.find((c) => holds(c.name));
-      if (column !== undefined) found.set(e.key, column.name);
+      const names = e.columns.map((c) => c.name).filter(holds);
+      if (names.length > 0) found.set(e.key, names);
     }
   }
   return found;
@@ -722,26 +760,87 @@ export function groupBySchema(design) {
 }
 
 /**
+ * The rows of the sidebar's tree, top to bottom: each schema, its entities,
+ * and the columns of the entities in `opened` (keys). The schemas in
+ * `closed` show nothing under them. With a filter `text` only what it finds
+ * is left, every schema is open, and an entity found by its columns shows
+ * those (`open: undefined`, as it cannot be folded).
+ */
+export function treeRows(design, { text = '', opened, closed }) {
+  const found = filterEntities(design, text);
+  return groupBySchema(design).flatMap(({ schema, entities }) => {
+    const shown = entities.filter((e) => found.has(e.key));
+    if (shown.length === 0) return [];
+    const open = text.trim() !== '' || !closed.has(schema);
+    const head = { kind: 'schema', schema, count: shown.length, open };
+    return !open ? [head] : [
+      head,
+      ...shown.flatMap((entity) => {
+        const names = found.get(entity.key);
+        const unfolded = names === undefined
+          ? opened.has(entity.key)
+          : undefined;
+        const columns = names !== undefined
+          ? entity.columns.filter((c) => names.includes(c.name))
+          : unfolded
+          ? entity.columns
+          : [];
+        return [
+          { kind: 'entity', entity, open: unfolded },
+          ...columns.map((column) => ({ kind: 'column', entity, column })),
+        ];
+      }),
+    ];
+  });
+}
+
+/** The keys column `name` is part of: `pk`, `fk`, both or none. */
+export const keysOf = (entity, name) => [
+  ...(Array.isArray(entity.pk) && entity.pk.includes(name) ? ['pk'] : []),
+  ...((entity.fk ?? []).some((fk) => name in (fk.on ?? {})) ? ['fk'] : []),
+];
+
+/** The column of `entity` to pair with `remote`, the key of `target`: one
+ * in no relation yet that is named after it (`customerId`, `customer_id`,
+ * `billingCustomerId`), else the first outside the primary key. */
+function columnFor(entity, target, remote) {
+  const plain = (v) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const many = plain(target.key);
+  const ends = [
+    many,
+    many.replace(/ies$/, 'y'),
+    many.replace(/es$/, ''),
+    many.replace(/s$/, ''),
+  ].map((n) => n + plain(remote));
+  const free = entity.columns.filter((c) =>
+    !keysOf(entity, c.name).includes('fk')
+  );
+  const named = (test) => free.find((c) => ends.some((n) => test(c.name, n)));
+  return named((name, n) => plain(name) === n) ??
+    named((name, n) => plain(name).endsWith(n)) ??
+    free.find((c) => !keysOf(entity, c.name).includes('pk')) ??
+    entity.columns[0];
+}
+
+/**
  * Add a foreign key from `key` to `target`, named after the target (with a
  * number when that alias is taken). It pairs `pair` (`[local, remote]`), or
- * the first column with the target's primary key.
+ * the target's primary key with the column that looks made for it.
  */
 export function addForeignKey(design, key, target, pair) {
   return editEntity(design, key, (e) => {
     const taken = (e.fk ?? []).map((fk) => fk.alias);
     const alias = taken.includes(target) ? freshName(target, taken) : target;
     const targetEntity = findEntity(design, target);
-    const [local, remote] = pair ?? [
-      e.columns[0]?.name ?? '',
-      Array.isArray(targetEntity?.pk)
-        ? targetEntity.pk[0]
-        : targetEntity?.columns[0]?.name ?? '',
-    ];
+    const key = targetEntity?.pk?.[0] ?? targetEntity?.columns[0]?.name ?? '';
+    const [local, remote] = pair ??
+      [columnFor(e, targetEntity, key)?.name ?? '', key];
     (e.fk ??= []).push({ alias, model: target, on: { [local]: remote } });
   });
 }
 
-/** Add an index or unique constraint (`list`) on the first column. */
+/** Add an index or unique constraint (`list`) on the first column outside
+ * the primary key, which has an index already. */
 export function addIndex(design, key, list) {
   return editEntity(design, key, (e) => {
     const taken = (e[list] ?? []).map((i) => i.name);
@@ -749,7 +848,9 @@ export function addIndex(design, key, list) {
       `${e.name}_${list === 'index' ? 'idx' : 'uq'}`,
       taken,
     );
-    (e[list] ??= []).push({ name, columns: [e.columns[0]?.name ?? ''] });
+    const first = e.columns.find((c) => !keysOf(e, c.name).includes('pk')) ??
+      e.columns[0];
+    (e[list] ??= []).push({ name, columns: [first?.name ?? ''] });
   });
 }
 
@@ -763,6 +864,28 @@ export function parseIssuePath(path) {
   return parts[0] === 'entities' && parts.length > 1
     ? { entity: parts[1], rest: parts.slice(2) }
     : { entity: undefined, rest: parts };
+}
+
+/**
+ * What an issue says, in the words of the page where norm's name parts of
+ * its own API.
+ *
+ * @param {any} design
+ * @param {{ path: string, message: string, code?: string }} issue
+ */
+export function issueText(design, { path, code, message }) {
+  const { entity: key, rest } = parseIssuePath(path);
+  const entity = key === undefined ? undefined : findEntity(design, key);
+  const fk = entity?.fk?.find((f) => f.alias === rest[1]);
+  if (code === 'REVERSE_COLLISION' && fk !== undefined) {
+    return `${fk.model} has a column or relation named ${
+      fk.reverseAs ?? key
+    } already. Give relation ${fk.alias} another “Name on ${fk.model}”.`;
+  }
+  if (rest.join() === 'pk' && entity?.pk?.length === 0) {
+    return 'A table needs a primary key: pick at least one column.';
+  }
+  return message.replace(/^use\(\): /, '');
 }
 
 /** The inspector tab an issue belongs to, from the rest of its path. */
@@ -787,34 +910,46 @@ const VALUE_CHANGES = {
   // The diagram's position, or the arrangement.
   layout: { diagram: true },
   'design-name': {},
-  // The sidebar lists keys and names by schema; the head shows the key and
-  // foreign keys choose among keys.
+  // The sidebar lists keys and names by schema, and columns with their type
+  // and keys; the head shows the key and foreign keys choose among keys.
   'entity-key': { sidebar: true, diagram: true, sections: ['head', 'keys'] },
   'entity-name': { sidebar: true, diagram: true },
   'entity-schema': { sidebar: true, diagram: true },
   'entity-field': {},
   // Keys and options choose among column names; the diagram prints
   // names, types and their sizes.
-  'column-name': { diagram: true, sections: ['keys', 'options'] },
+  'column-name': {
+    sidebar: true,
+    diagram: true,
+    sections: ['keys', 'options'],
+  },
   'column-value': { diagram: true, sections: ['keys', 'options'] },
-  'column-key': { diagram: true, sections: ['keys'] },
+  'column-key': { sidebar: true, diagram: true, sections: ['keys'] },
   // Decides which defaults and flags the open column may have.
-  'column-param': { diagram: true, detail: true },
+  'column-param': { sidebar: true, diagram: true, detail: true },
   'column-detail': {},
   'key-name': { diagram: true },
-  'key-value': { diagram: true },
+  'key-value': { sidebar: true, diagram: true },
 };
 
 const STRUCTURAL_CHANGES = {
-  'column-type': { diagram: true, sections: ['keys', 'options'] },
+  'column-type': {
+    sidebar: true,
+    diagram: true,
+    sections: ['keys', 'options'],
+  },
   'column-detail-form': { detail: true },
   'column-flags': {
     diagram: true,
     sections: ['keys', 'options'],
     detail: true,
   },
-  columns: { diagram: true, sections: ['columns', 'keys', 'options'] },
-  keys: { diagram: true, sections: ['keys'] },
+  columns: {
+    sidebar: true,
+    diagram: true,
+    sections: ['columns', 'keys', 'options'],
+  },
+  keys: { sidebar: true, diagram: true, sections: ['keys'] },
   options: { sections: ['options'] },
   'entity-type': { sidebar: true, diagram: true, sections: SECTIONS },
   entity: { sidebar: true, diagram: true, sections: SECTIONS },

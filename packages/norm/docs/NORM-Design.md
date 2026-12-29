@@ -233,6 +233,9 @@ A default is an object holding exactly one form. A JSON value given to
 `date` text has seconds and a zone, `Z` or an offset such as `+05:30`,
 and names a day that exists, so it never reads as local time.
 
+An `expression` must be one that `oql` knows, with its arguments, such as
+`NOW` or `UUID`; SQL text such as `now()` is refused.
+
 A literal default must have the form and type the column's TypeScript
 type takes: `{ "value" }` holding a string on string and `time` columns, a
 number on number columns, `true` or `false` on `boolean`, an object on
@@ -288,22 +291,42 @@ a preview of the files it would write.
 deno run -A jsr:@tundralibs/norm/cli design design.json
 ```
 
+![The designer: schemas, tables and columns on the left, the diagram, and the columns of the selected table](https://raw.githubusercontent.com/TundraSoft/TundraLibs/main/packages/norm/docs/images/designer.png)
+
+- **Tables.** The list on the left is a tree of schemas, tables and
+  columns. Choosing a column opens its table and scrolls to the column's
+  definition. The `+` beside a schema adds a table to it, and the one at
+  the top makes a schema. "Add table" uses the schema of the selected
+  table. A design file knows a schema only by the
+  `dbSchema` of its tables, so a new schema starts with one table.
 - **Diagram.** Cards arrange themselves by their relations until you move
   one; positions are stored in `layout`. Ctrl or Cmd with the wheel zooms,
   the wheel alone pans. The ends of a line show one or many, and a circle
   where a nullable column makes the relation optional. Drag from the
-  handle on a column to another column, or to a card with one primary-key
-  column, to add a foreign key. "Keys only" leaves the other columns out.
+  handle on the column that refers to the column it refers to, or to a
+  card with one primary-key column, to add a foreign key. "Keys only" leaves the other columns out.
 - **Inspector.** Selecting an entity opens it beside the diagram: its
   columns, its keys and relations, and its settings. A column row opens
   for the rest of its fields. Enter in the last column's name adds the
-  next one. The handle moves a row by drag, or with Space and the arrow
-  keys.
+  next one; Enter again without a name, or Escape, takes that one back.
+  The handle moves a row by drag, or with Space and the arrow keys. The
+  order is that of the generated code: no migration moves a column of a
+  table that a database already has, and the page says so.
+- **Problems.** A field that holds a problem says what is wrong under it.
+  "Problems" lists them all, and choosing one goes to its field.
+- **Renames.** Renaming a column or a table that is in the saved file
+  offers to set `renamedFrom`, without which the next
+  [migration](NORM-Migrations.md#renames)
+  plans to drop the old one with its data.
 - **Code and JSON.** Code shows the file of the selected entity, or
   `mod.ts`. JSON shows the design file as text, to edit and apply.
 - **Keys.** Ctrl or Cmd with Z undoes, and with Shift too redoes, the last
   100 changes. With S it saves, and with K it goes to the filter, which
   finds tables and columns.
+
+![A relation whose name is taken, with the problem under its field](https://raw.githubusercontent.com/TundraSoft/TundraLibs/main/packages/norm/docs/images/designer-relations.png)
+
+![The Code view: the file norm generate would write for the selected table](https://raw.githubusercontent.com/TundraSoft/TundraLibs/main/packages/norm/docs/images/designer-code.png)
 
 The file defaults to `./norm.design.json`. A missing or empty file opens
 as an empty design; a missing one is created on the first save, and its

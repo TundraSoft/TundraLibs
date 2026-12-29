@@ -46,6 +46,7 @@ import {
   literalFromText,
   moveColumn,
   moveName,
+  paramToFill,
   parseValues,
   remainingChoices,
   removeColumn,
@@ -58,6 +59,7 @@ import {
   setPrimaryKey,
   typeGroups,
   typeLabel,
+  usesOf,
   valuesText,
 } from './model.js';
 
@@ -268,6 +270,9 @@ export function patchRows(ctx) {
     if (type.textContent !== typeLabel(col)) {
       setOptions(type.closest('.select'), typeOptions(ctx, col), col.use);
     }
+    // The whole of what may not fit.
+    pick('name').title = col.name;
+    type.title = typeLabel(col);
     for (const n of [type, pick('use-native')]) {
       n.setAttribute('aria-label', `${col.name} type`);
     }
@@ -292,8 +297,7 @@ export function patchRows(ctx) {
     const flags = document.getElementById('cd-flags');
     if (flags !== null && row.contains(flags)) {
       patchFlags(ctx, i, flags);
-      document.getElementById('cd-remove')
-        .setAttribute('data-confirm', removeQuestion(col.name));
+      askToRemove(ctx, document.getElementById('cd-remove'), col.name);
     }
   });
 }
@@ -310,6 +314,7 @@ export function openColumn(ctx, name) {
     if (k.startsWith('column:')) ctx.revealed.delete(k);
   }
   for (const i of new Set([was, at(name)])) if (i >= 0) showDetail(ctx, i);
+  ctx.onColumn();
 }
 
 /** Show or hide the details under row `i`, as `ctx.column` says. */
@@ -319,8 +324,10 @@ function showDetail(ctx, i) {
   if (row === null || col === undefined) return;
   const open = col.name === ctx.column;
   row.classList.toggle('is-open', open);
-  document.getElementById(`ed-col-${i}-more`)
-    .setAttribute('aria-expanded', String(open));
+  const more = document.getElementById(`ed-col-${i}-more`);
+  more.setAttribute('aria-expanded', String(open));
+  if (open) more.setAttribute('aria-controls', `ed-col-${i}-detail`);
+  else more.removeAttribute('aria-controls');
   row.querySelector('.nd-col__detail')?.remove();
   if (open) row.append(columnDetail(ctx, live(ctx), i));
 }
@@ -333,13 +340,16 @@ export function rebuildDetail(ctx) {
   keepFocus(old, () => old.replaceWith(columnDetail(ctx, live(ctx), i)));
 }
 
-function appendColumn(ctx) {
+/** Add a column at the end; `run`: Enter in the last one asked for it. */
+function appendColumn(ctx, run = false) {
   const n = live(ctx).columns.length;
   const { design } = addColumn(ctx.design, ctx.entityKey, ctx.catalogue);
   ctx.commit(design, {
     what: 'columns',
     focus: { id: `ed-col-${n}-name`, select: true },
   });
+  // Until the next change, which clears it.
+  ctx.fresh = { run };
 }
 
 function columnRow(ctx, entity, i) {
@@ -368,15 +378,24 @@ function columnRow(ctx, entity, i) {
         what: 'column-name',
         rename: [at + from, at + to],
       });
+      keepColumnData(ctx, i, from, to);
     },
   });
   // After the field's own Enter, which commits the name.
   name.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing || e.repeat) return;
     if (i !== live(ctx).columns.length - 1) return;
-    if (name.value.trim() !== '' && !name.hasAttribute('data-refused')) {
-      appendColumn(ctx);
+    if (ctx.fresh !== undefined) {
+      // Enter once more, with nothing typed, ends the run.
+      if (ctx.fresh.run) ctx.takeBack(`ed-col-${i - 1}-name`);
+    } else if (name.value.trim() !== '' && !name.hasAttribute('data-refused')) {
+      appendColumn(ctx, true);
     }
+  });
+  name.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.isComposing || ctx.fresh === undefined) return;
+    if (i !== live(ctx).columns.length - 1) return;
+    ctx.takeBack(i > 0 ? `ed-col-${i - 1}-name` : 'ed-add-column');
   });
   const row = el(
     'li',
@@ -394,7 +413,10 @@ function columnRow(ctx, entity, i) {
           type: 'button',
           class: 'nd-col__handle',
           id: `${id}-handle`,
-          attrs: { 'data-sortable-handle': true },
+          attrs: {
+            'data-sortable-handle': true,
+            'data-tip': 'Drag to reorder',
+          },
         },
         icon('grip', 14),
       ),
@@ -416,7 +438,10 @@ function columnRow(ctx, entity, i) {
         value: col.use,
         path: `${base}.use`,
         options: typeOptions(ctx, col),
-        onChange: (v) =>
+        onChange: (v) => {
+          // An example stands in for what the type needs: ask for it.
+          const asks = paramToFill(ctx.catalogue, liveColumn(ctx, i), v);
+          if (asks !== undefined) openColumn(ctx, nameNow());
           ctx.commit(
             setColumnType(
               ctx.design,
@@ -425,8 +450,15 @@ function columnRow(ctx, entity, i) {
               v,
               ctx.catalogue,
             ),
-            { what: 'column-type', i, focus: { id: `${id}-use` } },
-          ),
+            {
+              what: 'column-type',
+              i,
+              focus: asks === undefined
+                ? { id: `${id}-use` }
+                : { id: `cd-p-${asks}`, select: true },
+            },
+          );
+        },
       }),
       kindOf(entity) === 'TABLE'
         ? toggle({
@@ -464,7 +496,7 @@ function columnRow(ctx, entity, i) {
           type: 'button',
           class: 'btn btn--ghost btn--sm btn--icon nd-col__more',
           id: `${id}-more`,
-          attrs: { 'aria-expanded': 'false', 'aria-controls': `${id}-detail` },
+          attrs: { 'aria-expanded': 'false' },
           on: {
             click: () =>
               openColumn(
@@ -497,7 +529,7 @@ function columnsSection(ctx, entity) {
         // done with the drop.
         'sortable:change': (e) => {
           const { fromIndex: from, toIndex: to } = e.detail;
-          setTimeout(() =>
+          setTimeout(() => {
             ctx.commit(
               moveColumn(
                 ctx.design,
@@ -506,30 +538,49 @@ function columnsSection(ctx, entity) {
                 to - from,
               ),
               { what: 'columns', focus: { id: `ed-col-${to}-handle` } },
-            ), 0);
+            );
+            sayOrderStays(ctx);
+          }, 0);
         },
       },
     },
     entity.columns.map((_, i) => columnRow(ctx, entity, i)),
   );
+  const count = entity.columns.length;
   return el(
     'div',
-    {},
+    { class: 'nd-cols__pane' },
     el(
       'div',
-      { class: 'nd-col__row nd-cols__head', attrs: { 'aria-hidden': 'true' } },
-      el('span'),
-      el('span', { text: 'Name' }),
-      el('span', { text: 'Type' }),
-      el('span', { text: kindOf(entity) === 'TABLE' ? 'Key' : '' }),
-      el('span', { text: 'Null' }),
+      { class: 'nd-cols__top' },
+      el(
+        'div',
+        { class: 'nd-addbar' },
+        offer('Add column', 'ed-add-column', () => appendColumn(ctx)),
+        el('span', {
+          class: 'nd-addbar__count',
+          text: `${count} column${count === 1 ? '' : 's'}`,
+        }),
+      ),
+      el(
+        'div',
+        {
+          class: 'nd-col__row nd-cols__head',
+          attrs: { 'aria-hidden': 'true' },
+        },
+        el('span'),
+        el('span', { text: 'Name' }),
+        el('span', { text: 'Type' }),
+        el('span', { text: kindOf(entity) === 'TABLE' ? 'Key' : '' }),
+        el('span', { text: 'Null' }),
+      ),
     ),
-    list,
-    el(
-      'div',
-      { class: 'nd-addbar' },
-      offer('Add column', 'ed-add-column', () => appendColumn(ctx)),
-    ),
+    // Only the rows scroll: what is above them stays in reach.
+    el('div', {
+      class: 'nd-cols__scroll',
+      id: 'ed-cols-scroll',
+      attrs: { 'data-dropdown-clip': '' },
+    }, list),
   );
 }
 
@@ -894,11 +945,18 @@ function defaultValue(ctx, i, slot, edit) {
   }
   if (form === 'expression') {
     return pair(
-      text(
-        'expression',
+      field(
         label,
-        (x) => shown(x.expression),
-        (v) => set((c) => (c[slot].expression = v.trim())),
+        `${id}-expression`,
+        suggestInput({
+          id: `${id}-expression`,
+          value: shown(d.expression),
+          read: () => shown(now().expression),
+          ariaLabel: 'Database expressions',
+          path: `${base}.expression`,
+          suggestions: ctx.catalogue.expressions,
+          onCommit: (v) => set((c) => (c[slot].expression = v)),
+        }),
       ),
       text(
         'args',
@@ -941,8 +999,89 @@ function defaultValue(ctx, i, slot, edit) {
   );
 }
 
-const removeQuestion = (name) =>
-  `Remove column ${name} and the keys, indexes and foreign-key pairs that use it?`;
+/** Ask before `node` removes column `name` when more changes with it. */
+function askToRemove(ctx, node, name) {
+  const uses = usesOf(ctx.design, ctx.entityKey, name);
+  if (uses.length === 0) return node.removeAttribute('data-confirm');
+  node.setAttribute(
+    'data-confirm',
+    `Remove column ${name}? It also changes ${
+      new Intl.ListFormat('en').format(uses)
+    }.`,
+  );
+}
+
+/**
+ * Column `from` is now `to`. When the saved file knows it by its old name, a
+ * migration sees a column to drop, data and all, unless `renamedFrom` says
+ * otherwise.
+ */
+function keepColumnData(ctx, i, from, to) {
+  const entity = live(ctx);
+  // By the name in the database: that one stays when the key changes.
+  const saved = ctx.saved?.entities.find((e) => e.name === entity.name);
+  const known = (name) => saved?.columns.some((c) => c.name === name);
+  const id = (name) => `${entity.name}.${name}`;
+  const origin = known(from) ? from : ctx.origins.get(id(from));
+  if (origin === undefined || origin === to) return;
+  // An undo brought that column back: this is another one.
+  if (entity.columns.some((c) => c.name === origin)) return;
+  ctx.origins.set(id(to), origin);
+  if (kindOf(entity) !== 'TABLE' || known(to)) return;
+  if (entity.columns[i].renamedFrom !== undefined) return;
+  ctx.suggest(
+    `If a database has this table, its next migration would drop column ${origin} and its data.`,
+    'Rename it instead',
+    () => {
+      // It may have been renamed again since.
+      const now = ctx.design.entities.find((e) => e.name === entity.name);
+      const column = now?.columns.find((c) =>
+        c.name === to || ctx.origins.get(id(c.name)) === origin
+      );
+      if (column === undefined) return;
+      ctx.commit(
+        editColumn(
+          ctx.design,
+          now.key,
+          column.name,
+          (c) => (c.renamedFrom = origin),
+        ),
+        { what: 'column-flags' },
+      );
+    },
+  );
+}
+
+/** The same for the table's name in the database. */
+function keepTableData(ctx, from) {
+  const key = ctx.entityKey;
+  const known = (ctx.saved?.entities ?? []).some((e) => e.name === from);
+  const { type = 'TABLE', renamedFrom } = live(ctx);
+  if (!known || type !== 'TABLE' || renamedFrom !== undefined) return;
+  ctx.suggest(
+    `If a database has ${from}, its next migration would drop it and its data.`,
+    'Rename it instead',
+    () =>
+      ctx.commit(
+        editEntity(ctx.design, key, (e) => (e.renamedFrom = from)),
+        { what: 'options' },
+      ),
+  );
+}
+
+/**
+ * No migration moves a column. Said once per table, and only for one the
+ * saved file has: a database may have it too.
+ */
+function sayOrderStays(ctx) {
+  const { name, type = 'TABLE' } = live(ctx);
+  if (type !== 'TABLE' || ctx.orderSaid.has(name)) return;
+  if (!ctx.saved?.entities.some((e) => e.name === name)) return;
+  ctx.orderSaid.add(name);
+  ctx.warn(
+    `If a database already has table ${name}, its columns stay in the order they have there. The new order is used in the generated code.`,
+  );
+}
 
 /** Parts of a column that are offered until it has them. */
 const COLUMN_EXTRAS = [
@@ -1019,6 +1158,26 @@ function columnDetail(ctx, entity, i) {
     col[flag] !== undefined ||
     (states[flag].allowed && ctx.revealed.has(`column:${flag}`));
   const last = entity.columns.length - 1;
+  const remove = button('Remove column', {
+    size: 'sm',
+    variant: 'ghost',
+    icon: 'trash',
+    id: 'cd-remove',
+    attrs: { 'data-confirm-label': 'Remove', 'data-confirm-tone': 'danger' },
+    onClick: () => {
+      const name = nameOf(ctx, i);
+      ctx.column = undefined;
+      ctx.commit(removeColumn(ctx.design, ctx.entityKey, name), {
+        what: 'columns',
+        focus: {
+          id: last > 0
+            ? `ed-col-${Math.min(i, last - 1)}-name`
+            : 'ed-add-column',
+        },
+      });
+    },
+  });
+  askToRemove(ctx, remove, col.name);
   return el(
     'div',
     {
@@ -1026,6 +1185,7 @@ function columnDetail(ctx, entity, i) {
       id: `ed-col-${i}-detail`,
       attrs: { role: 'group', 'aria-label': 'Column details' },
     },
+    remove,
     params.some((p) => p.name === 'algorithm')
       ? el('p', {
         class: 'nd-note',
@@ -1056,28 +1216,6 @@ function columnDetail(ctx, entity, i) {
           'ghost',
         )
       ),
-      button('Remove', {
-        size: 'sm',
-        variant: 'ghost',
-        id: 'cd-remove',
-        attrs: {
-          'data-confirm': removeQuestion(col.name),
-          'data-confirm-label': 'Remove',
-          'data-confirm-tone': 'danger',
-        },
-        onClick: () => {
-          const name = nameOf(ctx, i);
-          ctx.column = undefined;
-          ctx.commit(removeColumn(ctx.design, ctx.entityKey, name), {
-            what: 'columns',
-            focus: {
-              id: last > 0
-                ? `ed-col-${Math.min(i, last - 1)}-name`
-                : 'ed-add-column',
-            },
-          });
-        },
-      }),
     ),
   );
 }
@@ -1133,7 +1271,7 @@ function relationBlock(ctx, entity, fk, i) {
   const setPairs = (next, change) =>
     edit((f) => (f.on = Object.fromEntries(next)), change);
   const pairCount = Object.keys(fk.on ?? {}).length;
-  const pick = (k, label, options) =>
+  const pick = (k, label, options, none) =>
     field(
       label,
       `${id}-${k}`,
@@ -1142,7 +1280,7 @@ function relationBlock(ctx, entity, fk, i) {
         size: 'sm',
         value: fk[k] ?? '',
         path: `${base}.${k}`,
-        options: [{ value: '', label: 'Default' }, ...options],
+        options: [{ value: '', label: `Default (${none})` }, ...options],
         onChange: (v) => edit((f) => assign(f, k, v)),
       }),
     );
@@ -1157,6 +1295,9 @@ function relationBlock(ctx, entity, fk, i) {
       onChange: (on) => edit((f) => assign(f, k, on ? true : undefined)),
     });
   const open = `relation:${fk.alias}`;
+  const pairsText = Object.entries(fk.on ?? {}).map(([l, r]) =>
+    `${l} → ${fk.model}.${r}`
+  ).join(', ');
   const more = collapsible(
     {
       id: `${id}-more`,
@@ -1259,7 +1400,7 @@ function relationBlock(ctx, entity, fk, i) {
       ),
     ),
     pair(
-      table ? pick('onUpdate', 'When updated', actions) : null,
+      table ? pick('onUpdate', 'When updated', actions, 'no action') : null,
       pick(
         'reverseCardinality',
         `${entity.key} per ${fk.model}`,
@@ -1267,6 +1408,11 @@ function relationBlock(ctx, entity, fk, i) {
           { value: 'hasOne', label: 'One' },
           { value: 'hasMany', label: 'Many' },
         ],
+        // norm's rule: one when the pairs use the whole primary key.
+        [...(entity.pk ?? [])].sort().join() ===
+            Object.keys(fk.on ?? {}).sort().join()
+          ? 'one'
+          : 'many',
       ),
     ),
     flag(
@@ -1322,9 +1468,8 @@ function relationBlock(ctx, entity, fk, i) {
       }),
       el('span', {
         class: 'nd-item__text',
-        text: Object.entries(fk.on ?? {}).map(([l, r]) =>
-          `${l} → ${fk.model}.${r}`
-        ).join(', '),
+        text: pairsText,
+        title: pairsText,
       }),
       button(`Remove relation ${fk.alias}`, {
         variant: 'ghost',
@@ -1343,7 +1488,7 @@ function relationBlock(ctx, entity, fk, i) {
       }),
     ),
     pair(
-      table ? pick('onDelete', 'When deleted', actions) : null,
+      table ? pick('onDelete', 'When deleted', actions, 'no action') : null,
       field(
         `Name on ${fk.model}`,
         `${id}-reverseAs`,
@@ -1498,7 +1643,7 @@ function keysSection(ctx, entity) {
           ctx.revealed.add(`relation:${alias}`);
           ctx.commit(next, {
             what: 'keys',
-            focus: { id: `ed-fk-${n}-alias`, select: true },
+            focus: { id: `ed-fk-${n}-pair-0-local` },
           });
         },
       }),
@@ -1572,7 +1717,11 @@ function generalSection(ctx, entity) {
           value: entity.name,
           read: read('name'),
           path: `${base}.name`,
-          onCommit: set('name', 'entity-name'),
+          onCommit: (v) => {
+            const from = live(ctx).name;
+            set('name', 'entity-name')(v);
+            if (live(ctx).name !== from) keepTableData(ctx, from);
+          },
         }),
       ),
       kind === 'QUERY' ? null : field(

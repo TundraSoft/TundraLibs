@@ -854,7 +854,7 @@ const TOAST_ICONS = {
 };
 
 /** Show a kit Toast in `#toast-region`, in place of one that says the same. */
-export function toast(message, tone = 'success', ms = 5000) {
+export function toast(message, tone = 'success', ms = 5000, action) {
   const region = document.getElementById('toast-region');
   for (const shown of region?.querySelectorAll('.toast__body') ?? []) {
     if (shown.textContent === message) shown.closest('.toast').remove();
@@ -868,6 +868,13 @@ export function toast(message, tone = 'success', ms = 5000) {
       },
       el('span', { class: 'toast__icon' }, icon(TOAST_ICONS[tone], 13)),
       el('div', { class: 'toast__body', text: message }),
+      action === undefined ? null : el('button', {
+        type: 'button',
+        class: 'toast__action',
+        text: action.label,
+        attrs: { 'data-dismiss': true },
+        on: { click: action.run },
+      }),
       el(
         'button',
         {
