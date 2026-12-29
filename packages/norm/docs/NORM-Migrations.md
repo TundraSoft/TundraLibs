@@ -84,6 +84,13 @@ server-side advisory lock and holds the lock row described in
 [The two locks](#the-two-locks). Do not register a model under either
 name.
 
+A snapshot lists an entity's columns in the order it declares them, and a
+new table is created in that order. The order is not part of the hash, so
+changing it alone makes no migration: a table that exists keeps its own
+order, and columns added to it go last. Only a
+[rebuild](#the-rebuild-engine), when another change
+needs one, creates the table again in the declared order.
+
 Every snapshot carries a 64-bit FNV-1a rollup hash (16 hex chars) over
 its canonical, key-sorted JSON. `rename` hints are excluded from the
 hash, so a hinted snapshot and its steady-state equivalent hash

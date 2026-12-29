@@ -63,9 +63,9 @@ describe('norm.migrations rebuild copy of a renamed column', () => {
         renderPlan(2, dialect, actions).statements
           .filter((s) => s.startsWith('INSERT')),
         [
-          `INSERT INTO ${c('items')} (${c('label')}, ${c('memo')}, ` +
-          `${c('uid')}) SELECT ${c('label')} AS ${c('label')}, ` +
-          `${c('note')} AS ${c('memo')}, ${c('id')} AS ${c('uid')} ` +
+          `INSERT INTO ${c('items')} (${c('label')}, ${c('uid')}, ` +
+          `${c('memo')}) SELECT ${c('label')} AS ${c('label')}, ` +
+          `${c('id')} AS ${c('uid')}, ${c('note')} AS ${c('memo')} ` +
           `FROM ${c('items__pre_migrate')}`,
         ],
         dialect,
