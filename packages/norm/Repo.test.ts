@@ -2791,6 +2791,18 @@ describe('norm.Repo — findAndLock', () => {
     asserts.assertEquals(exec.calls.length, 1);
   });
 
+  it('validates the SELECT before taking SQLite’s whole-database lock', async () => {
+    const { db, exec } = setup('sqlite');
+    await asserts.assertRejects(
+      () =>
+        db.transaction((tx) =>
+          tx.repo('Payouts').findAndLock({ '@noSuchCol': 1 } as never)
+        ),
+      TypeError,
+    );
+    asserts.assertEquals(exec.calls, []);
+  });
+
   it('is typed for tables alone, with a filter and own columns', () => {
     const { db } = setup('postgres');
     const repo = db.repo('Payouts');
@@ -2804,6 +2816,8 @@ describe('norm.Repo — findAndLock', () => {
     const refused = () => [
       // @ts-expect-error the filter is required
       repo.findAndLock(),
+      // @ts-expect-error a relation is not filtered
+      repo.findAndLock({ '@Client.@name': 'Acme' }),
       // @ts-expect-error a relation is not projected
       repo.findAndLock({ '@id': 1 }, { project: { '@Client': true } }),
       // @ts-expect-error nor ordered by
