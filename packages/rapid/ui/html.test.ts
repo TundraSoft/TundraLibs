@@ -55,6 +55,25 @@ describe('rapid.ui.html', () => {
     asserts.assertEquals(render(html`${copy}`), '[object Object]');
   });
 
+  it('Html from another copy of rapid composes, both ways', async () => {
+    // A component library resolved to its own rapid version: same source,
+    // separate module instance (the query string defeats the module cache).
+    const copy = 'other';
+    const other = await import(
+      `./html.ts?copy=${copy}`
+    ) as typeof import('./html.ts');
+    asserts.assertNotStrictEquals(other.html, html);
+    const markup = '<b>&lt;x</b>';
+    asserts.assertEquals(
+      render(html`<p>${other.html`<b>${'<x'}</b>`}</p>`),
+      `<p>${markup}</p>`,
+    );
+    asserts.assertEquals(
+      other.render(other.html`<p>${html`<b>${'<x'}</b>`}</p>`),
+      `<p>${markup}</p>`,
+    );
+  });
+
   it('template() pairs a name with the pure render fn; view is optional to the author', () => {
     const UserList = template<{ names: string[] }>(
       (data) => html`<ul>${data.names.map((n) => html`<li>${n}</li>`)}</ul>`,
