@@ -44,6 +44,10 @@ its guide.
   filters and projections are read straight off the entity declaration.
   There are no generated files and no build step. See
   [Schema definition](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Schema).
+- **Visual schema designer.** Edit entities, columns, relations, indexes,
+  encryption, audit, and temporal options in a local browser UI (`norm design`)
+  and generate typed model files (`norm generate`) from the same JSON design
+  file. See [Design & Schema Designer](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Design).
 - **Cross-runtime.** Deno, Bun, Node.js, and Cloudflare Workers from one
   codebase, with the fetch-only dialects running in the browser as well.
   See [Browser / Worker compatibility](#browser--worker-compatibility).
@@ -116,7 +120,7 @@ barrel forces no unbundlable dependency on you other than `sqlite`.
 | [Asserts](https://github.com/TundraSoft/TundraLibs/blob/main/packages/norm/asserts/mod.ts)       | `@tundralibs/norm/asserts`           | Validate hand-built definitions with the same rules `Entity()` uses.                                             |
 | [Engines](https://github.com/TundraSoft/TundraLibs/blob/main/packages/norm/engines/mod.ts)       | `@tundralibs/norm/engines`           | `registerEngine` / `resolveEngineFactory`, the dialect registry.                                                 |
 | Engine (one per dialect)                                                                         | `@tundralibs/norm/engines/<dialect>` | Side-effect module registering one dialect: `postgres`, `maria`, `sqlite`, `mongo`, `neon`, `turso`, `d1`.       |
-| [CLI](https://github.com/TundraSoft/TundraLibs/blob/main/packages/norm/cli/mod.ts)               | `@tundralibs/norm/cli`               | `norm init`/`upgrade`/`ping`/`generate` — see [CLI](#cli) below.                                                 |
+| [CLI](https://github.com/TundraSoft/TundraLibs/blob/main/packages/norm/cli/mod.ts)               | `@tundralibs/norm/cli`               | `norm init`/`upgrade`/`ping`/`design`/`generate` — see [CLI](#cli) below.                                        |
 
 ## Installation
 
@@ -178,6 +182,21 @@ plus a never-hand-roll checklist, each in a delimited section, so anything
 you write elsewhere in those files survives every future `upgrade`.
 `upgrade` refreshes `norm.agent.md` in full and re-syncs both sections —
 never anything outside them.
+
+### Visual schema designer
+
+Launch the local browser designer against a JSON design file (created on first
+save) and generate typed `Entity()`/`Schema()` files from it:
+
+```bash
+deno run -A jsr:@tundralibs/norm/cli design ./norm.design.json
+deno run -A jsr:@tundralibs/norm/cli generate ./norm.design.json --out ./models
+```
+
+`norm design` binds to `127.0.0.1` with a per-launch token (a local development
+aid, not for deployment) and validates every change against norm's real schema
+builders before saving. See [NORM-Design](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Design#the-designer)
+for the full workflow.
 
 ## Choosing an entry point
 
