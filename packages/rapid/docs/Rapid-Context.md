@@ -302,9 +302,10 @@ app.onFinish(({ ctx, status, durationMs, error }) => {
   the 4xx or 5xx itself.
 
 Hooks start in the order they were registered, in the request's ambient scope.
-They cannot touch the reply: setting one throws, and editing the objects in
-`ctx.response` does not change what is sent. A throw or a rejection is logged
-at `error`. Synchronous work runs before the reply leaves, so keep it short.
+The reply is final: setting one throws. `ctx.response.content` is the object
+being sent, so read it and do not edit it: on a socket an edit reaches the
+client. A throw or a rejection is logged at `error`. Synchronous work runs
+before the reply leaves, so keep it short.
 
 The reply does not wait for a promise a hook returns, but the work is not
 dropped, so **return the promise** instead of starting it and walking away:

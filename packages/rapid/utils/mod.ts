@@ -39,7 +39,6 @@ export {
   signValue,
   verifySignedValue,
 } from './cookies.ts';
-export { detachJSON } from './detachJSON.ts';
 export { djb2 } from './hash.ts';
 export { ifNoneMatch } from './ifNoneMatch.ts';
 export { isThenable } from './isThenable.ts';
