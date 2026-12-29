@@ -1042,6 +1042,9 @@ Guides:
   options, path lists and groups, binders, socket commands.
 - [Migration](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Migration) — moving off the
   removed module system, decorators and jobs.
+- [Full-stack architecture](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-FullStack) — wiring
+  thin rAPId app shells over `@tundralibs/modulator` and `@tundralibs/norm`, and
+  using rAPId's built-in middleware and observability.
 - [Testing](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Testing) — `client()`, `view()`,
   running on Deno, Bun and Node, and what each kind of test should cover.
 - [Configuration reference](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Configuration) — every
