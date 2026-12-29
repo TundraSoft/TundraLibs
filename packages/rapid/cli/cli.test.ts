@@ -1613,6 +1613,8 @@ describe('rapid.cli init scaffold — run as written', () => {
         /^EXPOSE (\d+)$/m.exec(dockerfile)![1],
         /^ {2}port: (\d+)/m.exec(files['configs/Application.yaml']!)![1],
       );
+      // What the image runs.
+      asserts.assert(/\bFILE=(\S+)/.exec(dockerfile)![1]! in files);
       // The app listens on localhost unless this is set.
       asserts.assertStringIncludes(dockerfile, 'APP_HOST=0.0.0.0');
       // Deno would fetch SQLite's library when the container starts.

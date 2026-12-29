@@ -1459,33 +1459,33 @@ export function itemRoutes(app: Application): void {
   }
 }
 
+/**
+ * The base image of each runtime. It starts as root and runs `FILE` as its
+ * user `tundra`, so the packages are installed as that user.
+ */
 const DOCKER: Readonly<
   Record<
     'deno' | 'bun' | 'node',
-    { image: string; user: string; copy: string; install: string; run: string }
+    { image: string; copy: string; install: string; env: string }
   >
 > = {
-  // There is no `denoland/deno:2` tag, so this one is raised by hand.
   deno: {
-    image: 'denoland/deno:2.9.8',
-    user: 'deno',
+    image: 'tundrasoft/deno:2',
     copy: 'deno.json deno.lock*',
     install: 'deno install',
-    run: '"deno", "run", "-A"',
+    env: 'ALLOW_ALL=1 ',
   },
   bun: {
-    image: 'oven/bun:1',
-    user: 'bun',
+    image: 'tundrasoft/bun:1',
     copy: 'package.json bun.lock* .npmrc',
     install: 'bun install',
-    run: '"bun", "run"',
+    env: '',
   },
   node: {
-    image: 'node:24-slim',
-    user: 'node',
+    image: 'tundrasoft/node:24',
     copy: 'package.json package-lock.json* .npmrc',
     install: 'npm install',
-    run: '"node", "--import", "tsx"',
+    env: 'NODE_OPTIONS="--import tsx" ',
   },
 };
 
@@ -1493,12 +1493,11 @@ function addDockerFiles(
   files: Record<string, string>,
   { norm, runtime = 'deno' }: ScaffoldAnswers,
 ): void {
-  const { image, user, copy, install, run } = DOCKER[runtime];
-  const own = `--chown=${user}:${user}`;
+  const { image, copy, install, env } = DOCKER[runtime];
+  const own = '--chown=tundra:tundra';
   files['Dockerfile'] = `FROM ${image}
-WORKDIR /app
-RUN chown ${user}:${user} /app
-USER ${user}
+RUN chown tundra:tundra /app
+USER tundra
 COPY ${own} ${copy} ./
 RUN ${install}
 COPY ${own} . .
@@ -1506,9 +1505,12 @@ ${runtime === 'deno' ? 'RUN deno cache main.ts\n' : ''}${
     // Deno fetches SQLite's library on first use, which may have no network.
     runtime === 'deno' && norm
       ? `RUN deno eval 'await import("$sqlite_deno")'\n`
-      : ''}${norm ? 'RUN mkdir -p data\n' : ''}ENV APP_HOST=0.0.0.0
+      : ''}${
+    norm ? 'RUN mkdir -p data\n' : ''
+  }# The image starts as root, and runs FILE as tundra.
+USER root
+ENV ${env}FILE=main.ts APP_HOST=0.0.0.0
 EXPOSE 3000
-CMD [${run}, "main.ts"]
 `;
   files['.dockerignore'] = `.git
 **/.env

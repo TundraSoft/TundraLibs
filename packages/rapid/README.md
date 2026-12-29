@@ -94,9 +94,11 @@ the routes that serve it (`routes/items.ts`). `main.ts` maps its errors with
 over one `core/`, use `@tundralibs/modulator/cli` instead.
 
 `--docker` writes a `Dockerfile` and a `.dockerignore`, for Deno unless
-`--runtime` names `bun` or `node`. The image runs as the user its base image
-provides. It sets `APP_HOST` to `0.0.0.0`, which `configs/Application.yaml`
-reads as `server.hostname`. Outside the image the app listens on `localhost`.
+`--runtime` names `bun` or `node`. It builds on `tundrasoft/deno`,
+`tundrasoft/bun` or `tundrasoft/node`, which run the app as the user `tundra`
+and start it again if it crashes. It sets `APP_HOST` to `0.0.0.0`, which
+`configs/Application.yaml` reads as `server.hostname`. Outside the image the
+app listens on `localhost`.
 
 Every scaffold also writes the project's AI guide: one entry point,
 `AGENTS.md` (with a checklist of what rapid already provides, for agents
