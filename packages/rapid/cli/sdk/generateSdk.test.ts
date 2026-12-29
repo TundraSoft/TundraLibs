@@ -662,6 +662,17 @@ describe('rapid.cli sdk api version', () => {
     return file;
   }
 
+  /** Node 22's test runner fails a file that prints and then writes files. */
+  async function quietly(work: () => Promise<number>): Promise<number> {
+    const { log } = console;
+    console.log = () => {};
+    try {
+      return await work();
+    } finally {
+      console.log = log;
+    }
+  }
+
   /** Generate with `sdkCommand` or the CLI, and bind the client to the app. */
   async function generate(file: URL, apiVersion?: string) {
     const out = new URL(`${file.href}.${apiVersion ?? 'default'}.sdk/`);
@@ -671,12 +682,14 @@ describe('rapid.cli sdk api version', () => {
         { out: out.pathname, name: 'Demo' },
         () => {},
       )
-      : await cli({
-        _: ['sdk', file.pathname],
-        out: out.pathname,
-        name: 'Demo',
-        'api-version': apiVersion,
-      });
+      : await quietly(() =>
+        cli({
+          _: ['sdk', file.pathname],
+          out: out.pathname,
+          name: 'Demo',
+          'api-version': apiVersion,
+        })
+      );
     asserts.assertEquals(code, 0);
     const { app } = await import(file.href) as { app: Application };
     const mod = await import(new URL('mod.ts', out).href) as {
