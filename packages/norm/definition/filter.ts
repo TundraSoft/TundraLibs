@@ -117,3 +117,20 @@ export type FilterOf<R, Self extends keyof R> = FilterShapeOf<R, Self> extends
     FlattenEntity<FilterShapeOf<R, Self>, '', '@'> & _ShapedJson<R, Self>
   >
   : QueryFilter;
+
+/** Whole-value keys of shaped JSON columns directly on entity `D` (`@col`). */
+type _OwnShapedJson<D> = _ShapedPairs<_LocalShape<D>, '@'> extends
+  infer P extends [string, unknown] ? { [E in P as E[0]]: E[1] }
+  : never;
+
+/**
+ * Typed filter restricted to one entity's own columns (no FK or
+ * reverse-relation keys): OQL's `QueryFilter` over the local shape plus
+ * whole-value keys for shaped JSON columns. Used by methods that operate
+ * on a single table without joins, such as `findAndLock()`.
+ */
+export type OwnFilterOf<D> = _LocalShape<D> extends TableType ? QueryFilter<
+    _LocalShape<D>,
+    FlattenEntity<_LocalShape<D>, '', '@'> & _OwnShapedJson<D>
+  >
+  : QueryFilter;

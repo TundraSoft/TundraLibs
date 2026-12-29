@@ -309,7 +309,9 @@ for (const [i, fx] of FIXTURES.entries()) {
       const add = (db: Db, read: 'find' | 'findAndLock') =>
         db.transaction(async (tx) => {
           const accounts = tx.repo('Accounts');
-          const { data } = await accounts[read]({ '@Id': 1 });
+          const { data } = await (read === 'find'
+            ? accounts.find({ '@Id': 1 })
+            : accounts.findAndLock({ '@Id': 1 }));
           await sleep(10);
           await accounts.update(
             { Balance: data[0]!.Balance + 1 },
@@ -358,7 +360,9 @@ for (const [i, fx] of FIXTURES.entries()) {
               other.transaction(async (tx) => {
                 const accounts = tx.repo('Accounts');
                 try {
-                  await accounts[read]({ '@Id': 1 });
+                  await (read === 'find'
+                    ? accounts.find({ '@Id': 1 })
+                    : accounts.findAndLock({ '@Id': 1 }));
                   decided++;
                 } finally {
                   await bothRead();

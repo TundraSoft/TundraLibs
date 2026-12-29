@@ -3476,7 +3476,12 @@ describe('rapid.Application graceful stop', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let entered!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
     app.post('/up', async (ctx) => {
+      entered();
       await gate; // the parse (and its temp-file write) happens DURING the drain
       const body = (await ctx.payload) as Record<string, unknown>;
       return { content: { got: Object.keys(body) } };
@@ -3488,7 +3493,7 @@ describe('rapid.Application graceful stop', () => {
       method: 'POST',
       body: form,
     });
-    await new Promise((resolve) => setTimeout(resolve, 50)); // reach the handler
+    await reached;
     const stopping = app.stop();
     setTimeout(release, 50);
     try {

@@ -3,7 +3,9 @@
 A cross-runtime API framework for Deno, Bun, Node.js and Cloudflare Workers.
 One application object registers HTTP routes and WebSocket (RPC) commands and
 runs them through a single middleware/context cycle. It is the transport only:
-where business code, scheduled work and events live is the app's own choice.
+where business code, scheduled work and events live is the app's own choice
+(use `@tundralibs/modulator` for a standalone module and typed-event layer, and
+`@tundralibs/cronus` for scheduled jobs).
 Observability is built in: structured logging
 (`@tundralibs/slogger`) is always on with per-request correlation,
 distributed tracing (`@tundralibs/tracer`) and metrics (`@tundralibs/metro-man`)

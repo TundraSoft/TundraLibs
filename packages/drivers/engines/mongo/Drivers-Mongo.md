@@ -10,7 +10,9 @@ scratch; the official driver already handles it (and its own pool).
 
 ## Capabilities
 
-- Wraps the official `mongodb` driver
+- Wraps version 8 of the official `mongodb` driver, which needs Node.js
+  22.24 or later. BSON objects you pass in, such as an `ObjectId`, must
+  come from version 8 too
 - BaseEngine pool is **bypassed** — `MongoClient` manages its own pool
   internally; the driver holds exactly one client
 - TLS / SSL via the `ssl` option, or the connection URI
