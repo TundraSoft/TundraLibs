@@ -438,7 +438,7 @@ jobs:
       - name: Upload coverage to Codecov (deno)
         if: env.CODECOV_TOKEN != ''
         continue-on-error: true
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: lcov/deno.lcov
@@ -447,7 +447,7 @@ jobs:
       - name: Upload coverage to Codecov (bun)
         if: env.CODECOV_TOKEN != ''
         continue-on-error: true
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: lcov/bun.lcov
@@ -456,7 +456,7 @@ jobs:
       - name: Upload coverage to Codecov (node)
         if: env.CODECOV_TOKEN != ''
         continue-on-error: true
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: lcov/node.lcov
