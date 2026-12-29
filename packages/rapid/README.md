@@ -53,14 +53,14 @@ npx jsr add @tundralibs/rapid
 
 ## CLI
 
-| Command                                                                                  | Does                                                                                                                                         |
-| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init [name] [--norm] [--ui] [--with bootstrap\|pico] [--yes]`                           | Scaffold a project (interactive unless `--yes`).                                                                                             |
-| `upgrade [--dir .]`                                                                      | In a rapid project, bump every `@tundralibs/*` dependency and refresh the generated AI guide.                                                |
-| `routes <entry.ts> [--json]`                                                             | List every route: verb, path, version, surface and access.                                                                                   |
-| `health [url] [--path /healthz]`                                                         | Hit a running app's health path (the URL's own, else `/healthz`); exit 0 on 2xx.                                                             |
-| `access <entry.ts> [--fail-on-undeclared] [--json]`                                      | List every route and socket command with its `access` string; undeclared = public. `--fail-on-undeclared` exits 1 for CI.                    |
-| `sdk <entry.ts> [--out ./sdk] [--name ClientName] [--strict-servers] [--api-version v2]` | Write a typed client for the app's HTTP API ([guide](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-OpenAPI#a-typed-client-rapid-sdk)). |
+| Command                                                                                                             | Does                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init [name] [--norm] [--ui] [--with bootstrap\|pico] [--modulator] [--docker] [--runtime deno\|bun\|node] [--yes]` | Scaffold a project (interactive unless `--yes`).                                                                                             |
+| `upgrade [--dir .]`                                                                                                 | In a rapid project, bump every `@tundralibs/*` dependency and refresh the generated AI guide.                                                |
+| `routes <entry.ts> [--json]`                                                                                        | List every route: verb, path, version, surface and access.                                                                                   |
+| `health [url] [--path /healthz]`                                                                                    | Hit a running app's health path (the URL's own, else `/healthz`); exit 0 on 2xx.                                                             |
+| `access <entry.ts> [--fail-on-undeclared] [--json]`                                                                 | List every route and socket command with its `access` string; undeclared = public. `--fail-on-undeclared` exits 1 for CI.                    |
+| `sdk <entry.ts> [--out ./sdk] [--name ClientName] [--strict-servers] [--api-version v2]`                            | Write a typed client for the app's HTTP API ([guide](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-OpenAPI#a-typed-client-rapid-sdk)). |
 
 Every command prints its own usage for `--help` or `-h`. `init` exits 1 when
 stdin closes before it has an answer it needs.
@@ -79,11 +79,20 @@ runtimes' test commands run.
 framework under `public/vendor/`; `--yes` accepts every default
 non-interactively. A `.gitignore` is written; `git init` is left to you.
 
-`--norm` adds a `norm` schema (`models/Users.ts` + `models/mod.ts`) and a
+`--norm` adds a `norm` schema (`models/Users.ts` + `models/mod.ts`), a
+starter `norm.design.json` with `db:design` (`norm design`) and `db:generate`
+(`norm generate`) tasks for NORM's visual schema designer, and a
 dialect-agnostic `db.ts` — the dialect itself is DATA, not code: it lives in
 `configs/Norm.yaml` (every dialect norm supports is shown there, one active
 at a time) next to `configs/Application.yaml`, loaded the same way. `db.ts`
 never changes when you switch dialects.
+
+`--modulator` adds `@tundralibs/modulator` domain modules (`modules/`) wired
+into `main.ts` via `app.mapError()` and `app.onStop(() => modules.idle(...))`
+(for a multi-app workspace sharing one `core/`, use
+`jsr:@tundralibs/modulator/cli init`). `--docker` writes a `Dockerfile` and
+`.dockerignore` (defaulting to Deno; pass `--runtime deno|bun|node` to pick
+another).
 
 Every scaffold also writes the project's AI guide: one entry point,
 `AGENTS.md` (with a checklist of what rapid already provides, for agents

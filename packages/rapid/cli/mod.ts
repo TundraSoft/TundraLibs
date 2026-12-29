@@ -20,12 +20,15 @@ import { sdkCommand } from './commands/sdk.ts';
 
 // One entry per command: `<command> --help` prints its own.
 const USAGE: Record<string, string> = {
-  init: `init [name] [--norm] [--ui] [--with bootstrap|pico] [--yes]
+  init:
+    `init [name] [--norm] [--ui] [--with bootstrap|pico] [--modulator] [--docker] [--runtime deno|bun|node] [--yes]
       scaffold a new project (interactive unless --yes); both deno.json
-      and package.json are always written (no runtime prompt); always
-      writes AGENTS.md + CLAUDE.md (pointers) and rapid.agent.md +
-      rapid-pact.agent.md (the AI guide), plus rapid-ui.agent.md /
-      norm.agent.md when those layers are included`,
+      and package.json are always written (no runtime prompt unless --docker);
+      --norm adds models/, norm.design.json, and db:design/db:generate tasks;
+      --modulator wires @tundralibs/modulator modules + app.mapError();
+      --docker writes Dockerfile + .dockerignore; always writes AGENTS.md +
+      CLAUDE.md (pointers) and rapid.agent.md + rapid-pact.agent.md (the AI
+      guide), plus rapid-ui.agent.md / norm.agent.md when those layers are included`,
   upgrade: `upgrade [--dir .]
       bump @tundralibs/* dependencies to their latest release, and
       refresh the generated .agent.md guide(s) + the AGENTS.md/CLAUDE.md/
@@ -61,6 +64,8 @@ ${Object.values(USAGE).join('\n').replace(/^/gm, '  ')}
 const SWITCHES = [
   'norm',
   'ui',
+  'modulator',
+  'docker',
   'yes',
   'json',
   'fail-on-undeclared',

@@ -28,6 +28,15 @@ export type ScaffoldAnswers = {
    */
   ui?: boolean;
   /**
+   * Wire `@tundralibs/modulator` domain modules (`modules/`) with
+   * `app.mapError()` and `app.onStop(() => modules.idle(...))`.
+   */
+  modulator?: boolean;
+  /** Generate a `Dockerfile` and `.dockerignore`. */
+  docker?: boolean;
+  /** Target runtime for the generated `Dockerfile` (default `'deno'`). */
+  runtime?: 'deno' | 'bun' | 'node';
+  /**
    * A vendor stylesheet filename under `public/vendor/` the core should
    * link BEFORE site.css — set by `init --with <css>` after a successful
    * self-host download (never a CDN link at runtime).
@@ -329,11 +338,11 @@ const DENO_JSON = `{
     "test": "deno test -A",
     "fmt": "deno fmt",
     "lint": "deno lint",
-    "check": "deno check {{checkTargets}}"
+    "check": "deno check {{checkTargets}}"{{normDenoTasks}}
   },
   "imports": {
     "@tundralibs/guardian": "jsr:@tundralibs/guardian@^1",
-    "@tundralibs/rapid": "jsr:@tundralibs/rapid{{rapidSpec}}"{{normDenoImports}}
+    "@tundralibs/rapid": "jsr:@tundralibs/rapid{{rapidSpec}}"{{normDenoImports}}{{modulatorDenoImports}}
   },
   "fmt": {
     "singleQuote": true,
@@ -354,12 +363,12 @@ const PACKAGE_JSON = `{
     "start": "node --import tsx main.ts",
     "routes": "node --import tsx node_modules/@tundralibs/rapid/cli/mod.ts routes main.ts",
     "upgrade": "node --import tsx node_modules/@tundralibs/rapid/cli/mod.ts upgrade",
-    "test": "node --import tsx --test \\"**/*.test.ts\\""
+    "test": "node --import tsx --test \\"**/*.test.ts\\""{{normPackageScripts}}
   },
   "dependencies": {
     "@tundralibs/guardian": "npm:@jsr/tundralibs__guardian@^1",
     "@tundralibs/rapid": "npm:@jsr/tundralibs__rapid{{rapidSpec}}",
-    "tsx": "^4"{{normPackageDeps}}
+    "tsx": "^4"{{normPackageDeps}}{{modulatorPackageDeps}}
   }
 }
 `;
@@ -1246,7 +1255,9 @@ function normScaffoldVars(
   Record<string, string>,
   | 'checkTargets'
   | 'normDenoImports'
+  | 'normDenoTasks'
   | 'normPackageDeps'
+  | 'normPackageScripts'
   | 'normFmtExclude'
   | 'aiNorm'
 > {
@@ -1254,7 +1265,9 @@ function normScaffoldVars(
     return {
       checkTargets: 'main.ts',
       normDenoImports: '',
+      normDenoTasks: '',
       normPackageDeps: '',
+      normPackageScripts: '',
       normFmtExclude: '',
       aiNorm: '',
     };
@@ -1267,15 +1280,193 @@ function normScaffoldVars(
     }",\n    "@tundralibs/utils": "jsr:@tundralibs/utils${
       spec(normVersions?.utils)
     }",\n    "$sqlite_deno": "jsr:@db/sqlite@^0.13.0"`,
+    normDenoTasks:
+      `,\n    "db:design": "deno run -A jsr:@tundralibs/norm/cli design ./norm.design.json",\n    "db:generate": "deno run -A jsr:@tundralibs/norm/cli generate ./norm.design.json --out ./models"`,
     normPackageDeps: `,\n    "@tundralibs/norm": "npm:@jsr/tundralibs__norm${
       spec(normVersions?.norm)
     }",\n    "@tundralibs/utils": "npm:@jsr/tundralibs__utils${
       spec(normVersions?.utils)
     }"`,
+    normPackageScripts:
+      `,\n    "db:design": "npx jsr:@tundralibs/norm/cli design ./norm.design.json",\n    "db:generate": "npx jsr:@tundralibs/norm/cli generate ./norm.design.json --out ./models"`,
     // @tundralibs/norm's text, copied as it is.
     normFmtExclude: '"norm.agent.md", ',
     aiNorm: AI_GUIDE_LINK,
   };
+}
+
+function modulatorScaffoldVars(
+  answers: ScaffoldAnswers,
+  modulatorVersion?: string | null,
+): Pick<
+  Record<string, string>,
+  'modulatorDenoImports' | 'modulatorPackageDeps'
+> {
+  if (answers.modulator !== true) {
+    return { modulatorDenoImports: '', modulatorPackageDeps: '' };
+  }
+  const spec = modulatorVersion == null ? '' : `@^${modulatorVersion}`;
+  return {
+    modulatorDenoImports:
+      `,\n    "@tundralibs/modulator": "jsr:@tundralibs/modulator${spec}"`,
+    modulatorPackageDeps:
+      `,\n    "@tundralibs/modulator": "npm:@jsr/tundralibs__modulator${spec}"`,
+  };
+}
+
+function normDesignJson(name: string): string {
+  const schemaName = name
+    .split(/[^a-zA-Z0-9]+/)
+    .filter(Boolean)
+    .map((part) => part[0]!.toUpperCase() + part.slice(1))
+    .join('') || 'App';
+  return JSON.stringify(
+    {
+      format: 1,
+      name: schemaName,
+      entities: [
+        {
+          key: 'Users',
+          name: 'users',
+          columns: [
+            { name: 'id', use: 'ulid' },
+            { name: 'email', use: 'varchar', length: 255, unique: true },
+            { name: 'name', use: 'varchar', length: 120 },
+          ],
+          pk: ['id'],
+        },
+      ],
+    },
+    null,
+    2,
+  ) + '\n';
+}
+
+function addModulatorFiles(files: Record<string, string>): void {
+  files['modules/AppError.ts'] =
+    `import { ModuleError } from '@tundralibs/modulator';
+
+const CODES = {
+  NOT_FOUND: '\${resource} not found',
+  FORBIDDEN: 'Missing permission: \${permission}',
+  CONFLICT: '\${resource} already exists',
+} as const;
+
+export class AppError extends ModuleError<keyof typeof CODES> {
+  protected static override readonly _codes = CODES;
+}
+`;
+  files['modules/Items.ts'] =
+    `import { BaseModule } from '@tundralibs/modulator';
+import { AppError } from './AppError.ts';
+
+export interface Item {
+  readonly id: string;
+  readonly title: string;
+}
+
+export class Items extends BaseModule<{ created: Item }> {
+  public static readonly module = 'app:Items';
+  public static readonly events = {
+    created: 'Emitted when an item is created',
+  } as const;
+
+  private readonly __items = new Map<string, Item>();
+
+  public list(): Item[] {
+    return [...this.__items.values()];
+  }
+
+  public get(id: string): Item {
+    const item = this.__items.get(id);
+    if (!item) {
+      throw new AppError('NOT_FOUND', { module: this.name, resource: id });
+    }
+    return item;
+  }
+
+  public async create(title: string): Promise<Item> {
+    const item: Item = { id: crypto.randomUUID(), title };
+    this.__items.set(item.id, item);
+    await this._emit('created', item);
+    return item;
+  }
+}
+`;
+  files['modules/mod.ts'] =
+    `import { ModuleManager } from '@tundralibs/modulator';
+import { Items } from './Items.ts';
+
+export const MODULES = [Items] as const;
+
+export const modules = ModuleManager.from(MODULES);
+`;
+  const main = files['main.ts'];
+  if (main !== undefined) {
+    files['main.ts'] = main
+      .replace(
+        "import { Application } from '@tundralibs/rapid';",
+        "import { Application, RapidError } from '@tundralibs/rapid';\n" +
+          "import { AppError } from './modules/AppError.ts';\n" +
+          "import { modules } from './modules/mod.ts';",
+      )
+      .replace(
+        "app.get('/healthz', health());",
+        'app.mapError((error) => {\n' +
+          '  if (!(error instanceof AppError)) return error;\n' +
+          "  if (error.code === 'NOT_FOUND') {\n" +
+          "    return new RapidError('RAPID_NOT_FOUND', { message: error.message });\n" +
+          '  }\n' +
+          "  if (error.code === 'FORBIDDEN') {\n" +
+          "    return new RapidError('RAPID_ACCESS_DENIED', { message: error.message });\n" +
+          '  }\n' +
+          "  return new RapidError('RAPID_CONFLICT', { message: error.message });\n" +
+          '});\n' +
+          'app.onStop(async () => {\n' +
+          '  await modules.idle(5_000);\n' +
+          '});\n\n' +
+          "app.get('/healthz', health());",
+      );
+  }
+}
+
+function addDockerFiles(
+  files: Record<string, string>,
+  runtime: 'deno' | 'bun' | 'node',
+): void {
+  if (runtime === 'deno') {
+    files['Dockerfile'] = `FROM denoland/deno:2.2.4
+WORKDIR /app
+COPY . .
+RUN deno cache main.ts
+EXPOSE 3000
+CMD ["deno", "run", "-A", "main.ts"]
+`;
+  } else if (runtime === 'bun') {
+    files['Dockerfile'] = `FROM oven/bun:1.2
+WORKDIR /app
+COPY package.json .npmrc ./
+RUN bun install
+COPY . .
+EXPOSE 3000
+CMD ["bun", "run", "main.ts"]
+`;
+  } else {
+    files['Dockerfile'] = `FROM node:22-slim
+WORKDIR /app
+COPY package.json .npmrc ./
+RUN npm install
+COPY . .
+EXPOSE 3000
+CMD ["node", "--import", "tsx", "main.ts"]
+`;
+  }
+  files['.dockerignore'] = `.git
+node_modules
+data
+*.log
+.env
+`;
 }
 
 /** The UI scaffold (`init --ui`): three view tiers + a starter page, the
@@ -1376,9 +1567,13 @@ app.get(
 export function scaffold(
   answers: ScaffoldAnswers,
   rapidVersion: string | null,
-  // Only resolved by init.ts when answers.norm — a network fetch neither
-  // caller needs otherwise; scaffold() itself stays a pure function.
-  normVersions?: { norm: string | null; utils: string | null },
+  // Only resolved by init.ts when answers.norm / answers.modulator — a network
+  // fetch neither caller needs otherwise; scaffold() itself stays pure.
+  extraVersions?: {
+    norm?: string | null;
+    utils?: string | null;
+    modulator?: string | null;
+  },
 ): Record<string, string> {
   const vars: Record<string, string> = {
     name: answers.name,
@@ -1386,7 +1581,11 @@ export function scaffold(
     // Unknown (offline, or before the first publish) → no constraint, which
     // both registries read as "latest"; never a made-up floor.
     rapidSpec: rapidVersion === null ? '' : `@^${rapidVersion}`,
-    ...normScaffoldVars(answers, normVersions),
+    ...normScaffoldVars(answers, {
+      norm: extraVersions?.norm ?? null,
+      utils: extraVersions?.utils ?? null,
+    }),
+    ...modulatorScaffoldVars(answers, extraVersions?.modulator ?? null),
     aiCommands: AI_COMMANDS,
   };
   vars.rapidVersionLabel = rapidVersion ?? 'latest';
@@ -1422,8 +1621,15 @@ export function scaffold(
   if (answers.norm) {
     files['models/Users.ts'] = MODEL_SAMPLE;
     files['models/mod.ts'] = MODELS_BARREL;
+    files['norm.design.json'] = normDesignJson(answers.name);
     files['db.ts'] = DB;
     files['configs/Norm.yaml'] = NORM_YAML;
+  }
+  if (answers.modulator === true) {
+    addModulatorFiles(files);
+  }
+  if (answers.docker === true) {
+    addDockerFiles(files, answers.runtime ?? 'deno');
   }
   Object.assign(files, agentFiles);
   // ONE source (AGENTS.md) + two pointers — always written, mirroring how

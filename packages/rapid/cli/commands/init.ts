@@ -12,6 +12,9 @@ import type { ParsedArgs } from '@tundralibs/compat/cli';
 import { latestVersion } from '../latestVersion.ts';
 import { scaffold } from '../templates.ts';
 
+const VALID_RUNTIMES = ['deno', 'bun', 'node'] as const;
+type DockerRuntime = (typeof VALID_RUNTIMES)[number];
+
 const asBool = (v: unknown): boolean | undefined =>
   v === true ? true : v === false ? false : undefined;
 
@@ -159,6 +162,44 @@ export async function initCommand(
     false,
   );
   if (ui === null) return noAnswer();
+  const modulator = await pick(
+    'modulator',
+    'Include @tundralibs/modulator domain modules?',
+    false,
+  );
+  if (modulator === null) return noAnswer();
+  const docker = await pick(
+    'docker',
+    'Include a Dockerfile and .dockerignore?',
+    false,
+  );
+  if (docker === null) return noAnswer();
+  let runtime: DockerRuntime = 'deno';
+  if (args.runtime !== undefined) {
+    const raw = String(args.runtime).toLowerCase() as DockerRuntime;
+    if (!VALID_RUNTIMES.includes(raw)) {
+      console.error(
+        `✗ unknown --runtime '${String(args.runtime)}' (expected ${
+          VALID_RUNTIMES.join('|')
+        })`,
+      );
+      return 1;
+    }
+    runtime = raw;
+  } else if (docker && !yes) {
+    const reply = await answer('Docker runtime (deno|bun|node)', 'deno');
+    if (reply === null) return noAnswer();
+    const raw = (reply.trim().toLowerCase() || 'deno') as DockerRuntime;
+    if (!VALID_RUNTIMES.includes(raw)) {
+      console.error(
+        `✗ unknown Docker runtime '${reply}' (expected ${
+          VALID_RUNTIMES.join('|')
+        })`,
+      );
+      return 1;
+    }
+    runtime = raw;
+  }
   const vendor = await resolveVendorCss(args, ui);
   if (vendor.error !== undefined) {
     console.error(vendor.error);
@@ -171,21 +212,26 @@ export async function initCommand(
   }
 
   // null (offline / unpublished) → the manifest pins no version (= latest).
-  // norm/utils are only ever fetched when --norm — no network cost otherwise.
-  const [rapidVersion, normVersion, utilsVersion] = await Promise.all([
-    resolveVersion('rapid'),
-    norm ? resolveVersion('norm') : Promise.resolve(null),
-    norm ? resolveVersion('utils') : Promise.resolve(null),
-  ]);
+  // norm/utils/modulator are only fetched when selected.
+  const [rapidVersion, normVersion, utilsVersion, modulatorVersion] =
+    await Promise.all([
+      resolveVersion('rapid'),
+      norm ? resolveVersion('norm') : Promise.resolve(null),
+      norm ? resolveVersion('utils') : Promise.resolve(null),
+      modulator ? resolveVersion('modulator') : Promise.resolve(null),
+    ]);
   const files = scaffold(
     {
       name,
       norm,
       ui,
+      modulator,
+      docker,
+      runtime,
       ...(vendor.css !== undefined ? { vendorCss: vendor.css.file } : {}),
     },
     rapidVersion,
-    { norm: normVersion, utils: utilsVersion },
+    { norm: normVersion, utils: utilsVersion, modulator: modulatorVersion },
   );
   if (vendor.css !== undefined) {
     files[`public/vendor/${vendor.css.file}`] = vendor.css.body;

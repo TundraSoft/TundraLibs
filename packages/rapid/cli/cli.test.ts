@@ -849,6 +849,7 @@ const SCAFFOLD_VARIANTS = [
   { name: 'withnorm', norm: true },
   { name: 'withui', norm: false, ui: true },
   { name: 'withpico', norm: false, ui: true, vendorCss: 'pico.min.css' },
+  { name: 'withmod', norm: true, modulator: true, docker: true },
   { name: 'everything', norm: true, ui: true, vendorCss: 'pico.min.css' },
 ];
 
@@ -1299,11 +1300,23 @@ describe('rapid.cli help and missing answers', () => {
   it('init scaffolds what the typed answers chose, an empty line taking the default', async () => {
     const tmp = await makeTempDir({ prefix: 'rapid-init-typed-' });
     try {
-      // Asked in this order: name, norm, ui. Both layers default to no.
+      // Asked in this order: name, norm, ui, modulator, docker (+ runtime if docker).
       for (
-        const { typed, norm, ui } of [
-          { typed: ['one\n', 'y\n', 'n\n'], norm: true, ui: false },
-          { typed: ['two\n', '\n', 'y\n'], norm: false, ui: true },
+        const { typed, norm, ui, modulator, docker } of [
+          {
+            typed: ['one\n', 'y\n', 'n\n', 'y\n', 'n\n'],
+            norm: true,
+            ui: false,
+            modulator: true,
+            docker: false,
+          },
+          {
+            typed: ['two\n', '\n', 'y\n', '\n', 'y\n', 'bun\n'],
+            norm: false,
+            ui: true,
+            modulator: false,
+            docker: true,
+          },
         ]
       ) {
         const code = await withStdin(
@@ -1313,8 +1326,64 @@ describe('rapid.cli help and missing answers', () => {
         asserts.assertEquals(code, 0);
         const root = `${tmp}/${typed[0]!.trim()}`;
         asserts.assertEquals(await pathExists(`${root}/db.ts`), norm);
+        asserts.assertEquals(
+          await pathExists(`${root}/norm.design.json`),
+          norm,
+        );
         asserts.assertEquals(await pathExists(`${root}/views/mod.ts`), ui);
+        asserts.assertEquals(
+          await pathExists(`${root}/modules/mod.ts`),
+          modulator,
+        );
+        asserts.assertEquals(await pathExists(`${root}/Dockerfile`), docker);
       }
+    } finally {
+      await removeDir(tmp, { recursive: true });
+    }
+  });
+
+  it('init --norm --modulator --docker --runtime wires design tasks, modules, and Dockerfile', async () => {
+    const tmp = await makeTempDir({ prefix: 'rapid-init-extras-' });
+    try {
+      asserts.assertEquals(
+        await initCommand(
+          { _: ['badrt'], yes: true, docker: true, runtime: 'ruby' },
+          tmp,
+          pinned,
+          quiet,
+        ),
+        1,
+      );
+      const code = await initCommand(
+        {
+          _: ['combo'],
+          yes: true,
+          norm: true,
+          modulator: true,
+          docker: true,
+          runtime: 'node',
+        },
+        tmp,
+        pinned,
+        quiet,
+      );
+      asserts.assertEquals(code, 0);
+      const root = `${tmp}/combo`;
+      const deno = JSON.parse(await readTextFile(`${root}/deno.json`)) as {
+        tasks: Record<string, string>;
+        imports: Record<string, string>;
+      };
+      asserts.assertStringIncludes(deno.tasks['db:design']!, 'norm/cli design');
+      asserts.assertStringIncludes(
+        deno.tasks['db:generate']!,
+        'norm/cli generate',
+      );
+      asserts.assert('@tundralibs/modulator' in deno.imports);
+      const dockerfile = await readTextFile(`${root}/Dockerfile`);
+      asserts.assertStringIncludes(dockerfile, 'node:22-slim');
+      const main = await readTextFile(`${root}/main.ts`);
+      asserts.assertStringIncludes(main, 'app.mapError(');
+      asserts.assertStringIncludes(main, 'modules.idle(');
     } finally {
       await removeDir(tmp, { recursive: true });
     }
