@@ -12,6 +12,9 @@ import type { ParsedArgs } from '@tundralibs/compat/cli';
 import { latestVersion } from '../latestVersion.ts';
 import { scaffold } from '../templates.ts';
 
+const VALID_RUNTIMES = ['deno', 'bun', 'node'] as const;
+type DockerRuntime = (typeof VALID_RUNTIMES)[number];
+
 const asBool = (v: unknown): boolean | undefined =>
   v === true ? true : v === false ? false : undefined;
 
@@ -44,7 +47,7 @@ const ask = async (q: string, def: boolean): Promise<boolean | null> => {
 
 const noAnswer = (): number => {
   console.error(
-    '✗ stdin is closed with a question unanswered. Pass --yes for the defaults, or give the name, --norm and --ui',
+    '✗ stdin is closed with a question unanswered. Pass --yes for the defaults, or give the name, --norm, --ui, --modulator and --docker',
   );
   return 1;
 };
@@ -159,6 +162,37 @@ export async function initCommand(
     false,
   );
   if (ui === null) return noAnswer();
+  const modulator = await pick(
+    'modulator',
+    'Include @tundralibs/modulator domain modules?',
+    false,
+  );
+  if (modulator === null) return noAnswer();
+  const docker = await pick(
+    'docker',
+    'Include a Dockerfile and .dockerignore?',
+    false,
+  );
+  if (docker === null) return noAnswer();
+  if (args.runtime !== undefined && !docker) {
+    console.error('✗ --runtime needs --docker');
+    return 1;
+  }
+  let runtime: DockerRuntime = 'deno';
+  if (docker && (args.runtime !== undefined || !yes)) {
+    const reply = args.runtime ??
+      await answer('Docker runtime (deno|bun|node)', runtime);
+    if (reply === null) return noAnswer();
+    runtime = (String(reply).trim().toLowerCase() || runtime) as DockerRuntime;
+    if (!VALID_RUNTIMES.includes(runtime)) {
+      console.error(
+        `✗ unknown --runtime '${runtime}' (expected ${
+          VALID_RUNTIMES.join('|')
+        })`,
+      );
+      return 1;
+    }
+  }
   const vendor = await resolveVendorCss(args, ui);
   if (vendor.error !== undefined) {
     console.error(vendor.error);
@@ -171,21 +205,26 @@ export async function initCommand(
   }
 
   // null (offline / unpublished) → the manifest pins no version (= latest).
-  // norm/utils are only ever fetched when --norm — no network cost otherwise.
-  const [rapidVersion, normVersion, utilsVersion] = await Promise.all([
-    resolveVersion('rapid'),
-    norm ? resolveVersion('norm') : Promise.resolve(null),
-    norm ? resolveVersion('utils') : Promise.resolve(null),
-  ]);
+  // norm/utils/modulator are only fetched when selected.
+  const [rapidVersion, normVersion, utilsVersion, modulatorVersion] =
+    await Promise.all([
+      resolveVersion('rapid'),
+      norm ? resolveVersion('norm') : Promise.resolve(null),
+      norm ? resolveVersion('utils') : Promise.resolve(null),
+      modulator ? resolveVersion('modulator') : Promise.resolve(null),
+    ]);
   const files = scaffold(
     {
       name,
       norm,
       ui,
+      modulator,
+      docker,
+      runtime,
       ...(vendor.css !== undefined ? { vendorCss: vendor.css.file } : {}),
     },
     rapidVersion,
-    { norm: normVersion, utils: utilsVersion },
+    { norm: normVersion, utils: utilsVersion, modulator: modulatorVersion },
   );
   if (vendor.css !== undefined) {
     files[`public/vendor/${vendor.css.file}`] = vendor.css.body;
