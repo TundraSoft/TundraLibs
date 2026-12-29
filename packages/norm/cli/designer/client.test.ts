@@ -15,8 +15,8 @@ describe('client modules', () => {
     const diagram = await import('./client/diagram.js');
     asserts.assertEquals(typeof app.start, 'function');
     asserts.assertEquals(typeof kit.select, 'function');
-    asserts.assertEquals(typeof editor.renderEditor, 'function');
-    asserts.assertEquals(typeof diagram.renderDiagram, 'function');
+    asserts.assertEquals(typeof editor.renderInspector, 'function');
+    asserts.assertEquals(typeof diagram.createDiagram, 'function');
   });
 });
 
@@ -63,8 +63,10 @@ describe('client: settleFields before an action', () => {
     asserts.assertEquals(kit.settleFields(field), false);
     asserts.assertEquals(field.value, 'Orders');
     asserts.assert(field.hasAttribute('aria-invalid'));
+    seen.length = 0;
     asserts.assertEquals(kit.settleFields(undefined), false);
     asserts.assertEquals(field.focused, 1);
+    asserts.assertEquals(seen, ['Orders'], 'the reason is given again');
     asserts.assertEquals(model.key, 'account');
     // Fixed: the next action runs.
     field.value = 'Invoices';

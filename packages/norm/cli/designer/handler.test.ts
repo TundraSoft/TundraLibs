@@ -196,6 +196,7 @@ describe('createDesignerHandler', () => {
       );
       const body = await (await call('GET', '/api/design')).json();
       asserts.assertEquals(body.design, EMPTY_DESIGN);
+      asserts.assertEquals(body.file, 'norm.design.json');
       asserts.assertNotEquals(body.etag, 'missing');
     });
   });

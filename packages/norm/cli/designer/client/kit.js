@@ -79,10 +79,33 @@ export function button(label, opts = {}) {
   );
 }
 
+/** The native options of a `select()`; those naming the same `group` in a
+ * row share an `<optgroup>`. */
+function nativeOptions(options, value) {
+  const out = [];
+  let group;
+  for (const o of options) {
+    const node = el('option', {
+      value: o.value,
+      selected: o.value === value,
+      text: o.label,
+    });
+    if (o.group === undefined) out.push(node);
+    else {
+      if (group?.label !== o.group) {
+        group = el('optgroup', { label: o.group });
+        out.push(group);
+      }
+      group.append(node);
+    }
+  }
+  return out;
+}
+
 /**
  * A kit Select (`components/select`): a native `<select>` carrying the
  * value and the combobox UI the kit's script keeps in step with it.
- * `onChange(value)` runs on a pick.
+ * `options`: `{ value, label, group? }`. `onChange(value)` runs on a pick.
  */
 export function select(opts) {
   const { id, options } = opts;
@@ -109,13 +132,7 @@ export function select(opts) {
         text: opts.placeholder,
       })
       : null,
-    options.map((o) =>
-      el('option', {
-        value: o.value,
-        selected: o.value === value,
-        text: o.label,
-      })
-    ),
+    nativeOptions(options, value),
   );
   const placeholder = opts.placeholder;
   const text = picked?.label ?? placeholder ?? '';
@@ -201,7 +218,16 @@ export function select(opts) {
       id: `${id}-listbox`,
       attrs: { role: 'listbox' },
     },
-    options.map((o, i) => optionRow(o, i)),
+    options.flatMap((o, i) => [
+      o.group !== undefined && o.group !== options[i - 1]?.group
+        ? el('div', {
+          class: 'combobox__group',
+          text: o.group,
+          attrs: { role: 'presentation' },
+        })
+        : null,
+      optionRow(o, i),
+    ]),
     el(
       'div',
       { class: 'combobox__hints' },
@@ -273,15 +299,30 @@ export function suggestInput(opts) {
       'data-path': opts.path,
     },
   });
+  // The kit puts back a text that is neither its value nor its new one, on
+  // the press that leaves the field, before focus moves. Naming the typed
+  // text as the new one keeps it for the commit that follows.
+  const twin = el('input', {
+    type: 'hidden',
+    value: '',
+    attrs: { 'data-combobox-new': true },
+  });
+  const keep = () => (twin.value = input.value.trim());
   const commit = () => {
+    TYPED.delete(input);
     if (!input.isConnected || input.value.trim() === opts.read()) return;
     opts.onCommit(input.value.trim());
+    keep();
   };
-  REPORTERS.set(input, commit);
+  FIELDS.set(input, { report: commit, read: opts.read });
+  input.addEventListener('input', () => {
+    TYPED.add(input);
+    setTimeout(keep, 0);
+  });
   const root = el(
     'div',
     {
-      class: 'combobox',
+      class: 'combobox combobox--sm',
       attrs: { 'data-combobox': true, 'data-combobox-creatable': true },
       on: {
         'combobox:pick': () => setTimeout(commit, 0),
@@ -302,11 +343,7 @@ export function suggestInput(opts) {
           value: input.value,
           attrs: { 'data-combobox-value': true },
         }),
-        el('input', {
-          type: 'hidden',
-          value: '',
-          attrs: { 'data-combobox-new': true },
-        }),
+        twin,
         input,
         el('span', { class: 'combobox__caret' }, icon('chevronDown', 15)),
       ),
@@ -368,18 +405,30 @@ export function suggestInput(opts) {
   return root;
 }
 
-/** A kit Switch. `onChange(checked)` runs on a toggle. */
+/** A kit Switch, with an optional `hint` under its label. `onChange(checked)`
+ * runs on a toggle. */
 export function switchControl(opts) {
+  const { id, hint } = opts;
+  const label = el('span', {
+    class: 'switch__label',
+    id: `${id}-text`,
+    text: opts.label,
+  });
   return el(
     'label',
-    { class: 'switch', attrs: { title: opts.reason } },
+    { class: 'switch switch--sm' },
     el('input', {
       type: 'checkbox',
       class: 'switch__input',
-      id: opts.id,
+      id,
       checked: opts.checked === true,
       disabled: opts.disabled,
-      attrs: { 'data-path': opts.path },
+      attrs: {
+        role: 'switch',
+        'aria-labelledby': `${id}-text`,
+        'aria-describedby': hint ? `${id}-switch-hint` : undefined,
+        'data-path': opts.path,
+      },
       on: { change: (e) => opts.onChange(e.target.checked) },
     }),
     el(
@@ -387,35 +436,184 @@ export function switchControl(opts) {
       { class: 'switch__track' },
       el('span', { class: 'switch__thumb' }),
     ),
+    hint
+      ? el(
+        'span',
+        { class: 'switch__text' },
+        label,
+        el('span', {
+          class: 'switch__hint',
+          id: `${id}-switch-hint`,
+          text: hint,
+        }),
+      )
+      : label,
+  );
+}
+
+/** A kit Toggle: a small button that is pressed or not. `onChange(pressed)`
+ * runs on a press; the caller sets `aria-pressed` to what became of it. */
+export function toggle(opts) {
+  return el(
+    'button',
+    {
+      type: 'button',
+      class: `toggle toggle--sm ${opts.class ?? ''}`,
+      id: opts.id,
+      attrs: {
+        'aria-pressed': String(opts.pressed === true),
+        'aria-label': opts.label,
+        'data-tip': opts.tip,
+        'data-path': opts.path,
+      },
+      on: {
+        click: (e) =>
+          opts.onChange(
+            e.currentTarget.getAttribute('aria-pressed') !== 'true',
+          ),
+      },
+    },
+    opts.icon
+      ? el(
+        'span',
+        { class: 'toggle__icon', attrs: { 'aria-hidden': 'true' } },
+        icon(opts.icon, 14),
+      )
+      : el('span', { attrs: { 'aria-hidden': 'true' }, text: opts.text }),
+  );
+}
+
+/** A kit Dropdown menu behind an icon button. `items`: `{ id, label, icon,
+ * danger, attrs, onClick }`. */
+export function menu(opts) {
+  const { id } = opts;
+  return el(
+    'div',
+    { class: 'dropdown', id },
     el(
-      'span',
-      { class: 'switch__text' },
-      el('span', { class: 'switch__label', text: opts.label }),
-      opts.hint ? el('span', { class: 'switch__hint', text: opts.hint }) : null,
+      'button',
+      {
+        type: 'button',
+        class: 'dropdown__trigger btn btn--ghost btn--sm btn--icon',
+        id: `${id}-trigger`,
+        attrs: {
+          'data-toggle': `#${id}-panel`,
+          'aria-expanded': 'false',
+          'aria-controls': `${id}-panel`,
+          'aria-haspopup': 'menu',
+          'data-tip': opts.label,
+        },
+      },
+      icon(opts.icon, 16),
+      el('span', { class: 'sr-only', text: opts.label }),
+    ),
+    el(
+      'div',
+      {
+        class: 'dropdown__panel dropdown__panel--end',
+        id: `${id}-panel`,
+        hidden: true,
+        attrs: { 'data-toggle-panel': true, 'data-dropdown-focus-first': true },
+      },
+      el(
+        'div',
+        {
+          class: 'dropdown__body',
+          attrs: { role: 'menu', 'aria-label': opts.label },
+        },
+        el(
+          'ul',
+          { class: 'menu__list menu__list--sm', attrs: { role: 'none' } },
+          opts.items.map((item) =>
+            el(
+              'li',
+              { attrs: { role: 'none' } },
+              el(
+                'button',
+                {
+                  type: 'button',
+                  class: `menu__link${
+                    item.danger ? ' menu__link--danger' : ''
+                  }`,
+                  id: item.id,
+                  attrs: { role: 'menuitem', ...item.attrs },
+                  on: { click: item.onClick },
+                },
+                el('span', { class: 'menu__icon' }, icon(item.icon, 16)),
+                el('span', { class: 'menu__link-label', text: item.label }),
+              ),
+            )
+          ),
+        ),
+      ),
     ),
   );
 }
 
-/** Each field's report of its text (see `commitOnLeave`). */
-const REPORTERS = new WeakMap();
+/** A kit Collapsible. `meta` is a short text beside the title. */
+export function collapsible(opts, ...content) {
+  return el(
+    'details',
+    { class: 'collapsible nd-fold', id: opts.id, open: opts.open },
+    el(
+      'summary',
+      { class: 'collapsible__trigger' },
+      el('h3', { class: 'collapsible__heading', text: opts.title }),
+      opts.meta
+        ? el('span', { class: 'collapsible__meta', text: opts.meta })
+        : null,
+      el(
+        'span',
+        { class: 'collapsible__icon', attrs: { 'aria-hidden': 'true' } },
+        icon('chevronDown', 14),
+      ),
+    ),
+    el(
+      'div',
+      { class: 'collapsible__panel', id: `${opts.id}-panel` },
+      el('div', { class: 'collapsible__inner' }, content),
+    ),
+  );
+}
+
+/** Each text field of the design: `report` its text (see `commitOnLeave`),
+ * and `read` the design's value as text. */
+const FIELDS = new WeakMap();
+/** Fields typed into since they last reported. */
+const TYPED = new WeakSet();
 /** Fields whose text was refused and is still shown. */
 const REFUSED = new Set();
+
+/**
+ * Whether undo belongs to the text in `node`, not to the design: a field
+ * of the design holding text it has not committed, or any other text
+ * field that is not empty.
+ */
+export function hasOwnUndo(node) {
+  if (!node?.matches?.(TEXTUAL)) return false;
+  const field = FIELDS.get(node);
+  return field === undefined ? node.value !== '' : node.value !== field.read();
+}
 
 /**
  * Commit the focused field's text, so an action that reads the design
  * (save, export, preview, another entity, the leave-page check) never
  * misses typing that has not left its field. False when a field holds
- * refused text: it keeps its text and error and takes focus, and the
- * action must stop.
+ * refused text: it keeps its text, says why again and takes focus, and
+ * the action must stop.
  */
 export function settleFields(active = globalThis.document?.activeElement) {
-  REPORTERS.get(active)?.();
+  FIELDS.get(active)?.report();
   for (const node of REFUSED) {
     if (!node.isConnected) {
       REFUSED.delete(node);
       continue;
     }
-    if (node !== active) node.focus({ preventScroll: false });
+    if (node !== active) {
+      FIELDS.get(node).report();
+      if (!REFUSED.has(node)) continue;
+      node.focus({ preventScroll: false });
+    }
     return false;
   }
   return true;
@@ -446,15 +644,18 @@ export function commitOnLeave(node, read, onCommit) {
     // A control a rebuild took away hands its text to its replacement.
     if (!node.isConnected) return;
     if (node.value === read()) {
+      TYPED.delete(node);
       if (node.hasAttribute('data-refused')) refused(false);
       return;
     }
     if (onCommit(node.value) === false) return refused(true);
+    TYPED.delete(node);
     refused(false);
     const now = read();
     if (node.value !== now) node.value = now;
   };
-  REPORTERS.set(node, report);
+  FIELDS.set(node, { report, read });
+  node.addEventListener('input', () => TYPED.add(node));
   node.addEventListener('blur', report);
   node.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;
@@ -558,29 +759,6 @@ export function segmented(opts) {
 export const badge = (text, tone = 'neutral') =>
   el('span', { class: `badge badge--sm badge--${tone}`, text });
 
-/** A kit Card with a title and a body. */
-export function card(title, body, actions) {
-  return el(
-    'section',
-    { class: 'card nd-card' },
-    el(
-      'div',
-      { class: 'card__content' },
-      el(
-        'div',
-        { class: 'card__header' },
-        el(
-          'div',
-          { class: 'card__heading' },
-          el('h3', { class: 'card__title', text: title }),
-        ),
-        actions ? el('div', { class: 'cluster' }, actions) : null,
-      ),
-      el('div', { class: 'card__body' }, body),
-    ),
-  );
-}
-
 /** A kit CodeBlock (`components/code`) with copy and highlighting. */
 export function codeBlock(title, text, lang) {
   const lines = text.replace(/\n$/, '').split('\n');
@@ -603,16 +781,33 @@ export function codeBlock(title, text, lang) {
             attrs: {
               'data-copy': text,
               'data-copy-announce': 'Copied',
-              'aria-label': `Copy ${title}`,
+              'data-label-failed': 'Could not copy.',
+              'data-tip': `Copy ${title}`,
             },
           },
           el(
             'span',
             { class: 'btn__copy-icon', attrs: { 'aria-hidden': 'true' } },
             el('span', { class: 'btn__copy-glyph' }, icon('copy', 15)),
-            icon('check', 15),
+            svg(
+              'svg',
+              {
+                class: 'btn__tick',
+                width: 15,
+                height: 15,
+                viewBox: '0 0 24 24',
+                fill: 'none',
+                stroke: 'currentColor',
+                'stroke-width': 2.4,
+                'stroke-linecap': 'round',
+                'stroke-linejoin': 'round',
+                'aria-hidden': 'true',
+              },
+              svg('polyline', { points: '20 6 9 17 4 12', pathLength: 1 }),
+            ),
+            el('span', { class: 'btn__copy-cross' }, icon('x', 15)),
           ),
-          el('span', { class: 'sr-only', text: 'Copy code' }),
+          el('span', { class: 'sr-only', text: `Copy ${title}` }),
         ),
       ),
     ),
@@ -639,15 +834,27 @@ export function codeBlock(title, text, lang) {
   );
 }
 
-/** Show a kit Toast in `#toast-region`. */
-export function toast(message, variant = 'success', ms = 5000) {
-  document.getElementById('toast-region')?.append(
+const TOAST_ICONS = {
+  success: 'check',
+  info: 'info',
+  warning: 'warning',
+  danger: 'xCircle',
+};
+
+/** Show a kit Toast in `#toast-region`, in place of one that says the same. */
+export function toast(message, tone = 'success', ms = 5000) {
+  const region = document.getElementById('toast-region');
+  for (const shown of region?.querySelectorAll('.toast__body') ?? []) {
+    if (shown.textContent === message) shown.closest('.toast').remove();
+  }
+  region?.append(
     el(
       'div',
       {
-        class: `toast toast--${variant}`,
+        class: `toast toast--${tone}`,
         attrs: { 'data-dismissible': true, 'data-toast-autodismiss': ms },
       },
+      el('span', { class: 'toast__icon' }, icon(TOAST_ICONS[tone], 13)),
       el('div', { class: 'toast__body', text: message }),
       el(
         'button',
@@ -663,14 +870,16 @@ export function toast(message, variant = 'success', ms = 5000) {
 }
 
 /** A kit Empty state. */
-export function empty(title, text, actions) {
+export function empty(title, text, ...actions) {
   return el(
     'div',
     { class: 'empty' },
     el('span', { class: 'empty__icon' }, icon('table', 21)),
-    el('span', { class: 'empty__title', text: title }),
+    el('h2', { class: 'empty__title', text: title }),
     el('span', { class: 'empty__text', text }),
-    actions ? el('span', { class: 'empty__actions' }, actions) : null,
+    actions.length > 0
+      ? el('span', { class: 'empty__actions' }, actions)
+      : null,
   );
 }
 
@@ -698,13 +907,7 @@ export function setOptions(root, options, value) {
     ...(placeholder && !options.some((o) => o.value === value)
       ? [placeholder]
       : []),
-    ...options.map((o) =>
-      el('option', {
-        value: o.value,
-        selected: o.value === value,
-        text: o.label,
-      })
-    ),
+    ...nativeOptions(options, value),
   );
   native.value = value;
   native.dispatchEvent(new Event('select:refresh', { bubbles: true }));
@@ -726,9 +929,10 @@ const TEXTUAL =
 /**
  * Run `change`, which replaces `scope` or what is inside it, and hand the
  * control that had focus in `scope` to its replacement (the control with
- * the same id): with the text typed into it, the caret, and its list open
- * again if it was open. Every control has an id from its place in the
- * design (entity, section, item, field), so a replacement is always found.
+ * the same id): with the text typed into it (text it had committed gives
+ * way to the design's), the caret, and its list open again if it was open.
+ * Every control has an id from its place in the design (entity, section,
+ * item, field), so a replacement is always found.
  */
 export function keepFocus(scope, change) {
   const active = document.activeElement;
@@ -738,10 +942,12 @@ export function keepFocus(scope, change) {
     change();
     return;
   }
-  const open = active.closest('[data-combobox].combobox--open')
+  const open = active.closest('[data-combobox].is-open')
     ?.querySelector('[role="combobox"]')?.id;
   const id = open || active.id;
-  const text = active.matches(TEXTUAL) ? active.value : undefined;
+  const typed = active.matches(TEXTUAL) &&
+    (!FIELDS.has(active) || TYPED.has(active));
+  const text = typed ? active.value : undefined;
   let caret;
   try {
     caret = [active.selectionStart, active.selectionEnd];
@@ -751,7 +957,10 @@ export function keepFocus(scope, change) {
   change();
   const node = id ? document.getElementById(id) : null;
   if (node === null) return;
-  if (!open && text !== undefined && node.value !== text) node.value = text;
+  if (!open && typed) {
+    if (node.value !== text) node.value = text;
+    TYPED.add(node);
+  }
   node.focus({ preventScroll: true });
   if (open) node.click();
   else if (caret?.[0] != null) {

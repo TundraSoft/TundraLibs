@@ -1,7 +1,7 @@
 /**
  * @fileoverview Tests for {@link loadUiKit}: a failed fetch, a non-200 and
  * a hash mismatch all stop with the network-access message; matching
- * files load; the pins name 0.40.0 on jsDelivr.
+ * files load; the pins name 0.41.0 on jsDelivr.
  * @module
  */
 import * as asserts from '@std/asserts';
@@ -12,8 +12,8 @@ import { FAKE_BODIES, fakeFetch, fakePins } from './test-fixtures/fakeKit.ts';
 const MESSAGE = 'the designer needs network access to load the UI kit';
 
 describe('loadUiKit', () => {
-  it('pins ui.css, ui.js and icons.svg of 0.40.0 on jsDelivr by sha384', () => {
-    asserts.assertEquals(UI_KIT_VERSION, '0.40.0');
+  it('pins ui.css, ui.js and icons.svg of 0.41.0 on jsDelivr by sha384', () => {
+    asserts.assertEquals(UI_KIT_VERSION, '0.41.0');
     asserts.assertEquals(UI_KIT_FILES.map((f) => f.file), [
       'ui.css',
       'ui.js',
@@ -22,7 +22,7 @@ describe('loadUiKit', () => {
     for (const f of UI_KIT_FILES) {
       asserts.assertEquals(
         f.url,
-        `https://cdn.jsdelivr.net/npm/@tundralibs/ui@0.40.0/dist/${f.file}`,
+        `https://cdn.jsdelivr.net/npm/@tundralibs/ui@0.41.0/dist/${f.file}`,
       );
       asserts.assertMatch(f.integrity, /^sha384-[A-Za-z0-9+/]{64}$/);
     }

@@ -6,9 +6,6 @@
 /** The sidebar group of entities without a database schema. */
 export const DEFAULT_GROUP = '';
 
-/** Diagram card geometry, shared with the diagram so layout and drawing agree. */
-export const CARD = { width: 240, header: 44, row: 22, gapX: 60, gapY: 40 };
-
 /** The keys each entity kind may hold besides the common ones. */
 const KIND_KEYS = {
   TABLE: [
@@ -225,6 +222,14 @@ export function addColumn(design, key, catalogue) {
 export function moveColumn(design, key, name, delta) {
   return editEntity(design, key, (e) => {
     move(e.columns, e.columns.findIndex((c) => c.name === name), delta);
+  });
+}
+
+/** Put column `name` of table `key` in its primary key (last), or out of it. */
+export function setPrimaryKey(design, key, name, on) {
+  return editEntity(design, key, (e) => {
+    const pk = Array.isArray(e.pk) ? e.pk : [];
+    e.pk = on ? appendName(pk, name) : pk.filter((n) => n !== name);
   });
 }
 
@@ -446,6 +451,104 @@ export function flagStates(catalogue, column, kind) {
 }
 
 /**
+ * How the page names and explains the flags. `help(column)` is one plain
+ * sentence; `mark` is the kit icon a column row shows while it is set.
+ */
+export const FLAGS = {
+  nullable: { label: 'Nullable' },
+  encrypt: {
+    label: 'Encrypt',
+    help: () =>
+      'Stored encrypted, read back as normal. It cannot be filtered without a search column.',
+    mark: 'lock',
+  },
+  hash: {
+    label: 'Search column',
+    help: (name) =>
+      `Adds ${name}_hash, so the encrypted value can still be found by an exact match.`,
+    mark: 'search',
+  },
+  insertOnly: {
+    label: 'Insert only',
+    help: () => 'Set once, on insert. Updates refuse it.',
+    mark: 'edit',
+  },
+  hidden: {
+    label: 'Hidden',
+    help: () => 'Left out of reads unless a query names it.',
+    mark: 'eyeOff',
+  },
+  unfilterable: {
+    label: 'Unfilterable',
+    help: () => 'Refused in filters and in ordering.',
+    mark: 'filter',
+  },
+  default: { label: 'Default', mark: 'star' },
+  defaultOnUpdate: { label: 'Update default', mark: 'refresh' },
+  guard: { label: 'Guard', mark: 'shield' },
+  beforeWrite: { label: 'Before write', mark: 'code' },
+  afterRead: { label: 'After read', mark: 'code' },
+  comment: { label: 'Comment', mark: 'quote' },
+  renamedFrom: { label: 'Renamed from', mark: 'tag' },
+};
+
+/**
+ * The marks of `column`'s row, `{ icon, label }`: its relations, then each
+ * flag set that the row has no control for, in the catalogue's order.
+ */
+export const columnMarks = (catalogue, entity, column) => [
+  ...(entity.fk ?? []).filter((fk) => column.name in (fk.on ?? {})).map(
+    (fk) => ({ icon: 'link', label: `Relation to ${fk.model}` }),
+  ),
+  ...catalogue.flags
+    .filter((f) => column[f.name] !== undefined && FLAGS[f.name]?.mark)
+    .map((f) => ({ icon: FLAGS[f.name].mark, label: FLAGS[f.name].label })),
+];
+
+/** A column's type as one word: `varchar(255)`, `decimal(12,2)`, `enum(a, b)`. */
+export function typeLabel(column) {
+  const args = [column.length, column.size, column.precision, column.scale]
+    .filter((v) => typeof v === 'number');
+  const inside = args.length > 0
+    ? args.join(',')
+    : valuesText(column.values) || column.algorithm || column.source;
+  return inside ? `${column.use}(${inside})` : column.use;
+}
+
+/** The type picker's groups: `{ label, names }`, every factory once. */
+export function typeGroups(catalogue) {
+  const groups = new Map();
+  for (const f of catalogue.factories) {
+    const label = f.params.some((p) => p.name === 'algorithm')
+      ? 'Digest only, cannot be read back'
+      : f.params.some((p) => p.kind === 'column')
+      ? 'Computed, never stored'
+      : f.presetDefault === true
+      ? 'Generated ids'
+      : TYPE_GROUPS[f.valueKind] ?? 'Other';
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(f.name);
+  }
+  return [...groups].map(([label, names]) => ({ label, names }));
+}
+
+const TYPE_GROUPS = {
+  string: 'Text',
+  number: 'Numbers',
+  bigint: 'Numbers',
+  date: 'Date and time',
+  time: 'Date and time',
+  binary: 'Binary',
+};
+
+/** Turn on `encrypt` and its search column (`hash`), together. */
+export const encryptWithHash = (design, key, name) =>
+  editColumn(design, key, name, (c) => {
+    c.encrypt = true;
+    c.hash = true;
+  });
+
+/**
  * Give column `name` the factory `use`: parameters the new factory shares
  * are kept, its other required ones prefilled from the catalogue's
  * example, and flags it refuses dropped.
@@ -565,6 +668,32 @@ export function schemasOf(design) {
   ].sort((a, b) => a.localeCompare(b));
 }
 
+/** Whether a table name says no more than the key: the same letters and
+ * digits, whatever the case and the separators. */
+export const sameName = (key, name) => {
+  const plain = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, '');
+  return plain(key) === plain(name);
+};
+
+/**
+ * The entities `text` finds, by key: in the key or the table name (value
+ * undefined), else by column (value: the first column name that holds
+ * it). Case is ignored; an empty text finds every entity.
+ */
+export function filterEntities(design, text) {
+  const wanted = text.trim().toLowerCase();
+  const holds = (v) => String(v).toLowerCase().includes(wanted);
+  const found = new Map();
+  for (const e of design.entities) {
+    if (holds(e.key) || holds(e.name)) found.set(e.key, undefined);
+    else {
+      const column = e.columns.find((c) => holds(c.name));
+      if (column !== undefined) found.set(e.key, column.name);
+    }
+  }
+  return found;
+}
+
 /** Entities grouped by database schema: named schemas sorted, then the
  * default group. Entity order within a group is the design's. */
 export function groupBySchema(design) {
@@ -580,16 +709,22 @@ export function groupBySchema(design) {
   ) => ({ schema, entities }));
 }
 
-/** A foreign key alias not used by `entity` yet, from the target's key. */
-export function addForeignKey(design, key, target) {
+/**
+ * Add a foreign key from `key` to `target`, named after the target (with a
+ * number when that alias is taken). It pairs `pair` (`[local, remote]`), or
+ * the first column with the target's primary key.
+ */
+export function addForeignKey(design, key, target, pair) {
   return editEntity(design, key, (e) => {
     const taken = (e.fk ?? []).map((fk) => fk.alias);
     const alias = taken.includes(target) ? freshName(target, taken) : target;
     const targetEntity = findEntity(design, target);
-    const local = e.columns[0]?.name ?? '';
-    const remote = Array.isArray(targetEntity?.pk)
-      ? targetEntity.pk[0]
-      : targetEntity?.columns[0]?.name ?? '';
+    const [local, remote] = pair ?? [
+      e.columns[0]?.name ?? '',
+      Array.isArray(targetEntity?.pk)
+        ? targetEntity.pk[0]
+        : targetEntity?.columns[0]?.name ?? '',
+    ];
     (e.fk ??= []).push({ alias, model: target, on: { [local]: remote } });
   });
 }
@@ -606,51 +741,6 @@ export function addIndex(design, key, list) {
   });
 }
 
-/** Store the diagram position of `key`. */
-export function setLayout(design, key, x, y) {
-  const next = copy(design);
-  next.layout = {
-    ...(next.layout ?? {}),
-    [key]: { x: Math.round(x), y: Math.round(y) },
-  };
-  return next;
-}
-
-/** The drawn height of an entity's card. */
-export const cardHeight = (entity) =>
-  CARD.header + CARD.row * entity.columns.length + 8;
-
-/**
- * Place every entity without a position (every entity, with `reset`): in
- * columns of cards, each new card under the shortest column, below
- * anything already placed.
- */
-export function autoArrange(design, { columns = 4, reset = false } = {}) {
-  const next = copy(design);
-  const layout = reset ? {} : { ...(next.layout ?? {}) };
-  const bottoms = new Array(columns).fill(CARD.gapY);
-  for (const e of next.entities) {
-    const at = layout[e.key];
-    if (at === undefined) continue;
-    const col = Math.max(
-      0,
-      Math.min(columns - 1, Math.floor(at.x / (CARD.width + CARD.gapX))),
-    );
-    bottoms[col] = Math.max(bottoms[col], at.y + cardHeight(e) + CARD.gapY);
-  }
-  for (const e of next.entities) {
-    if (layout[e.key] !== undefined) continue;
-    const col = bottoms.indexOf(Math.min(...bottoms));
-    layout[e.key] = {
-      x: CARD.gapX + col * (CARD.width + CARD.gapX),
-      y: bottoms[col],
-    };
-    bottoms[col] += cardHeight(e) + CARD.gapY;
-  }
-  if (Object.keys(layout).length > 0) next.layout = layout;
-  return next;
-}
-
 /**
  * Split an issue path into the entity it names (when it names one) and
  * the rest: `entities.Users.columns.email.length` gives
@@ -663,15 +753,21 @@ export function parseIssuePath(path) {
     : { entity: undefined, rest: parts };
 }
 
-/** The editor's sections, in page order. */
-export const SECTIONS = ['head', 'general', 'columns', 'keys', 'options'];
+/** The inspector tab an issue belongs to, from the rest of its path. */
+export function tabOfIssue([part]) {
+  if (part === 'columns') return 'columns';
+  return ['pk', 'fk', 'index', 'unique'].includes(part) ? 'keys' : 'settings';
+}
+
+/** The inspector's sections, in page order. */
+export const SECTIONS = ['head', 'columns', 'keys', 'general', 'options'];
 
 const NOTHING = Object.freeze({
   sidebar: false,
   diagram: false,
   sections: Object.freeze([]),
   row: undefined,
-  sheet: false,
+  detail: false,
   structural: false,
 });
 
@@ -689,6 +785,9 @@ const VALUE_CHANGES = {
   // names, types and their sizes.
   'column-name': { diagram: true, sections: ['keys', 'options'] },
   'column-value': { diagram: true, sections: ['keys', 'options'] },
+  'column-key': { diagram: true, sections: ['keys'] },
+  // Decides which defaults and flags the open column may have.
+  'column-param': { diagram: true, detail: true },
   'column-detail': {},
   'key-name': { diagram: true },
   'key-value': { diagram: true },
@@ -696,7 +795,12 @@ const VALUE_CHANGES = {
 
 const STRUCTURAL_CHANGES = {
   'column-type': { diagram: true, sections: ['keys', 'options'] },
-  'column-detail-form': { sheet: true },
+  'column-detail-form': { detail: true },
+  'column-flags': {
+    diagram: true,
+    sections: ['keys', 'options'],
+    detail: true,
+  },
   columns: { diagram: true, sections: ['columns', 'keys', 'options'] },
   keys: { diagram: true, sections: ['keys'] },
   options: { sections: ['options'] },
@@ -710,8 +814,8 @@ const STRUCTURAL_CHANGES = {
  * so the control being edited and its neighbours stay; the editor patches
  * what that section shows itself. A structural change (an explicit add,
  * remove, move, a type that reshapes a row, another entity) rebuilds the
- * sections listed, `row` (a column row by index) or the column `sheet`.
- * `change.what` names the change; `change.i` the column row.
+ * sections listed, `row` (a column row by index) or the `detail` of the
+ * open column row. `change.what` names the change; `change.i` the row.
  */
 export function regionsFor(change) {
   const value = VALUE_CHANGES[change.what];
@@ -741,7 +845,7 @@ export function mergeRegions(a, b) {
         ...(b.row === undefined ? [] : [b.row]),
       ]),
     ],
-    sheet: a.sheet || b.sheet,
+    detail: a.detail || b.detail,
     structural: a.structural || b.structural,
   };
 }
@@ -752,7 +856,7 @@ export const noRegions = () => ({
   diagram: false,
   sections: [],
   rows: [],
-  sheet: false,
+  detail: false,
   structural: false,
 });
 

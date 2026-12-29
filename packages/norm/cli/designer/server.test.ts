@@ -217,6 +217,7 @@ describe('startDesigner', () => {
       asserts.assertEquals(body, {
         design: { format: 1, name: 'App', entities: [] },
         issues: [],
+        file: 'norm.design.json',
         etag: 'missing',
       });
       asserts.assertEquals(await pathExists(path), false);

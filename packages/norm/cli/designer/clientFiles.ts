@@ -13,17 +13,24 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
 
 .nd-app {
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
   background: var(--color-canvas);
 }
 
+.nd-app [hidden] {
+  display: none !important;
+}
+
+/* ------------------------------------------------------------- toolbar */
+
 .nd-toolbar {
-  padding: var(--space-2) var(--space-4);
+  flex-wrap: nowrap;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-3);
   border-bottom: var(--border-width) solid var(--color-border);
   background: var(--color-surface);
-  flex-wrap: nowrap;
 }
 
 .nd-toolbar > *,
@@ -31,163 +38,425 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   flex-shrink: 0;
 }
 
-.nd-toolbar > .nd-brand {
-  flex-shrink: 1;
+.nd-toolbar .toolbar__end {
+  flex-wrap: nowrap;
 }
 
-.nd-brand {
+/* As wide as the sidebar, so what follows starts with the main view. */
+.nd-toolbar > .nd-brand {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  flex: 0 1 11.75rem;
   min-width: 0;
+}
+
+.nd-brand > svg {
+  flex-shrink: 0;
+}
+
+.nd-brand__name {
   font-weight: var(--font-weight-semibold);
-  margin-inline-end: var(--space-2);
 }
 
-/* Always laid out, so the toolbar does not move when it shows. */
-.nd-unsaved:not(.is-dirty) {
-  visibility: hidden;
-}
-
-.nd-body {
-  display: grid;
-  grid-template-columns: 16rem minmax(0, 1fr);
-  min-height: 0;
-}
-
-.nd-sidebar {
-  border-inline-end: var(--border-width) solid var(--color-border);
-  background: var(--color-surface);
-  overflow-y: auto;
-  padding: var(--space-3);
-}
-
-.nd-sidebar__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: var(--space-2);
-}
-
-.nd-sidebar__title,
-.nd-group__title {
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: var(--letter-spacing-caps);
-  text-transform: uppercase;
-  color: var(--color-text-muted);
-}
-
-.nd-group {
-  margin-bottom: var(--space-4);
-}
-
-.nd-group__title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0 0 var(--space-2);
-}
-
-.nd-swatch {
-  display: inline-block;
-  width: var(--space-3);
-  height: var(--space-3);
-  border-radius: var(--radius-sm);
-  background: var(--nd-tint);
-}
-
-.nd-main {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  padding: var(--space-3) var(--space-4) 0;
-}
-
-.nd-raw {
-  margin-bottom: var(--space-3);
-}
-
-.nd-tabs {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-.nd-panel {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: var(--space-3) 0 var(--space-6);
-}
-
-.nd-panel#panel-diagram {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding-bottom: var(--space-3);
-}
-
-.nd-panel#panel-diagram[hidden] {
-  display: none;
-}
-
-.nd-diagram-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-bottom: var(--space-3);
-}
-
-.nd-hint {
+.nd-brand__file {
+  flex: 1 1 0;
   color: var(--color-text-muted);
   font-size: var(--font-size-sm);
 }
 
-.nd-diagram {
-  flex: 1;
-  min-height: 20rem;
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-sunken);
-  overflow: hidden;
-  position: relative;
+.nd-history {
+  display: flex;
 }
 
-.nd-diagram > svg {
+.nd-history [aria-disabled="true"] {
+  color: var(--color-disabled-text);
+  opacity: var(--disabled-opacity);
+  cursor: default;
+}
+
+.nd-views {
+  --tabs-pill-bg: var(--color-surface);
+  --tabs-pill-color: var(--color-text);
+  --tabs-pill-radius: var(--radius-sm);
+}
+
+.nd-views > .tabs__list {
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+}
+
+.nd-views > .tabs__list > .tabs__tab {
+  height: calc(var(--control-height-sm) - var(--space-2));
+  padding-inline: var(--space-3);
+}
+
+.js .nd-views > .tabs__list[data-tabs-ready]::before {
+  box-shadow: 0 0 0 var(--border-width) var(--color-border);
+}
+
+.nd-status {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+/* ------------------------------------------------------------- sidebar */
+
+.nd-body {
+  display: grid;
+  grid-template-columns: 13.5rem minmax(0, 1fr);
+  min-height: 0;
+}
+
+.nd-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-inline-end: var(--border-width) solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.nd-find {
+  position: relative;
+  padding: var(--space-3) var(--space-3) var(--space-2);
+}
+
+.nd-find .input-icon__glyph {
+  inset-inline-start: var(--space-2);
+}
+
+.nd-find .input {
+  padding-inline-start: calc(var(--space-5) + var(--space-1));
+}
+
+/* The key sits in the field until it is used. */
+.nd-find__key {
+  position: absolute;
+  inset-inline-end: var(--space-5);
+  top: calc(var(--space-3) + var(--control-height-sm) / 2);
+  translate: 0 -50%;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--color-text-subtle);
+  font-family: inherit;
+  font-size: var(--font-size-2xs);
+  pointer-events: none;
+}
+
+.nd-find .input:not(:focus):placeholder-shown {
+  padding-inline-end: calc(var(--space-6) + var(--space-1));
+  text-overflow: ellipsis;
+}
+
+.nd-find:has(.input:is(:focus, :not(:placeholder-shown))) .nd-find__key {
+  display: none;
+}
+
+.nd-entities {
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--space-2) var(--space-4);
+  overflow-y: auto;
+}
+
+.nd-entities > .nd-note {
+  padding: var(--space-2);
+}
+
+.nd-group ul,
+.nd-problems,
+.nd-refused ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nd-group__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) var(--space-2) var(--space-1);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-normal);
+  letter-spacing: normal;
+}
+
+.nd-group:first-child .nd-group__title {
+  margin-top: var(--space-1);
+}
+
+.nd-swatch {
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: calc(var(--radius-sm) / 2);
+  background: var(--nd-tint);
+}
+
+.nd-entity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: calc(var(--control-height-sm) - var(--border-width));
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.nd-entity:hover {
+  background: var(--color-hover, var(--color-surface-sunken));
+}
+
+.nd-entity:focus-visible {
+  outline-offset: var(--ring-offset-inset);
+}
+
+.nd-entity[aria-current="true"] {
+  background: var(--color-surface-sunken);
+  font-weight: var(--font-weight-semibold);
+}
+
+.nd-entity__name,
+.nd-entity__sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nd-entity__sub,
+.nd-entity__end {
+  color: var(--color-text-subtle);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-normal);
+}
+
+.nd-entity__sub {
+  flex: 0 100 auto;
+}
+
+.nd-entity__end {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 55%;
+  margin-inline-start: auto;
+}
+
+.nd-entity__end svg {
+  flex-shrink: 0;
+}
+
+.nd-entity__problem {
+  display: inline-flex;
+  color: var(--color-danger);
+}
+
+/* ------------------------------------------- the main view, the split */
+
+.nd-work {
+  min-height: 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+}
+
+.nd-work > .nd-main {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 var(--split-start);
+  overflow: hidden;
+  background: var(--color-canvas);
+}
+
+.nd-work > .nd-inspector {
+  display: flex;
+  flex-direction: column;
+  min-width: 27.5rem;
+  overflow: hidden;
+}
+
+.nd-work:is([data-inspector="closed"], [data-view="json"]) > :is(.nd-inspector, .split-pane__separator),
+.nd-work[data-inspector="wide"]:not([data-view="json"]) > :is(.nd-main, .split-pane__separator) {
+  display: none;
+}
+
+.nd-work:is([data-inspector="closed"], [data-view="json"]) > .nd-main {
+  flex: 1 1 0;
+}
+
+#nd-ins-back {
+  display: none;
+}
+
+/* Too narrow for both: the inspector covers the main view while open. */
+@media (max-width: 1099.98px) {
+  .nd-work[data-inspector="open"]:not([data-view="json"]) > :is(.nd-main, .split-pane__separator) {
+    display: none;
+  }
+
+  .nd-work > .nd-inspector {
+    min-width: 0;
+  }
+
+  #nd-ins-back {
+    display: inline-flex;
+  }
+
+  #nd-ins-widen,
+  #nd-ins-close {
+    display: none;
+  }
+}
+
+.nd-raw {
+  flex-shrink: 0;
+  margin: var(--space-3) var(--space-3) 0;
+}
+
+[data-view="diagram"] .nd-raw {
+  margin-block-end: var(--space-3);
+}
+
+#nd-import-error:not(:empty) {
+  margin-block-start: var(--space-3);
+}
+
+.nd-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* ------------------------------------------------------------- diagram */
+
+.nd-diagram {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--color-surface-sunken);
+}
+
+.nd-empty {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  padding: var(--space-4);
+  background: var(--color-surface-sunken);
+}
+
+.nd-empty > .empty {
+  border: 0;
+  background: none;
+}
+
+.nd-canvas-bar,
+.nd-zoom {
+  position: absolute;
+  inset-inline-start: var(--space-3);
+  display: flex;
+  align-items: center;
+}
+
+.nd-canvas-bar {
+  top: var(--space-3);
+  gap: var(--space-2);
+}
+
+.nd-zoom {
+  bottom: var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.nd-zoom__percent {
+  min-width: 3.25rem;
+  height: var(--control-height-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.nd-zoom__percent:hover {
+  background: var(--color-hover, var(--color-surface-sunken));
+}
+
+.dg {
   display: block;
   width: 100%;
   height: 100%;
   cursor: grab;
   touch-action: none;
+  -webkit-user-select: none;
   user-select: none;
 }
 
-.nd-diagram > svg.is-panning {
+.dg:focus {
+  outline: none;
+}
+
+.dg:focus-visible {
+  outline: var(--ring-width) solid var(--ring-color);
+  outline-offset: var(--ring-offset-inset);
+}
+
+.dg.is-pan,
+.dg.is-card,
+.dg.is-card .dg-card {
   cursor: grabbing;
 }
 
-/* Diagram cards: SVG painted with the kit's tokens, so they follow the theme. */
+.dg.is-link,
+.dg.is-link .dg-card {
+  cursor: crosshair;
+}
+
+.dg-dot {
+  fill: var(--color-border-strong);
+  opacity: 0.55;
+}
+
+/* Cards: SVG painted with the kit's tokens, so they follow the theme. */
 .dg-card {
-  cursor: move;
+  cursor: pointer;
+}
+
+.dg-card,
+.dg-edge {
+  transition: opacity var(--transition-fast);
 }
 
 .dg-card__box {
   fill: var(--color-surface);
   stroke: var(--color-border-strong);
-  stroke-width: 1;
 }
 
 .dg-card__head {
   fill: var(--nd-tint);
-  opacity: 0.18;
+  opacity: 0.16;
 }
 
-.dg-card__stripe {
-  fill: var(--nd-tint);
+.dg-card:hover .dg-card__box {
+  stroke: var(--color-border-control);
 }
 
 .dg-card.is-selected .dg-card__box {
@@ -199,14 +468,37 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   stroke: var(--color-danger);
 }
 
+.dg-card.is-dim,
+.dg-edge.is-dim {
+  opacity: 0.45;
+}
+
+.dg-problem {
+  display: none;
+}
+
+.has-error > .dg-problem {
+  display: inline;
+}
+
+.dg-problem circle {
+  fill: var(--color-danger);
+}
+
+.dg-problem__mark {
+  fill: var(--color-danger-contrast);
+  font-size: 11px;
+  font-weight: var(--font-weight-bold);
+}
+
 .dg-title {
   fill: var(--color-text);
+  font-size: 13.5px;
   font-weight: var(--font-weight-semibold);
-  font-size: 14px;
 }
 
 .dg-sub {
-  fill: var(--color-text-muted);
+  fill: var(--color-text-subtle);
   font-size: 11px;
 }
 
@@ -217,14 +509,14 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
 
 .dg-type {
   fill: var(--color-text-subtle);
-  font-size: 11px;
   font-family: var(--font-family-mono);
+  font-size: 11px;
 }
 
 .dg-mark {
-  font-size: 10px;
-  font-weight: var(--font-weight-bold);
   font-family: var(--font-family-mono);
+  font-size: 9.5px;
+  font-weight: var(--font-weight-bold);
 }
 
 .dg-mark--pk {
@@ -235,22 +527,73 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   fill: var(--color-info);
 }
 
-.dg-mark--enc {
-  fill: var(--color-success);
+.dg-row__hit {
+  fill: transparent;
 }
 
-.dg-mark--null {
-  fill: var(--color-text-subtle);
+.dg-row.is-target .dg-row__hit {
+  fill: var(--color-accent);
+  opacity: 0.2;
+}
+
+.dg-card.is-target > .dg-card__box {
+  stroke: var(--color-accent);
+  stroke-width: 2;
 }
 
 .dg-edge {
   fill: none;
   stroke: var(--color-text-subtle);
+  stroke-width: 1.4;
+}
+
+.dg-edge circle {
+  fill: var(--color-surface-sunken);
+}
+
+.dg-edge__hit {
+  stroke: transparent;
+  stroke-width: 12;
+}
+
+.dg-edge:hover,
+.dg-edge.is-related {
+  stroke: var(--color-accent);
+  stroke-width: 2;
+  opacity: 1;
+}
+
+/* Where a relation is dragged from: shown on the card in hand. */
+.dg-handle {
+  cursor: crosshair;
+  opacity: 0;
+}
+
+.dg-card:is(:hover, .is-selected) .dg-handle,
+.dg.is-link .is-dim {
+  opacity: 1;
+}
+
+.dg-handle__hit {
+  fill: transparent;
+}
+
+.dg-handle__dot {
+  fill: var(--color-accent);
+  stroke: var(--color-surface);
   stroke-width: 1.5;
 }
 
-.dg-edge-end {
-  fill: var(--color-text-subtle);
+.dg-handle:hover .dg-handle__dot {
+  r: 6px;
+}
+
+.dg-link {
+  fill: none;
+  stroke: var(--color-accent);
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+  pointer-events: none;
 }
 
 /* One tint per database schema, from the kit's palette. */
@@ -276,103 +619,515 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   --nd-tint: var(--color-secondary);
 }
 
-/* Editor */
-.nd-editor-head {
+/* ----------------------------------------------------------- inspector */
+
+.nd-ins__title {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  margin-bottom: var(--space-4);
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-1) var(--space-4);
 }
 
-.nd-editor-head h2 {
+.nd-ins__title h2 {
   margin: 0;
-  font-size: var(--font-size-xl);
+  font-size: var(--font-size-lg);
 }
 
-.nd-card {
-  margin-bottom: var(--space-4);
+.nd-ins__title .badge {
+  flex-shrink: 0;
 }
 
-.nd-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
-  gap: var(--space-3) var(--space-4);
-}
-
-.nd-rows {
+.nd-ins__actions {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.nd-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2);
-  border: var(--border-width) solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-alt);
-}
-
-.nd-row .select--fit,
-.nd-chips .select--fit,
-.cluster .select--fit {
-  width: auto;
-}
-
-/* An inline Select's panel fits its options, not its trigger. */
-.nd-main .select--fit .combobox__list {
-  inset-inline-end: auto;
-  min-width: max(100%, 12rem);
-  width: max-content;
-  max-width: min(24rem, calc(100vw - 2 * var(--space-4)));
-  border-top: var(--border-width) solid var(--color-primary);
-  border-radius: var(--radius-md);
-}
-
-.nd-row__name {
-  width: 11rem;
-}
-
-.nd-row__param {
-  width: 6rem;
-}
-
-.nd-row__wide {
-  width: 14rem;
-}
-
-.nd-row__flags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3);
-}
-
-.nd-row__end {
-  display: flex;
-  gap: var(--space-1);
+  flex-shrink: 0;
   margin-inline-start: auto;
 }
 
-.nd-subhead {
-  margin: var(--space-4) 0 var(--space-2);
+.nd-inspector__tabs {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.nd-inspector__tabs > .tabs__list {
+  flex-shrink: 0;
+  padding-inline: var(--space-1);
+}
+
+.nd-inspector__tabs > .tabs__list > .tabs__tab {
+  padding-inline: var(--space-3);
+}
+
+.nd-ins-panel {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-2) var(--space-3) var(--space-5);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scroll-padding-block: var(--space-6) calc(var(--space-8) + var(--space-2));
+}
+
+.nd-ins-panel:is(#panel-keys, #panel-settings) {
+  padding: var(--space-4) var(--space-4) var(--space-6);
+}
+
+.nd-ins-panel > * {
+  max-width: 60rem;
+}
+
+.nd-inspector .select {
+  min-width: 0;
+}
+
+.nd-note,
+.nd-hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-base);
+}
+
+.nd-label,
+.nd-choice__title {
+  margin: 0;
   font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.nd-two {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(11rem, 100%), 1fr));
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.nd-inspector .form-field__label {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-normal);
+}
+
+.nd-inspector .form-field {
+  gap: var(--space-1);
+}
+
+.nd-inspector .switch__hint {
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-base);
+}
+
+.nd-offers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.nd-secs,
+.nd-sec,
+.nd-fields {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+}
+
+.nd-secs {
+  gap: var(--space-5);
+}
+
+.nd-secs[data-section="options"] {
+  margin-top: var(--space-5);
+}
+
+.nd-sec > :is(.select--fit, .btn, .segmented) {
+  align-self: flex-start;
+}
+
+.nd-sec__title {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: normal;
+}
+
+.nd-sec__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--control-height-sm);
+  margin-bottom: calc(var(--space-2) * -1);
+}
+
+.nd-sec__head .nd-sec__title {
+  color: var(--color-text);
+  font-size: var(--font-size-sm);
+}
+
+.nd-sec[data-option] {
+  padding-top: var(--space-3);
+  border-top: var(--border-width) solid var(--color-border-subtle);
+}
+
+/* A relation, an index or an import: rows apart by a hairline, no boxes. */
+.nd-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+  border-bottom: var(--border-width) solid var(--color-border-subtle);
+}
+
+.nd-item__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.nd-item__head > :last-child {
+  margin-inline-start: auto;
+}
+
+.nd-item__text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nd-item .nd-chips {
+  margin-inline-start: 0;
+}
+
+/* Text until it is pointed at or focused. */
+.input.nd-quiet {
+  flex: 0 1 11rem;
+  width: auto;
+  min-width: 5rem;
+  margin-inline-start: calc(var(--space-2) * -1);
   font-weight: var(--font-weight-semibold);
+  field-sizing: content;
 }
 
-.nd-subhead:first-child {
-  margin-top: 0;
+.input.nd-quiet:not(:hover, :focus, [aria-invalid="true"]),
+.nd-col:not(:hover) .nd-col__name .input:not(:focus, [aria-invalid="true"]) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
 }
 
-.nd-block {
-  padding: var(--space-3);
-  border: var(--border-width) solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-  margin-bottom: var(--space-3);
+.nd-fold.collapsible {
+  border: 0;
+  border-radius: 0;
 }
+
+.nd-fold > .collapsible__trigger {
+  justify-content: flex-start;
+  gap: var(--space-1);
+  width: auto;
+  min-height: 24px;
+  margin-inline-start: calc(var(--space-2) * -1);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  background: none;
+  font-size: var(--font-size-xs);
+}
+
+.nd-fold > .collapsible__trigger:hover {
+  color: var(--color-text);
+}
+
+.nd-fold .collapsible__heading {
+  font: inherit;
+}
+
+.nd-fold .collapsible__icon {
+  width: auto;
+  height: auto;
+  background: none;
+}
+
+.nd-fold .collapsible__inner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-2) 0 0;
+  border-top: 0;
+}
+
+.nd-pairs {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+.nd-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  color: var(--color-text-subtle);
+}
+
+/* ------------------------------------------------------------- columns */
+
+.nd-col__row {
+  display: grid;
+  grid-template-columns:
+    1.25rem minmax(0, 1fr) clamp(8.25rem, 32%, 14rem) 1.75rem 1.75rem
+    1.75rem;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 1px var(--space-1);
+}
+
+.nd-cols__head {
+  color: var(--color-text-subtle);
+  font-size: var(--font-size-2xs);
+}
+
+.nd-cols__head > :nth-child(-n + 3) {
+  padding-inline-start: calc(var(--space-2) + var(--border-width));
+}
+
+.nd-cols__head > :nth-child(n + 4) {
+  text-align: center;
+}
+
+.nd-cols {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nd-col {
+  border-radius: var(--radius-sm);
+}
+
+.nd-col:hover,
+.nd-col.is-open {
+  background: var(--color-surface-alt);
+}
+
+.nd-col.is-open {
+  margin-block: var(--space-1);
+}
+
+.nd-col__handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: var(--control-height-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-subtle);
+}
+
+.nd-col:not(:hover) .nd-col__handle:not(:focus-visible, [aria-pressed="true"]) {
+  color: var(--color-border-strong);
+}
+
+.nd-col__name {
+  position: relative;
+  min-width: 0;
+}
+
+.nd-col__name .input {
+  padding-inline-end: calc(var(--space-2) + 1.125rem * var(--nd-marks, 0));
+  text-overflow: ellipsis;
+}
+
+.nd-col__marks {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: var(--space-2);
+  display: flex;
+  align-items: center;
+  gap: calc(var(--space-1) + var(--border-width));
+  color: var(--color-text-subtle);
+  font-size: var(--font-size-2xs);
+}
+
+.nd-col__mark {
+  display: inline-flex;
+}
+
+.nd-col__problem {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(-1.25rem - var(--space-1));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  color: var(--color-danger);
+  pointer-events: none;
+}
+
+.nd-col:has(.nd-col__problem:not([hidden])) .nd-col__handle svg {
+  visibility: hidden;
+}
+
+/* The type reads as text; its field shows when the row is in hand. */
+.nd-col__row .combobox__field {
+  padding-inline: var(--space-2) var(--space-1);
+}
+
+.nd-col__row .combobox__input {
+  color: var(--color-text-muted);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+}
+
+.nd-col__row .combobox__list {
+  inset-inline: auto 0;
+  width: 15rem;
+}
+
+.nd-col:not(:hover) .nd-col__row .combobox:not(.is-open, :focus-within) .combobox__field:not(:has([aria-invalid="true"])) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.nd-col:not(:hover) .nd-col__row .combobox:not(.is-open, :focus-within) .combobox__caret {
+  display: none;
+}
+
+.nd-col__row .combobox__field:has([aria-invalid="true"]) {
+  border-color: var(--color-danger);
+}
+
+.toggle.nd-flag {
+  width: 1.75rem;
+  height: 1.5rem;
+  padding: 0;
+  color: var(--color-border-control);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
+}
+
+.toggle.nd-flag:hover:not(:disabled) {
+  background: var(--color-hover, var(--color-surface-sunken));
+}
+
+/* On is a tinted ground as well as a colour. */
+.toggle.nd-flag--pk[aria-pressed="true"]:not(:disabled) {
+  border-color: transparent;
+  background: var(--color-warning-soft);
+  color: var(--color-warning-soft-text);
+}
+
+.toggle.nd-flag--null[aria-pressed="true"]:not(:disabled) {
+  border-color: transparent;
+  background: var(--color-info-soft);
+  color: var(--color-info-soft-text);
+}
+
+.nd-col__more.btn {
+  width: 1.75rem;
+  height: 1.75rem;
+  color: var(--color-text-subtle);
+}
+
+.nd-col__more svg {
+  transition: rotate var(--transition-fast);
+}
+
+.nd-col__more[aria-expanded="true"] svg {
+  rotate: 180deg;
+}
+
+.nd-col__detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3) var(--space-3) 1.875rem;
+}
+
+.nd-flags {
+  display: grid;
+  gap: var(--space-3);
+}
+
+/* As high as its rows. */
+.nd-inspector .textarea {
+  height: auto;
+  min-height: 0;
+}
+
+.nd-inspector .switch {
+  align-self: start;
+  justify-self: start;
+}
+
+/* Text in line with the switches' labels. */
+.nd-choice {
+  display: grid;
+  gap: var(--space-1);
+  padding-inline-start: calc(
+    var(--control-height-sm) * 19 / 18 + var(--space-2)
+  );
+}
+
+.nd-ways {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+  padding-inline-start: var(--space-3);
+  border-inline-start: var(--border-width-thick) solid
+    var(--color-border-strong);
+}
+
+.nd-way {
+  display: grid;
+  grid-template-columns: 9.75rem minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.nd-refused {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.nd-refused b {
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium);
+}
+
+.nd-col__detail > .nd-offers {
+  gap: 0;
+  margin-inline-start: calc(var(--space-3) * -1);
+}
+
+#cd-remove {
+  margin-inline-start: auto;
+  color: var(--color-danger);
+}
+
+/* In reach however long the table is. */
+.nd-addbar {
+  position: sticky;
+  bottom: calc(var(--space-5) * -1);
+  margin-top: var(--space-1);
+  padding: var(--space-2) var(--space-1) var(--space-3);
+  background: var(--color-surface);
+}
+
+/* --------------------------------------------------------------- chips */
 
 .nd-chips {
   display: flex;
@@ -384,46 +1139,199 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
 .nd-chip {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  padding: 0 0 0 var(--space-2);
+  height: var(--control-height-sm);
   border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-full);
-  background: var(--color-surface);
-  font-family: var(--font-family-mono);
-  font-size: var(--font-size-sm);
+  border-radius: var(--radius-sm);
 }
+
+.nd-chip__name {
+  padding-inline-start: var(--space-2);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+}
+
+.nd-chip .btn {
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--color-text-subtle);
+}
+
+.nd-chip .btn + .nd-chip__name {
+  padding-inline-start: 0;
+}
+
+/* A Select that fits its text opens a list that fits its options. */
+.nd-inspector .select--fit {
+  width: auto;
+}
+
+.nd-inspector .select--fit .combobox__list {
+  inset-inline-end: auto;
+  min-width: max(100%, 12rem);
+  width: max-content;
+  max-width: min(20rem, calc(100vw - 2 * var(--space-4)));
+}
+
+/* ----------------------------------------------------------- code, JSON */
 
 .nd-code {
   font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+}
+
+.nd-code-bar,
+.nd-json-bar {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--space-3);
+  min-height: calc(var(--control-height-sm) + 2 * var(--space-2));
+  padding: var(--space-2) var(--space-3);
+}
+
+#nd-code-file .select {
+  width: 14rem;
+}
+
+.nd-code-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--space-3) var(--space-4);
+  overflow: auto;
+}
+
+.nd-code-body > * + * {
+  margin-top: var(--space-3);
+}
+
+.nd-json-bar > label {
+  margin-inline-end: auto;
   font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.nd-json-split {
+  display: flex;
+  flex: 1;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: 0 var(--space-3) var(--space-3);
 }
 
 .nd-json {
-  min-height: 24rem;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  resize: none;
 }
 
-.nd-muted {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
+.nd-json-problems {
+  flex: 0 1 22rem;
+  min-width: 14rem;
+  overflow-y: auto;
 }
+
+.nd-json-problems .nd-label {
+  padding: var(--space-1) var(--space-2) var(--space-2);
+}
+
+/* ------------------------------------------------------------ problems */
 
 .nd-problem {
-  display: block;
+  display: flex;
+  gap: var(--space-2);
   width: 100%;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-base);
   text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.nd-problem:hover {
+  background: var(--color-hover, var(--color-surface-sunken));
+}
+
+.nd-problem:focus-visible {
+  outline-offset: var(--ring-offset-inset);
+}
+
+.nd-problem > svg {
+  flex-shrink: 0;
+  margin-top: 0.2em;
+}
+
+.nd-problem--error > svg {
+  color: var(--color-danger);
+}
+
+.nd-problem--warning > svg {
+  color: var(--color-warning);
 }
 
 .nd-problem__path {
+  display: block;
+  color: var(--color-text-muted);
   font-family: var(--font-family-mono);
   font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
-  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------ narrow windows */
+
+@media (max-width: 1199.98px) {
+  .nd-toolbar {
+    gap: var(--space-3);
+  }
+
+  .nd-brand__file {
+    display: none;
+  }
+}
+
+@media (max-width: 991.98px) {
+  .nd-toolbar {
+    gap: var(--space-2);
+  }
+
+  .nd-toolbar > .nd-brand {
+    flex-basis: auto;
+    max-width: 8rem;
+  }
+
+  /* The name gets the little room there is. */
+  .nd-brand > svg {
+    display: none;
+  }
+
+  .nd-body {
+    grid-template-columns: 12rem minmax(0, 1fr);
+  }
+
+  /* Save itself still shows whether there is something to save. */
+  .nd-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 @media (max-width: 767.98px) {
+  .nd-toolbar {
+    flex-wrap: wrap;
+  }
+
   .nd-body {
+    grid-template-rows: auto minmax(0, 1fr);
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto 1fr;
   }
 
   .nd-sidebar {
@@ -431,34 +1339,75 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
     border-inline-end: 0;
     border-bottom: var(--border-width) solid var(--color-border);
   }
+
+  .nd-json-split {
+    flex-direction: column;
+  }
+
+  .nd-json-problems {
+    flex-basis: 30%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dg-card,
+  .dg-edge,
+  .nd-col__more svg {
+    transition: none;
+  }
 }
 `,
   'app.js':
     `// The designer page: state, the API calls, and the wiring of the shell
-// (toolbar, sidebar, tabs, problems) around the editor and the diagram.
-import { renderDiagram, resetView } from './diagram.js';
+// (toolbar, sidebar, views, problems) around the diagram and the inspector.
+import { createDiagram } from './diagram.js';
 import {
+  openColumn,
+  patchRows,
+  rebuildDetail,
   rebuildRow,
   rebuildSection,
-  renderColumnDetail,
-  renderEditor,
+  renderInspector,
 } from './editor.js';
 import {
-  badge,
+  emptyHistory,
+  entityToShow,
+  record,
+  redo,
+  sameDesign,
+  undo,
+} from './history.js';
+import { locate } from './jsonText.js';
+import {
+  button,
   closeDialog,
   codeBlock,
   commitOnLeave,
   el,
   empty,
+  hasOwnUndo,
+  icon,
   keepFocus,
   openDialog,
+  relabel,
+  select,
+  setOptions,
   settleFields,
   toast,
 } from './kit.js';
 import {
+  arrange,
+  cardHeight,
+  freePlace,
+  placesOf,
+  relationByDrag,
+  withPlaces,
+} from './layout.js';
+import {
   addEntity,
-  autoArrange,
+  addForeignKey,
   emptyDesign,
+  filterEntities,
   findEntity,
   groupBySchema,
   isRenderable,
@@ -469,27 +1418,38 @@ import {
   parseIssuePath,
   regionsFor,
   renamePath,
+  sameName,
   schemasOf,
   SECTIONS,
-  setLayout,
+  tabOfIssue,
 } from './model.js';
 
 const TOKEN_KEY = 'norm-design-token';
 const CHECK_DELAY_MS = 400;
+const CODE_DELAY_MS = 300;
 const TINTS = 6;
 
 const state = {
   token: '',
   catalogue: undefined,
   design: emptyDesign(),
-  etag: '',
-  dirty: false,
-  saved: undefined,
+  /** The text of a file that is not a design, while it is not. */
   raw: undefined,
+  /** Where cards without a stored place stand, by key. */
+  places: {},
+  history: emptyHistory(),
+  etag: '',
+  saved: undefined,
+  dirty: false,
   issues: [],
   selected: undefined,
-  column: undefined,
+  view: 'diagram',
+  /** \`closed\`, \`open\` beside the main view, or \`wide\` over it. */
+  inspector: 'closed',
+  keysOnly: false,
   jsonEdited: false,
+  /** Why the text in the JSON view was not applied. */
+  jsonIssues: undefined,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -502,17 +1462,23 @@ const $ = (id) => document.getElementById(id);
 const settled = (action) => (...args) =>
   settleFields() ? action(...args) : undefined;
 
-/** Call the API. Resolves \`{ status, data }\`; never throws on an HTTP error. */
+/** Call the API. Resolves \`{ status, data }\`, never throws; the status is 0
+ * when the server cannot be reached. */
 async function api(method, path, body, headers = {}) {
-  const res = await fetch(path, {
-    method,
-    headers: {
-      'x-norm-design-token': state.token,
-      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-      ...headers,
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: {
+        'x-norm-design-token': state.token,
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...headers,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    return { status: 0, data: { error: 'norm design is not running.' } };
+  }
   let data = {};
   try {
     data = await res.json();
@@ -521,6 +1487,8 @@ async function api(method, path, body, headers = {}) {
   }
   return { status: res.status, data };
 }
+
+const hasErrors = () => state.issues.some((i) => i.severity === 'error');
 
 // ---------------------------------------------------------------- rendering
 //
@@ -534,10 +1502,17 @@ async function api(method, path, body, headers = {}) {
 // Any rebuild hands the focused control's place, text, caret and open
 // list to its replacement (keepFocus); a check result only patches marks.
 
+let diagram;
 let pointerDown = false;
 let pending = noRegions();
 let flushQueued = false;
 let focusAfter;
+/** The entity whose card to bring into view after the next flush. */
+let showCard;
+/** The entity the inspector was last built for. */
+let inspected;
+
+const SCROLLED = '.nd-ins-panel, .nd-entities, .sheet__body';
 
 /** Show \`regions\` (from \`regionsFor\`); \`focus\`: \`{ id, select }\`. */
 function show(regions, focus) {
@@ -556,56 +1531,74 @@ function flush() {
   pending = noRegions();
   const focus = focusAfter;
   focusAfter = undefined;
-  const scrolls = [
-    ...document.querySelectorAll('.nd-panel, .nd-sidebar, .sheet__body'),
-  ].map((n) => [n, n.scrollTop]);
+  const had = document.activeElement;
+  const row = had.closest('.nd-col')?.id;
+  const other = inspected !== state.selected;
+  inspected = state.selected;
+  const scrolls = [...document.querySelectorAll(SCROLLED)].map((n) => [
+    n,
+    other && n.classList.contains('nd-ins-panel') ? 0 : n.scrollTop,
+  ]);
   if (r.sidebar) renderSidebar();
-  if (r.diagram) renderDiagramTab();
-  const editor = $('nd-editor');
-  if (r.sections.length === SECTIONS.length) {
-    keepFocus(editor, () => renderEditor(editor, editorContext));
-  } else {
-    for (const s of r.sections) rebuildSection(editor, editorContext, s);
+  if (r.diagram) renderDiagram();
+  if (r.sections.length === SECTIONS.length) renderInspector(inspector);
+  else {
+    for (const s of r.sections) rebuildSection(inspector, s);
     if (!r.sections.includes('columns')) {
-      for (const i of r.rows) rebuildRow(editorContext, i);
+      for (const i of r.rows) rebuildRow(inspector, i);
+      if (r.detail) rebuildDetail(inspector);
     }
   }
-  if (r.sheet && state.column !== undefined && $('nd-column-sheet').open) {
-    const detail = $('nd-column-detail');
-    keepFocus(
-      detail,
-      () => renderColumnDetail(detail, editorContext, state.column),
-    );
-  }
+  patchRows(inspector);
   renderMarkers();
   for (const [n, top] of scrolls) n.scrollTop = top;
-  if (focus === undefined) return;
-  const node = document.getElementById(focus.id);
+  if (state.view === 'json') fillJson();
+  if (showCard !== undefined) diagram.show(showCard);
+  showCard = undefined;
+  if (focus === undefined) {
+    // The control in hand is gone (undone, say): stay near it.
+    if (had !== document.body && document.activeElement === document.body) {
+      ($(\`\${row}-more\`) ??
+        (state.inspector === 'closed'
+          ? $('nd-diagram-view')
+          : $('nd-ins-tabs').querySelector('[aria-selected="true"]'))).focus();
+    }
+    return;
+  }
+  const node = $(focus.id);
   node?.focus({ preventScroll: true });
+  node?.scrollIntoView({ block: 'nearest' });
   if (focus.select) node?.select?.();
 }
 
-/** The parts that follow every change: the Unsaved badge and the titles. */
+/** The parts that follow every change: the save state, undo and the titles. */
 function showStatus() {
-  $('nd-raw').hidden = state.raw === undefined;
-  $('nd-unsaved').classList.toggle('is-dirty', state.dirty);
-  $('nd-title').textContent = \`\${state.design.name} · norm design\`;
-  document.title = \`\${
-    state.dirty ? '• ' : ''
-  }\${state.design.name} · norm design\`;
-  if ($('nd-design-name') !== document.activeElement) {
-    $('nd-design-name').value = state.design.name;
+  const { design, raw, dirty, history, etag } = state;
+  $('nd-raw').hidden = raw === undefined;
+  // \`missing\` is the server's etag of a file that is not there yet.
+  $('nd-status').textContent = raw !== undefined
+    ? ''
+    : dirty
+    ? 'Unsaved changes'
+    : etag === 'missing'
+    ? 'New file'
+    : 'Saved';
+  $('nd-save').classList.toggle('btn--outline', !dirty);
+  for (
+    const [id, steps] of [['undo', history.past], ['redo', history.future]]
+  ) {
+    $(\`nd-\${id}\`).setAttribute('aria-disabled', String(steps.length === 0));
   }
+  $('nd-title').textContent = design.name;
+  document.title = \`\${dirty ? '• ' : ''}\${design.name} · norm design\`;
+  const name = $('nd-design-name');
+  if (name !== document.activeElement) name.value = design.name;
 }
 
-/** Issue paths of the controls in the editor and the sheet follow a
- * rename (\`from\` and \`to\` are path prefixes). */
+/** Issue paths of the inspector's controls follow a rename (\`from\` and
+ * \`to\` are path prefixes). */
 function renamePaths(from, to) {
-  for (
-    const node of document.querySelectorAll(
-      '#nd-editor [data-path], #nd-column-detail [data-path]',
-    )
-  ) {
+  for (const node of $('nd-work-end').querySelectorAll('[data-path]')) {
     const path = node.getAttribute('data-path');
     const next = renamePath(path, from, to);
     if (next !== path) node.setAttribute('data-path', next);
@@ -628,104 +1621,169 @@ const errorsByEntity = () => {
   return counts;
 };
 
+// ----------------------------------------------------------------- sidebar
+
 function renderSidebar() {
   const list = $('nd-entity-list');
   keepFocus(list, () => fillSidebar(list));
 }
 
 function fillSidebar(list) {
-  if (state.design.entities.length === 0) {
-    list.replaceChildren(
-      el('p', { class: 'nd-muted', text: 'No entities yet.' }),
-    );
-    return;
-  }
-  const errors = errorsByEntity();
+  const found = filterEntities(state.design, $('nd-filter').value);
+  const say = (text) =>
+    list.replaceChildren(el('p', { class: 'nd-note', text }));
+  if (state.design.entities.length === 0) return say('No tables yet.');
+  if (found.size === 0) return say('Nothing matches.');
   list.replaceChildren(
-    ...groupBySchema(state.design).map(({ schema, entities }) =>
-      el(
-        'div',
+    ...groupBySchema(state.design).map(({ schema, entities }) => {
+      const rows = entities.filter((e) => found.has(e.key));
+      return rows.length === 0 ? '' : el(
+        'section',
         { class: \`nd-group nd-tint-\${tintOf(schema)}\` },
         el(
-          'h3',
+          'h2',
           { class: 'nd-group__title' },
           el('span', { class: 'nd-swatch', attrs: { 'aria-hidden': 'true' } }),
           el('span', { text: schema === '' ? 'Default schema' : schema }),
         ),
         el(
           'ul',
-          { class: 'list-group list-group--sm', attrs: { role: 'list' } },
-          entities.map((e) =>
-            el(
-              'li',
-              {},
-              el(
-                'button',
-                {
-                  type: 'button',
-                  class: e.key === state.selected
-                    ? 'list-group__item list-group__item--active'
-                    : 'list-group__item',
-                  id: \`nd-entity-\${e.key}\`,
-                  attrs: {
-                    'aria-current': e.key === state.selected
-                      ? 'true'
-                      : undefined,
-                  },
-                  on: { click: () => pickEntity(e.key, true) },
-                },
-                el(
-                  'span',
-                  { class: 'list-group__body' },
-                  el('span', { class: 'list-group__label', text: e.key }),
-                  el('span', { class: 'list-group__text', text: e.name }),
-                ),
-                el(
-                  'span',
-                  { class: 'list-group__badge' },
-                  errors.has(e.key)
-                    ? badge(String(errors.get(e.key)), 'danger')
-                    : badge(kindOf(e).toLowerCase(), 'neutral'),
-                ),
-              ),
-            )
-          ),
+          { attrs: { role: 'list' } },
+          rows.map((e) => el('li', {}, entityRow(e, found.get(e.key)))),
         ),
-      )
+      );
+    }),
+  );
+}
+
+/** One entity of the sidebar; \`column\` is the one the filter found it by. */
+function entityRow(entity, column) {
+  const kind = kindOf(entity);
+  return el(
+    'button',
+    {
+      type: 'button',
+      class: 'nd-entity',
+      id: \`nd-entity-\${entity.key}\`,
+      attrs: {
+        'aria-current': entity.key === state.selected ? 'true' : undefined,
+      },
+      on: { click: () => pickEntity(entity.key) },
+    },
+    el('span', { class: 'nd-entity__name', text: entity.key }),
+    sameName(entity.key, entity.name)
+      ? null
+      : el('span', { class: 'nd-entity__sub', text: entity.name }),
+    el(
+      'span',
+      { class: 'nd-entity__end' },
+      column === undefined ? kind === 'TABLE' ? null : kind.toLowerCase() : [
+        el('span', { class: 'sr-only', text: 'column ' }),
+        icon('columns', 12),
+        el('span', { class: 'text-truncate', text: column }),
+      ],
+    ),
+    el(
+      'span',
+      { class: 'nd-entity__problem', hidden: true },
+      icon('warning', 13),
+      el('span', { class: 'sr-only', text: 'has problems' }),
     ),
   );
 }
 
-function renderDiagramTab() {
-  const container = $('nd-diagram');
-  if (state.design.entities.length === 0) {
-    container.replaceChildren(
-      empty(
-        'No tables yet',
-        'Add the first table with the Table button in the toolbar, or import a design file. Each table gets an id column to start from.',
-        el('button', {
-          type: 'button',
-          class: 'btn',
-          text: 'Add a table',
-          id: 'nd-empty-add',
-          on: { click: () => add('TABLE') },
-        }),
-      ),
+// ----------------------------------------------------------------- diagram
+
+/** Where every card stands now. Places the design does not store are kept
+ * for the session, so an edit never moves another card. */
+function currentPlaces() {
+  const places = placesOf(state.design, state.places);
+  state.places = Object.fromEntries(
+    Object.entries({ ...state.places, ...places }).map(([key, at]) => [
+      key,
+      state.design.layout?.[key] === undefined ? at : state.places[key] ?? at,
+    ]),
+  );
+  return places;
+}
+
+function renderDiagram() {
+  const none = state.design.entities.length === 0;
+  $('nd-diagram').hidden = none;
+  $('nd-empty').hidden = !none;
+  if (none) {
+    $('nd-empty').replaceChildren(
+      state.raw === undefined
+        ? empty(
+          'No tables yet',
+          'Add the first one, or import a design file.',
+          button('Add table', {
+            icon: 'plus',
+            id: 'nd-empty-add',
+            onClick: () => add('TABLE'),
+          }),
+          button('Import…', {
+            variant: 'outline',
+            id: 'nd-empty-import',
+            onClick: () => openImport($('nd-empty-import')),
+          }),
+        )
+        : empty(
+          'This file is not a design yet',
+          'Fix its text in the JSON view, or import a design file.',
+          button('Open the JSON', {
+            id: 'nd-empty-json',
+            onClick: () => $('tab-json').click(),
+          }),
+        ),
     );
     return;
   }
-  renderDiagram(container, state.design, {
+  diagram.render({
+    design: state.design,
+    places: currentPlaces(),
     selected: state.selected,
-    errorKeys: new Set(errorsByEntity().keys()),
+    keysOnly: state.keysOnly,
     tint: (e) => tintOf(e.dbSchema),
-    onSelect: (key) => pickEntity(key, false),
-    onOpen: (key) => pickEntity(key, true),
-    onMove: (key, x, y) =>
-      commit(setLayout(state.design, key, x, y), { what: 'layout' }),
   });
 }
 
-const editorContext = {
+const diagramEvents = {
+  select: (key) => pickEntity(key),
+  move: (places) => {
+    // A refused text stops the change: the card goes back.
+    if (!settleFields()) return renderDiagram();
+    commit(withPlaces(state.design, places), { what: 'layout' });
+  },
+  arrange: settled(() => {
+    commit(withPlaces(state.design, arrange(state.design)), {
+      what: 'layout',
+    });
+    flush();
+    diagram.fit();
+  }),
+  keysOnly: (on) => {
+    state.keysOnly = on;
+    renderDiagram();
+    renderMarkers();
+  },
+  relate: settled((from, to) => {
+    const { pair, refused } = relationByDrag(state.design, from, to);
+    if (refused !== undefined) toast(refused, 'warning');
+    if (pair === undefined) return;
+    setSelected(from.key);
+    setInspector(state.inspector === 'closed' ? 'open' : state.inspector);
+    $('tab-keys').click();
+    commit(addForeignKey(state.design, from.key, to.key, pair), {
+      what: 'entity',
+    });
+  }),
+};
+
+// --------------------------------------------------------------- inspector
+
+/** What the inspector works with (see \`renderInspector\`). */
+const inspector = {
   get design() {
     return state.design;
   },
@@ -735,15 +1793,84 @@ const editorContext = {
   get entityKey() {
     return state.selected;
   },
+  column: undefined,
+  revealed: new Set(),
   commit,
   note: (message) => toast(message, 'info'),
   fail: (message) => toast(message, 'danger'),
-  openColumn: (name) => {
-    state.column = name;
-    renderColumnDetail($('nd-column-detail'), editorContext, name);
-    $('nd-column-sheet-title').textContent = \`Column \${name}\`;
-  },
+  windowActions: () => [
+    button(BACK[state.view] ?? BACK.diagram, {
+      variant: 'ghost',
+      size: 'sm',
+      icon: 'arrowLeft',
+      id: 'nd-ins-back',
+      onClick: () => closeInspector(),
+    }),
+    button('Widen', {
+      variant: 'ghost',
+      size: 'sm',
+      iconOnly: true,
+      icon: 'maximize',
+      id: 'nd-ins-widen',
+      onClick: () => setInspector(state.inspector === 'wide' ? 'open' : 'wide'),
+    }),
+  ],
+  closeAction: () =>
+    button('Close', {
+      variant: 'ghost',
+      size: 'sm',
+      iconOnly: true,
+      icon: 'x',
+      id: 'nd-ins-close',
+      onClick: () => closeInspector(),
+    }),
 };
+
+/** Put the inspector \`closed\`, \`open\` or \`wide\`. */
+/** Where the inspector goes back to when it covers the view. */
+const BACK = { diagram: 'Back to the diagram', code: 'Back to the code' };
+
+function setInspector(mode) {
+  state.inspector = mode;
+  $('nd-work').setAttribute('data-inspector', mode);
+  showWidth();
+}
+
+function showWidth() {
+  const wide = state.inspector === 'wide';
+  const node = $('nd-ins-widen');
+  if (node === null) return;
+  relabel(node, wide ? 'Narrow' : 'Widen');
+  node.querySelector('svg')
+    .replaceWith(icon(wide ? 'minimize' : 'maximize', 14));
+}
+
+/** Close the inspector; the entity stays selected, and gets focus. */
+const closeInspector = settled(() => {
+  setInspector('closed');
+  ($(\`nd-entity-\${state.selected}\`) ?? $('nd-diagram-view')).focus();
+});
+
+/** Make \`key\` the selected entity (undefined: none). */
+function setSelected(key) {
+  if (key === state.selected) return;
+  state.selected = key;
+  inspector.column = undefined;
+  inspector.revealed.clear();
+}
+
+/** Select \`key\` and open it in the inspector; undefined selects nothing. */
+const pickEntity = settled((key) => {
+  setSelected(key);
+  if (state.view === 'json') $('tab-diagram').click();
+  if (key === undefined) setInspector('closed');
+  else if (state.inspector === 'closed') setInspector('open');
+  showCard = key;
+  show(regionsFor({ what: 'entity' }));
+  if (state.view === 'code') showCode();
+});
+
+// ---------------------------------------------------------------- problems
 
 // The problem list keeps the item of an issue still there, focus and all:
 // a check result reorders or drops items, never rebuilds the rest.
@@ -755,10 +1882,9 @@ const issueKey = (i) =>
   [i.severity, i.path, i.code ?? '', i.message].join('\\u0000');
 
 function renderProblems() {
-  const errors = state.issues.filter((i) => i.severity === 'error').length;
   const count = $('nd-problem-count');
   count.textContent = String(state.issues.length);
-  count.className = errors > 0 ? 'count count--danger' : 'count';
+  count.className = hasErrors() ? 'count count--danger' : 'count';
   const keys = state.issues.map(issueKey);
   if (problemKeys !== undefined && keys.join('\\u0001') === problemKeys) return;
   problemKeys = keys.join('\\u0001');
@@ -766,7 +1892,7 @@ function renderProblems() {
   if (keys.length === 0) {
     problemItems.clear();
     list.replaceChildren(
-      el('p', { class: 'nd-muted', text: 'No problems found.' }),
+      el('p', { class: 'nd-note', text: 'No problems found.' }),
     );
     return;
   }
@@ -783,14 +1909,15 @@ function renderProblems() {
   for (const [k, v] of items) problemItems.set(k, v);
   let ul = list.querySelector('ul');
   if (ul === null) {
-    ul = el('ul', { class: 'list-group', attrs: { role: 'list' } });
+    ul = el('ul', { class: 'nd-problems', attrs: { role: 'list' } });
     list.replaceChildren(ul);
   }
   keepFocus(ul, () => ul.replaceChildren(...nodes));
 }
 
-/** One issue; choosing it goes to its entity and field. */
-const issueItem = (issue) =>
+/** One issue; choosing it runs \`onPick(path)\`: by default, goes to its
+ * entity and field. */
+const issueItem = (issue, onPick = goToIssue) =>
   el(
     'li',
     {},
@@ -798,26 +1925,19 @@ const issueItem = (issue) =>
       'button',
       {
         type: 'button',
-        class: 'list-group__item nd-problem',
+        class: \`nd-problem nd-problem--\${issue.severity}\`,
         id: \`nd-problem-\${++problemSeq}\`,
-        on: { click: () => goToIssue(issue.path) },
+        on: { click: () => onPick(issue.path) },
       },
+      icon(issue.severity === 'error' ? 'xCircle' : 'warning', 15),
       el(
         'span',
-        { class: 'list-group__body' },
-        el(
-          'span',
-          { class: 'list-group__label' },
-          badge(
-            issue.severity,
-            issue.severity === 'error' ? 'danger' : 'warning',
-          ),
-          ' ',
-          issue.message,
-        ),
+        {},
+        el('span', { class: 'sr-only', text: \`\${issue.severity}: \` }),
+        issue.message,
         el('span', {
           class: 'nd-problem__path',
-          text: \`\${issue.path || '(design)'}\${
+          text: \`\${issue.path || 'The whole design'}\${
             issue.code ? \` · \${issue.code}\` : ''
           }\`,
         }),
@@ -825,36 +1945,26 @@ const issueItem = (issue) =>
     ),
   );
 
-/** Issues as a list, for the preview's refusal. */
-const issueList = (issues) =>
+const issueList = (issues, onPick) =>
   el(
     'ul',
-    { class: 'list-group', attrs: { role: 'list' } },
-    issues.map(issueItem),
-  );
-
-/** Error paths: the controls showing one are marked invalid. */
-const errorPaths = () =>
-  new Set(
-    state.issues.filter((i) => i.severity === 'error').map((i) => i.path),
+    { class: 'nd-problems', attrs: { role: 'list' } },
+    issues.map((i) => issueItem(i, onPick)),
   );
 
 /**
- * Show the current issues where they appear (the problem list, sidebar
- * counts, diagram cards, invalid controls) without rebuilding any control,
- * so a check result never disturbs what is being typed.
+ * Show the current issues where they appear (the problem list, sidebar and
+ * tab marks, diagram cards, column rows, invalid controls) without
+ * rebuilding any control, so a check result never disturbs what is being
+ * typed.
  */
 function renderMarkers() {
   renderProblems();
+  if (state.view === 'json') renderJsonProblems();
   const errors = errorsByEntity();
   for (const e of state.design.entities) {
-    const slot = document.getElementById(\`nd-entity-\${e.key}\`)
-      ?.querySelector('.list-group__badge');
-    slot?.replaceChildren(
-      errors.has(e.key)
-        ? badge(String(errors.get(e.key)), 'danger')
-        : badge(kindOf(e).toLowerCase(), 'neutral'),
-    );
+    const mark = $(\`nd-entity-\${e.key}\`)?.querySelector('.nd-entity__problem');
+    if (mark) mark.hidden = !errors.has(e.key);
   }
   for (const card of document.querySelectorAll('#nd-diagram .dg-card')) {
     card.classList.toggle(
@@ -862,10 +1972,30 @@ function renderMarkers() {
       errors.has(card.getAttribute('data-key')),
     );
   }
-  const paths = errorPaths();
+  const tabs = { columns: [], keys: [], settings: [] };
+  const columns = new Set();
+  for (const i of state.issues) {
+    const { entity, rest } = parseIssuePath(i.path);
+    if (entity !== state.selected || entity === undefined) continue;
+    tabs[tabOfIssue(rest)].push(i.severity);
+    if (rest[0] === 'columns' && i.severity === 'error') columns.add(rest[1]);
+  }
+  for (const [tab, found] of Object.entries(tabs)) {
+    const count = $(\`tab-\${tab}\`).querySelector('.count');
+    count.hidden = found.length === 0;
+    count.textContent = String(found.length);
+    count.classList.toggle('count--danger', found.includes('error'));
+  }
+  for (const mark of document.querySelectorAll('.nd-col__problem')) {
+    const row = mark.closest('.nd-col');
+    mark.hidden = !columns.has(row.getAttribute('data-sortable-label'));
+  }
+  const paths = new Set(
+    state.issues.filter((i) => i.severity === 'error').map((i) => i.path),
+  );
   for (
     const node of document.querySelectorAll(
-      '.nd-main [data-path], .sheet [data-path]',
+      '#nd-work-end [data-path], #nd-settings [data-path]',
     )
   ) {
     // A refused text keeps its own mark until it is fixed (kit.js).
@@ -876,53 +2006,7 @@ function renderMarkers() {
   }
 }
 
-// ------------------------------------------------------------------ changes
-
-let checkTimer;
-
-/**
- * Make \`design\` the current one. \`change.what\` names the change (see
- * \`regionsFor\`); \`change.select\` (a key, or null for none) changes the
- * selection; \`change.rename\` (\`[from, to]\` path prefixes) moves issue
- * paths; \`change.focus\` (\`{ id, select }\`) names the control to focus.
- */
-function commit(design, change) {
-  state.design = design;
-  state.dirty = true;
-  if (change.select !== undefined) state.selected = change.select ?? undefined;
-  if (change.rename !== undefined) renamePaths(...change.rename);
-  showStatus();
-  show(regionsFor(change), change.focus);
-  clearTimeout(checkTimer);
-  checkTimer = setTimeout(check, CHECK_DELAY_MS);
-}
-
-async function check() {
-  const { status, data } = await api('POST', '/api/check', {
-    design: state.design,
-  });
-  if (status !== 200) return;
-  state.issues = data.issues;
-  renderMarkers();
-}
-
-const pickEntity = settled((key, openEditor) => {
-  state.selected = key;
-  if (openEditor) $('tab-editor').click();
-  show(regionsFor({ what: 'entity' }));
-});
-
-function add(type) {
-  const { design, key } = addEntity(state.design, type, state.catalogue);
-  $('tab-editor').click();
-  commit(design, {
-    what: 'entity',
-    select: key,
-    focus: { id: 'ed-key', select: true },
-  });
-}
-
-/** Select what an issue path names: the entity, and the field if shown. */
+/** Go to what an issue path names: the entity, and the field if shown. */
 function goToIssue(path) {
   // The sheet hands focus back to its opener as it closes; move on after.
   const sheet = $('nd-problems-sheet');
@@ -933,37 +2017,186 @@ function goToIssue(path) {
   closeDialog(sheet);
 }
 
-function showIssue(path) {
+const showIssue = settled((path) => {
   const { entity, rest } = parseIssuePath(path);
   if (entity === undefined || findEntity(state.design, entity) === undefined) {
-    if (path === 'name') {
-      openDialog($('nd-settings'));
+    if (path === 'name' && state.raw === undefined) {
+      openDialog($('nd-settings'), $('nd-problems'));
       $('nd-design-name').focus();
-    } else $('tab-json').click();
-    return;
+      return;
+    }
+    $('tab-json').click();
+    return selectInJson(path);
   }
-  $('tab-editor').click();
-  if (entity !== state.selected) {
-    state.selected = entity;
-    show(regionsFor({ what: 'entity' }));
-  }
-  const find = (root, p) =>
-    root.querySelector(\`[data-path="\${CSS.escape(p)}"]\`);
-  let node = find($('nd-editor'), path);
+  pickEntity(entity);
+  const tab = $(\`tab-\${tabOfIssue(rest)}\`);
+  tab.click();
+  const find = (p) =>
+    $('nd-work-end').querySelector(\`[data-path="\${CSS.escape(p)}"]\`);
+  let node = find(path);
   if (node === null && rest[0] === 'columns' && rest.length > 2) {
-    editorContext.openColumn(rest[1]);
-    openDialog($('nd-column-sheet'));
-    node = find($('nd-column-detail'), path);
+    openColumn(inspector, rest[1]);
+    renderMarkers();
+    node = find(path);
   }
   for (let parts = path.split('.'); node === null && parts.length > 2;) {
     parts = parts.slice(0, -1);
-    node = find($('nd-editor'), parts.join('.'));
+    node = find(parts.join('.'));
   }
-  if (node !== null) {
-    node.scrollIntoView({ block: 'center' });
-    node.focus({ preventScroll: true });
-  }
+  node ??= $('nd-work-end').querySelector(
+    \`[data-option="\${rest[0]}"] :is(input, textarea)\`,
+  ) ?? tab;
+  const fold = node.closest('details');
+  if (fold !== null) fold.open = true;
+  node.scrollIntoView({ block: 'center' });
+  node.focus({ preventScroll: true });
+});
+
+// ------------------------------------------------------------------ changes
+
+let checkTimer;
+let checkTurn = 0;
+
+/** What undo goes back to: everything a change may replace. */
+const snapshot = () => ({
+  design: state.design,
+  raw: state.raw,
+  places: state.places,
+  // The page cannot check the text of a file that is no design itself.
+  issues: state.raw === undefined ? undefined : state.issues,
+});
+
+function setDesign(design, raw) {
+  state.design = design;
+  state.raw = raw;
+  state.dirty = raw === undefined && !sameDesign(design, state.saved);
 }
+
+/**
+ * Make \`design\` the current one. \`change.what\` names the change (see
+ * \`regionsFor\`); \`change.select\` (a key, or null for none) changes the
+ * selection; \`change.rename\` (\`[from, to]\` path prefixes) moves issue
+ * paths; \`change.places\` replaces the session's places; \`change.focus\`
+ * (\`{ id, select }\`) names the control to focus.
+ */
+function commit(design, change) {
+  if (state.raw !== undefined || !sameDesign(design, state.design)) {
+    state.history = record(state.history, snapshot());
+  }
+  setDesign(design, undefined);
+  if (change.places !== undefined) state.places = change.places;
+  if (change.what === 'entity-key') {
+    // The same entity by another name: its place and its open parts stay.
+    const at = state.places[state.selected];
+    if (at !== undefined) {
+      state.places = { ...state.places, [change.select]: at };
+    }
+    state.selected = change.select;
+  } else if (change.select !== undefined) {
+    setSelected(change.select ?? undefined);
+    if (change.select === null) setInspector('closed');
+  }
+  if (change.rename !== undefined) renamePaths(...change.rename);
+  showStatus();
+  show(regionsFor(change), change.focus);
+  recheck();
+}
+
+/** Check the design, and show its code again, once changes pause. */
+function recheck() {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(check, CHECK_DELAY_MS);
+  if (state.view === 'code') showCode(CODE_DELAY_MS);
+}
+
+/** Ask norm what is wrong with the design. False when a newer check ran. */
+async function check() {
+  const turn = ++checkTurn;
+  clearTimeout(checkTimer);
+  if (state.raw !== undefined) return true;
+  const { status, data } = await api('POST', '/api/check', {
+    design: state.design,
+  });
+  if (turn !== checkTurn) return false;
+  if (status === 200) {
+    state.issues = data.issues;
+    renderMarkers();
+  }
+  return true;
+}
+
+/** Whether the text of the JSON view is applied; says so when it is not. */
+function applied() {
+  if (!state.jsonEdited) return true;
+  toast('Apply or discard the edits in the JSON view first.', 'warning');
+  return false;
+}
+
+/** Undo or redo one step (\`move\` from history.js). */
+const step = settled((move) => {
+  // The text of the JSON view stands for one design: a step would drop it.
+  if (state.view === 'json' && !applied()) return;
+  const before = state.design;
+  const next = move(state.history, snapshot());
+  if (next === undefined) return;
+  const { design, raw, places, issues } = next.state;
+  const key = raw === undefined
+    ? entityToShow(before, design, state.selected)
+    : undefined;
+  // An open column that this renames stays open: it is in the same place.
+  const names = (d, k) => findEntity(d, k)?.columns.map((c) => c.name) ?? [];
+  const at = names(before, state.selected).indexOf(inspector.column);
+  const column = inspector.column;
+  const renamed = findEntity(before, key) === undefined;
+  const was = state.selected;
+  setSelected(key);
+  if (at >= 0 && (key === was || renamed)) {
+    const now = names(design, key);
+    inspector.column = now.includes(column) ? column : now[at];
+  }
+  state.history = next.history;
+  state.places = places;
+  setDesign(design, raw);
+  if (key === undefined) setInspector('closed');
+  else if (was === undefined) setInspector('open');
+  if (raw !== undefined) {
+    state.issues = issues;
+    $('tab-json').click();
+  }
+  showStatus();
+  show(regionsFor({ what: 'entity' }));
+  recheck();
+});
+
+/** Whether there is a design to change; says why when there is not. */
+function changeable() {
+  if (state.raw === undefined) return true;
+  $('tab-json').click();
+  toast('Fix the text of the file and apply it first.', 'warning');
+  return false;
+}
+
+const add = settled((type) => {
+  if (!changeable()) return;
+  if (state.view === 'json') $('tab-diagram').click();
+  const { design, key } = addEntity(state.design, type, state.catalogue);
+  const at = freePlace(
+    state.design,
+    currentPlaces(),
+    cardHeight(1),
+    diagram.middle(),
+  );
+  setInspector(state.inspector === 'closed' ? 'open' : state.inspector);
+  $('tab-settings').click();
+  showCard = key;
+  const stored = state.design.layout !== undefined;
+  commit(stored ? withPlaces(design, { [key]: at }) : design, {
+    what: 'entity',
+    select: key,
+    places: { ...state.places, [key]: at },
+    focus: { id: 'ed-key', select: true },
+  });
+});
 
 // ------------------------------------------------------------- load / save
 
@@ -971,34 +2204,28 @@ function loaded(data) {
   state.etag = data.etag;
   state.saved = data.design;
   state.issues = data.issues ?? [];
-  state.dirty = false;
+  state.history = emptyHistory();
+  state.places = {};
   state.jsonEdited = false;
-  if (data.design !== undefined) {
-    state.design = data.design;
-    state.raw = undefined;
-  } else {
-    state.raw = data.text;
-    state.design = emptyDesign();
-    $('nd-json').value = data.text;
-    $('tab-json').click();
-    // The banner above the tabs appears after this click: re-measure the
-    // tab indicator once it has.
-    requestAnimationFrame(() =>
-      $('tab-json').dispatchEvent(
-        new CustomEvent('tabs:refresh', { bubbles: true }),
-      )
-    );
-  }
+  state.jsonIssues = undefined;
+  setDesign(data.design ?? emptyDesign(), data.text);
+  $('nd-file').textContent = data.file;
+  diagram.reset();
   if (findEntity(state.design, state.selected) === undefined) {
-    state.selected = state.design.entities[0]?.key;
+    setSelected(undefined);
+    setInspector('closed');
   }
+  inspector.column = undefined;
+  if (state.raw !== undefined) $('tab-json').click();
   showStatus();
   show(regionsFor({ what: 'entity' }));
+  if (state.view === 'code') showCode();
 }
 
+/** Show the file as it is on disk. Resolves why it could not, if so. */
 async function loadDesign() {
   const { status, data } = await api('GET', '/api/design');
-  if (status !== 200) throw new Error(data.error ?? \`HTTP \${status}\`);
+  if (status !== 200) return data.error ?? \`HTTP \${status}\`;
   loaded(data);
 }
 
@@ -1013,11 +2240,12 @@ async function saveNow(previous) {
   }
   if (state.raw !== undefined) {
     toast(
-      'Fix the file in the JSON tab and apply it before saving.',
+      'Fix the file in the JSON view and apply it before saving.',
       'warning',
     );
     return false;
   }
+  if (!applied()) return false;
   const sent = state.design;
   const { status, data } = await api('PUT', '/api/design', {
     design: sent,
@@ -1027,19 +2255,20 @@ async function saveNow(previous) {
   if (status === 200) {
     state.etag = data.etag;
     state.saved = sent;
-    state.dirty = state.design !== sent;
+    state.dirty = !sameDesign(state.design, sent);
     if (!state.dirty) state.issues = data.issues;
+    const refused = data.issues.some((i) => i.severity === 'error');
     toast(
-      data.issues.some((i) => i.severity === 'error')
-        ? 'Saved. The design still has problems norm generate will refuse.'
+      refused
+        ? 'Saved. norm generate will refuse it until its problems are fixed.'
         : 'Saved.',
-      'success',
+      refused ? 'warning' : 'success',
     );
     showStatus();
     renderMarkers();
     return true;
   } else if (status === 409) {
-    openDialog($('nd-conflict'));
+    openDialog($('nd-conflict'), $('nd-save'));
   } else if (status === 422) {
     state.issues = data.issues;
     toast(
@@ -1054,119 +2283,330 @@ async function saveNow(previous) {
   return false;
 }
 
-function replaceDesign(design) {
-  state.raw = undefined;
+/** Put a design from outside (a file, the JSON view) in place of this one,
+ * as one step that can be undone; \`places\` as for \`commit\`. */
+function replaceDesign(design, places) {
   state.jsonEdited = false;
-  commit(design, { what: 'entity', select: design.entities[0]?.key ?? null });
+  state.jsonIssues = undefined;
+  const stays = findEntity(design, state.selected) !== undefined;
+  commit(design, {
+    what: 'entity',
+    select: stays ? state.selected : null,
+    places,
+  });
+  if (state.view === 'json') renderJsonProblems();
 }
 
-/** Parse \`text\` as a design the editor can show; a message when not. */
-function readDesignText(text) {
+/** Read \`text\` as a design the page can show: \`{ design }\`, or the
+ * \`{ issues }\` that keep it from being one. */
+async function readDesignText(text) {
+  const failed = (message) => [{ severity: 'error', path: '', message }];
   let design;
   try {
     design = JSON.parse(text);
   } catch (e) {
-    return { error: \`Not valid JSON: \${e.message}\` };
+    return { issues: failed(\`Not valid JSON: \${e.message}\`) };
   }
-  if (!isRenderable(design)) {
-    return {
-      error:
-        'Not a design the editor can show: it needs a name, and entities that each have a key and a columns list of named columns.',
-    };
-  }
-  return { design };
+  if (isRenderable(design)) return { design };
+  const { status, data } = await api('POST', '/api/check', { design });
+  return {
+    issues: status === 200 && data.issues.length > 0 ? data.issues : failed(
+      'Not a design: it needs a name, and entities that each have a key and a list of named columns.',
+    ),
+  };
 }
 
-const alertBox = (message) =>
+const alertBox = (message, ...content) =>
   el(
     'div',
     { class: 'alert alert--danger', attrs: { role: 'alert' } },
+    el('span', { class: 'alert__icon' }, icon('xCircle', 17)),
     el(
       'div',
       { class: 'alert__body' },
       el('div', { class: 'alert__text', text: message }),
+      content,
     ),
   );
 
-// -------------------------------------------------------------------- tabs
+const openImport = settled((opener) => openDialog($('nd-import'), opener));
 
-async function refreshPreview() {
-  const box = $('nd-preview');
+/** What is wrong with a chosen file, for the import dialog. */
+const importAlert = (issues) =>
+  alertBox(
+    \`\${issues[0].path ? \`\${issues[0].path}: \` : ''}\${issues[0].message}\${
+      issues.length > 1 ? \` (and \${issues.length - 1} more)\` : ''
+    }\`,
+  );
+
+// --------------------------------------------------------------- code view
+
+let codeTimer;
+let codeTurn = 0;
+/** The files last generated, and the entity and file picked in the list. */
+const code = { files: {}, notes: [], entity: undefined, file: undefined };
+
+/** Show the code of the current design, \`delay\` ms from now. */
+function showCode(delay = 0) {
+  clearTimeout(codeTimer);
+  codeTimer = setTimeout(generateCode, delay);
+}
+
+async function generateCode() {
+  const turn = ++codeTurn;
+  const box = $('nd-code');
+  const late = () => turn !== codeTurn || state.view !== 'code';
+  const say = (...content) => {
+    $('nd-code-file').hidden = true;
+    code.shown = undefined;
+    box.replaceChildren(...content);
+  };
   if (state.raw !== undefined) {
-    box.replaceChildren(
+    return say(
       el('p', {
-        class: 'nd-muted',
-        text: 'Fix the file in the JSON tab first.',
+        class: 'nd-note',
+        text: 'Fix the text of the file in the JSON view first.',
       }),
     );
-    return;
   }
-  box.replaceChildren(el('p', { class: 'nd-muted', text: 'Generating…' }));
+  const checked = await check();
+  if (late()) return;
+  if (!checked) return showCode();
+  if (hasErrors()) {
+    return say(
+      alertBox('norm generate refuses this design until these are fixed.'),
+      issueList(state.issues),
+    );
+  }
   const { status, data } = await api('POST', '/api/preview', {
     design: state.design,
   });
-  if (status === 422) {
-    box.replaceChildren(
-      alertBox(
-        'The design breaks the file format, so nothing can be generated:',
-      ),
-      issueList(data.issues),
-    );
-    return;
-  }
+  if (late()) return;
   if (status !== 200) {
-    box.replaceChildren(
-      alertBox(\`Preview failed: \${data.error ?? \`HTTP \${status}\`}\`),
-    );
-    return;
+    return say(alertBox(\`No code: \${data.error ?? \`HTTP \${status}\`}\`));
   }
-  box.replaceChildren(
-    ...(data.notes.length > 0
-      ? [
-        el(
-          'ul',
-          { class: 'nd-muted' },
-          data.notes.map((n) => el('li', { text: n })),
-        ),
-      ]
-      : []),
-    ...Object.entries(data.files).map(([name, text]) =>
-      codeBlock(name, text, 'ts')
-    ),
-  );
+  Object.assign(code, data);
+  showFile();
 }
+
+/** Show the picked file, else the one of the selected entity. */
+function showFile() {
+  if (code.entity !== state.selected) code.file = undefined;
+  const own = \`\${state.selected}.ts\`;
+  const file = code.files[code.file] === undefined
+    ? own in code.files ? own : 'mod.ts'
+    : code.file;
+  const options = Object.keys(code.files).map((n) => ({ value: n, label: n }));
+  const slot = $('nd-code-file');
+  slot.hidden = false;
+  const names = options.map((o) => o.value).join('/');
+  if (slot.getAttribute('data-files') === names) {
+    setOptions(slot.firstChild, options, file);
+  } else {
+    slot.setAttribute('data-files', names);
+    keepFocus(slot, () =>
+      slot.replaceChildren(select({
+        id: 'nd-code-pick',
+        size: 'sm',
+        ariaLabel: 'File',
+        value: file,
+        options,
+        onChange: (v) => {
+          code.entity = state.selected;
+          code.file = v;
+          showFile();
+        },
+      })));
+  }
+  const text = code.files[file];
+  if (code.shown?.file === file && code.shown.text === text) return;
+  const box = $('nd-code');
+  const pre = box.querySelector('pre');
+  const at = code.shown?.file === file && pre !== null
+    ? [box.scrollTop, pre.scrollLeft]
+    : [0, 0];
+  code.shown = { file, text };
+  box.replaceChildren(
+    ...(code.notes.length === 0 ? [] : [
+      el(
+        'ul',
+        { class: 'nd-note' },
+        code.notes.map((n) => el('li', { text: n })),
+      ),
+    ]),
+    codeBlock(file, text, 'ts'),
+  );
+  box.scrollTop = at[0];
+  box.querySelector('pre').scrollLeft = at[1];
+}
+
+// --------------------------------------------------------------- JSON view
 
 function fillJson() {
   if (state.jsonEdited) return;
-  $('nd-json').value = state.raw ?? JSON.stringify(state.design, null, 2);
-  $('nd-json-error').replaceChildren();
+  const text = state.raw ?? JSON.stringify(state.design, null, 2);
+  if ($('nd-json').value !== text) $('nd-json').value = text;
+  renderJsonProblems();
+}
+
+let jsonProblems;
+
+/** List what is wrong beside the text: why it was not applied, or the
+ * problems of the design it shows. */
+function renderJsonProblems() {
+  const issues = state.jsonIssues ?? state.issues;
+  const keys = issues.map(issueKey).join('\\u0001');
+  if (keys === jsonProblems) return;
+  jsonProblems = keys;
+  const box = $('nd-json-problems');
+  box.hidden = issues.length === 0;
+  box.replaceChildren(
+    el('h2', {
+      class: 'nd-label',
+      text: \`\${issues.length} \${issues.length === 1 ? 'problem' : 'problems'}\`,
+    }),
+    issueList(issues, selectInJson),
+  );
+}
+
+/** Select what \`path\` names in the text, scrolled into sight. */
+function selectInJson(path) {
+  const area = $('nd-json');
+  const range = locate(area.value, path);
+  area.focus({ preventScroll: true });
+  if (range === undefined) return;
+  area.setSelectionRange(...range);
+  const line = area.value.slice(0, range[0]).split('\\n').length - 1;
+  const height = parseFloat(getComputedStyle(area).lineHeight);
+  area.scrollTop = line * height - area.clientHeight / 3;
+  area.scrollLeft = 0;
+}
+
+async function applyJson() {
+  const { design, issues } = await readDesignText($('nd-json').value);
+  if (issues !== undefined) {
+    state.jsonIssues = issues;
+    renderJsonProblems();
+    selectInJson(issues[0].path);
+    return;
+  }
+  replaceDesign(design);
+  toast('Applied.', 'success');
+}
+
+// ------------------------------------------------------------------- views
+
+const VIEWS = ['diagram', 'code', 'json'];
+
+/** Pressing a view's tab shows it: an inspector in front of it makes way,
+ * unless a field in it holds refused text. */
+function uncoverView(tab) {
+  if (tab === 'tab-json' || state.inspector === 'closed') return;
+  if (!settleFields()) return;
+  const covers = matchMedia('(max-width: 1099.98px)').matches;
+  setInspector(covers ? 'closed' : 'open');
+}
+
+function setView(view) {
+  // Refused text keeps the inspector in front, its field focused.
+  if (view === 'json' && !settleFields()) {
+    $('tab-diagram').click();
+    settleFields();
+    return;
+  }
+  state.view = view;
+  $('nd-work').setAttribute('data-view', view);
+  for (const v of VIEWS) $(\`panel-\${v}\`).hidden = v !== view;
+  relabel($('nd-ins-back'), BACK[view] ?? BACK.diagram);
+  if (view === 'json') fillJson();
+  else if (view === 'code') {
+    settleFields();
+    showCode();
+  } else if (state.catalogue !== undefined) {
+    renderDiagram();
+    renderMarkers();
+  }
 }
 
 // ------------------------------------------------------------------- start
 
-function wire() {
-  document.addEventListener('pointerdown', () => (pointerDown = true), true);
-  // Rebuilds wait for the release and its click (see \`show\`).
-  const release = () => {
-    pointerDown = false;
-    if (flushQueued) setTimeout(flush, 0);
-  };
-  document.addEventListener('pointerup', release, true);
-  document.addEventListener('pointercancel', release, true);
+const MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '');
+const keyTip = (key, shift = '') =>
+  MAC ? \`\${shift && '⇧'}⌘\${key}\` : \`Ctrl+\${shift && 'Shift+'}\${key}\`;
 
-  $('nd-add-table').addEventListener('click', () => add('TABLE'));
-  $('nd-add-view').addEventListener('click', () => add('VIEW'));
-  $('nd-add-query').addEventListener('click', () => add('QUERY'));
-  $('nd-save').addEventListener('click', save);
+function wireKeys() {
+  $('nd-filter-key').textContent = keyTip('K');
+  $('nd-undo').setAttribute('data-tip', \`Undo \${keyTip('Z')}\`);
+  $('nd-redo').setAttribute('data-tip', \`Redo \${keyTip('Z', 'shift')}\`);
   document.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+    const key = e.key.toLowerCase();
+    if (key === 's') {
       e.preventDefault();
       save();
+      return;
     }
+    if (document.querySelector('dialog[open]') !== null) return;
+    if (key === 'k') {
+      e.preventDefault();
+      $('nd-filter').focus();
+      $('nd-filter').select();
+      return;
+    }
+    const back = key === 'z' && !e.shiftKey;
+    const forth = (key === 'z' && e.shiftKey) || (key === 'y' && e.ctrlKey);
+    if (!back && !forth) return;
+    // Typing not yet part of the design is undone by the browser.
+    const active = document.activeElement;
+    if (active === $('nd-json') ? state.jsonEdited : hasOwnUndo(active)) return;
+    e.preventDefault();
+    step(back ? undo : redo);
   });
+}
+
+function wireSidebar() {
+  const filter = $('nd-filter');
+  const rows = () => [...document.querySelectorAll('.nd-entity')];
+  filter.addEventListener('input', () => {
+    renderSidebar();
+    renderMarkers();
+  });
+  filter.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'Enter') rows()[0]?.click();
+    else if (e.key === 'ArrowDown') rows()[0]?.focus();
+    else if (e.key === 'Escape' && filter.value !== '') {
+      filter.value = '';
+      renderSidebar();
+      renderMarkers();
+    } else return;
+    e.preventDefault();
+  });
+  $('nd-entity-list').addEventListener('keydown', (e) => {
+    const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (by === undefined) return;
+    const all = rows();
+    const next = all.indexOf(document.activeElement) + by;
+    (next < 0 ? filter : all[next])?.focus();
+    e.preventDefault();
+  });
+}
+
+function wireFiles() {
+  $('nd-import-open').addEventListener(
+    'click',
+    () => openImport($('nd-file-trigger')),
+  );
+  $('nd-settings-open').addEventListener(
+    'click',
+    settled(() => {
+      if (changeable()) openDialog($('nd-settings'), $('nd-file-trigger'));
+    }),
+  );
   $('nd-export').addEventListener(
     'click',
     settled(() => {
+      if (!changeable()) return;
       const blob = new Blob([\`\${JSON.stringify(state.design, null, 2)}\\n\`], {
         type: 'application/json',
       });
@@ -1178,25 +2618,17 @@ function wire() {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }),
   );
-  // The import prompt opens only once the focused field has committed
-  // (capture: before the kit's opener sees the click).
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest?.('[data-modal-open="#nd-import"]')) return;
-    if (settleFields()) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-  }, true);
   // A file is checked as soon as it is chosen, so a bad one is reported
   // before the replace question is asked.
   $('nd-import-file').addEventListener('change', async () => {
     const file = $('nd-import-file').files?.[0];
-    const error = file === undefined
+    const issues = file === undefined
       ? undefined
-      : readDesignText(await file.text()).error;
+      : (await readDesignText(await file.text())).issues;
     $('nd-import-error').replaceChildren(
-      ...(error === undefined ? [] : [alertBox(error)]),
+      ...(issues === undefined ? [] : [importAlert(issues)]),
     );
-    $('nd-import-go').disabled = error !== undefined;
+    $('nd-import-go').disabled = issues !== undefined;
   });
   $('nd-import-go').addEventListener('click', async () => {
     const file = $('nd-import-file').files?.[0];
@@ -1205,68 +2637,13 @@ function wire() {
       out.replaceChildren(alertBox('Choose a file first.'));
       return;
     }
-    const { design, error } = readDesignText(await file.text());
-    if (error !== undefined) {
-      out.replaceChildren(alertBox(error));
-      return;
-    }
+    const { design, issues } = await readDesignText(await file.text());
+    if (issues !== undefined) return out.replaceChildren(importAlert(issues));
     out.replaceChildren();
     closeDialog($('nd-import'));
-    replaceDesign(design);
+    diagram.reset();
+    replaceDesign(design, {});
     toast(\`Imported \${file.name}. Save to write it.\`, 'success');
-  });
-  // The design's name commits like the editor's fields (kit.js): when
-  // focus leaves it or Enter is pressed, if it differs from the design.
-  commitOnLeave($('nd-design-name'), () => state.design.name, (v) => {
-    const to = v.trim();
-    if (to !== '') {
-      commit({ ...state.design, name: to }, { what: 'design-name' });
-    }
-  });
-  $('nd-arrange').addEventListener(
-    'click',
-    () =>
-      commit(autoArrange(state.design, { reset: true }), { what: 'layout' }),
-  );
-  $('nd-recenter').addEventListener('click', () => {
-    resetView();
-    renderDiagramTab();
-  });
-  $('nd-preview-refresh').addEventListener('click', settled(refreshPreview));
-  $('nd-json').addEventListener('input', () => (state.jsonEdited = true));
-  $('nd-json-reset').addEventListener('click', () => {
-    state.jsonEdited = false;
-    fillJson();
-  });
-  $('nd-json-apply').addEventListener('click', () => {
-    const { design, error } = readDesignText($('nd-json').value);
-    if (error !== undefined) {
-      $('nd-json-error').replaceChildren(alertBox(error));
-      return;
-    }
-    $('nd-json-error').replaceChildren();
-    replaceDesign(design);
-    toast('Applied the JSON.', 'success');
-  });
-  $('nd-tabs').addEventListener('tabs:change', (e) => {
-    const id = e.detail?.tab?.id;
-    // Typing still in a field shows in Preview and JSON; refused text
-    // keeps the editor in front, its field focused.
-    if (id === 'tab-preview' || id === 'tab-json') {
-      if (!settleFields()) {
-        $('tab-editor').click();
-        settleFields();
-        return;
-      }
-    }
-    if (id === 'tab-preview') refreshPreview();
-    if (id === 'tab-json') fillJson();
-    if (id === 'tab-diagram') renderDiagramTab();
-  });
-  // The row stays while its sheet is open (details only patch it), so the
-  // kit hands focus back to the row's Details button as the sheet closes.
-  $('nd-column-sheet').addEventListener('close', () => {
-    state.column = undefined;
   });
   $('nd-conflict-cancel').addEventListener(
     'click',
@@ -1274,8 +2651,9 @@ function wire() {
   );
   $('nd-conflict-reload').addEventListener('click', async () => {
     closeDialog($('nd-conflict'));
-    await loadDesign();
-    toast('Reloaded the file from disk.', 'success');
+    const error = await loadDesign();
+    if (error === undefined) toast('Reloaded the file from disk.', 'success');
+    else toast(\`Not reloaded: \${error}\`, 'danger');
   });
   $('nd-conflict-overwrite').addEventListener('click', async () => {
     closeDialog($('nd-conflict'));
@@ -1287,10 +2665,63 @@ function wire() {
     await save();
   });
   globalThis.addEventListener('beforeunload', (e) => {
-    if (settleFields() && !state.dirty) return;
+    if (settleFields() && !state.dirty && !state.jsonEdited) return;
     e.preventDefault();
     e.returnValue = '';
   });
+}
+
+function wire() {
+  document.addEventListener('pointerdown', () => (pointerDown = true), true);
+  // Rebuilds wait for the release and its click (see \`show\`).
+  const release = () => {
+    pointerDown = false;
+    if (flushQueued) setTimeout(flush, 0);
+  };
+  document.addEventListener('pointerup', release, true);
+  document.addEventListener('pointercancel', release, true);
+
+  diagram = createDiagram($('nd-diagram'), diagramEvents);
+  $('nd-add-table').addEventListener('click', () => add('TABLE'));
+  $('nd-add-table-item').addEventListener('click', () => add('TABLE'));
+  $('nd-add-view').addEventListener('click', () => add('VIEW'));
+  $('nd-add-query').addEventListener('click', () => add('QUERY'));
+  $('nd-undo').addEventListener('click', () => step(undo));
+  $('nd-redo').addEventListener('click', () => step(redo));
+  $('nd-save').addEventListener('click', save);
+  wireKeys();
+  wireSidebar();
+  wireFiles();
+  // The design's name commits like the inspector's fields (kit.js): when
+  // focus leaves it or Enter is pressed, if it differs from the design.
+  commitOnLeave($('nd-design-name'), () => state.design.name, (v) => {
+    const to = v.trim();
+    if (to !== '') {
+      commit({ ...state.design, name: to }, { what: 'design-name' });
+    }
+  });
+  $('nd-json').addEventListener('input', () => (state.jsonEdited = true));
+  $('nd-json-reset').addEventListener('click', () => {
+    state.jsonEdited = false;
+    state.jsonIssues = undefined;
+    fillJson();
+  });
+  $('nd-json-apply').addEventListener('click', applyJson);
+  $('nd-tabs').addEventListener(
+    'click',
+    (e) => uncoverView(e.target.closest('[role="tab"]')?.id),
+  );
+  $('nd-tabs').addEventListener(
+    'tabs:change',
+    (e) => setView(e.detail.tab.id.slice('tab-'.length)),
+  );
+}
+
+/** Say on the empty canvas why there is no design to show. */
+function refuse(title, text) {
+  $('nd-diagram').hidden = true;
+  $('nd-empty').hidden = false;
+  $('nd-empty').replaceChildren(empty(title, text));
 }
 
 /** Read the token from the address (then drop it from there) and load. */
@@ -1305,301 +2736,590 @@ export async function start() {
   state.token = sessionStorage.getItem(TOKEN_KEY) ?? '';
   wire();
   if (state.token === '') {
-    $('nd-editor').replaceChildren();
-    $('nd-diagram').replaceChildren(empty(
+    return refuse(
       'No access token',
       'Open the address norm design printed in the terminal. It ends with a # and the token for this launch.',
-    ));
-    return;
+    );
   }
   const catalogue = await api('GET', '/api/catalogue');
   if (catalogue.status !== 200) {
-    $('nd-diagram').replaceChildren(empty(
+    return refuse(
       'The designer refused this page',
       'The token is from another launch. Open the address norm design printed this time.',
-    ));
-    return;
+    );
   }
   state.catalogue = catalogue.data;
-  await loadDesign();
+  const error = await loadDesign();
+  if (error !== undefined) refuse('The file could not be read', error);
 }
 
 if (globalThis.document !== undefined) start();
 `,
   'diagram.js':
-    `// The relationship diagram: plain SVG, one card per entity and one line
-// per foreign-key pair, coloured by the kit's tokens through app.css.
-// Pointer-only: drag a card to move it, drag the background to pan.
-import { icon, svg } from './kit.js';
-import { autoArrange, CARD, cardHeight, kindOf } from './model.js';
+    `// The relationship diagram: plain SVG, one card per entity and one line per
+// foreign-key pair, coloured by the kit's tokens through app.css. The SVG
+// and its listeners stay; \`render\` refills it. Dragging needs a pointer:
+// moving cards has no keyboard way, relating columns has one in the
+// inspector (Add a relation to…).
+import { button, el, segmented, svg } from './kit.js';
+import {
+  boundsOf,
+  canRelate,
+  CARD,
+  cardHeight,
+  fitLine,
+  fitView,
+  neighboursOf,
+  nextZoom,
+  relationsOf,
+  reveal,
+  router,
+  shownColumns,
+  toDesign,
+  wheelZoom,
+  zoomAt,
+} from './layout.js';
+import { kindOf, typeLabel } from './model.js';
 
-/** The pan offset survives re-renders; \`resetView\` puts it back. */
-const view = { x: 0, y: 0 };
+/** How far a pointer moves before a press becomes a drag. */
+const DRAG_START = 4;
+const DOTS = 22;
+const PAN_STEP = 60;
 
-export function resetView() {
-  view.x = 0;
-  view.y = 0;
-}
-
-const DOUBLE_CLICK_MS = 400;
-let lastClick = { key: '', at: 0 };
-
-/** A column's type as the card prints it: \`varchar(255)\`, \`decimal(12,2)\`. */
-function typeLabel(col) {
-  const args = [col.length, col.size, col.precision, col.scale].filter((v) =>
-    typeof v === 'number'
-  );
-  return \`\${col.use}\${args.length > 0 ? \`(\${args.join(',')})\` : ''}\${
-    col.nullable === true ? '?' : ''
-  }\`;
-}
-
-/** The y of a column row's middle, relative to its card. */
-const rowY = (entity, column) => {
-  const i = entity.columns.findIndex((c) => c.name === column);
-  return CARD.header + CARD.row * Math.max(0, i) + CARD.row / 2;
+const text = (cls, x, y, content, attrs = {}) => {
+  const node = svg('text', { class: cls, x, y, ...attrs });
+  node.textContent = content;
+  return node;
 };
 
-function edgePath(from, fromY, to, toY, self) {
-  if (self) {
-    const x = from.x + CARD.width;
-    const a = from.y + fromY;
-    const b = from.y + toY;
-    return \`M\${x},\${a} C\${x + 50},\${a} \${x + 50},\${b} \${x},\${b}\`;
-  }
-  const rightward = to.x >= from.x + CARD.width / 2;
-  const x1 = rightward ? from.x + CARD.width : from.x;
-  const x2 = rightward ? to.x : to.x + CARD.width;
-  const bend = Math.max(40, Math.abs(x2 - x1) / 2) * (rightward ? 1 : -1);
-  const y1 = from.y + fromY;
-  const y2 = to.y + toY;
-  return \`M\${x1},\${y1} C\${x1 + bend},\${y1} \${x2 - bend},\${y2} \${x2},\${y2}\`;
-}
+const titled = (content) => {
+  const node = svg('title');
+  node.textContent = content;
+  return node;
+};
 
-function drawEdges(group, design, positions) {
-  group.replaceChildren();
-  for (const e of design.entities) {
-    for (const fk of e.fk ?? []) {
-      const target = design.entities.find((t) => t.key === fk.model);
-      if (target === undefined) continue;
-      for (const [local, remote] of Object.entries(fk.on ?? {})) {
-        const path = svg('path', {
-          class: 'dg-edge',
-          d: edgePath(
-            positions[e.key],
-            rowY(e, local),
-            positions[target.key],
-            rowY(target, remote),
-            target === e,
-          ),
-          'marker-end': 'url(#dg-arrow)',
-        });
-        path.append(svg('title'));
-        path.firstChild.textContent =
-          \`\${e.key}.\${local} → \${target.key}.\${remote} (\${fk.alias})\`;
-        group.append(path);
-      }
-    }
-  }
-}
+/** The mark at an end: a crow's foot for many, a bar for one. */
+const endMark = ({ x, y, out }, many) =>
+  many
+    ? \`M\${x},\${y - 6} L\${x + out * 11},\${y} L\${x},\${y + 6}\`
+    : \`M\${x + out * 9},\${y - 6} V\${y + 6}\`;
 
-function drawCard(entity, at, opts) {
-  const pk = new Set(Array.isArray(entity.pk) ? entity.pk : []);
-  const fkCols = new Set(
-    (entity.fk ?? []).flatMap((fk) => Object.keys(fk.on ?? {})),
+function drawEdge(r, [local, remote], { d, ends: [start, end] }, selected) {
+  const state = selected === undefined
+    ? ''
+    : r.from === selected || r.to === selected
+    ? ' is-related'
+    : ' is-dim';
+  return svg(
+    'g',
+    { class: \`dg-edge\${state}\` },
+    titled(
+      \`\${r.alias}: \${r.from}.\${local} → \${r.to}.\${remote}. \${
+        r.many ? 'Many' : 'One'
+      } to \${r.optional ? 'one or none' : 'one'}.\`,
+    ),
+    svg('path', { class: 'dg-edge__hit', d }),
+    svg('path', { d }),
+    svg('path', { d: endMark(start, r.many) }),
+    svg('path', { d: endMark(end, false) }),
+    r.optional
+      ? svg('circle', { cx: end.x + end.out * 16, cy: end.y, r: 4 })
+      : undefined,
   );
-  const height = cardHeight(entity);
-  const classes = ['dg-card', \`nd-tint-\${opts.tint(entity)}\`];
-  if (entity.key === opts.selected) classes.push('is-selected');
-  if (opts.errorKeys.has(entity.key)) classes.push('has-error');
-  const card = svg('g', {
-    class: classes.join(' '),
-    transform: \`translate(\${at.x},\${at.y})\`,
-    'data-key': entity.key,
-  });
-  const title = svg('text', { class: 'dg-title', x: 14, y: 20 });
-  title.textContent = entity.key;
-  const sub = svg('text', { class: 'dg-sub', x: 14, y: 36 });
-  sub.textContent = [
-    kindOf(entity).toLowerCase(),
-    entity.name,
-    entity.dbSchema ? \`schema \${entity.dbSchema}\` : '',
-  ].filter(Boolean).join(' · ');
-  card.append(
-    svg('rect', { class: 'dg-card__box', width: CARD.width, height, rx: 6 }),
+}
+
+function drawRow(col, i, keys) {
+  const y = CARD.header + CARD.row * i;
+  const pk = keys.pk.has(col.name);
+  const fk = keys.fk.has(col.name);
+  const type = typeLabel(col);
+  const [name, short] = fitLine(col.name, type, 26);
+  return svg(
+    'g',
+    { class: 'dg-row', 'data-column': col.name },
+    titled(
+      [
+        \`\${col.name} \${type}\`,
+        pk ? 'primary key' : '',
+        fk ? 'foreign key' : '',
+        col.nullable === true ? 'nullable' : '',
+        col.encrypt === true ? 'encrypted' : '',
+      ].filter(Boolean).join(', '),
+    ),
     svg('rect', {
-      class: 'dg-card__head',
-      width: CARD.width,
-      height: CARD.header,
-      rx: 6,
-    }),
-    svg('rect', { class: 'dg-card__stripe', width: 4, height, rx: 2 }),
-    title,
-    sub,
-  );
-  entity.columns.forEach((col, i) => {
-    const y = CARD.header + CARD.row * i + 15;
-    const row = svg('g', {});
-    const tip = svg('title');
-    tip.textContent = [
-      col.name,
-      typeLabel(col),
-      pk.has(col.name) ? 'primary key' : '',
-      fkCols.has(col.name) ? 'foreign key' : '',
-      col.encrypt === true ? 'encrypted' : '',
-      col.nullable === true ? 'nullable' : '',
-    ].filter(Boolean).join(', ');
-    row.append(tip);
-    const mark = pk.has(col.name) && fkCols.has(col.name)
-      ? ['PF', 'pk']
-      : pk.has(col.name)
-      ? ['PK', 'pk']
-      : fkCols.has(col.name)
-      ? ['FK', 'fk']
-      : undefined;
-    if (mark !== undefined) {
-      const m = svg('text', { class: \`dg-mark dg-mark--\${mark[1]}\`, x: 12, y });
-      m.textContent = mark[0];
-      row.append(m);
-    }
-    if (col.encrypt === true) {
-      const lock = icon('lock', 11);
-      lock.setAttribute('x', '30');
-      lock.setAttribute('y', String(y - 9));
-      lock.setAttribute('class', 'dg-mark--enc');
-      row.append(lock);
-    }
-    const name = svg('text', { class: 'dg-col', x: 44, y });
-    name.textContent = col.name;
-    const type = svg('text', {
-      class: 'dg-type',
-      x: CARD.width - 10,
+      class: 'dg-row__hit',
+      x: 1,
       y,
-      'text-anchor': 'end',
-    });
-    type.textContent = typeLabel(col);
-    row.append(name, type);
-    card.append(row);
-  });
-  return card;
+      width: CARD.width - 2,
+      height: CARD.row,
+    }),
+    pk ? text('dg-mark dg-mark--pk', 12, y + 14, 'PK') : undefined,
+    fk ? text('dg-mark dg-mark--fk', pk ? 28 : 12, y + 14, 'FK') : undefined,
+    text('dg-col', 46, y + 14, name),
+    text(
+      'dg-type',
+      CARD.width - 12,
+      y + 14,
+      short + (col.nullable === true ? '?' : ''),
+      { 'text-anchor': 'end' },
+    ),
+  );
+}
+
+function drawCard(entity, columns, at, opts) {
+  const keys = {
+    pk: new Set(Array.isArray(entity.pk) ? entity.pk : []),
+    fk: new Set((entity.fk ?? []).flatMap((fk) => Object.keys(fk.on ?? {}))),
+  };
+  const kind = kindOf(entity);
+  const [title, sub] = fitLine(
+    entity.key,
+    kind === 'TABLE' ? entity.name : \`\${kind.toLowerCase()} · \${entity.name}\`,
+    29,
+  );
+  const w = CARD.width;
+  return svg(
+    'g',
+    {
+      class: \`dg-card nd-tint-\${opts.tint(entity)}\`,
+      transform: \`translate(\${at.x},\${at.y})\`,
+      'data-key': entity.key,
+    },
+    svg('rect', {
+      class: 'dg-card__box',
+      width: w,
+      height: cardHeight(columns.length),
+      rx: 8,
+    }),
+    svg('path', {
+      class: 'dg-card__head',
+      d: \`M0,8 a8,8 0 0 1 8,-8 h\${w - 16} a8,8 0 0 1 8,8 v28 h\${-w} z\`,
+    }),
+    text('dg-title', 13, 23, title),
+    text('dg-sub', w - 12, 23, sub, { 'text-anchor': 'end' }),
+    ...columns.map((col, i) => drawRow(col, i, keys)),
+    ...(canRelate(entity)
+      ? columns.map((col, i) =>
+        svg(
+          'g',
+          {
+            class: 'dg-handle',
+            'data-column': col.name,
+            transform: \`translate(\${w},\${
+              CARD.header + CARD.row * i + CARD.row / 2
+            })\`,
+          },
+          titled('Drag to a column or a table to relate them'),
+          svg('circle', { class: 'dg-handle__hit', r: 10 }),
+          svg('circle', { class: 'dg-handle__dot', r: 4 }),
+        )
+      )
+      : []),
+    svg(
+      'g',
+      { class: 'dg-problem', transform: \`translate(\${w - 8},0)\` },
+      titled('Has problems'),
+      svg('circle', { r: 8 }),
+      text('dg-problem__mark', 0, 4, '!', { 'text-anchor': 'middle' }),
+    ),
+  );
 }
 
 /**
- * Draw \`design\` into \`container\`. \`opts\`: \`selected\` (entity key),
- * \`errorKeys\` (Set of keys with an error), \`tint(entity)\` (a tint index),
- * \`onSelect(key)\`, \`onOpen(key)\` (a double click), \`onMove(key, x, y)\`.
+ * The diagram in \`container\`. \`on\`: \`select(key)\` (undefined: the empty
+ * canvas was clicked), \`move(places)\` (a card was dropped; every card's
+ * place), \`relate(from, to)\` (\`{ key, column? }\` each), \`keysOnly(on)\` and
+ * \`arrange()\`.
  */
-export function renderDiagram(container, design, opts) {
-  const positions = Object.fromEntries(
-    Object.entries(autoArrange(design).layout ?? {}).map((
-      [k, v],
-    ) => [k, { ...v }]),
-  );
-  const marker = svg(
-    'marker',
-    {
-      id: 'dg-arrow',
-      viewBox: '0 0 10 10',
-      refX: 9,
-      refY: 5,
-      markerWidth: 7,
-      markerHeight: 7,
-      orient: 'auto-start-reverse',
-    },
-    svg('path', { class: 'dg-edge-end', d: 'M0,0 L10,5 L0,10 z' }),
-  );
-  const edges = svg('g', { class: 'dg-edges' });
-  const cards = svg('g', { class: 'dg-cards' });
-  const viewport = svg(
-    'g',
-    { transform: \`translate(\${view.x},\${view.y})\` },
-    edges,
-    cards,
-  );
+export function createDiagram(container, on) {
+  const dots = svg('pattern', {
+    id: 'dg-dots',
+    patternUnits: 'userSpaceOnUse',
+  });
+  dots.append(svg('circle', { class: 'dg-dot', cx: 1, cy: 1, r: 1 }));
+  const edges = svg('g');
+  const cards = svg('g');
+  const link = svg('path', { class: 'dg-link' });
+  const viewport = svg('g', {}, edges, cards, link);
   const root = svg(
     'svg',
-    { role: 'img', 'aria-label': 'Relationship diagram of the design' },
-    svg('defs', {}, marker),
+    {
+      class: 'dg',
+      id: 'nd-diagram-view',
+      tabindex: 0,
+      role: 'group',
+      'aria-label':
+        'Relationship diagram. Arrow keys move it, plus and minus zoom.',
+    },
+    svg('defs', {}, dots),
+    svg('rect', { width: '100%', height: '100%', fill: 'url(#dg-dots)' }),
     viewport,
   );
-  for (const e of design.entities) {
-    cards.append(drawCard(e, positions[e.key], opts));
-  }
-  drawEdges(edges, design, positions);
+  const percent = el('button', {
+    type: 'button',
+    class: 'nd-zoom__percent',
+    id: 'nd-zoom-reset',
+    attrs: { 'data-tip': 'Back to 100%' },
+    on: { click: () => zoom(1) },
+  });
+  const step = (label, glyph, id, direction) =>
+    button(label, {
+      variant: 'ghost',
+      size: 'sm',
+      iconOnly: true,
+      icon: glyph,
+      id,
+      onClick: () => zoom(nextZoom(view.k, direction)),
+    });
+  container.replaceChildren(
+    root,
+    el(
+      'div',
+      { class: 'nd-canvas-bar' },
+      segmented({
+        id: 'nd-columns-shown',
+        ariaLabel: 'Columns shown',
+        value: 'all',
+        options: [
+          { value: 'all', label: 'All columns' },
+          { value: 'keys', label: 'Keys only' },
+        ],
+        onChange: (v) => on.keysOnly(v === 'keys'),
+      }),
+      button('Auto-arrange', {
+        size: 'sm',
+        variant: 'outline',
+        id: 'nd-arrange',
+        onClick: () => on.arrange(),
+      }),
+    ),
+    el(
+      'div',
+      { class: 'nd-zoom', attrs: { role: 'group', 'aria-label': 'Zoom' } },
+      step('Zoom out', 'minus', 'nd-zoom-out', -1),
+      percent,
+      step('Zoom in', 'plus', 'nd-zoom-in', 1),
+      button('Fit', {
+        size: 'sm',
+        variant: 'ghost',
+        id: 'nd-zoom-fit',
+        onClick: () => fit(),
+      }),
+    ),
+  );
 
+  let view = { x: 0, y: 0, k: 1 };
+  let shown; // what \`render\` was last given
+  let places = {};
+  let columns = new Map();
+  let relations = [];
+  let unseen = true; // no view chosen yet: fit at the first chance
   let drag;
-  root.addEventListener('pointerdown', (ev) => {
-    if (ev.button !== 0) return;
+
+  const size = () => ({
+    width: container.clientWidth,
+    height: container.clientHeight,
+  });
+  const boxOf = (key) => ({
+    ...places[key],
+    width: CARD.width,
+    height: cardHeight(columns.get(key).length),
+  });
+  const bounds = () => boundsOf(shown.design, places, columns);
+
+  function setView(next) {
+    view = next;
+    const { x, y, k } = view;
+    viewport.setAttribute('transform', \`translate(\${x},\${y}) scale(\${k})\`);
+    // The dots keep their distance on screen between one and two steps.
+    let gap = DOTS * k;
+    while (gap < DOTS * 0.75) gap *= 2;
+    dots.setAttribute('width', gap);
+    dots.setAttribute('height', gap);
+    dots.setAttribute('patternTransform', \`translate(\${x},\${y})\`);
+    const label = \`\${Math.round(k * 100)}%\`;
+    percent.textContent = label;
+    percent.setAttribute('aria-label', \`Zoom \${label}, back to 100%\`);
+  }
+
+  /** Zoom to \`k\` around \`at\` (a point of the container; its middle). */
+  function zoom(k, at) {
+    const { width, height } = size();
+    setView(zoomAt(view, k, at ?? { x: width / 2, y: height / 2 }));
+  }
+
+  function fit() {
+    const box = bounds();
+    if (box !== undefined) setView(fitView(box, size()));
+  }
+
+  function drawEdges() {
+    const rowY = (key, column) => {
+      const i = columns.get(key).findIndex((c) => c.name === column);
+      return i < 0
+        ? CARD.header / 2 + places[key].y
+        : places[key].y + CARD.header + CARD.row * i + CARD.row / 2;
+    };
+    const way = router([...columns.keys()].map(boxOf));
+    const lines = relations.flatMap((r) =>
+      r.pairs.map((p) =>
+        drawEdge(
+          r,
+          p,
+          way(
+            { ...places[r.from], row: rowY(r.from, p[0]) },
+            { ...places[r.to], row: rowY(r.to, p[1]) },
+          ),
+          shown.selected,
+        )
+      )
+    );
+    // Those of the selected card last, over the others.
+    const top = (n) => n.classList.contains('is-related');
+    edges.replaceChildren(
+      ...lines.filter((n) => !top(n)),
+      ...lines.filter(top),
+    );
+  }
+
+  /** Mark the selected card, its neighbours, and dim the others. */
+  function drawSelection() {
+    const near = neighboursOf(relations, shown.selected);
+    for (const card of cards.children) {
+      const key = card.getAttribute('data-key');
+      card.classList.toggle('is-selected', key === shown.selected);
+      card.classList.toggle(
+        'is-dim',
+        shown.selected !== undefined && key !== shown.selected &&
+          !near.has(key),
+      );
+    }
+  }
+
+  /**
+   * Draw \`next\`: \`design\`, \`places\` (by key), \`selected\` (a key), \`tint(entity)\`
+   * and \`keysOnly\`.
+   */
+  function render(next) {
+    shown = next;
+    places = { ...next.places };
+    columns = shownColumns(next.design, next.keysOnly);
+    relations = relationsOf(next.design);
+    cards.replaceChildren(
+      ...next.design.entities.map((e) =>
+        drawCard(e, columns.get(e.key), places[e.key], next)
+      ),
+    );
+    drawSelection();
+    drawEdges();
+    if (unseen && size().width > 0 && next.design.entities.length > 0) {
+      unseen = false;
+      fit();
+    }
+  }
+
+  // ------------------------------------------------------------- pointer
+
+  const pointOf = (ev) => {
+    const box = container.getBoundingClientRect();
+    return { x: ev.clientX - box.left, y: ev.clientY - box.top };
+  };
+
+  /** What a relation dropped at the pointer would land on. */
+  function targetAt(ev) {
+    const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+    const card = root.contains(hit) ? hit.closest('.dg-card') : null;
+    return card === null ? undefined : {
+      node: hit.closest('.dg-row') ?? card,
+      key: card.getAttribute('data-key'),
+      column: hit.closest('[data-column]')?.getAttribute('data-column'),
+    };
+  }
+
+  const markTarget = (node) => {
+    for (const n of cards.querySelectorAll('.is-target')) {
+      n.classList.remove('is-target');
+    }
+    node?.classList.add('is-target');
+  };
+
+  function begin(ev) {
+    if (ev.button !== 0 || drag !== undefined) return;
     const card = ev.target.closest('.dg-card');
+    const key = card?.getAttribute('data-key');
+    const column = ev.target.closest('.dg-handle')?.getAttribute('data-column');
     drag = {
-      key: card?.getAttribute('data-key'),
+      kind: card === null ? 'pan' : column === undefined ? 'card' : 'link',
+      id: ev.pointerId,
+      from: { x: ev.clientX, y: ev.clientY },
+      view,
       card,
-      startX: ev.clientX,
-      startY: ev.clientY,
-      origin: card
-        ? { ...positions[card.getAttribute('data-key')] }
-        : { ...view },
+      key,
+      column,
+      at: places[key],
       moved: false,
     };
     root.setPointerCapture(ev.pointerId);
-    if (card === null) root.classList.add('is-panning');
-  });
-  root.addEventListener('pointermove', (ev) => {
-    if (drag === undefined) return;
-    const dx = ev.clientX - drag.startX;
-    const dy = ev.clientY - drag.startY;
-    if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
-    if (!drag.moved) return;
-    if (drag.card) {
-      const at = positions[drag.key];
-      at.x = Math.max(0, drag.origin.x + dx);
-      at.y = Math.max(0, drag.origin.y + dy);
-      drag.card.setAttribute('transform', \`translate(\${at.x},\${at.y})\`);
-      drawEdges(edges, design, positions);
+  }
+
+  function move(ev) {
+    if (drag?.id !== ev.pointerId) return;
+    const dx = ev.clientX - drag.from.x;
+    const dy = ev.clientY - drag.from.y;
+    if (!drag.moved && Math.hypot(dx, dy) < DRAG_START) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      root.classList.add(\`is-\${drag.kind}\`);
+    }
+    if (drag.kind === 'pan') {
+      setView({ ...drag.view, x: drag.view.x + dx, y: drag.view.y + dy });
+    } else if (drag.kind === 'card') {
+      place(drag, {
+        x: Math.round(drag.at.x + dx / view.k),
+        y: Math.round(drag.at.y + dy / view.k),
+      });
     } else {
-      view.x = drag.origin.x + dx;
-      view.y = drag.origin.y + dy;
-      viewport.setAttribute('transform', \`translate(\${view.x},\${view.y})\`);
+      const i = columns.get(drag.key).findIndex((c) => c.name === drag.column);
+      const x = drag.at.x + CARD.width;
+      const y = drag.at.y + CARD.header + CARD.row * i + CARD.row / 2;
+      const to = toDesign(view, pointOf(ev));
+      link.setAttribute('d', \`M\${x},\${y} L\${to.x},\${to.y}\`);
+      markTarget(targetAt(ev)?.node);
     }
-  });
-  const end = (ev) => {
-    if (drag === undefined) return;
-    const { key, moved, card } = drag;
+  }
+
+  function place({ card, key }, at) {
+    places[key] = at;
+    card.setAttribute('transform', \`translate(\${at.x},\${at.y})\`);
+    drawEdges();
+  }
+
+  /** The drag is over: tidy up, and hand it back when it happened. */
+  function finish() {
+    const done = drag;
     drag = undefined;
-    root.classList.remove('is-panning');
-    if (ev.type === 'pointercancel') return;
-    if (card && moved) {
-      opts.onMove(key, positions[key].x, positions[key].y);
-    } else if (card) {
-      const now = Date.now();
-      const double = lastClick.key === key &&
-        now - lastClick.at < DOUBLE_CLICK_MS;
-      lastClick = { key: double ? '' : key, at: now };
-      if (double) opts.onOpen(key);
-      else opts.onSelect(key);
-    }
-  };
+    root.classList.remove('is-pan', 'is-card', 'is-link');
+    link.removeAttribute('d');
+    markTarget();
+    return done;
+  }
+
+  function end(ev) {
+    if (drag?.id !== ev.pointerId) return;
+    const target = drag.kind === 'link' ? targetAt(ev) : undefined;
+    const { kind, key, column, moved } = finish();
+    if (kind === 'card' && moved) on.move(places);
+    else if (kind === 'link' && moved) {
+      if (target !== undefined) {
+        on.relate({ key, column }, { key: target.key, column: target.column });
+      }
+    } else if (!moved) on.select(key);
+  }
+
+  function cancel() {
+    if (drag === undefined) return;
+    const { kind, card, key, at, view: before, moved } = finish();
+    if (!moved) return;
+    if (kind === 'card') place({ card, key }, at);
+    else if (kind === 'pan') setView(before);
+  }
+
+  root.addEventListener('pointerdown', begin);
+  root.addEventListener('pointermove', move);
   root.addEventListener('pointerup', end);
-  root.addEventListener('pointercancel', end);
-  container.replaceChildren(root);
+  root.addEventListener('pointercancel', cancel);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape' || !drag?.moved) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    cancel();
+  }, true);
+
+  // ------------------------------------------------------ wheel, keyboard
+
+  root.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    if (drag !== undefined) return;
+    const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1;
+    const dx = ev.deltaX * unit;
+    const dy = ev.deltaY * unit;
+    // A trackpad pinch arrives as a wheel with ctrlKey set.
+    if (ev.ctrlKey || ev.metaKey) {
+      return zoom(wheelZoom(view.k, dy), pointOf(ev));
+    }
+    const sideways = ev.shiftKey && dx === 0;
+    setView({
+      ...view,
+      x: view.x - (sideways ? dy : dx),
+      y: view.y - (sideways ? 0 : dy),
+    });
+  }, { passive: false });
+  // Safari reports a pinch as gesture events instead.
+  let pinch;
+  root.addEventListener('gesturestart', (ev) => {
+    ev.preventDefault();
+    pinch = view.k;
+  });
+  root.addEventListener('gesturechange', (ev) => {
+    ev.preventDefault();
+    zoom(pinch * ev.scale, pointOf(ev));
+  });
+  root.addEventListener('keydown', (ev) => {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const by = ev.shiftKey ? PAN_STEP * 4 : PAN_STEP;
+    const pan = {
+      ArrowLeft: [by, 0],
+      ArrowRight: [-by, 0],
+      ArrowUp: [0, by],
+      ArrowDown: [0, -by],
+    }[ev.key];
+    const direction = { '+': 1, '=': 1, '-': -1, '_': -1 }[ev.key];
+    if (pan !== undefined) {
+      setView({ ...view, x: view.x + pan[0], y: view.y + pan[1] });
+    } else if (direction !== undefined) zoom(nextZoom(view.k, direction));
+    else if (ev.key === '0') zoom(1);
+    else return;
+    ev.preventDefault();
+  });
+
+  setView(view);
+  return {
+    render,
+    fit,
+    /** Forget the view: the next render fits the whole design. */
+    reset: () => (unseen = true),
+    /** Bring the card of \`key\` into view when it is not. */
+    show: (key) => {
+      if (places[key] !== undefined && size().width > 0) {
+        setView(reveal(view, boxOf(key), size()));
+      }
+    },
+    /** The design point in the middle of what is in view. */
+    middle: () => {
+      const { width, height } = size();
+      return toDesign(view, { x: width / 2, y: height / 2 });
+    },
+  };
 }
 `,
   'editor.js':
-    `// The entity editor: every field of the design format for one entity,
-// built from the catalogue, in sections (see SECTIONS in model.js). Each
-// control reports through \`ctx.commit(design, change)\`; \`change.what\`
-// says which regions show it (regionsFor in model.js). A change of value
-// leaves its section standing: the editor patches what that section shows
-// (labels, flags, choices) here, and the app rebuilds only other regions.
-// Controls read the design when they act, never what it was when built.
+    `// The inspector: every field of the design format for one entity, built
+// from the catalogue, in sections (SECTIONS in model.js) spread over three
+// tabs. Each control reports through \`ctx.commit(design, change)\`;
+// \`change.what\` says which regions show it (regionsFor in model.js). A
+// change of value leaves its section standing; \`patchRows\` then brings
+// the column rows up to date in place. Controls read the design when they
+// act, never what it was when built.
 import {
   badge,
   button,
-  card,
+  collapsible,
   el,
   field,
+  icon,
   input,
   keepFocus,
+  menu,
   relabel,
   segmented,
   select,
@@ -1607,6 +3327,7 @@ import {
   suggestInput,
   switchControl,
   textarea,
+  toggle,
 } from './kit.js';
 import {
   addColumn,
@@ -1615,12 +3336,15 @@ import {
   appendName,
   assign,
   blankDefault,
+  columnMarks,
   defaultFormsFor,
   droppedKeys,
   editColumn,
   editEntity,
+  encryptWithHash,
   exampleOf,
   findEntity,
+  FLAGS,
   flagStates,
   keyColumnChoices,
   kindOf,
@@ -1634,14 +3358,14 @@ import {
   renameColumn,
   renameEntity,
   schemasOf,
-  SECTIONS,
   setColumnType,
   setEntityType,
+  setPrimaryKey,
+  typeGroups,
+  typeLabel,
   valuesText,
 } from './model.js';
 
-/** Flags edited in the column details instead of the row. */
-const DETAIL_KINDS = new Set(['code', 'default', 'string']);
 const HOOKS = {
   TABLE: ['beforeInsert', 'beforeUpdate', 'afterRead', 'beforeDelete'],
   VIEW: ['afterRead'],
@@ -1654,8 +3378,6 @@ const TIME_COLUMNS = [
   'sentinel',
 ];
 
-const NONE = { value: '', label: '(none)' };
-
 const factoryOf = (ctx, name) =>
   ctx.catalogue.factories.find((f) => f.name === name);
 
@@ -1667,12 +3389,30 @@ const intOrUndefined = (text) => {
 /** A value as a field shows it. */
 const shown = (v) => (v === undefined || v === null ? '' : String(v));
 
+/** \`onDelete\` as a label: \`On delete\`; \`length\`: \`Length\`. */
+const sentence = (name) => {
+  const words = name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+  return words[0].toUpperCase() + words.slice(1);
+};
+
+const asOptions = (names) => names.map((n) => ({ value: n, label: n }));
+
 /** The entity being edited, as the design holds it now. */
 const live = (ctx) => findEntity(ctx.design, ctx.entityKey);
 const liveColumn = (ctx, i) => live(ctx)?.columns[i];
 
 /** Edit the entity being edited. */
 const editLive = (ctx, fn) => editEntity(ctx.design, ctx.entityKey, fn);
+
+const pair = (...fields) => el('div', { class: 'nd-two' }, fields);
+
+const section = (title, ...content) =>
+  el(
+    'section',
+    { class: 'nd-sec' },
+    el('h3', { class: 'nd-sec__title', text: title }),
+    content.flat(),
+  );
 
 /** A code snippet field: \`{ code }\`, removed when emptied. */
 function codeField(id, label, read, path, onValue) {
@@ -1690,6 +3430,20 @@ function codeField(id, label, read, path, onValue) {
       onCommit: (v) => onValue(v.trim() === '' ? undefined : { code: v }),
     }),
   );
+}
+
+/** A small "+ …" button that offers a part that is not there yet. */
+const offer = (label, id, onClick, variant = 'outline') =>
+  button(label, { size: 'sm', variant, icon: 'plus', id, onClick });
+
+/**
+ * Show a part that is empty in the design (\`ctx.revealed\` keeps its name
+ * until another entity or column is opened), and focus its field.
+ */
+function reveal(ctx, name, rebuild, focus) {
+  ctx.revealed.add(name);
+  rebuild();
+  document.getElementById(focus)?.focus();
 }
 
 /**
@@ -1710,19 +3464,19 @@ function orderedColumns(opts) {
     el(
       'span',
       { class: 'nd-chip' },
-      el('span', { text: name }),
-      button(\`Move \${name} earlier in \${opts.label}\`, {
+      i === 0 ? null : button(\`Move \${name} earlier in \${opts.label}\`, {
         variant: 'ghost',
         size: 'sm',
         iconOnly: true,
         icon: 'chevronLeft',
         id: \`\${id}-\${i}-left\`,
-        disabled: i === 0,
         onClick: () =>
           onChange(moveName(list, i, -1), {
-            id: i - 1 === 0 ? \`\${id}-0-remove\` : \`\${id}-\${i - 1}-left\`,
+            // First has no way further left: the chip it passed has.
+            id: \`\${id}-\${Math.max(i - 1, 1)}-left\`,
           }),
       }),
+      el('span', { class: 'nd-chip__name', text: name }),
       button(\`Remove \${name} from \${opts.label}\`, {
         variant: 'ghost',
         size: 'sm',
@@ -1739,9 +3493,7 @@ function orderedColumns(opts) {
   return el(
     'div',
     { class: 'nd-chips' },
-    chips.length === 0
-      ? el('span', { class: 'nd-muted', text: 'none' })
-      : chips,
+    chips,
     rest.length > 0
       ? select({
         id: \`\${id}-add\`,
@@ -1750,13 +3502,15 @@ function orderedColumns(opts) {
         placeholder: 'Add column…',
         ariaLabel: \`Add a column to \${opts.label}\`,
         path: opts.path,
-        options: rest.map((c) => ({ value: c, label: c })),
+        options: asOptions(rest),
         onChange: (v) => {
           const next = appendName(list, v);
           onChange(next, {
             id: rest.length > 1
               ? \`\${id}-add\`
-              : \`\${id}-\${next.length - 1}-remove\`,
+              : \`\${id}-\${next.length - 1}-\${
+                next.length > 1 ? 'left' : 'remove'
+              }\`,
           });
         },
       })
@@ -1766,219 +3520,140 @@ function orderedColumns(opts) {
 
 // ------------------------------------------------------------- column rows
 
-/** Per row: the labels that carry the column's name, to follow a rename. */
-const ROW_NAMES = new WeakMap();
+/** How many marks a row has room for. */
+const MARKS = 3;
 
-/** The options of a column-valued parameter: the row's sibling columns. */
-const siblingOptions = (entity, name) =>
-  entity.columns.filter((c) => c.name !== name).map((c) => ({
-    value: c.name,
-    label: c.name,
-  }));
-
-/** The boolean flags a row shows for \`col\`, with their states. */
-function rowFlags(ctx, col) {
-  return flagStates(ctx.catalogue, col, kindOf(live(ctx)))
-    .filter((f) => f.kind === 'boolean')
-    .filter((f) =>
-      f.allowed || f.requires !== undefined || col[f.name] !== undefined
-    );
-}
-
-const countBadge = (ctx, col) => {
-  const n =
-    ctx.catalogue.flags.filter((f) =>
-      DETAIL_KINDS.has(f.kind) && col[f.name] !== undefined
-    ).length;
-  return n > 0 ? [badge(\`\${n} set\`, 'accent')] : [];
-};
-
-/** A column value changed: commit it and patch row \`i\` to show it. */
-function commitColumn(ctx, i, fn) {
-  ctx.commit(
-    editColumn(ctx.design, ctx.entityKey, liveColumn(ctx, i).name, fn),
-    { what: 'column-value', i },
+/** The type picker's options; the picked one shows its parameters too. */
+const typeOptions = (ctx, col) =>
+  typeGroups(ctx.catalogue).flatMap(({ label, names }) =>
+    names.map((name) => ({
+      value: name,
+      label: name === col.use ? typeLabel(col) : name,
+      group: label,
+    }))
   );
-  patchRow(ctx, i);
-}
 
-/** The parameters a row edits inline: everything but code and type text. */
-function paramControls(ctx, entity, col, i, base, named) {
-  const factory = factoryOf(ctx, col.use);
-  const out = [];
-  for (const p of factory?.params ?? []) {
-    const id = \`ed-col-\${i}-p-\${p.name}\`;
-    const path = \`\${base}.\${p.name}\`;
-    const set = (v) => commitColumn(ctx, i, (c) => assign(c, p.name, v));
-    const read = () => liveColumn(ctx, i)?.[p.name];
-    if (p.kind === 'integer') {
-      const node = input({
-        id,
-        type: 'number',
-        size: 'sm',
-        value: shown(col[p.name]),
-        read: () => shown(read()),
-        placeholder: p.default !== undefined ? String(p.default) : p.name,
-        ariaLabel: \`\${col.name} \${p.name}\`,
-        path,
-        onCommit: (v) => set(intOrUndefined(v)),
-      });
-      node.classList.add('nd-row__param');
-      named(node, 'aria-label', (n) => \`\${n} \${p.name}\`);
-      out.push(node);
-    } else if (p.kind === 'choice') {
-      const node = select({
-        id,
-        size: 'sm',
-        fit: true,
-        value: col[p.name] ?? '',
-        ariaLabel: \`\${col.name} \${p.name}\`,
-        path,
-        options: [
-          { value: '', label: \`\${p.name}: \${p.default ?? 'default'}\` },
-          ...(p.choices ?? []).map((c) => ({ value: c, label: c })),
-        ],
-        onChange: (v) => set(v === '' ? undefined : v),
-      });
-      named(node, 'select', (n) => \`\${n} \${p.name}\`);
-      out.push(node);
-    } else if (p.kind === 'boolean') {
-      out.push(switchControl({
-        id,
-        label: p.name,
-        checked: col[p.name] === true,
-        path,
-        onChange: (v) => set(v ? true : undefined),
-      }));
-    } else if (p.kind === 'values') {
-      const node = input({
-        id,
-        size: 'sm',
-        value: valuesText(col[p.name]),
-        read: () => valuesText(read()),
-        placeholder: 'a, b, c',
-        ariaLabel: \`\${col.name} values, separated by commas\`,
-        path,
-        onCommit: (v) => set(parseValues(v)),
-      });
-      node.classList.add('nd-row__wide');
-      named(node, 'aria-label', (n) => \`\${n} values, separated by commas\`);
-      out.push(node);
-    } else if (p.kind === 'column') {
-      const node = select({
-        id,
-        size: 'sm',
-        fit: true,
-        value: col[p.name] ?? '',
-        placeholder: \`\${p.name}…\`,
-        ariaLabel: \`\${col.name} \${p.name} column\`,
-        path,
-        options: siblingOptions(entity, col.name),
-        onChange: (v) => set(v),
-      });
-      node.setAttribute('data-column-param', p.name);
-      named(node, 'select', (n) => \`\${n} \${p.name} column\`);
-      out.push(node);
-    }
-  }
-  return out;
-}
-
-function flagSwitch(ctx, i, base, col, f) {
-  return switchControl({
-    id: \`ed-col-\${i}-f-\${f.name}\`,
-    label: f.name,
-    checked: col[f.name] === true,
-    disabled: !f.allowed && col[f.name] === undefined,
-    reason: f.reason,
-    path: \`\${base}.\${f.name}\`,
-    onChange: (on) =>
-      commitColumn(ctx, i, (c) => {
-        assign(c, f.name, on ? true : undefined);
-        if (f.name === 'encrypt' && !on) delete c.hash;
+/** The icons of a row's marks: the first ones, and how many more. */
+function markIcons(marks) {
+  const some = marks.length > MARKS ? marks.slice(0, MARKS - 1) : marks;
+  const more = marks.slice(some.length);
+  const names = (list) => list.map((m) => m.label).join(', ');
+  return [
+    ...some.map((m) =>
+      el(
+        'span',
+        { class: 'nd-col__mark', attrs: { 'data-tip': m.label } },
+        icon(m.icon, 13),
+      )
+    ),
+    ...(more.length === 0 ? [] : [
+      el('span', {
+        class: 'nd-col__mark',
+        text: \`+\${more.length}\`,
+        attrs: { 'data-tip': names(more), 'aria-hidden': 'true' },
       }),
+    ]),
+    ...(marks.length === 0
+      ? []
+      : [el('span', { class: 'sr-only', text: names(marks) })]),
+  ];
+}
+
+/** Bring every column row up to date in place: its type, toggles, marks
+ * and labels, and the flags of the open one. */
+export function patchRows(ctx) {
+  const entity = live(ctx);
+  entity?.columns.forEach((col, i) => {
+    const row = document.getElementById(\`ed-col-\${i}\`);
+    if (row === null) return;
+    const id = \`ed-col-\${i}\`;
+    const pick = (suffix) => document.getElementById(\`\${id}-\${suffix}\`);
+    row.setAttribute('data-sortable-label', col.name);
+    const type = pick('use');
+    if (type.textContent !== typeLabel(col)) {
+      setOptions(type.closest('.select'), typeOptions(ctx, col), col.use);
+    }
+    for (const n of [type, pick('use-native')]) {
+      n.setAttribute('aria-label', \`\${col.name} type\`);
+    }
+    const pressed = {
+      pk: Array.isArray(entity.pk) && entity.pk.includes(col.name),
+      nullable: col.nullable === true,
+    };
+    for (const [k, on] of Object.entries(pressed)) {
+      pick(k)?.setAttribute('aria-pressed', String(on));
+      pick(k)?.setAttribute('aria-label', \`\${TOGGLES[k]}: \${col.name}\`);
+    }
+    pick('handle').setAttribute('aria-label', \`Reorder \${col.name}\`);
+    pick('more').setAttribute('aria-label', \`Details of \${col.name}\`);
+    const marks = columnMarks(ctx.catalogue, entity, col);
+    const slot = row.querySelector('.nd-col__marks');
+    const key = marks.map((m) => m.label).join();
+    if (slot.getAttribute('data-marks') !== key) {
+      slot.setAttribute('data-marks', key);
+      slot.replaceChildren(...markIcons(marks));
+      row.style.setProperty('--nd-marks', Math.min(MARKS, marks.length));
+    }
+    const flags = document.getElementById('cd-flags');
+    if (flags !== null && row.contains(flags)) {
+      patchFlags(ctx, i, flags);
+      document.getElementById('cd-remove')
+        .setAttribute('data-confirm', removeQuestion(col.name));
+    }
   });
 }
 
-const flagsBox = (ctx, i, base, col) =>
-  el(
-    'div',
-    { class: 'nd-row__flags' },
-    rowFlags(ctx, col).map((f) => flagSwitch(ctx, i, base, col, f)),
-  );
+const TOGGLES = { pk: 'Primary key', nullable: 'Nullable' };
 
-/**
- * Show row \`i\`'s column as the design holds it now, in place: the flags'
- * states, and the details count. Only when the set of flags shown changes
- * (a parameter that refuses some) are the flags rebuilt, focus kept.
- */
-function patchRow(ctx, i) {
+/** Open the details of column \`name\`, or close them (undefined): one row
+ * is open at a time. */
+export function openColumn(ctx, name) {
+  const at = (n) => live(ctx).columns.findIndex((c) => c.name === n);
+  const was = at(ctx.column);
+  ctx.column = name;
+  for (const k of ctx.revealed) {
+    if (k.startsWith('column:')) ctx.revealed.delete(k);
+  }
+  for (const i of new Set([was, at(name)])) if (i >= 0) showDetail(ctx, i);
+}
+
+/** Show or hide the details under row \`i\`, as \`ctx.column\` says. */
+function showDetail(ctx, i) {
   const row = document.getElementById(\`ed-col-\${i}\`);
   const col = liveColumn(ctx, i);
   if (row === null || col === undefined) return;
-  const box = row.querySelector('.nd-row__flags');
-  const flags = rowFlags(ctx, col);
-  const want = flags.map((f) => \`ed-col-\${i}-f-\${f.name}\`);
-  const have = [...box.querySelectorAll('.switch__input')].map((n) => n.id);
-  if (want.join() === have.join()) {
-    for (const f of flags) {
-      const node = document.getElementById(\`ed-col-\${i}-f-\${f.name}\`);
-      node.checked = col[f.name] === true;
-      node.disabled = !f.allowed && col[f.name] === undefined;
-      const label = node.closest('.switch');
-      if (f.reason === undefined) label.removeAttribute('title');
-      else label.title = f.reason;
-    }
-  } else {
-    const base = row.querySelector(\`#ed-col-\${i}-name\`).getAttribute(
-      'data-path',
-    );
-    keepFocus(box, () => box.replaceWith(flagsBox(ctx, i, base, col)));
-  }
-  row.querySelector(\`#ed-col-\${i}-count\`)?.replaceChildren(
-    ...countBadge(ctx, col),
-  );
+  const open = col.name === ctx.column;
+  row.classList.toggle('is-open', open);
+  document.getElementById(\`ed-col-\${i}-more\`)
+    .setAttribute('aria-expanded', String(open));
+  row.querySelector('.nd-col__detail')?.remove();
+  if (open) row.append(columnDetail(ctx, live(ctx), i));
 }
 
-/** Row \`i\`'s column was renamed: its labels follow, and so do the
- * choices of the other rows' column-valued parameters. */
-function renameRow(ctx, i, name) {
-  const row = document.getElementById(\`ed-col-\${i}\`);
-  for (const [node, attr, fmt] of ROW_NAMES.get(row) ?? []) {
-    if (attr === 'label') relabel(node, fmt(name));
-    else node.setAttribute(attr, fmt(name));
-  }
-  const entity = live(ctx);
-  for (const sel of document.querySelectorAll('[data-column-param]')) {
-    const j = Number(sel.closest('.nd-row').id.slice('ed-col-'.length));
-    const col = entity.columns[j];
-    const p = sel.getAttribute('data-column-param');
-    if (col !== undefined) {
-      setOptions(sel, siblingOptions(entity, col.name), col[p] ?? '');
-    }
-  }
+/** Rebuild the open details in place; the control with focus keeps it. */
+export function rebuildDetail(ctx) {
+  const old = document.querySelector('.nd-col__detail');
+  const i = live(ctx)?.columns.findIndex((c) => c.name === ctx.column) ?? -1;
+  if (old === null || i < 0) return;
+  keepFocus(old, () => old.replaceWith(columnDetail(ctx, live(ctx), i)));
 }
 
-const removeQuestion = (name) =>
-  \`Remove column \${name} and the keys, indexes and foreign-key pairs that use it?\`;
+function appendColumn(ctx) {
+  const n = live(ctx).columns.length;
+  const { design } = addColumn(ctx.design, ctx.entityKey, ctx.catalogue);
+  ctx.commit(design, {
+    what: 'columns',
+    focus: { id: \`ed-col-\${n}-name\`, select: true },
+  });
+}
 
 function columnRow(ctx, entity, i) {
   const col = entity.columns[i];
-  const count = entity.columns.length;
+  const id = \`ed-col-\${i}\`;
   const base = \`entities.\${entity.key}.columns.\${col.name}\`;
-  const names = [];
-  const named = (node, attr, fmt) => {
-    if (attr === 'select') {
-      for (
-        const n of node.querySelectorAll('.select__native, [role="combobox"]')
-      ) {
-        names.push([n, 'aria-label', fmt]);
-      }
-    } else names.push([node, attr, fmt]);
-    return node;
-  };
-  const nameInput = input({
-    id: \`ed-col-\${i}-name\`,
+  const nameNow = () => liveColumn(ctx, i).name;
+  const name = input({
+    id: \`\${id}-name\`,
     size: 'sm',
     value: col.name,
     read: () => liveColumn(ctx, i)?.name ?? '',
@@ -1986,477 +3661,867 @@ function columnRow(ctx, entity, i) {
     path: base,
     onCommit: (v) => {
       const to = v.trim();
-      const from = liveColumn(ctx, i).name;
+      const from = nameNow();
       if (to === '' || to === from) return;
       if (live(ctx).columns.some((c) => c.name === to)) {
         ctx.fail(\`\${ctx.entityKey} already has a column named \${to}\`);
         return false;
       }
       const at = \`entities.\${ctx.entityKey}.columns.\`;
+      if (ctx.column === from) ctx.column = to;
       ctx.commit(renameColumn(ctx.design, ctx.entityKey, from, to), {
         what: 'column-name',
-        i,
         rename: [at + from, at + to],
       });
-      renameRow(ctx, i, to);
     },
   });
-  nameInput.classList.add('nd-row__name');
-  const type = named(
-    select({
-      id: \`ed-col-\${i}-use\`,
-      size: 'sm',
-      fit: true,
-      value: col.use,
-      ariaLabel: \`\${col.name} type\`,
-      path: \`\${base}.use\`,
-      options: ctx.catalogue.factories.map((f) => ({
-        value: f.name,
-        label: f.name,
-      })),
-      onChange: (v) =>
-        ctx.commit(
-          setColumnType(
-            ctx.design,
-            ctx.entityKey,
-            liveColumn(ctx, i).name,
-            v,
-            ctx.catalogue,
-          ),
-          { what: 'column-type', i, focus: { id: \`ed-col-\${i}-use\` } },
-        ),
-    }),
-    'select',
-    (n) => \`\${n} type\`,
-  );
-  const move = (delta, focus) => () =>
-    ctx.commit(
-      moveColumn(ctx.design, ctx.entityKey, liveColumn(ctx, i).name, delta),
-      { what: 'columns', focus: { id: focus } },
-    );
-  const remove = button(\`Remove \${col.name}\`, {
-    variant: 'ghost',
-    size: 'sm',
-    iconOnly: true,
-    icon: 'trash',
-    id: \`ed-col-\${i}-remove\`,
-    attrs: {
-      'data-confirm': removeQuestion(col.name),
-      'data-confirm-label': 'Remove',
-      'data-confirm-tone': 'danger',
-    },
-    onClick: () =>
-      ctx.commit(
-        removeColumn(ctx.design, ctx.entityKey, liveColumn(ctx, i).name),
-        {
-          what: 'columns',
-          focus: {
-            id: count > 1
-              ? \`ed-col-\${Math.min(i, count - 2)}-remove\`
-              : 'ed-add-column',
-          },
-        },
-      ),
+  // After the field's own Enter, which commits the name.
+  name.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.repeat) return;
+    if (i !== live(ctx).columns.length - 1) return;
+    if (name.value.trim() !== '' && !name.hasAttribute('data-refused')) {
+      appendColumn(ctx);
+    }
   });
-  named(remove, 'label', (n) => \`Remove \${n}\`);
-  named(remove, 'data-confirm', removeQuestion);
   const row = el(
-    'div',
-    { class: 'nd-row', id: \`ed-col-\${i}\` },
-    nameInput,
-    type,
-    ...paramControls(ctx, entity, col, i, base, named),
-    flagsBox(ctx, i, base, col),
+    'li',
+    {
+      class: 'nd-col',
+      id,
+      attrs: { 'data-sortable-item': i, 'data-sortable-label': col.name },
+    },
     el(
       'div',
-      { class: 'nd-row__end' },
-      el('span', { id: \`ed-col-\${i}-count\` }, countBadge(ctx, col)),
-      named(
-        button(\`Details of \${col.name}\`, {
-          variant: 'ghost',
-          size: 'sm',
-          iconOnly: true,
-          icon: 'edit',
-          id: \`ed-col-\${i}-details\`,
-          attrs: { 'data-sheet-open': '#nd-column-sheet' },
-          onClick: () => ctx.openColumn(liveColumn(ctx, i).name),
-        }),
-        'label',
-        (n) => \`Details of \${n}\`,
+      { class: 'nd-col__row' },
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'nd-col__handle',
+          id: \`\${id}-handle\`,
+          attrs: { 'data-sortable-handle': true },
+        },
+        icon('grip', 14),
       ),
-      named(
-        button(\`Move \${col.name} up\`, {
-          variant: 'ghost',
-          size: 'sm',
-          iconOnly: true,
-          icon: 'arrowUp',
-          id: \`ed-col-\${i}-up\`,
-          disabled: i === 0,
-          onClick: move(-1, \`ed-col-\${i - 1}-\${i - 1 === 0 ? 'down' : 'up'}\`),
-        }),
-        'label',
-        (n) => \`Move \${n} up\`,
+      el(
+        'div',
+        { class: 'nd-col__name' },
+        name,
+        el(
+          'span',
+          { class: 'nd-col__problem', hidden: true },
+          icon('warning', 13),
+          el('span', { class: 'sr-only', text: 'Has a problem' }),
+        ),
+        el('span', { class: 'nd-col__marks' }),
       ),
-      named(
-        button(\`Move \${col.name} down\`, {
-          variant: 'ghost',
-          size: 'sm',
-          iconOnly: true,
-          icon: 'arrowDown',
-          id: \`ed-col-\${i}-down\`,
-          disabled: i === count - 1,
-          onClick: move(
-            1,
-            \`ed-col-\${i + 1}-\${i + 1 === count - 1 ? 'up' : 'down'}\`,
+      select({
+        id: \`\${id}-use\`,
+        size: 'sm',
+        value: col.use,
+        path: \`\${base}.use\`,
+        options: typeOptions(ctx, col),
+        onChange: (v) =>
+          ctx.commit(
+            setColumnType(
+              ctx.design,
+              ctx.entityKey,
+              nameNow(),
+              v,
+              ctx.catalogue,
+            ),
+            { what: 'column-type', i, focus: { id: \`\${id}-use\` } },
           ),
-        }),
-        'label',
-        (n) => \`Move \${n} down\`,
+      }),
+      kindOf(entity) === 'TABLE'
+        ? toggle({
+          id: \`\${id}-pk\`,
+          class: 'nd-flag nd-flag--pk',
+          text: 'PK',
+          tip: TOGGLES.pk,
+          onChange: (on) =>
+            ctx.commit(
+              setPrimaryKey(ctx.design, ctx.entityKey, nameNow(), on),
+              { what: 'column-key' },
+            ),
+        })
+        : el('span'),
+      toggle({
+        id: \`\${id}-nullable\`,
+        class: 'nd-flag nd-flag--null',
+        text: '?',
+        tip: TOGGLES.nullable,
+        path: \`\${base}.nullable\`,
+        onChange: (on) =>
+          ctx.commit(
+            editColumn(
+              ctx.design,
+              ctx.entityKey,
+              nameNow(),
+              (c) => assign(c, 'nullable', on ? true : undefined),
+            ),
+            { what: 'column-value' },
+          ),
+      }),
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn--ghost btn--sm btn--icon nd-col__more',
+          id: \`\${id}-more\`,
+          attrs: { 'aria-expanded': 'false', 'aria-controls': \`\${id}-detail\` },
+          on: {
+            click: () =>
+              openColumn(
+                ctx,
+                ctx.column === nameNow() ? undefined : nameNow(),
+              ),
+          },
+        },
+        icon('chevronDown', 14),
       ),
-      remove,
     ),
   );
-  ROW_NAMES.set(row, names);
+  if (col.name === ctx.column) {
+    row.classList.add('is-open');
+    row.querySelector('.nd-col__more').setAttribute('aria-expanded', 'true');
+    row.append(columnDetail(ctx, entity, i));
+  }
   return row;
 }
 
-// ---------------------------------------------------------------- sections
-
-function headSection(ctx, entity) {
+function columnsSection(ctx, entity) {
+  const list = el(
+    'ol',
+    {
+      class: 'nd-cols',
+      id: 'ed-cols',
+      attrs: { role: 'list', 'aria-label': 'Columns', 'data-sortable': true },
+      on: {
+        // The kit has already moved the row; the design follows once it is
+        // done with the drop.
+        'sortable:change': (e) => {
+          const { fromIndex: from, toIndex: to } = e.detail;
+          setTimeout(() =>
+            ctx.commit(
+              moveColumn(
+                ctx.design,
+                ctx.entityKey,
+                liveColumn(ctx, from).name,
+                to - from,
+              ),
+              { what: 'columns', focus: { id: \`ed-col-\${to}-handle\` } },
+            ), 0);
+        },
+      },
+    },
+    entity.columns.map((_, i) => columnRow(ctx, entity, i)),
+  );
   return el(
     'div',
-    { class: 'nd-editor-head' },
-    el('h2', { text: entity.key }),
-    badge(kindOf(entity), 'accent'),
+    {},
     el(
-      'span',
-      { class: 'nd-row__end' },
-      button(\`Delete \${entity.key}\`, {
-        variant: 'danger',
-        size: 'sm',
-        icon: 'trash',
-        id: 'ed-delete',
-        attrs: {
-          'data-confirm':
-            \`Delete \${entity.key}, the foreign keys that target it and its diagram position?\`,
-          'data-confirm-label': 'Delete',
-          'data-confirm-tone': 'danger',
-        },
-        onClick: () =>
-          ctx.commit(removeEntity(ctx.design, ctx.entityKey), {
-            what: 'entity',
-            select: null,
-            focus: { id: 'nd-add-table' },
-          }),
-      }),
+      'div',
+      { class: 'nd-col__row nd-cols__head', attrs: { 'aria-hidden': 'true' } },
+      el('span'),
+      el('span', { text: 'Name' }),
+      el('span', { text: 'Type' }),
+      el('span', { text: kindOf(entity) === 'TABLE' ? 'Key' : '' }),
+      el('span', { text: 'Null' }),
+    ),
+    list,
+    el(
+      'div',
+      { class: 'nd-addbar' },
+      offer('Add column', 'ed-add-column', () => appendColumn(ctx)),
     ),
   );
 }
 
-function generalCard(ctx, entity) {
-  const kind = kindOf(entity);
-  const base = \`entities.\${entity.key}\`;
-  const read = (k) => () => shown(live(ctx)?.[k]);
-  const set = (k, what) => (v) =>
-    ctx.commit(editLive(ctx, (e) => assign(e, k, v.trim())), { what });
-  const keyInput = input({
-    id: 'ed-key',
-    value: entity.key,
-    read: () => ctx.entityKey ?? '',
-    path: \`\${base}.key\`,
-    onCommit: (v) => {
-      const to = v.trim();
-      const from = ctx.entityKey;
-      if (to === '' || to === from) return;
-      if (
-        ctx.design.entities.some((e) =>
-          e.key !== from && e.key.toLowerCase() === to.toLowerCase()
-        )
-      ) {
-        ctx.fail(\`an entity with the key \${to} already exists\`);
-        return false;
-      }
-      ctx.commit(renameEntity(ctx.design, from, to), {
-        what: 'entity-key',
-        select: to,
-        rename: [\`entities.\${from}\`, \`entities.\${to}\`],
-      });
-    },
-  });
-  keyInput.maxLength = ctx.catalogue.maxKeyLength;
-  const fields = [
-    field('Key (name in code)', 'ed-key', keyInput),
+// ---------------------------------------------------------- column details
+
+/** A parameter that decides what else the column may have. */
+const PARAM = { what: 'column-param' };
+
+/** The field of parameter \`p\`. */
+function paramField(ctx, entity, col, i, p, edit) {
+  const id = \`cd-p-\${p.name}\`;
+  const path = \`entities.\${entity.key}.columns.\${col.name}.\${p.name}\`;
+  const now = () => liveColumn(ctx, i)?.[p.name];
+  const label = sentence(p.name);
+  const text = (show, parse, opts = {}) =>
     field(
-      'Name (in the database)',
-      'ed-name',
+      opts.label ?? label,
+      id,
       input({
-        id: 'ed-name',
-        value: entity.name,
-        read: read('name'),
-        path: \`\${base}.name\`,
-        onCommit: set('name', 'entity-name'),
+        id,
+        size: 'sm',
+        type: opts.type,
+        value: show(col[p.name]),
+        read: () => show(now()),
+        placeholder: opts.placeholder,
+        path,
+        onCommit: (v) => edit((c) => assign(c, p.name, parse(v)), opts.change),
       }),
-    ),
+    );
+  const pick = (options, placeholder) =>
     field(
-      'Type',
-      'ed-type',
+      label,
+      id,
       select({
-        id: 'ed-type',
-        value: kind,
-        path: \`\${base}.type\`,
-        options: ctx.catalogue.entityTypes.map((t) => ({ value: t, label: t })),
-        onChange: (v) => {
-          const before = live(ctx);
-          const next = setEntityType(ctx.design, ctx.entityKey, v);
-          const gone = droppedKeys(before, findEntity(next, ctx.entityKey));
-          ctx.commit(next, { what: 'entity-type', focus: { id: 'ed-type' } });
-          if (gone.length > 0) {
-            ctx.note(
-              \`\${ctx.entityKey} is a \${v} now; removed: \${gone.join(', ')}\`,
-            );
-          }
-        },
+        id,
+        size: 'sm',
+        value: col[p.name] ?? '',
+        placeholder,
+        path,
+        options,
+        onChange: (v) => edit((c) => assign(c, p.name, v)),
       }),
+    );
+  switch (p.kind) {
+    case 'integer':
+      return text(shown, intOrUndefined, {
+        type: 'number',
+        placeholder: shown(p.default),
+      });
+    case 'choice':
+      return pick([
+        { value: '', label: \`Default (\${p.default})\` },
+        ...asOptions(p.choices),
+      ]);
+    case 'column':
+      return pick(
+        asOptions(
+          entity.columns.map((c) => c.name).filter((n) => n !== col.name),
+        ),
+        'Choose a column',
+      );
+    case 'boolean':
+      return switchControl({
+        id,
+        label,
+        hint: p.name === 'keyed'
+          ? 'Mix the hashPepper of the Norm config into the digest.'
+          : undefined,
+        checked: col[p.name] === true,
+        path,
+        onChange: (on) => edit((c) => assign(c, p.name, on ? true : undefined)),
+      });
+    case 'values':
+      return text(valuesText, parseValues, {
+        label: 'Values, separated by commas',
+        placeholder: 'a, b, c',
+        change: PARAM,
+      });
+    case 'type':
+      return text(shown, (v) => v.trim(), {
+        label: \`\${label} (a TypeScript type)\`,
+        placeholder: p.example,
+      });
+    default:
+      return codeField(
+        id,
+        \`\${label} (code)\`,
+        now,
+        path,
+        (v) => edit((c) => assign(c, p.name, v), PARAM),
+      );
+  }
+}
+
+const HALF = new Set(['integer', 'choice', 'column']);
+
+/** What the flags box shows, to tell when it must be built again. */
+const flagShape = (col, states) =>
+  [col.name, ...states.map((f) => (f.allowed || f.set ? 'on' : f.reason))]
+    .join('|');
+
+/** The flags of column \`i\`: the switches, and what it may not have. */
+function flagsOf(ctx, i) {
+  const col = liveColumn(ctx, i);
+  return flagStates(ctx.catalogue, col, kindOf(live(ctx)))
+    .map((f) => ({ ...f, set: col[f.name] !== undefined }))
+    .filter((f) =>
+      f.name !== 'nullable' &&
+      (f.kind === 'boolean' || !(f.allowed || f.set))
+    );
+}
+
+/** Show the flags of the open row as the design holds them now. */
+function patchFlags(ctx, i, box) {
+  const col = liveColumn(ctx, i);
+  const states = flagsOf(ctx, i);
+  if (box.getAttribute('data-shape') !== flagShape(col, states)) {
+    keepFocus(box, () => box.replaceWith(flagsBox(ctx, i)));
+    return;
+  }
+  for (const f of states) {
+    const node = document.getElementById(\`cd-f-\${f.name}\`);
+    if (node !== null) node.checked = col[f.name] === true;
+  }
+}
+
+/**
+ * The flags of column \`i\`: a switch with what it does for each one it may
+ * set, and the catalogue's reason for each one it may not. The search
+ * column needs encryption, so without it the two ways to a hash are
+ * offered instead.
+ */
+function flagsBox(ctx, i) {
+  const col = liveColumn(ctx, i);
+  const states = flagsOf(ctx, i);
+  const encryptable = states.some((f) => f.name === 'encrypt' && f.allowed);
+  const choice = (f) =>
+    f.requires === 'encrypt' && encryptable && !f.allowed && !f.set;
+  const refused = states.filter((f) => !f.allowed && !f.set && !choice(f));
+  return el(
+    'div',
+    {
+      class: 'nd-flags',
+      id: 'cd-flags',
+      attrs: { 'data-shape': flagShape(col, states) },
+    },
+    states.filter((f) => !refused.includes(f)).map((f) =>
+      choice(f) ? hashChoice(ctx, i) : switchControl({
+        id: \`cd-f-\${f.name}\`,
+        label: FLAGS[f.name].label,
+        hint: f.allowed ? FLAGS[f.name].help(col.name) : \`Refused: \${f.reason}\`,
+        checked: col[f.name] === true,
+        path: \`entities.\${ctx.entityKey}.columns.\${col.name}.\${f.name}\`,
+        onChange: (on) =>
+          ctx.commit(
+            editColumn(ctx.design, ctx.entityKey, nameOf(ctx, i), (c) => {
+              assign(c, f.name, on ? true : undefined);
+              if (f.name === 'encrypt' && !on) delete c.hash;
+            }),
+            { what: 'column-value' },
+          ),
+      })
     ),
-  ];
-  if (kind !== 'QUERY') {
-    fields.push(field(
-      'Database schema',
-      'ed-dbschema',
-      suggestInput({
-        id: 'ed-dbschema',
-        value: entity.dbSchema ?? '',
-        read: read('dbSchema'),
-        placeholder: 'default',
-        ariaLabel: 'Schemas in use',
-        path: \`\${base}.dbSchema\`,
-        suggestions: schemasOf(ctx.design),
-        onCommit: (v) =>
-          ctx.commit(editLive(ctx, (e) => assign(e, 'dbSchema', v)), {
-            what: 'entity-schema',
-          }),
-      }),
-    ));
-  }
-  if (kind === 'TABLE') {
-    fields.push(field(
-      'Renamed from',
-      'ed-renamed',
-      input({
-        id: 'ed-renamed',
-        value: entity.renamedFrom ?? '',
-        read: read('renamedFrom'),
-        placeholder: 'the previous table name',
-        path: \`\${base}.renamedFrom\`,
-        onCommit: set('renamedFrom', 'entity-field'),
-      }),
-    ));
-  }
-  return card(
-    'General',
-    el(
+    refused.length === 0 ? null : el(
       'div',
-      { class: 'stack' },
-      el('div', { class: 'nd-grid' }, fields),
-      field(
-        'Comment',
-        'ed-comment',
-        textarea({
-          id: 'ed-comment',
-          rows: 2,
-          value: entity.comment ?? '',
-          read: read('comment'),
-          path: \`\${base}.comment\`,
-          onCommit: set('comment', 'entity-field'),
-        }),
+      { class: 'nd-refused' },
+      el('p', { class: 'nd-label', text: 'Not on this column' }),
+      el(
+        'ul',
+        {},
+        refused.map((f) =>
+          el(
+            'li',
+            { class: 'nd-note' },
+            el('b', { text: FLAGS[f.name].label }),
+            \`: \${f.reason}\`,
+          )
+        ),
       ),
     ),
   );
 }
 
-function columnsCard(ctx, entity) {
-  return card(
-    \`Columns (\${entity.columns.length})\`,
+const nameOf = (ctx, i) => liveColumn(ctx, i).name;
+
+/** The two ways to hash a column that is not encrypted, each one step. */
+function hashChoice(ctx, i) {
+  const way = (label, id, text, onClick) =>
     el(
       'div',
-      { class: 'nd-rows' },
-      entity.columns.map((_, i) => columnRow(ctx, entity, i)),
+      { class: 'nd-way' },
+      button(label, {
+        size: 'sm',
+        variant: 'outline',
+        id,
+        attrs: { 'aria-describedby': \`\${id}-note\` },
+        onClick,
+      }),
+      el('p', { class: 'nd-note', id: \`\${id}-note\`, text }),
+    );
+  return el(
+    'div',
+    { class: 'nd-choice' },
+    el('p', { class: 'nd-choice__title', text: FLAGS.hash.label }),
+    el('p', { class: 'nd-note', text: FLAGS.hash.help(nameOf(ctx, i)) }),
+    el(
+      'div',
+      { class: 'nd-ways' },
+      el('p', {
+        class: 'nd-note',
+        text: 'Needs encryption. Pick what you want:',
+      }),
+      way(
+        'Encrypt and add it',
+        'cd-hash-encrypt',
+        'The value can still be read back.',
+        () =>
+          ctx.commit(
+            encryptWithHash(ctx.design, ctx.entityKey, nameOf(ctx, i)),
+            { what: 'column-flags', focus: { id: 'cd-f-hash' } },
+          ),
+      ),
+      way(
+        'Store only the hash',
+        'cd-hash-only',
+        'Changes the type to hash. The value itself cannot be read back.',
+        () =>
+          ctx.commit(
+            setColumnType(
+              ctx.design,
+              ctx.entityKey,
+              nameOf(ctx, i),
+              'hash',
+              ctx.catalogue,
+            ),
+            { what: 'column-type', i, focus: { id: \`ed-col-\${i}-use\` } },
+          ),
+      ),
     ),
-    button('Add column', {
+  );
+}
+
+const FORM_LABELS = {
+  value: 'Value',
+  bigint: 'Value',
+  date: 'Date',
+  expression: 'Expression',
+  code: 'Code',
+};
+
+/** The form a default is written in, '' for none. */
+const formOf = (ctx, d) =>
+  d === undefined ? '' : ctx.catalogue.defaultForms.find((f) => f in d) ?? '';
+
+/** The picker of a default's form; its value is edited under it. */
+function defaultForm(ctx, i, slot, edit) {
+  const col = liveColumn(ctx, i);
+  const form = formOf(ctx, col[slot]);
+  const forms = defaultFormsFor(ctx.catalogue, col);
+  if (form !== '' && !forms.includes(form)) forms.unshift(form);
+  const id = \`cd-\${slot}-form\`;
+  const generated = slot === 'default' &&
+    factoryOf(ctx, col.use)?.presetDefault === true;
+  return field(
+    FLAGS[slot].label,
+    id,
+    select({
+      id,
       size: 'sm',
-      variant: 'outline',
-      icon: 'plus',
-      id: 'ed-add-column',
-      onClick: () => {
-        const n = live(ctx).columns.length;
-        const { design } = addColumn(ctx.design, ctx.entityKey, ctx.catalogue);
-        ctx.commit(design, {
-          what: 'columns',
-          focus: { id: \`ed-col-\${n}-name\`, select: true },
-        });
-      },
+      value: form,
+      path: \`entities.\${ctx.entityKey}.columns.\${col.name}.\${slot}\`,
+      options: [
+        { value: '', label: generated ? 'Generated id' : 'None' },
+        ...forms.map((f) => ({ value: f, label: FORM_LABELS[f] ?? f })),
+      ],
+      onChange: (v) =>
+        edit(
+          (c) =>
+            assign(
+              c,
+              slot,
+              v === '' ? undefined : blankDefault(ctx.catalogue, c, v),
+            ),
+          { what: 'column-detail-form', focus: { id } },
+        ),
     }),
   );
 }
 
-function foreignKeyBlock(ctx, entity, fk, i) {
-  const kind = kindOf(entity);
+/** The value of a default, in the form it has; null when there is none. */
+function defaultValue(ctx, i, slot, edit) {
+  const col = liveColumn(ctx, i);
+  const d = col[slot];
+  const form = formOf(ctx, d);
+  if (form === '') return null;
+  const base = \`entities.\${ctx.entityKey}.columns.\${col.name}.\${slot}\`;
+  const id = \`cd-\${slot}\`;
+  const kind = factoryOf(ctx, col.use)?.valueKind;
+  const values = Array.isArray(col.values) ? col.values : col.values?.bigint;
+  const now = () => liveColumn(ctx, i)?.[slot] ?? {};
+  const label = \`\${FLAGS[slot].label} \${
+    form === 'expression' ? 'expression' : form === 'code' ? 'code' : 'value'
+  }\`;
+  const set = (fn) => edit(fn, { what: 'column-detail' });
+  if ((form === 'value' || form === 'bigint') && Array.isArray(values)) {
+    return field(
+      label,
+      \`\${id}-\${form}\`,
+      select({
+        id: \`\${id}-\${form}\`,
+        size: 'sm',
+        value: String(d[form]),
+        placeholder: String(d[form]),
+        path: \`\${base}.\${form}\`,
+        options: asOptions(values.map(String)),
+        onChange: (v) =>
+          set((c) => (c[slot] = {
+            [form]: values.find((x) => String(x) === v) ?? v,
+          })),
+      }),
+    );
+  }
+  if (form === 'value' && kind === 'boolean') {
+    return segmented({
+      id: \`\${id}-value\`,
+      ariaLabel: label,
+      value: String(d.value),
+      options: asOptions(['true', 'false']),
+      onChange: (v) => set((c) => (c[slot] = { value: v === 'true' })),
+    });
+  }
+  const text = (key, name, show, parse, opts = {}) =>
+    field(
+      name,
+      \`\${id}-\${key}\`,
+      input({
+        id: \`\${id}-\${key}\`,
+        size: 'sm',
+        value: show(d),
+        read: () => show(now()),
+        placeholder: opts.placeholder,
+        path: \`\${base}.\${key}\`,
+        onCommit: parse,
+      }),
+    );
+  if (form === 'value') {
+    return text(
+      'value',
+      label,
+      ({ value }) =>
+        value === undefined
+          ? ''
+          : typeof value === 'string'
+          ? value
+          : JSON.stringify(value),
+      (v) =>
+        set((c) => (c[slot] = {
+          value: literalFromText(ctx.catalogue, c, v),
+        })),
+      { placeholder: ctx.catalogue.literalDefaults[kind]?.label },
+    );
+  }
+  if (form === 'expression') {
+    return pair(
+      text(
+        'expression',
+        label,
+        (x) => shown(x.expression),
+        (v) => set((c) => (c[slot].expression = v.trim())),
+      ),
+      text(
+        'args',
+        'Arguments, as JSON',
+        (x) => x.args === undefined ? '' : JSON.stringify(x.args),
+        (v) => {
+          if (v.trim() === '') return set((c) => delete c[slot].args);
+          try {
+            const args = JSON.parse(v);
+            set((c) => (c[slot].args = args));
+          } catch (err) {
+            ctx.fail(\`The arguments are not valid JSON: \${err.message}\`);
+            return false;
+          }
+        },
+        { placeholder: 'None' },
+      ),
+    );
+  }
+  if (form === 'code') {
+    return field(
+      label,
+      \`\${id}-code\`,
+      textarea({
+        id: \`\${id}-code\`,
+        code: true,
+        rows: 2,
+        value: d.code,
+        read: () => shown(now().code),
+        path: \`\${base}.code\`,
+        onCommit: (v) => set((c) => (c[slot] = { code: v })),
+      }),
+    );
+  }
+  return text(
+    form,
+    label,
+    (x) => shown(x[form]),
+    (v) => set((c) => (c[slot] = { [form]: v.trim() })),
+  );
+}
+
+const removeQuestion = (name) =>
+  \`Remove column \${name} and the keys, indexes and foreign-key pairs that use it?\`;
+
+/** Parts of a column that are offered until it has them. */
+const COLUMN_EXTRAS = [
+  'defaultOnUpdate',
+  'guard',
+  'beforeWrite',
+  'afterRead',
+  'comment',
+  'renamedFrom',
+];
+
+/** Everything about column \`i\` its row does not show. */
+function columnDetail(ctx, entity, i) {
+  const col = entity.columns[i];
+  const base = \`entities.\${entity.key}.columns.\${col.name}\`;
+  const edit = (fn, change = { what: 'column-value' }) =>
+    ctx.commit(
+      editColumn(ctx.design, ctx.entityKey, nameOf(ctx, i), fn),
+      change,
+    );
+  const states = Object.fromEntries(
+    flagStates(ctx.catalogue, col, kindOf(entity)).map((f) => [f.name, f]),
+  );
+  const params = factoryOf(ctx, col.use)?.params ?? [];
+  const fields = (half) =>
+    params.filter((p) => HALF.has(p.kind) === half)
+      .map((p) => paramField(ctx, entity, col, i, p, edit));
+  const short = fields(true);
+  const long = fields(false);
+  const byDefault = states.default.allowed || col.default !== undefined
+    ? [defaultForm(ctx, i, 'default', edit)]
+    : [];
+  // The default shares a line with the short params, but never stands
+  // apart from its own value.
+  const rows = long.length === 0
+    ? [[...short, ...byDefault]]
+    : [short, byDefault];
+  const extra = (flag) => {
+    if (flag === 'defaultOnUpdate') {
+      return [
+        pair(defaultForm(ctx, i, flag, edit)),
+        defaultValue(ctx, i, flag, edit),
+      ];
+    }
+    if (states[flag].kind === 'code') {
+      return [
+        codeField(
+          \`cd-\${flag}\`,
+          \`\${FLAGS[flag].label} (code)\`,
+          () => liveColumn(ctx, i)?.[flag],
+          \`\${base}.\${flag}\`,
+          (v) => edit((c) => assign(c, flag, v), { what: 'column-detail' }),
+        ),
+      ];
+    }
+    return [field(
+      FLAGS[flag].label,
+      \`cd-\${flag}\`,
+      input({
+        id: \`cd-\${flag}\`,
+        size: 'sm',
+        value: col[flag] ?? '',
+        read: () => shown(liveColumn(ctx, i)?.[flag]),
+        placeholder: flag === 'renamedFrom'
+          ? 'The previous column name'
+          : undefined,
+        path: \`\${base}.\${flag}\`,
+        onCommit: (v) =>
+          edit((c) => assign(c, flag, v.trim()), { what: 'column-detail' }),
+      }),
+    )];
+  };
+  const shows = (flag) =>
+    col[flag] !== undefined ||
+    (states[flag].allowed && ctx.revealed.has(\`column:\${flag}\`));
+  const last = entity.columns.length - 1;
+  return el(
+    'div',
+    {
+      class: 'nd-col__detail',
+      id: \`ed-col-\${i}-detail\`,
+      attrs: { role: 'group', 'aria-label': 'Column details' },
+    },
+    params.some((p) => p.name === 'algorithm')
+      ? el('p', {
+        class: 'nd-note',
+        text:
+          'Only a digest is stored. The original value cannot be read back.',
+      })
+      : null,
+    rows[0].length > 0 ? pair(...rows[0]) : null,
+    long,
+    rows[1]?.length > 0 ? pair(...rows[1]) : null,
+    defaultValue(ctx, i, 'default', edit),
+    flagsBox(ctx, i),
+    COLUMN_EXTRAS.filter(shows).flatMap(extra),
+    el(
+      'div',
+      { class: 'nd-offers' },
+      COLUMN_EXTRAS.filter((f) => states[f].allowed && !shows(f)).map((f) =>
+        offer(
+          FLAGS[f].label,
+          \`cd-add-\${f}\`,
+          () =>
+            reveal(
+              ctx,
+              \`column:\${f}\`,
+              () => rebuildDetail(ctx),
+              f === 'defaultOnUpdate' ? \`cd-\${f}-form\` : \`cd-\${f}\`,
+            ),
+          'ghost',
+        )
+      ),
+      button('Remove', {
+        size: 'sm',
+        variant: 'ghost',
+        id: 'cd-remove',
+        attrs: {
+          'data-confirm': removeQuestion(col.name),
+          'data-confirm-label': 'Remove',
+          'data-confirm-tone': 'danger',
+        },
+        onClick: () => {
+          const name = nameOf(ctx, i);
+          ctx.column = undefined;
+          ctx.commit(removeColumn(ctx.design, ctx.entityKey, name), {
+            what: 'columns',
+            focus: {
+              id: last > 0
+                ? \`ed-col-\${Math.min(i, last - 1)}-name\`
+                : 'ed-add-column',
+            },
+          });
+        },
+      }),
+    ),
+  );
+}
+
+// --------------------------------------------------------- keys, relations
+
+const headSection = (ctx, entity) =>
+  el(
+    'div',
+    { class: 'nd-ins__title' },
+    el('h2', { class: 'text-truncate', text: entity.key }),
+    badge(kindOf(entity).toLowerCase()),
+    el(
+      'span',
+      { class: 'nd-ins__actions' },
+      ctx.windowActions(),
+      menu({
+        id: 'ed-menu',
+        label: 'More actions',
+        icon: 'more',
+        items: [{
+          id: 'ed-delete',
+          label: \`Delete \${entity.key}…\`,
+          icon: 'trash',
+          danger: true,
+          attrs: {
+            'data-confirm':
+              \`Delete \${entity.key}, the foreign keys that target it and its place in the diagram?\`,
+            'data-confirm-label': 'Delete',
+            'data-confirm-tone': 'danger',
+          },
+          onClick: () =>
+            ctx.commit(removeEntity(ctx.design, ctx.entityKey), {
+              what: 'entity',
+              select: null,
+              focus: { id: 'nd-add-table' },
+            }),
+        }],
+      }),
+      ctx.closeAction(),
+    ),
+  );
+
+function relationBlock(ctx, entity, fk, i) {
+  const table = kindOf(entity) === 'TABLE';
   const base = \`entities.\${entity.key}.fk.\${fk.alias}\`;
   const id = \`ed-fk-\${i}\`;
   const target = findEntity(ctx.design, fk.model);
   const liveFk = () => live(ctx)?.fk?.[i];
-  const edit = (fn, change) =>
+  const edit = (fn, change = { what: 'key-value' }) =>
     ctx.commit(editLive(ctx, (e) => fn(e.fk[i], e)), change);
-  const VALUE = { what: 'key-value' };
   const pairs = () => Object.entries(liveFk()?.on ?? {});
   const setPairs = (next, change) =>
     edit((f) => (f.on = Object.fromEntries(next)), change);
-  const columnOptions = (list) => list.map((n) => ({ value: n, label: n }));
-  const actionSelect = (k) =>
+  const pairCount = Object.keys(fk.on ?? {}).length;
+  const pick = (k, label, options) =>
     field(
-      k,
+      label,
       \`\${id}-\${k}\`,
       select({
         id: \`\${id}-\${k}\`,
         size: 'sm',
         value: fk[k] ?? '',
         path: \`\${base}.\${k}\`,
-        options: [
-          NONE,
-          ...ctx.catalogue.fkActions.map((a) => ({ value: a, label: a })),
-        ],
-        onChange: (v) => edit((f) => assign(f, k, v), VALUE),
+        options: [{ value: '', label: 'Default' }, ...options],
+        onChange: (v) => edit((f) => assign(f, k, v)),
       }),
     );
-  const pairCount = Object.keys(fk.on ?? {}).length;
-  return el(
-    'div',
-    { class: 'nd-block stack stack--sm' },
-    el(
-      'div',
-      { class: 'nd-grid' },
-      field(
-        'Alias',
-        \`\${id}-alias\`,
-        input({
-          id: \`\${id}-alias\`,
-          size: 'sm',
-          value: fk.alias,
-          read: () => liveFk()?.alias ?? '',
-          path: base,
-          onCommit: (v) => {
-            const to = v.trim();
-            const from = liveFk().alias;
-            if (to === '' || to === from) return;
-            if ((live(ctx).fk ?? []).some((f) => f.alias === to)) {
-              ctx.fail(
-                \`\${ctx.entityKey} already has a foreign key named \${to}\`,
-              );
-              return false;
-            }
-            const at = \`entities.\${ctx.entityKey}.fk.\`;
-            edit((f) => (f.alias = to), {
-              what: 'key-name',
-              rename: [at + from, at + to],
-            });
-            relabel(
-              document.getElementById(\`\${id}-remove\`),
-              \`Remove foreign key \${to}\`,
-            );
-          },
-        }),
-      ),
-      field(
-        'Target entity',
-        \`\${id}-model\`,
-        select({
-          id: \`\${id}-model\`,
-          size: 'sm',
-          value: fk.model,
-          path: \`\${base}.model\`,
-          options: ctx.design.entities.map((e) => ({
-            value: e.key,
-            label: e.key,
-          })),
-          onChange: (v) =>
-            edit((f) => (f.model = v), {
-              what: 'keys',
-              focus: { id: \`\${id}-model\` },
-            }),
-        }),
-      ),
-      ...(kind === 'TABLE'
-        ? [actionSelect('onDelete'), actionSelect('onUpdate')]
-        : []),
-      field(
-        'Reverse name',
-        \`\${id}-reverseAs\`,
-        input({
-          id: \`\${id}-reverseAs\`,
-          size: 'sm',
-          value: fk.reverseAs ?? '',
-          read: () => shown(liveFk()?.reverseAs),
-          path: \`\${base}.reverseAs\`,
-          onCommit: (v) => edit((f) => assign(f, 'reverseAs', v.trim()), VALUE),
-        }),
-      ),
-      field(
-        'Reverse cardinality',
-        \`\${id}-card\`,
-        select({
-          id: \`\${id}-card\`,
-          size: 'sm',
-          value: fk.reverseCardinality ?? '',
-          path: \`\${base}.reverseCardinality\`,
-          options: [
-            NONE,
-            ...ctx.catalogue.reverseCardinalities.map((c) => ({
-              value: c,
-              label: c,
-            })),
-          ],
-          onChange: (v) =>
-            edit((f) => assign(f, 'reverseCardinality', v), VALUE),
-        }),
-      ),
+  const actions = asOptions(ctx.catalogue.fkActions);
+  const flag = (k, label, hint) =>
+    switchControl({
+      id: \`\${id}-\${k}\`,
+      label,
+      hint,
+      checked: fk[k] === true,
+      path: \`\${base}.\${k}\`,
+      onChange: (on) => edit((f) => assign(f, k, on ? true : undefined)),
+    });
+  const open = \`relation:\${fk.alias}\`;
+  const more = collapsible(
+    {
+      id: \`\${id}-more\`,
+      title: 'Columns and options',
+      open: ctx.revealed.has(open),
+    },
+    field(
+      'Target',
+      \`\${id}-model\`,
+      select({
+        id: \`\${id}-model\`,
+        size: 'sm',
+        value: fk.model,
+        placeholder: fk.model,
+        path: \`\${base}.model\`,
+        options: asOptions(
+          ctx.design.entities.filter((e) => kindOf(e) !== 'QUERY')
+            .map((e) => e.key),
+        ),
+        onChange: (v) =>
+          edit((f) => (f.model = v), {
+            what: 'keys',
+            focus: { id: \`\${id}-model\` },
+          }),
+      }),
     ),
-    el('div', { class: 'nd-subhead', text: 'Columns (local → target)' }),
     el(
       'div',
-      { class: 'nd-rows' },
+      { class: 'nd-pairs' },
       Object.entries(fk.on ?? {}).map(([local, remote], p) =>
         el(
           'div',
-          { class: 'cluster' },
+          { class: 'nd-pair' },
           select({
             id: \`\${id}-pair-\${p}-local\`,
             size: 'sm',
-            fit: true,
             value: local,
-            ariaLabel: \`Local column of pair \${p + 1}\`,
+            placeholder: local,
+            ariaLabel: \`Column of \${entity.key}, pair \${p + 1}\`,
             path: \`\${base}.on\`,
-            options: columnOptions(entity.columns.map((c) => c.name)),
+            options: asOptions(entity.columns.map((c) => c.name)),
             onChange: (v) =>
-              setPairs(
-                pairs().map((pair, q) => (q === p ? [v, pair[1]] : pair)),
-                VALUE,
-              ),
+              setPairs(pairs().map((x, q) => (q === p ? [v, x[1]] : x)), {
+                what: 'keys',
+                focus: { id: \`\${id}-pair-\${p}-local\` },
+              }),
           }),
-          el('span', { text: '→', attrs: { 'aria-hidden': 'true' } }),
+          icon('arrowRight', 14),
           select({
             id: \`\${id}-pair-\${p}-remote\`,
             size: 'sm',
-            fit: true,
             value: remote,
-            ariaLabel: \`Target column of pair \${p + 1}\`,
-            options: columnOptions(
-              target ? target.columns.map((c) => c.name) : [remote],
-            ),
+            placeholder: remote,
+            ariaLabel: \`Column of \${fk.model}, pair \${p + 1}\`,
+            options: asOptions(target?.columns.map((c) => c.name) ?? []),
             onChange: (v) =>
-              setPairs(
-                pairs().map((pair, q) => (q === p ? [pair[0], v] : pair)),
-                VALUE,
-              ),
+              setPairs(pairs().map((x, q) => (q === p ? [x[0], v] : x)), {
+                what: 'keys',
+                focus: { id: \`\${id}-pair-\${p}-remote\` },
+              }),
           }),
           button(\`Remove pair \${p + 1}\`, {
             variant: 'ghost',
@@ -2476,22 +4541,16 @@ function foreignKeyBlock(ctx, entity, fk, i) {
           }),
         )
       ),
-    ),
-    el(
-      'div',
-      { class: 'cluster' },
-      button('Add pair', {
-        size: 'sm',
-        variant: 'outline',
-        icon: 'plus',
-        id: \`\${id}-pair-add\`,
-        onClick: () => {
+      offer(
+        'Add pair',
+        \`\${id}-pair-add\`,
+        () => {
           const now = pairs();
           const taken = new Set(now.map(([l]) => l));
           const local = live(ctx).columns.find((c) => !taken.has(c.name))
             ?.name;
           if (local === undefined) {
-            return ctx.fail('every column is already paired');
+            return ctx.fail('Every column is already paired');
           }
           setPairs([...now, [
             local,
@@ -2501,62 +4560,139 @@ function foreignKeyBlock(ctx, entity, fk, i) {
             focus: { id: \`\${id}-pair-\${now.length}-local\` },
           });
         },
-      }),
-      ...['project', 'reverseProject', 'nullSafe'].map((k) =>
-        switchControl({
-          id: \`\${id}-\${k}\`,
-          label: k,
-          checked: fk[k] === true,
-          path: \`\${base}.\${k}\`,
-          onChange: (on) =>
-            edit((f) => assign(f, k, on ? true : undefined), VALUE),
-        })
+        'ghost',
       ),
-      el(
-        'span',
-        { class: 'nd-row__end' },
-        button(\`Remove foreign key \${fk.alias}\`, {
-          variant: 'ghost',
+    ),
+    pair(
+      table ? pick('onUpdate', 'When updated', actions) : null,
+      pick(
+        'reverseCardinality',
+        \`\${entity.key} per \${fk.model}\`,
+        [
+          { value: 'hasOne', label: 'One' },
+          { value: 'hasMany', label: 'Many' },
+        ],
+      ),
+    ),
+    flag(
+      'project',
+      'Load with every read',
+      \`Reading \${entity.key} brings its \${fk.model} row along.\`,
+    ),
+    flag(
+      'reverseProject',
+      \`Load with every read of \${fk.model}\`,
+      'Only when there is at most one row per target.',
+    ),
+    flag('nullSafe', 'Match NULL to NULL', 'A NULL key finds a NULL target.'),
+  );
+  more.addEventListener('toggle', () => {
+    const key = \`relation:\${liveFk()?.alias}\`;
+    if (more.open) ctx.revealed.add(key);
+    else ctx.revealed.delete(key);
+  });
+  return el(
+    'div',
+    { class: 'nd-item' },
+    el(
+      'div',
+      { class: 'nd-item__head' },
+      quietName({
+        id: \`\${id}-alias\`,
+        value: fk.alias,
+        read: () => liveFk()?.alias ?? '',
+        ariaLabel: \`Name of relation \${i + 1}\`,
+        path: base,
+        onCommit: (v) => {
+          const to = v.trim();
+          const from = liveFk().alias;
+          if (to === '' || to === from) return;
+          if (live(ctx).fk.some((f) => f.alias === to)) {
+            ctx.fail(\`\${ctx.entityKey} already has a relation named \${to}\`);
+            return false;
+          }
+          if (ctx.revealed.delete(\`relation:\${from}\`)) {
+            ctx.revealed.add(\`relation:\${to}\`);
+          }
+          const at = \`entities.\${ctx.entityKey}.fk.\`;
+          edit((f) => (f.alias = to), {
+            what: 'key-name',
+            rename: [at + from, at + to],
+          });
+          relabel(
+            document.getElementById(\`\${id}-remove\`),
+            \`Remove relation \${to}\`,
+          );
+        },
+      }),
+      el('span', {
+        class: 'nd-item__text',
+        text: Object.entries(fk.on ?? {}).map(([l, r]) =>
+          \`\${l} → \${fk.model}.\${r}\`
+        ).join(', '),
+      }),
+      button(\`Remove relation \${fk.alias}\`, {
+        variant: 'ghost',
+        size: 'sm',
+        iconOnly: true,
+        icon: 'trash',
+        id: \`\${id}-remove\`,
+        onClick: () =>
+          ctx.commit(
+            editLive(ctx, (e) => {
+              e.fk.splice(i, 1);
+              if (e.fk.length === 0) delete e.fk;
+            }),
+            { what: 'keys', focus: { id: 'ed-fk-add' } },
+          ),
+      }),
+    ),
+    pair(
+      table ? pick('onDelete', 'When deleted', actions) : null,
+      field(
+        \`Name on \${fk.model}\`,
+        \`\${id}-reverseAs\`,
+        input({
+          id: \`\${id}-reverseAs\`,
           size: 'sm',
-          icon: 'trash',
-          id: \`\${id}-remove\`,
-          onClick: () =>
-            ctx.commit(
-              editLive(ctx, (e) => {
-                e.fk.splice(i, 1);
-                if (e.fk.length === 0) delete e.fk;
-              }),
-              { what: 'keys', focus: { id: 'ed-fk-add' } },
-            ),
+          value: fk.reverseAs ?? '',
+          read: () => shown(liveFk()?.reverseAs),
+          placeholder: entity.key,
+          path: \`\${base}.reverseAs\`,
+          onCommit: (v) => edit((f) => assign(f, 'reverseAs', v.trim())),
         }),
       ),
     ),
+    more,
   );
 }
 
+/** A name edited in place: text until it is hovered or focused. */
+function quietName(opts) {
+  const node = input({ ...opts, size: 'sm' });
+  node.classList.add('nd-quiet');
+  return node;
+}
+
 function indexBlocks(ctx, entity, list) {
-  const noun = list === 'index' ? 'index' : 'unique constraint';
+  const noun = list === 'index' ? 'index' : 'unique key';
   const edit = (fn, change) => ctx.commit(editLive(ctx, fn), change);
-  const choices = keyColumnChoices(entity);
   const count = entity[list]?.length ?? 0;
-  return [
-    el('div', {
-      class: 'nd-subhead',
-      text: list === 'index' ? 'Indexes' : 'Unique constraints',
-    }),
-    ...(entity[list] ?? []).map((idx, i) => {
-      const id = \`ed-\${list}-\${i}\`;
-      const label = \`\${noun} \${i + 1}\`;
-      const base = \`entities.\${entity.key}.\${list}.\${idx.name}\`;
-      return el(
+  return (entity[list] ?? []).map((idx, i) => {
+    const id = \`ed-\${list}-\${i}\`;
+    const label = \`\${noun} \${i + 1}\`;
+    const base = \`entities.\${entity.key}.\${list}.\${idx.name}\`;
+    return el(
+      'div',
+      { class: 'nd-item' },
+      el(
         'div',
-        { class: 'nd-block cluster' },
-        input({
+        { class: 'nd-item__head' },
+        quietName({
           id: \`\${id}-name\`,
-          size: 'sm',
           value: idx.name,
           read: () => live(ctx)?.[list]?.[i]?.name ?? '',
-          ariaLabel: \`\${label} name\`,
+          ariaLabel: \`Name of \${label}\`,
           path: base,
           onCommit: (v) => {
             const to = v.trim();
@@ -2569,151 +4705,257 @@ function indexBlocks(ctx, entity, list) {
             });
           },
         }),
-        orderedColumns({
-          id: \`\${id}-cols\`,
-          label,
-          list: idx.columns,
-          choices,
-          path: \`\${base}.columns\`,
-          onChange: (next, focus) =>
-            edit((e) => (e[list][i].columns = next), { what: 'keys', focus }),
+        badge(list),
+        button(\`Remove \${label}\`, {
+          variant: 'ghost',
+          size: 'sm',
+          iconOnly: true,
+          icon: 'trash',
+          id: \`\${id}-remove\`,
+          onClick: () =>
+            edit((e) => {
+              e[list].splice(i, 1);
+              if (e[list].length === 0) delete e[list];
+            }, {
+              what: 'keys',
+              focus: {
+                id: count > 1
+                  ? \`ed-\${list}-\${Math.min(i, count - 2)}-remove\`
+                  : \`ed-\${list}-add\`,
+              },
+            }),
         }),
-        el(
-          'span',
-          { class: 'nd-row__end' },
-          button(\`Remove \${label}\`, {
-            variant: 'ghost',
-            size: 'sm',
-            iconOnly: true,
-            icon: 'trash',
-            id: \`\${id}-remove\`,
-            onClick: () =>
-              edit((e) => {
-                e[list].splice(i, 1);
-                if (e[list].length === 0) delete e[list];
-              }, {
-                what: 'keys',
-                focus: {
-                  id: count > 1
-                    ? \`ed-\${list}-\${Math.min(i, count - 2)}-remove\`
-                    : \`ed-\${list}-add\`,
-                },
-              }),
-          }),
-        ),
-      );
-    }),
-    button(list === 'index' ? 'Add index' : 'Add unique constraint', {
-      size: 'sm',
-      variant: 'outline',
-      icon: 'plus',
-      id: \`ed-\${list}-add\`,
-      onClick: () =>
-        ctx.commit(addIndex(ctx.design, ctx.entityKey, list), {
-          what: 'keys',
-          focus: { id: \`ed-\${list}-\${count}-name\`, select: true },
-        }),
-    }),
-  ];
-}
-
-function keysCard(ctx, entity) {
-  const kind = kindOf(entity);
-  if (kind === 'QUERY') return null;
-  const base = \`entities.\${entity.key}\`;
-  const parts = [];
-  if (kind === 'TABLE') {
-    parts.push(
-      el('div', { class: 'nd-subhead', text: 'Primary key' }),
+      ),
       orderedColumns({
-        id: 'ed-pk',
-        label: 'the primary key',
-        list: Array.isArray(entity.pk) ? entity.pk : [],
-        choices: entity.columns.map((c) => c.name),
-        path: \`\${base}.pk\`,
+        id: \`\${id}-cols\`,
+        label,
+        list: idx.columns,
+        choices: keyColumnChoices(entity),
+        path: \`\${base}.columns\`,
         onChange: (next, focus) =>
-          ctx.commit(editLive(ctx, (e) => (e.pk = next)), {
-            what: 'keys',
-            focus,
-          }),
+          edit((e) => (e[list][i].columns = next), { what: 'keys', focus }),
       }),
     );
+  });
+}
+
+function keysSection(ctx, entity) {
+  const kind = kindOf(entity);
+  if (kind === 'QUERY') {
+    return el('p', {
+      class: 'nd-note',
+      text: 'A query has no keys and no relations.',
+    });
   }
+  const base = \`entities.\${entity.key}\`;
   const fks = entity.fk ?? [];
-  parts.push(
-    el('div', { class: 'nd-subhead', text: 'Foreign keys' }),
-    ...fks.map((fk, i) => foreignKeyBlock(ctx, entity, fk, i)),
-    select({
-      id: 'ed-fk-add',
-      size: 'sm',
-      fit: true,
-      placeholder: 'Add a foreign key to…',
-      ariaLabel: 'Add a foreign key to an entity',
-      path: \`\${base}.fk\`,
-      options: ctx.design.entities.map((e) => ({ value: e.key, label: e.key })),
-      onChange: (v) =>
-        v !== '' &&
-        ctx.commit(addForeignKey(ctx.design, ctx.entityKey, v), {
+  const add = (list, label) =>
+    offer(
+      label,
+      \`ed-\${list}-add\`,
+      () =>
+        ctx.commit(addIndex(ctx.design, ctx.entityKey, list), {
           what: 'keys',
-          focus: { id: \`ed-fk-\${fks.length}-alias\`, select: true },
+          focus: {
+            id: \`ed-\${list}-\${live(ctx)[list]?.length ?? 0}-name\`,
+            select: true,
+          },
         }),
-    }),
-  );
-  if (kind === 'TABLE') {
-    parts.push(
-      ...indexBlocks(ctx, entity, 'index'),
-      ...indexBlocks(ctx, entity, 'unique'),
     );
-  }
-  return card(
-    'Keys and relations',
-    el('div', { class: 'stack stack--sm' }, parts),
+  return el(
+    'div',
+    { class: 'nd-secs' },
+    kind === 'TABLE'
+      ? section(
+        'Primary key',
+        orderedColumns({
+          id: 'ed-pk',
+          label: 'the primary key',
+          list: Array.isArray(entity.pk) ? entity.pk : [],
+          choices: entity.columns.map((c) => c.name),
+          path: \`\${base}.pk\`,
+          onChange: (next, focus) =>
+            ctx.commit(editLive(ctx, (e) => (e.pk = next)), {
+              what: 'keys',
+              focus,
+            }),
+        }),
+      )
+      : null,
+    section(
+      'Relations',
+      fks.map((fk, i) => relationBlock(ctx, entity, fk, i)),
+      select({
+        id: 'ed-fk-add',
+        size: 'sm',
+        fit: true,
+        placeholder: 'Add a relation to…',
+        ariaLabel: 'Add a relation to an entity',
+        path: \`\${base}.fk\`,
+        options: asOptions(
+          ctx.design.entities.filter((e) => kindOf(e) !== 'QUERY')
+            .map((e) => e.key),
+        ),
+        onChange: (v) => {
+          const n = live(ctx).fk?.length ?? 0;
+          const next = addForeignKey(ctx.design, ctx.entityKey, v);
+          const { alias } = findEntity(next, ctx.entityKey).fk[n];
+          ctx.revealed.add(\`relation:\${alias}\`);
+          ctx.commit(next, {
+            what: 'keys',
+            focus: { id: \`ed-fk-\${n}-alias\`, select: true },
+          });
+        },
+      }),
+    ),
+    kind === 'TABLE'
+      ? section(
+        'Indexes and unique keys',
+        indexBlocks(ctx, entity, 'index'),
+        indexBlocks(ctx, entity, 'unique'),
+        el(
+          'div',
+          { class: 'nd-offers' },
+          add('index', 'Add index'),
+          add('unique', 'Add unique key'),
+        ),
+      )
+      : null,
   );
 }
 
-/** A switch that adds \`k\` (as \`initial()\`) or removes it. */
-function optionalBlock(ctx, entity, k, label, initial, body) {
-  const on = entity[k] !== undefined;
+// ---------------------------------------------------------------- settings
+
+const KINDS = { TABLE: 'Table', VIEW: 'View', QUERY: 'Query' };
+
+function generalSection(ctx, entity) {
+  const kind = kindOf(entity);
+  const base = \`entities.\${entity.key}\`;
+  const read = (k) => () => shown(live(ctx)?.[k]);
+  const set = (k, what) => (v) =>
+    ctx.commit(editLive(ctx, (e) => assign(e, k, v.trim())), { what });
+  const keyInput = input({
+    id: 'ed-key',
+    size: 'sm',
+    value: entity.key,
+    read: () => ctx.entityKey ?? '',
+    path: \`\${base}.key\`,
+    onCommit: (v) => {
+      const to = v.trim();
+      const from = ctx.entityKey;
+      if (to === '' || to === from) return;
+      if (
+        ctx.design.entities.some((e) =>
+          e.key !== from && e.key.toLowerCase() === to.toLowerCase()
+        )
+      ) {
+        ctx.fail(\`\${to} already exists\`);
+        return false;
+      }
+      ctx.commit(renameEntity(ctx.design, from, to), {
+        what: 'entity-key',
+        select: to,
+        rename: [\`entities.\${from}\`, \`entities.\${to}\`],
+      });
+    },
+  });
+  keyInput.maxLength = ctx.catalogue.maxKeyLength;
   return el(
     'div',
-    { class: 'nd-block stack stack--sm' },
-    switchControl({
-      id: \`ed-opt-\${k}\`,
-      label,
-      checked: on,
-      path: \`entities.\${entity.key}.\${k}\`,
-      onChange: (v) =>
-        ctx.commit(
-          editLive(ctx, (e) => assign(e, k, v ? initial() : undefined)),
-          { what: 'options', focus: { id: \`ed-opt-\${k}\` } },
-        ),
-    }),
-    on ? body() : null,
+    { class: 'nd-fields' },
+    pair(
+      field('Name in code', 'ed-key', keyInput),
+      field(
+        kind === 'QUERY' ? 'Name' : \`\${KINDS[kind]} name\`,
+        'ed-name',
+        input({
+          id: 'ed-name',
+          size: 'sm',
+          value: entity.name,
+          read: read('name'),
+          path: \`\${base}.name\`,
+          onCommit: set('name', 'entity-name'),
+        }),
+      ),
+      kind === 'QUERY' ? null : field(
+        'Database schema',
+        'ed-dbschema',
+        suggestInput({
+          id: 'ed-dbschema',
+          value: entity.dbSchema ?? '',
+          read: read('dbSchema'),
+          placeholder: 'Default',
+          ariaLabel: 'Schemas in use',
+          path: \`\${base}.dbSchema\`,
+          suggestions: schemasOf(ctx.design),
+          onCommit: set('dbSchema', 'entity-schema'),
+        }),
+      ),
+      field(
+        'Kind',
+        'ed-type',
+        select({
+          id: 'ed-type',
+          size: 'sm',
+          value: kind,
+          path: \`\${base}.type\`,
+          options: ctx.catalogue.entityTypes.map((t) => ({
+            value: t,
+            label: KINDS[t] ?? t,
+          })),
+          onChange: (v) => {
+            const before = live(ctx);
+            const next = setEntityType(ctx.design, ctx.entityKey, v);
+            const gone = droppedKeys(before, findEntity(next, ctx.entityKey));
+            ctx.commit(next, {
+              what: 'entity-type',
+              focus: { id: 'ed-type' },
+            });
+            if (gone.length > 0) {
+              ctx.note(
+                \`\${ctx.entityKey} is a \${
+                  (KINDS[v] ?? v).toLowerCase()
+                } now. Removed: \${gone.join(', ')}.\`,
+              );
+            }
+          },
+        }),
+      ),
+    ),
+    field(
+      'Comment',
+      'ed-comment',
+      textarea({
+        id: 'ed-comment',
+        rows: 2,
+        value: entity.comment ?? '',
+        read: read('comment'),
+        path: \`\${base}.comment\`,
+        onCommit: set('comment', 'entity-field'),
+      }),
+    ),
   );
 }
 
 const FIELD = { what: 'entity-field' };
 
 function timeColumnFields(ctx, entity, k) {
-  return el(
-    'div',
-    { class: 'nd-grid' },
-    TIME_COLUMNS.map((t) =>
-      field(
-        t,
-        \`ed-\${k}-\${t}\`,
-        input({
-          id: \`ed-\${k}-\${t}\`,
-          size: 'sm',
-          value: entity[k][t] ?? '',
-          read: () => shown(live(ctx)?.[k]?.[t]),
-          path: \`entities.\${entity.key}.\${k}.\${t}\`,
-          onCommit: (v) =>
-            ctx.commit(editLive(ctx, (e) => assign(e[k], t, v.trim())), FIELD),
-        }),
-      )
-    ),
-  );
+  return pair(...TIME_COLUMNS.map((t) =>
+    field(
+      sentence(t),
+      \`ed-\${k}-\${t}\`,
+      input({
+        id: \`ed-\${k}-\${t}\`,
+        size: 'sm',
+        value: entity[k][t] ?? '',
+        read: () => shown(live(ctx)?.[k]?.[t]),
+        placeholder: 'Default',
+        path: \`entities.\${entity.key}.\${k}.\${t}\`,
+        onCommit: (v) =>
+          ctx.commit(editLive(ctx, (e) => assign(e[k], t, v.trim())), FIELD),
+      }),
+    )
+  ));
 }
 
 /** The AuditPK: a column without a name. */
@@ -2722,70 +4964,72 @@ function auditPkFields(ctx, entity) {
   const base = \`entities.\${entity.key}.audit.AuditPK\`;
   const edit = (fn, change = FIELD) =>
     ctx.commit(editLive(ctx, (e) => fn(e.audit.AuditPK, e)), change);
-  const factory = factoryOf(ctx, pk.use);
-  const params = (factory?.params ?? []).filter((p) =>
+  const params = (factoryOf(ctx, pk.use)?.params ?? []).filter((p) =>
     ['integer', 'choice', 'boolean'].includes(p.kind)
   );
-  return el(
-    'div',
-    { class: 'cluster' },
-    select({
-      id: 'ed-auditpk-use',
-      size: 'sm',
-      fit: true,
-      value: pk.use,
-      ariaLabel: 'AuditPK type',
-      path: \`\${base}.use\`,
-      options: ctx.catalogue.factories.map((f) => ({
-        value: f.name,
-        label: f.name,
-      })),
-      onChange: (v) =>
-        edit((c) => {
-          const f = factoryOf(ctx, v);
-          for (const k of Object.keys(c)) delete c[k];
-          c.use = v;
-          for (const p of f.params) {
-            if (p.required) c[p.name] = exampleOf(p);
-          }
-        }, { what: 'options', focus: { id: 'ed-auditpk-use' } }),
-    }),
-    params.map((p) =>
-      p.kind === 'boolean'
-        ? switchControl({
-          id: \`ed-auditpk-\${p.name}\`,
-          label: p.name,
+  return pair(
+    field(
+      'Its type',
+      'ed-auditpk-use',
+      select({
+        id: 'ed-auditpk-use',
+        size: 'sm',
+        value: pk.use,
+        placeholder: pk.use,
+        path: \`\${base}.use\`,
+        options: typeGroups(ctx.catalogue).flatMap(({ label, names }) =>
+          names.map((n) => ({ value: n, label: n, group: label }))
+        ),
+        onChange: (v) =>
+          edit((c) => {
+            for (const k of Object.keys(c)) delete c[k];
+            c.use = v;
+            for (const p of factoryOf(ctx, v).params) {
+              if (p.required) c[p.name] = exampleOf(p);
+            }
+          }, { what: 'options', focus: { id: 'ed-auditpk-use' } }),
+      }),
+    ),
+    ...params.map((p) => {
+      const id = \`ed-auditpk-\${p.name}\`;
+      const path = \`\${base}.\${p.name}\`;
+      if (p.kind === 'boolean') {
+        return switchControl({
+          id,
+          label: sentence(p.name),
           checked: pk[p.name] === true,
-          path: \`\${base}.\${p.name}\`,
+          path,
           onChange: (on) =>
             edit((c) => assign(c, p.name, on ? true : undefined)),
-        })
-        : p.kind === 'choice'
-        ? select({
-          id: \`ed-auditpk-\${p.name}\`,
-          size: 'sm',
-          fit: true,
-          value: pk[p.name] ?? '',
-          ariaLabel: \`AuditPK \${p.name}\`,
-          path: \`\${base}.\${p.name}\`,
-          options: [
-            { value: '', label: \`\${p.name}: default\` },
-            ...p.choices.map((c) => ({ value: c, label: c })),
-          ],
-          onChange: (v) => edit((c) => assign(c, p.name, v)),
-        })
-        : input({
-          id: \`ed-auditpk-\${p.name}\`,
-          type: 'number',
-          size: 'sm',
-          value: shown(pk[p.name]),
-          read: () => shown(live(ctx)?.audit?.AuditPK?.[p.name]),
-          placeholder: p.name,
-          ariaLabel: \`AuditPK \${p.name}\`,
-          path: \`\${base}.\${p.name}\`,
-          onCommit: (v) => edit((c) => assign(c, p.name, intOrUndefined(v))),
-        })
-    ),
+        });
+      }
+      return field(
+        sentence(p.name),
+        id,
+        p.kind === 'choice'
+          ? select({
+            id,
+            size: 'sm',
+            value: pk[p.name] ?? '',
+            path,
+            options: [
+              { value: '', label: \`Default (\${p.default})\` },
+              ...asOptions(p.choices),
+            ],
+            onChange: (v) => edit((c) => assign(c, p.name, v)),
+          })
+          : input({
+            id,
+            type: 'number',
+            size: 'sm',
+            value: shown(pk[p.name]),
+            read: () => shown(live(ctx)?.audit?.AuditPK?.[p.name]),
+            placeholder: shown(p.default),
+            path,
+            onCommit: (v) => edit((c) => assign(c, p.name, intOrUndefined(v))),
+          }),
+      );
+    }),
   );
 }
 
@@ -2797,289 +5041,405 @@ const queryText = (query) =>
   isCodeQuery(query) ? query.code : JSON.stringify(query ?? {}, null, 2);
 
 const minutesOf = (cache) => typeof cache === 'number' ? cache : cache?.minutes;
+const slidingOf = (cache) =>
+  typeof cache === 'object' && cache.sliding === true;
 
-function optionsCard(ctx, entity) {
-  const kind = kindOf(entity);
+const SLIDING_HINT = (minutes) =>
+  minutes === undefined
+    ? 'Set the minutes first.'
+    : 'Each read starts the minutes again.';
+
+function querySection(ctx, entity) {
   const base = \`entities.\${entity.key}\`;
   const edit = (fn, change = FIELD) => ctx.commit(editLive(ctx, fn), change);
-  const names = entity.columns.map((c) => c.name);
-  const parts = [];
-
-  if (kind !== 'TABLE') {
-    parts.push(
-      el('div', { class: 'nd-subhead', text: 'Query' }),
-      segmented({
-        id: 'ed-query-form',
-        ariaLabel: 'Query form',
-        value: isCodeQuery(entity.query) ? 'code' : 'json',
-        options: [{ value: 'json', label: 'OQL as JSON' }, {
-          value: 'code',
-          label: 'Code',
-        }],
-        onChange: (v) =>
-          edit((e) => {
-            e.query = v === 'code'
-              ? { code: JSON.stringify(e.query ?? {}, null, 2) }
-              : { type: 'SELECT', table: '', projection: {} };
-          }, {
-            what: 'options',
-            focus: { id: \`ed-query-form-\${v === 'code' ? 1 : 0}\` },
-          }),
-      }),
-      textarea({
-        id: 'ed-query',
-        code: true,
-        rows: 8,
-        value: queryText(entity.query),
-        read: () => queryText(live(ctx)?.query),
-        path: \`\${base}.query\`,
-        ariaLabel: 'Query',
-        onCommit: (v) => {
-          if (isCodeQuery(live(ctx).query)) {
-            return edit((e) => (e.query = { code: v }));
-          }
-          try {
-            const parsed = JSON.parse(v);
-            edit((e) => (e.query = parsed));
-          } catch (err) {
-            ctx.fail(\`the query is not valid JSON: \${err.message}\`);
-            return false;
-          }
-        },
-      }),
-    );
-    if (kind === 'VIEW') {
-      parts.push(switchControl({
+  return section(
+    'Query',
+    segmented({
+      id: 'ed-query-form',
+      ariaLabel: 'Query form',
+      value: isCodeQuery(entity.query) ? 'code' : 'json',
+      options: [
+        { value: 'json', label: 'OQL as JSON' },
+        { value: 'code', label: 'Code' },
+      ],
+      onChange: (v) =>
+        edit((e) => {
+          e.query = v === 'code'
+            ? { code: JSON.stringify(e.query ?? {}, null, 2) }
+            : { type: 'SELECT', table: '', projection: {} };
+        }, {
+          what: 'options',
+          focus: { id: \`ed-query-form-\${v === 'code' ? 1 : 0}\` },
+        }),
+    }),
+    textarea({
+      id: 'ed-query',
+      code: true,
+      rows: 10,
+      value: queryText(entity.query),
+      read: () => queryText(live(ctx)?.query),
+      path: \`\${base}.query\`,
+      ariaLabel: 'Query',
+      onCommit: (v) => {
+        if (isCodeQuery(live(ctx).query)) {
+          return edit((e) => (e.query = { code: v }));
+        }
+        try {
+          const parsed = JSON.parse(v);
+          edit((e) => (e.query = parsed));
+        } catch (err) {
+          ctx.fail(\`The query is not valid JSON: \${err.message}\`);
+          return false;
+        }
+      },
+    }),
+    kindOf(entity) === 'VIEW'
+      ? switchControl({
         id: 'ed-materialized',
-        label: 'materialized',
+        label: 'Materialized',
+        hint: 'Stored by the database where it can do that.',
         checked: entity.materialized === true,
         path: \`\${base}.materialized\`,
         onChange: (on) =>
           edit((e) => assign(e, 'materialized', on ? true : undefined)),
-      }));
-    }
-  }
-
-  const cache = entity.cache;
-  parts.push(
-    el('div', { class: 'nd-subhead', text: 'Reading' }),
-    el(
-      'div',
-      { class: 'nd-grid' },
-      field(
-        'Default page size',
-        'ed-pagesize',
-        input({
-          id: 'ed-pagesize',
-          type: 'number',
-          size: 'sm',
-          value: shown(entity.defaultPageSize),
-          read: () => shown(live(ctx)?.defaultPageSize),
-          path: \`\${base}.defaultPageSize\`,
-          onCommit: (v) =>
-            edit((e) => assign(e, 'defaultPageSize', intOrUndefined(v))),
-        }),
-      ),
-      field(
-        'Cache minutes',
-        'ed-cache',
-        input({
-          id: 'ed-cache',
-          type: 'number',
-          size: 'sm',
-          value: shown(minutesOf(cache)),
-          read: () => shown(minutesOf(live(ctx)?.cache)),
-          placeholder: 'no cache',
-          path: \`\${base}.cache\`,
-          onCommit: (v) => {
-            edit((e) => {
-              const m = intOrUndefined(v);
-              const sliding = typeof e.cache === 'object' &&
-                e.cache.sliding === true;
-              assign(
-                e,
-                'cache',
-                m === undefined
-                  ? undefined
-                  : sliding
-                  ? { minutes: m, sliding }
-                  : m,
-              );
-            });
-            // The sliding switch beside it follows, in place.
-            const now = live(ctx).cache;
-            const sliding = document.getElementById('ed-cache-sliding');
-            sliding.disabled = minutesOf(now) === undefined;
-            sliding.checked = typeof now === 'object' && now.sliding === true;
-          },
-        }),
-      ),
-    ),
-    switchControl({
-      id: 'ed-cache-sliding',
-      label: 'sliding cache',
-      checked: typeof cache === 'object' && cache.sliding === true,
-      disabled: minutesOf(cache) === undefined,
-      path: \`\${base}.cache.sliding\`,
-      onChange: (on) => {
-        const minutes = minutesOf(live(ctx).cache);
-        if (minutes === undefined) return;
-        edit((e) => (e.cache = on ? { minutes, sliding: true } : minutes));
-      },
-    }),
+      })
+      : null,
   );
-
-  if (kind === 'TABLE') {
-    parts.push(el('div', { class: 'nd-subhead', text: 'Writing' }));
-    for (const k of ['insert', 'update']) {
-      parts.push(
-        optionalBlock(
-          ctx,
-          entity,
-          k,
-          \`Only these columns on \${k}\`,
-          () => [...names],
-          () =>
-            orderedColumns({
-              id: \`ed-\${k}\`,
-              label: \`the \${k} list\`,
-              list: entity[k],
-              choices: names,
-              path: \`\${base}.\${k}\`,
-              onChange: (next, focus) =>
-                edit((e) => (e[k] = next), { what: 'options', focus }),
-            }),
-        ),
-      );
-    }
-    parts.push(
-      optionalBlock(
-        ctx,
-        entity,
-        'temporal',
-        'Temporal (insert-only versions)',
-        () => ({ key: [names[0]] }),
-        () =>
-          el(
-            'div',
-            { class: 'stack stack--sm' },
-            el('div', { class: 'nd-muted', text: 'Key' }),
-            orderedColumns({
-              id: 'ed-temporal-key',
-              label: 'the temporal key',
-              list: entity.temporal.key ?? [],
-              choices: names,
-              path: \`\${base}.temporal.key\`,
-              onChange: (next, focus) =>
-                edit((e) => (e.temporal.key = next), {
-                  what: 'options',
-                  focus,
-                }),
-            }),
-            timeColumnFields(ctx, entity, 'temporal'),
-            switchControl({
-              id: 'ed-temporal-replace',
-              label: 'replaceScheduled',
-              checked: entity.temporal.replaceScheduled === true,
-              path: \`\${base}.temporal.replaceScheduled\`,
-              onChange: (on) =>
-                edit((e) =>
-                  assign(e.temporal, 'replaceScheduled', on ? true : undefined)
-                ),
-            }),
-          ),
-      ),
-      optionalBlock(
-        ctx,
-        entity,
-        'audit',
-        'Audit (read-only replica)',
-        () => ({ name: \`\${ctx.entityKey}Audit\` }),
-        () =>
-          el(
-            'div',
-            { class: 'stack stack--sm' },
-            field(
-              'Audit entity name',
-              'ed-audit-name',
-              input({
-                id: 'ed-audit-name',
-                size: 'sm',
-                value: entity.audit.name ?? '',
-                read: () => shown(live(ctx)?.audit?.name),
-                path: \`\${base}.audit.name\`,
-                onCommit: (v) => edit((e) => (e.audit.name = v.trim())),
-              }),
-            ),
-            timeColumnFields(ctx, entity, 'audit'),
-            switchControl({
-              id: 'ed-audit-pk',
-              label: 'Own AuditPK column',
-              checked: entity.audit.AuditPK !== undefined,
-              path: \`\${base}.audit.AuditPK\`,
-              onChange: (on) =>
-                edit(
-                  (e) =>
-                    assign(
-                      e.audit,
-                      'AuditPK',
-                      on ? { use: ctx.catalogue.factories[0].name } : undefined,
-                    ),
-                  { what: 'options', focus: { id: 'ed-audit-pk' } },
-                ),
-            }),
-            entity.audit.AuditPK !== undefined
-              ? auditPkFields(ctx, entity)
-              : null,
-          ),
-      ),
-    );
-  }
-
-  const imports = entity.imports ?? [];
-  parts.push(
-    el('div', { class: 'nd-subhead', text: 'Hooks' }),
-    el(
-      'div',
-      { class: 'nd-grid' },
-      HOOKS[kind].map((h) =>
-        codeField(
-          \`ed-hook-\${h}\`,
-          h,
-          () => live(ctx)?.hooks?.[h],
-          \`\${base}.hooks.\${h}\`,
-          (v) =>
-            edit((e) => {
-              e.hooks ??= {};
-              assign(e.hooks, h, v);
-              if (Object.keys(e.hooks).length === 0) delete e.hooks;
-            }),
-        )
-      ),
-    ),
-    el('div', { class: 'nd-subhead', text: 'Imports for code snippets' }),
-    ...imports.map((imp, i) => importRow(ctx, entity, imp, i, imports.length)),
-    button('Add import', {
-      size: 'sm',
-      variant: 'outline',
-      icon: 'plus',
-      id: 'ed-import-add',
-      onClick: () =>
-        edit((e) => (e.imports ??= []).push({ from: '', names: [] }), {
-          what: 'options',
-          focus: { id: \`ed-import-\${imports.length}-from\` },
-        }),
-    }),
-  );
-  return card('Options', el('div', { class: 'stack stack--sm' }, parts));
 }
 
-function importRow(ctx, entity, imp, i, count) {
+/**
+ * The options an entity may have. One it has, or that was asked for, is a
+ * section that can be removed; the others are offered in a row of buttons.
+ * \`initial(entity)\` is what asking for it puts in the design (absent: only
+ * its empty field shows); \`focus\` names the control to go to.
+ */
+function entityOptions(ctx, entity) {
+  const kind = kindOf(entity);
+  const base = \`entities.\${entity.key}\`;
+  const edit = (fn, change = FIELD) => ctx.commit(editLive(ctx, fn), change);
+  const names = entity.columns.map((c) => c.name);
+  const table = kind === 'TABLE';
+  const pickList = (k) => ({
+    key: k,
+    title: \`Columns on \${k}\`,
+    label: \`Columns on \${k}\`,
+    note: \`Only these columns may be set on \${k}.\`,
+    initial: () => [...names],
+    focus: \`ed-\${k}-0-remove\`,
+    body: () => [
+      orderedColumns({
+        id: \`ed-\${k}\`,
+        label: \`the \${k} list\`,
+        list: entity[k],
+        choices: names,
+        path: \`\${base}.\${k}\`,
+        onChange: (next, focus) =>
+          edit((e) => (e[k] = next), { what: 'options', focus }),
+      }),
+    ],
+  });
+  return [
+    {
+      key: 'cache',
+      title: 'Read cache',
+      focus: 'ed-cache',
+      body: () => [
+        pair(field(
+          'Minutes',
+          'ed-cache',
+          input({
+            id: 'ed-cache',
+            type: 'number',
+            size: 'sm',
+            value: shown(minutesOf(entity.cache)),
+            read: () => shown(minutesOf(live(ctx)?.cache)),
+            placeholder: 'No cache',
+            path: \`\${base}.cache\`,
+            onCommit: (v) => {
+              const minutes = intOrUndefined(v);
+              edit((e) =>
+                assign(
+                  e,
+                  'cache',
+                  minutes !== undefined && slidingOf(e.cache)
+                    ? { minutes, sliding: true }
+                    : minutes,
+                )
+              );
+              // The switch under it follows, in place.
+              const sliding = document.getElementById('ed-cache-sliding');
+              sliding.disabled = minutes === undefined;
+              sliding.checked = slidingOf(live(ctx).cache);
+              document.getElementById('ed-cache-sliding-switch-hint')
+                .textContent = SLIDING_HINT(minutes);
+            },
+          }),
+        )),
+        switchControl({
+          id: 'ed-cache-sliding',
+          label: 'Sliding',
+          hint: SLIDING_HINT(minutesOf(entity.cache)),
+          checked: slidingOf(entity.cache),
+          disabled: minutesOf(entity.cache) === undefined,
+          path: \`\${base}.cache.sliding\`,
+          onChange: (on) =>
+            edit((e) => {
+              const minutes = minutesOf(e.cache);
+              e.cache = on ? { minutes, sliding: true } : minutes;
+            }),
+        }),
+      ],
+    },
+    {
+      key: 'defaultPageSize',
+      title: 'Page size',
+      focus: 'ed-pagesize',
+      body: () => [
+        pair(field(
+          'Rows per read without a limit',
+          'ed-pagesize',
+          input({
+            id: 'ed-pagesize',
+            type: 'number',
+            size: 'sm',
+            value: shown(entity.defaultPageSize),
+            read: () => shown(live(ctx)?.defaultPageSize),
+            path: \`\${base}.defaultPageSize\`,
+            onCommit: (v) =>
+              edit((e) => assign(e, 'defaultPageSize', intOrUndefined(v))),
+          }),
+        )),
+      ],
+    },
+    table && {
+      key: 'audit',
+      title: 'Audit',
+      note: 'Every write is also kept in a read-only copy.',
+      initial: () => ({ name: \`\${ctx.entityKey}Audit\` }),
+      focus: 'ed-audit-name',
+      body: () => [
+        field(
+          'Name of the copy',
+          'ed-audit-name',
+          input({
+            id: 'ed-audit-name',
+            size: 'sm',
+            value: entity.audit.name ?? '',
+            read: () => shown(live(ctx)?.audit?.name),
+            path: \`\${base}.audit.name\`,
+            onCommit: (v) => edit((e) => (e.audit.name = v.trim())),
+          }),
+        ),
+        timeColumnFields(ctx, entity, 'audit'),
+        switchControl({
+          id: 'ed-audit-pk',
+          label: 'Own key column',
+          hint: 'Choose the type of the key each kept row gets.',
+          checked: entity.audit.AuditPK !== undefined,
+          path: \`\${base}.audit.AuditPK\`,
+          onChange: (on) =>
+            edit(
+              (e) =>
+                assign(
+                  e.audit,
+                  'AuditPK',
+                  on ? { use: ctx.catalogue.factories[0].name } : undefined,
+                ),
+              { what: 'options', focus: { id: 'ed-audit-pk' } },
+            ),
+        }),
+        entity.audit.AuditPK === undefined ? null : auditPkFields(ctx, entity),
+      ],
+    },
+    table && {
+      key: 'temporal',
+      title: 'Temporal',
+      note: 'Rows are never changed: an insert replaces the current version.',
+      initial: () => ({ key: names.slice(0, 1) }),
+      focus: names.length > 1
+        ? 'ed-temporal-key-add'
+        : 'ed-temporal-key-0-remove',
+      body: () => [
+        el('p', { class: 'nd-label', text: 'Key' }),
+        orderedColumns({
+          id: 'ed-temporal-key',
+          label: 'the temporal key',
+          list: entity.temporal.key ?? [],
+          choices: names,
+          path: \`\${base}.temporal.key\`,
+          onChange: (next, focus) =>
+            edit((e) => (e.temporal.key = next), { what: 'options', focus }),
+        }),
+        timeColumnFields(ctx, entity, 'temporal'),
+        switchControl({
+          id: 'ed-temporal-replace',
+          label: 'Replace scheduled versions',
+          hint: 'An insert may take the place of a version that starts later.',
+          checked: entity.temporal.replaceScheduled === true,
+          path: \`\${base}.temporal.replaceScheduled\`,
+          onChange: (on) =>
+            edit((e) =>
+              assign(e.temporal, 'replaceScheduled', on ? true : undefined)
+            ),
+        }),
+      ],
+    },
+    table && pickList('insert'),
+    table && pickList('update'),
+    {
+      key: 'hooks',
+      title: 'Hooks',
+      focus: \`ed-hook-add-\${HOOKS[kind][0]}\`,
+      body: () => {
+        const set = (h) =>
+          entity.hooks?.[h] !== undefined || ctx.revealed.has(\`hook:\${h}\`);
+        return [
+          ...HOOKS[kind].filter(set).map((h) =>
+            codeField(
+              \`ed-hook-\${h}\`,
+              \`\${sentence(h)} (code)\`,
+              () => live(ctx)?.hooks?.[h],
+              \`\${base}.hooks.\${h}\`,
+              (v) =>
+                edit((e) => {
+                  e.hooks ??= {};
+                  assign(e.hooks, h, v);
+                  if (Object.keys(e.hooks).length === 0) delete e.hooks;
+                }),
+            )
+          ),
+          el(
+            'div',
+            { class: 'nd-offers' },
+            HOOKS[kind].filter((h) => !set(h)).map((h) =>
+              offer(
+                sentence(h),
+                \`ed-hook-add-\${h}\`,
+                () =>
+                  reveal(
+                    ctx,
+                    \`hook:\${h}\`,
+                    () => rebuildSection(ctx, 'options'),
+                    \`ed-hook-\${h}\`,
+                  ),
+                'ghost',
+              )
+            ),
+          ),
+        ];
+      },
+    },
+    {
+      key: 'imports',
+      title: 'Imports',
+      note: 'What the code snippets of this entity use.',
+      initial: () => [{ from: '', names: [] }],
+      focus: 'ed-import-0-from',
+      body: () => [
+        ...entity.imports.map((_, i) => importRow(ctx, entity, i)),
+        offer(
+          'Add import',
+          'ed-import-add',
+          () =>
+            edit((e) => e.imports.push({ from: '', names: [] }), {
+              what: 'options',
+              focus: { id: \`ed-import-\${entity.imports.length}-from\` },
+            }),
+          'ghost',
+        ),
+      ],
+    },
+    table && {
+      key: 'renamedFrom',
+      title: 'Renamed from',
+      note:
+        'The next migration renames that table instead of making a new one.',
+      focus: 'ed-renamed',
+      body: () => [
+        field(
+          'Previous table name',
+          'ed-renamed',
+          input({
+            id: 'ed-renamed',
+            size: 'sm',
+            value: entity.renamedFrom ?? '',
+            read: () => shown(live(ctx)?.renamedFrom),
+            path: \`\${base}.renamedFrom\`,
+            onCommit: (v) => edit((e) => assign(e, 'renamedFrom', v.trim())),
+          }),
+        ),
+      ],
+    },
+  ].filter(Boolean);
+}
+
+function optionsSection(ctx, entity) {
+  const options = entityOptions(ctx, entity);
+  const shows = (o) => entity[o.key] !== undefined || ctx.revealed.has(o.key);
+  const remove = (o) =>
+    button(\`Remove \${o.title.toLowerCase()}\`, {
+      variant: 'ghost',
+      size: 'sm',
+      iconOnly: true,
+      icon: 'trash',
+      id: \`ed-opt-\${o.key}-remove\`,
+      onClick: () => {
+        ctx.revealed.delete(o.key);
+        const focus = { id: \`ed-opt-\${o.key}\` };
+        if (live(ctx)[o.key] === undefined) {
+          rebuildSection(ctx, 'options');
+          document.getElementById(focus.id)?.focus();
+          return;
+        }
+        ctx.commit(editLive(ctx, (e) => delete e[o.key]), {
+          what: 'options',
+          focus,
+        });
+      },
+    });
+  const add = (o) =>
+    offer(o.title, \`ed-opt-\${o.key}\`, () => {
+      if (o.initial === undefined) {
+        reveal(ctx, o.key, () => rebuildSection(ctx, 'options'), o.focus);
+      } else {
+        ctx.commit(editLive(ctx, (e) => (e[o.key] = o.initial())), {
+          what: 'options',
+          focus: { id: o.focus },
+        });
+      }
+    });
+  const rest = options.filter((o) => !shows(o));
+  return el(
+    'div',
+    { class: 'nd-secs' },
+    kindOf(entity) === 'TABLE' ? null : querySection(ctx, entity),
+    options.filter(shows).map((o) =>
+      el(
+        'section',
+        { class: 'nd-sec', attrs: { 'data-option': o.key } },
+        el(
+          'div',
+          { class: 'nd-sec__head' },
+          el('h3', { class: 'nd-sec__title', text: o.title }),
+          remove(o),
+        ),
+        o.note ? el('p', { class: 'nd-note', text: o.note }) : null,
+        o.body(),
+      )
+    ),
+    rest.length === 0
+      ? null
+      : section('More', el('div', { class: 'nd-offers' }, rest.map(add))),
+  );
+}
+
+function importRow(ctx, entity, i) {
   const id = \`ed-import-\${i}\`;
-  const base = \`entities.\${entity.key}.imports\`;
+  const imp = entity.imports[i];
+  const last = entity.imports.length - 1;
   const edit = (fn) =>
     ctx.commit(editLive(ctx, (e) => fn(e.imports[i], e)), FIELD);
-  const text = (k, label, show, onValue) =>
+  const text = (k, label, show, onValue, placeholder) =>
     field(
       label,
       \`\${id}-\${k}\`,
@@ -3088,20 +5448,25 @@ function importRow(ctx, entity, imp, i, count) {
         size: 'sm',
         value: show(imp),
         read: () => show(live(ctx)?.imports?.[i] ?? {}),
-        path: base,
+        placeholder,
+        path: \`entities.\${entity.key}.imports\`,
         onCommit: (v) => edit((m) => onValue(m, v.trim())),
       }),
     );
   return el(
     'div',
-    { class: 'nd-block' },
-    el(
-      'div',
-      { class: 'nd-grid' },
-      text('from', 'From', (m) => shown(m.from), (m, v) => (m.from = v)),
+    { class: 'nd-item' },
+    pair(
+      text(
+        'from',
+        'From',
+        (m) => shown(m.from),
+        (m, v) => (m.from = v),
+        './helpers.ts',
+      ),
       text(
         'names',
-        'Names (comma-separated)',
+        'Names',
         (m) => (m.names ?? []).join(', '),
         (m, v) =>
           assign(
@@ -3111,33 +5476,35 @@ function importRow(ctx, entity, imp, i, count) {
               ? undefined
               : v.split(',').map((s) => s.trim()).filter(Boolean),
           ),
+        'a, b',
       ),
       text(
         'default',
-        'Default',
+        'Default import as',
         (m) => shown(m.default),
         (m, v) => assign(m, 'default', v),
       ),
       text(
         'namespace',
-        'Namespace',
+        'Everything as',
         (m) => shown(m.namespace),
         (m, v) => assign(m, 'namespace', v),
       ),
     ),
     el(
       'div',
-      { class: 'cluster' },
+      { class: 'nd-item__head' },
       switchControl({
         id: \`\${id}-typeOnly\`,
-        label: 'type only',
+        label: 'Types only',
         checked: imp.typeOnly === true,
         onChange: (on) =>
           edit((m) => assign(m, 'typeOnly', on ? true : undefined)),
       }),
-      button('Remove import', {
+      button(\`Remove import \${i + 1}\`, {
         variant: 'ghost',
         size: 'sm',
+        iconOnly: true,
         icon: 'trash',
         id: \`\${id}-remove\`,
         onClick: () =>
@@ -3149,9 +5516,9 @@ function importRow(ctx, entity, imp, i, count) {
             {
               what: 'options',
               focus: {
-                id: count > 1
-                  ? \`ed-import-\${Math.min(i, count - 2)}-remove\`
-                  : 'ed-import-add',
+                id: last > 0
+                  ? \`ed-import-\${Math.min(i, last - 1)}-remove\`
+                  : 'ed-opt-imports',
               },
             },
           ),
@@ -3160,52 +5527,57 @@ function importRow(ctx, entity, imp, i, count) {
   );
 }
 
+// --------------------------------------------------------------- the whole
+
 const BUILDERS = {
   head: headSection,
-  general: generalCard,
-  columns: columnsCard,
-  keys: keysCard,
-  options: optionsCard,
+  columns: columnsSection,
+  keys: keysSection,
+  general: generalSection,
+  options: optionsSection,
 };
 
-/** Section \`name\` of the editor for \`entity\`, or null when it has none. */
+/** Where each section goes: the element ids of index.html. */
+const PLACES = {
+  'nd-ins-head': ['head'],
+  'panel-columns': ['columns'],
+  'panel-keys': ['keys'],
+  'panel-settings': ['general', 'options'],
+};
+
 function buildSection(ctx, entity, name) {
   const node = BUILDERS[name](ctx, entity);
-  node?.setAttribute('data-section', name);
+  node.setAttribute('data-section', name);
   return node;
 }
 
 /**
- * Render the editor for \`ctx.entityKey\`. \`ctx\`: \`design\`, \`catalogue\`,
- * \`entityKey\` (read when a control acts), \`commit(design, change)\`,
- * \`fail(message)\`, \`note(message)\`, \`openColumn(name)\`.
+ * Show \`ctx.entityKey\` in the inspector. \`ctx\`: \`design\`, \`catalogue\`,
+ * \`entityKey\` (read when a control acts), \`column\` (the open column's
+ * name, set here), \`revealed\` (names of empty parts asked for),
+ * \`commit(design, change)\`, \`fail(message)\`, \`note(message)\`, and
+ * \`windowActions()\` and \`closeAction()\`, the header's own buttons.
  */
-export function renderEditor(container, ctx) {
+export function renderInspector(ctx) {
   const entity = live(ctx);
-  if (entity === undefined) {
-    container.replaceChildren(
-      el('p', {
-        class: 'nd-muted',
-        text: 'Choose an entity in the sidebar or the diagram to edit it.',
-      }),
-    );
-    return;
+  for (const [id, sections] of Object.entries(PLACES)) {
+    const place = document.getElementById(id);
+    keepFocus(place, () =>
+      place.replaceChildren(
+        ...(entity === undefined
+          ? []
+          : sections.map((s) => buildSection(ctx, entity, s))),
+      ));
   }
-  container.replaceChildren(
-    ...SECTIONS.map((s) => buildSection(ctx, entity, s)).filter(Boolean),
-  );
 }
 
 /** Rebuild section \`name\` in place; the control with focus in it keeps it. */
-export function rebuildSection(container, ctx, name) {
+export function rebuildSection(ctx, name) {
   const entity = live(ctx);
-  const old = container.querySelector(\`[data-section="\${name}"]\`);
+  const old = document.querySelector(\`[data-section="\${name}"]\`);
   if (entity === undefined || old === null) return;
   const fresh = buildSection(ctx, entity, name);
-  keepFocus(
-    old,
-    () => (fresh === null ? old.remove() : old.replaceWith(fresh)),
-  );
+  keepFocus(old, () => old.replaceWith(fresh));
 }
 
 /** Rebuild column row \`i\` in place (its new type reshaped it). */
@@ -3214,235 +5586,6 @@ export function rebuildRow(ctx, i) {
   const entity = live(ctx);
   if (old === null || entity?.columns[i] === undefined) return;
   keepFocus(old, () => old.replaceWith(columnRow(ctx, entity, i)));
-}
-
-// ---------------------------------------------------------- column details
-
-/** A column default: a form picker and the field for that form. */
-function defaultEditor(ctx, col, slot, edit, liveCol) {
-  const base = \`entities.\${ctx.entityKey}.columns.\${col.name}.\${slot}\`;
-  const d = col[slot];
-  const form = d === undefined
-    ? ''
-    : ctx.catalogue.defaultForms.find((f) => f in d) ?? '';
-  const forms = defaultFormsFor(ctx.catalogue, col);
-  if (form !== '' && !forms.includes(form)) forms.unshift(form);
-  const id = \`cd-\${slot}\`;
-  const kind = factoryOf(ctx, col.use)?.valueKind;
-  const values = Array.isArray(col.values) ? col.values : col.values?.bigint;
-  const now = () => liveCol()?.[slot] ?? {};
-  let control = null;
-  if ((form === 'value' || form === 'bigint') && Array.isArray(values)) {
-    control = select({
-      id: \`\${id}-\${form}\`,
-      value: String(d[form]),
-      ariaLabel: \`\${slot} value\`,
-      path: \`\${base}.\${form}\`,
-      options: values.map((v) => ({ value: String(v), label: String(v) })),
-      onChange: (v) =>
-        edit((c) => (c[slot] = {
-          [form]: values.find((x) => String(x) === v) ?? v,
-        })),
-    });
-  } else if (form === 'value' && kind === 'boolean') {
-    control = segmented({
-      id: \`\${id}-value\`,
-      ariaLabel: \`\${slot} value\`,
-      value: String(d.value),
-      options: [{ value: 'true', label: 'true' }, {
-        value: 'false',
-        label: 'false',
-      }],
-      onChange: (v) => edit((c) => (c[slot] = { value: v === 'true' })),
-    });
-  } else if (form === 'value') {
-    const label = ctx.catalogue.literalDefaults[kind]?.label;
-    const valueText = (x) =>
-      x === undefined ? '' : typeof x === 'string' ? x : JSON.stringify(x);
-    control = input({
-      id: \`\${id}-value\`,
-      value: valueText(d.value),
-      read: () => valueText(now().value),
-      ariaLabel: \`\${slot} value\${label ? \`, \${label}\` : ''}\`,
-      placeholder: label,
-      path: \`\${base}.value\`,
-      onCommit: (v) =>
-        edit((c) => (c[slot] = {
-          value: literalFromText(ctx.catalogue, col, v),
-        })),
-    });
-  } else if (form === 'expression') {
-    const argsText = (a) => (a === undefined ? '' : JSON.stringify(a));
-    control = el(
-      'div',
-      { class: 'stack stack--sm' },
-      input({
-        id: \`\${id}-expression\`,
-        value: d.expression,
-        read: () => shown(now().expression),
-        ariaLabel: \`\${slot} expression\`,
-        path: \`\${base}.expression\`,
-        onCommit: (v) => edit((c) => (c[slot].expression = v.trim())),
-      }),
-      input({
-        id: \`\${id}-args\`,
-        value: argsText(d.args),
-        read: () => argsText(now().args),
-        placeholder: 'args as JSON (optional)',
-        ariaLabel: \`\${slot} expression args as JSON\`,
-        path: \`\${base}.args\`,
-        onCommit: (v) => {
-          if (v.trim() === '') return edit((c) => delete c[slot].args);
-          try {
-            const args = JSON.parse(v);
-            edit((c) => (c[slot].args = args));
-          } catch (err) {
-            ctx.fail(\`args are not valid JSON: \${err.message}\`);
-            return false;
-          }
-        },
-      }),
-    );
-  } else if (form === 'code') {
-    control = textarea({
-      id: \`\${id}-code\`,
-      code: true,
-      value: d.code,
-      read: () => shown(now().code),
-      ariaLabel: \`\${slot} generator code\`,
-      path: \`\${base}.code\`,
-      onCommit: (v) => edit((c) => (c[slot] = { code: v })),
-    });
-  } else if (form !== '') {
-    control = input({
-      id: \`\${id}-\${form}\`,
-      value: d[form],
-      read: () => shown(now()[form]),
-      ariaLabel: \`\${slot} \${form}\`,
-      path: \`\${base}.\${form}\`,
-      onCommit: (v) => edit((c) => (c[slot] = { [form]: v.trim() })),
-    });
-  }
-  const choices = ['', ...forms];
-  return el(
-    'div',
-    { class: 'stack stack--sm' },
-    el('div', {
-      class: 'nd-subhead',
-      text: slot === 'default' ? 'Default' : 'Update default',
-    }),
-    segmented({
-      id: \`\${id}-form\`,
-      ariaLabel: \`\${slot} form\`,
-      value: form,
-      options: choices.map((f) => ({ value: f, label: f || 'none' })),
-      onChange: (v) =>
-        edit(
-          (c) =>
-            assign(
-              c,
-              slot,
-              v === '' ? undefined : blankDefault(ctx.catalogue, col, v),
-            ),
-          {
-            what: 'column-detail-form',
-            focus: { id: \`\${id}-form-\${choices.indexOf(v)}\` },
-          },
-        ),
-    }),
-    control,
-  );
-}
-
-/** Render the details of column \`name\` of \`ctx.entityKey\` into the sheet. */
-export function renderColumnDetail(container, ctx, name) {
-  const entity = live(ctx);
-  const i = entity?.columns.findIndex((c) => c.name === name) ?? -1;
-  if (i < 0) {
-    container.replaceChildren(
-      el('p', { class: 'nd-muted', text: 'This column no longer exists.' }),
-    );
-    return;
-  }
-  const col = entity.columns[i];
-  const liveCol = () => liveColumn(ctx, i);
-  const base = \`entities.\${entity.key}.columns.\${col.name}\`;
-  // A change of value patches the row's details count; a new default
-  // form reshapes the sheet.
-  const edit = (fn, change = { what: 'column-detail' }) => {
-    ctx.commit(editColumn(ctx.design, ctx.entityKey, name, fn), change);
-    patchRow(ctx, i);
-  };
-  const states = Object.fromEntries(
-    flagStates(ctx.catalogue, col, kindOf(entity)).map((f) => [f.name, f]),
-  );
-  const factory = factoryOf(ctx, col.use);
-  const parts = [
-    el('p', {
-      class: 'nd-muted',
-      text: \`\${entity.key}.\${col.name} · \${col.use}\`,
-    }),
-  ];
-  for (const p of factory?.params ?? []) {
-    if (p.kind === 'code') {
-      parts.push(
-        codeField(
-          \`cd-p-\${p.name}\`,
-          \`\${p.name} (code)\`,
-          () => liveCol()?.[p.name],
-          \`\${base}.\${p.name}\`,
-          (v) => edit((c) => assign(c, p.name, v)),
-        ),
-      );
-    } else if (p.kind === 'type') {
-      parts.push(
-        field(
-          \`\${p.name} (a TypeScript type)\`,
-          \`cd-p-\${p.name}\`,
-          input({
-            id: \`cd-p-\${p.name}\`,
-            value: col[p.name] ?? '',
-            read: () => shown(liveCol()?.[p.name]),
-            placeholder: String(p.example),
-            path: \`\${base}.\${p.name}\`,
-            onCommit: (v) => edit((c) => assign(c, p.name, v.trim())),
-          }),
-        ),
-      );
-    }
-  }
-  for (const slot of ['default', 'defaultOnUpdate']) {
-    if (states[slot]?.allowed || col[slot] !== undefined) {
-      parts.push(defaultEditor(ctx, col, slot, edit, liveCol));
-    }
-  }
-  for (const flag of ['guard', 'beforeWrite', 'afterRead']) {
-    if (states[flag]?.allowed || col[flag] !== undefined) {
-      parts.push(
-        codeField(
-          \`cd-\${flag}\`,
-          flag,
-          () => liveCol()?.[flag],
-          \`\${base}.\${flag}\`,
-          (v) => edit((c) => assign(c, flag, v)),
-        ),
-      );
-    }
-  }
-  for (const flag of ['comment', 'renamedFrom']) {
-    parts.push(field(
-      flag,
-      \`cd-\${flag}\`,
-      input({
-        id: \`cd-\${flag}\`,
-        value: col[flag] ?? '',
-        read: () => shown(liveCol()?.[flag]),
-        path: \`\${base}.\${flag}\`,
-        onCommit: (v) => edit((c) => assign(c, flag, v.trim())),
-      }),
-    ));
-  }
-  container.replaceChildren(...parts);
 }
 `,
   'history.js':
@@ -3517,145 +5660,267 @@ export function entityToShow(from, to, selected) {
           <svg width="18" height="18" aria-hidden="true">
             <use href="/ui/icons.svg#icon-table"></use>
           </svg>
-          <span class="text-truncate" id="nd-title">norm design</span>
+          <span class="nd-brand__name text-truncate"
+            id="nd-title">norm design</span>
+          <span class="nd-brand__file text-truncate" id="nd-file"></span>
         </span>
-        <button type="button" class="btn btn--sm" id="nd-add-table">
-          <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-plus"></use></svg>
-          Table
-        </button>
-        <button type="button" class="btn btn--outline btn--sm" id="nd-add-view">
-          <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-plus"></use></svg>
-          View
-        </button>
-        <button type="button" class="btn btn--outline btn--sm"
-          id="nd-add-query">
-          <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-plus"></use></svg>
-          Query
-        </button>
+        <div class="btn-group btn-group--sm nd-add">
+          <button type="button" class="btn btn--outline btn--sm"
+            id="nd-add-table">
+            <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-plus"></use></svg>
+            Add table
+          </button>
+          <div class="dropdown">
+            <button type="button"
+              class="dropdown__trigger btn btn--outline btn--sm btn--icon"
+              data-toggle="#nd-add-panel"
+              aria-expanded="false" aria-controls="nd-add-panel"
+              aria-haspopup="menu">
+              <svg width="14" height="14" aria-hidden="true">
+                <use href="/ui/icons.svg#icon-chevronDown"></use>
+              </svg>
+              <span class="sr-only">Add a view or query</span>
+            </button>
+            <div class="dropdown__panel" id="nd-add-panel" data-toggle-panel
+              data-dropdown-focus-first hidden>
+              <div class="dropdown__body" role="menu" aria-label="Add">
+                <ul class="menu__list menu__list--sm" role="none">
+                  <li role="none">
+                    <button type="button" class="menu__link" role="menuitem"
+                      id="nd-add-table-item">
+                      <span
+                        class="menu__icon"><svg width="16" height="16" aria-hidden="true"><use href="/ui/icons.svg#icon-table"></use></svg></span>
+                      <span class="menu__link-label">Table</span>
+                    </button>
+                  </li>
+                  <li role="none">
+                    <button type="button" class="menu__link" role="menuitem"
+                      id="nd-add-view">
+                      <span
+                        class="menu__icon"><svg width="16" height="16" aria-hidden="true"><use href="/ui/icons.svg#icon-eye"></use></svg></span>
+                      <span class="menu__link-label">View</span>
+                    </button>
+                  </li>
+                  <li role="none">
+                    <button type="button" class="menu__link" role="menuitem"
+                      id="nd-add-query">
+                      <span
+                        class="menu__icon"><svg width="16" height="16" aria-hidden="true"><use href="/ui/icons.svg#icon-code"></use></svg></span>
+                      <span class="menu__link-label">Query</span>
+                    </button>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="nd-history">
+          <button type="button" class="btn btn--ghost btn--sm btn--icon"
+            id="nd-undo" aria-disabled="true" data-tip="Undo">
+            <svg width="16" height="16" aria-hidden="true">
+              <use href="/ui/icons.svg#icon-undo"></use>
+            </svg>
+            <span class="sr-only">Undo</span>
+          </button>
+          <button type="button" class="btn btn--ghost btn--sm btn--icon"
+            id="nd-redo" aria-disabled="true" data-tip="Redo">
+            <svg width="16" height="16" aria-hidden="true">
+              <use href="/ui/icons.svg#icon-redo"></use>
+            </svg>
+            <span class="sr-only">Redo</span>
+          </button>
+        </div>
+        <div class="tabs tabs--pills tabs--sm nd-views" id="nd-tabs">
+          <div class="tabs__list" role="tablist" aria-label="Views">
+            <button type="button" class="tabs__tab" role="tab" id="tab-diagram"
+              aria-selected="true" tabindex="0"
+              aria-controls="panel-diagram">Diagram</button>
+            <button type="button" class="tabs__tab" role="tab" id="tab-code"
+              aria-selected="false" tabindex="-1"
+              aria-controls="panel-code">Code</button>
+            <button type="button" class="tabs__tab" role="tab" id="tab-json"
+              aria-selected="false" tabindex="-1"
+              aria-controls="panel-json">JSON</button>
+          </div>
+        </div>
         <div class="toolbar__end">
+          <span class="nd-status" id="nd-status" role="status">Saved</span>
           <button type="button" class="btn btn--ghost btn--sm" id="nd-problems"
             data-sheet-open="#nd-problems-sheet">
-            <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-warning"></use></svg>
             Problems
             <span class="count" id="nd-problem-count">0</span>
           </button>
-          <button type="button" class="btn btn--ghost btn--sm"
-            data-modal-open="#nd-import">
-            <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-upload"></use></svg>
-            Import
+          <div class="dropdown">
+            <button type="button"
+              class="dropdown__trigger btn btn--ghost btn--sm"
+              id="nd-file-trigger" data-toggle="#nd-file-panel"
+              aria-expanded="false" aria-controls="nd-file-panel"
+              aria-haspopup="menu">
+              File
+              <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-chevronDown"></use></svg>
+            </button>
+            <div class="dropdown__panel dropdown__panel--end" id="nd-file-panel"
+              data-toggle-panel data-dropdown-focus-first hidden>
+              <div class="dropdown__body" role="menu" aria-label="File">
+                <ul class="menu__list menu__list--sm" role="none">
+                  <li role="none">
+                    <button type="button" class="menu__link" role="menuitem"
+                      id="nd-import-open">
+                      <span
+                        class="menu__icon"><svg width="16" height="16" aria-hidden="true"><use href="/ui/icons.svg#icon-upload"></use></svg></span>
+                      <span class="menu__link-label">Import…</span>
+                    </button>
+                  </li>
+                  <li role="none">
+                    <button type="button" class="menu__link" role="menuitem"
+                      id="nd-export">
+                      <span
+                        class="menu__icon"><svg width="16" height="16" aria-hidden="true"><use href="/ui/icons.svg#icon-download"></use></svg></span>
+                      <span class="menu__link-label">Export</span>
+                    </button>
+                  </li>
+                  <li class="menu__separator" role="separator"></li>
+                  <li role="none">
+                    <button type="button" class="menu__link" role="menuitem"
+                      id="nd-settings-open">
+                      <span
+                        class="menu__icon"><svg width="16" height="16" aria-hidden="true"><use href="/ui/icons.svg#icon-settings"></use></svg></span>
+                      <span class="menu__link-label">Design settings…</span>
+                    </button>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </div>
+          <button type="button"
+            class="theme-toggle btn btn--ghost btn--sm btn--icon js-only"
+            data-theme-toggle="" aria-label="Dark mode" aria-pressed="false"
+            data-tip="Dark mode">
+            <span class="theme-toggle__face"
+              data-theme-when="light"><svg width="16" height="16" aria-hidden="true"><use href="/ui/icons.svg#icon-moon"></use></svg></span>
+            <span class="theme-toggle__face"
+              data-theme-when="dark"><svg width="16" height="16" aria-hidden="true"><use href="/ui/icons.svg#icon-sun"></use></svg></span>
           </button>
-          <button type="button" class="btn btn--ghost btn--sm" id="nd-export">
-            <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-download"></use></svg>
-            Export
-          </button>
-          <button type="button" class="btn btn--ghost btn--sm btn--icon"
-            data-modal-open="#nd-settings" data-tip="Design settings">
-            <svg width="16" height="16" aria-hidden="true">
-              <use href="/ui/icons.svg#icon-settings"></use>
-            </svg>
-            <span class="sr-only">Design settings</span>
-          </button>
-          <button type="button" class="btn btn--ghost btn--sm btn--icon"
-            data-theme-toggle data-tip="Dark mode">
-            <svg width="16" height="16" aria-hidden="true">
-              <use href="/ui/icons.svg#icon-moon"></use>
-            </svg>
-            <span class="sr-only">Dark mode</span>
-          </button>
-          <span class="badge badge--warning nd-unsaved" id="nd-unsaved"
-            role="status">Unsaved</span>
-          <button type="button" class="btn btn--sm" id="nd-save">
-            <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-check"></use></svg>
-            Save
-          </button>
+          <button type="button" class="btn btn--outline btn--sm"
+            id="nd-save">Save</button>
         </div>
       </header>
 
       <div class="nd-body">
         <nav class="nd-sidebar" aria-label="Entities">
-          <div class="nd-sidebar__head">
-            <span class="nd-sidebar__title">Entities</span>
+          <div class="nd-find">
+            <span class="input-icon">
+              <span class="input-icon__glyph"
+                aria-hidden="true"><svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-search"></use></svg></span>
+              <span class="input-clear" data-input-clear>
+                <input type="search" class="input input--sm" id="nd-filter"
+                  placeholder="Table or column" autocomplete="off"
+                  spellcheck="false" aria-label="Find a table or column"
+                  aria-keyshortcuts="Meta+K Control+K">
+                <button type="button" class="input-clear__button js-only"
+                  aria-label="Clear" data-input-clear-button=""
+                  aria-controls="nd-filter" hidden>
+                  <svg width="14" height="14" aria-hidden="true">
+                    <use href="/ui/icons.svg#icon-x"></use>
+                  </svg>
+                </button>
+              </span>
+            </span>
+            <kbd class="nd-find__key" id="nd-filter-key"
+              aria-hidden="true"></kbd>
           </div>
-          <div id="nd-entity-list"></div>
+          <div class="nd-entities" id="nd-entity-list"></div>
         </nav>
 
-        <main class="nd-main" id="main-content">
-          <div class="alert alert--danger nd-raw" id="nd-raw" role="alert"
-            hidden>
-            <span class="alert__icon">
-              <svg width="17" height="17" aria-hidden="true">
-                <use href="/ui/icons.svg#icon-warning"></use>
-              </svg>
-            </span>
-            <div class="alert__body">
-              <div
-                class="alert__title">The design file could not be opened as a design.</div>
-              <div
-                class="alert__text">Fix it in the JSON tab and apply it, or import another design. The problems are listed under Problems.</div>
-            </div>
-          </div>
-          <div class="tabs nd-tabs" id="nd-tabs">
-            <div class="tabs__list" role="tablist" aria-label="Views">
-              <button type="button" class="tabs__tab" role="tab"
-                id="tab-diagram" aria-selected="true" tabindex="0"
-                aria-controls="panel-diagram">Diagram</button>
-              <button type="button" class="tabs__tab" role="tab" id="tab-editor"
-                aria-selected="false" tabindex="-1"
-                aria-controls="panel-editor">Editor</button>
-              <button type="button" class="tabs__tab" role="tab"
-                id="tab-preview" aria-selected="false" tabindex="-1"
-                aria-controls="panel-preview">Preview</button>
-              <button type="button" class="tabs__tab" role="tab" id="tab-json"
-                aria-selected="false" tabindex="-1"
-                aria-controls="panel-json">JSON</button>
-            </div>
-            <div class="tabs__panel nd-panel" role="tabpanel" id="panel-diagram"
-              aria-labelledby="tab-diagram" tabindex="0">
-              <div class="nd-diagram-bar">
-                <button type="button" class="btn btn--outline btn--sm"
-                  id="nd-arrange">Auto-arrange</button>
-                <button type="button" class="btn btn--ghost btn--sm"
-                  id="nd-recenter">Reset view</button>
-                <span
-                  class="nd-hint">Drag a card to move it, drag the background to pan, double-click a card to edit it.</span>
+        <div class="split-pane split-pane--horizontal split-pane--keep nd-work"
+          id="nd-work" data-split-pane data-split-initial="63.5"
+          data-split-min="30" data-split-max="80"
+          data-split-storage="norm-design-split" data-inspector="closed"
+          data-view="diagram">
+          <main class="split-pane__pane split-pane__pane--start nd-main"
+            id="nd-work-start">
+            <div class="alert alert--danger nd-raw" id="nd-raw" role="alert"
+              hidden>
+              <span
+                class="alert__icon"><svg width="17" height="17" aria-hidden="true"><use href="/ui/icons.svg#icon-xCircle"></use></svg></span>
+              <div class="alert__body">
+                <div
+                  class="alert__title">The design file could not be opened as a design.</div>
+                <div
+                  class="alert__text">Fix the text below and apply it, or import another design.</div>
               </div>
+            </div>
+            <div class="nd-view nd-view--diagram" role="tabpanel"
+              id="panel-diagram" aria-labelledby="tab-diagram">
               <div class="nd-diagram" id="nd-diagram"></div>
+              <div class="nd-empty" id="nd-empty" hidden></div>
             </div>
-            <div class="tabs__panel nd-panel" role="tabpanel" id="panel-editor"
-              aria-labelledby="tab-editor" tabindex="0" hidden>
-              <div id="nd-editor"></div>
-            </div>
-            <div class="tabs__panel nd-panel" role="tabpanel" id="panel-preview"
-              aria-labelledby="tab-preview" tabindex="0" hidden>
-              <div class="nd-diagram-bar">
-                <button type="button" class="btn btn--outline btn--sm"
-                  id="nd-preview-refresh">
-                  <svg width="14" height="14" aria-hidden="true"><use href="/ui/icons.svg#icon-refresh"></use></svg>
-                  Refresh
-                </button>
+            <div class="nd-view" role="tabpanel" id="panel-code"
+              aria-labelledby="tab-code" hidden>
+              <div class="nd-code-bar">
+                <div id="nd-code-file"></div>
                 <span
-                  class="nd-hint">The files <code>norm generate</code> would write. Nothing is written here.</span>
+                  class="nd-hint">What <code>norm generate</code> would write. Nothing is written here.</span>
               </div>
-              <div class="stack" id="nd-preview"></div>
+              <div class="nd-code-body" id="nd-code"></div>
             </div>
-            <div class="tabs__panel nd-panel" role="tabpanel" id="panel-json"
-              aria-labelledby="tab-json" tabindex="0" hidden>
-              <div class="stack">
-                <label class="form-field__label"
-                  for="nd-json">The whole design as JSON</label>
+            <div class="nd-view nd-view--json" role="tabpanel" id="panel-json"
+              aria-labelledby="tab-json" hidden>
+              <div class="nd-json-bar">
+                <label for="nd-json">The whole design as JSON</label>
+                <button type="button" class="btn btn--ghost btn--sm"
+                  id="nd-json-reset">Discard edits</button>
+                <button type="button" class="btn btn--outline btn--sm"
+                  id="nd-json-apply">Apply</button>
+              </div>
+              <div class="nd-json-split">
                 <textarea class="input textarea nd-code nd-json" id="nd-json"
-                  rows="24" spellcheck="false"></textarea>
-                <div class="cluster">
-                  <button type="button" class="btn btn--sm"
-                    id="nd-json-apply">Apply</button>
-                  <button type="button" class="btn btn--ghost btn--sm"
-                    id="nd-json-reset">Discard edits</button>
-                </div>
-                <div id="nd-json-error"></div>
+                  spellcheck="false" wrap="off"></textarea>
+                <section class="nd-json-problems" id="nd-json-problems"
+                  aria-label="Problems in the text" hidden></section>
               </div>
             </div>
-          </div>
-        </main>
+          </main>
+          <div class="split-pane__separator js-only"
+            role="separator" tabindex="0" aria-orientation="vertical"
+            aria-label="Resize the inspector" aria-controls="nd-work-start"
+            aria-valuenow="64" aria-valuemin="30" aria-valuemax="80"
+            data-split-separator></div>
+          <aside class="split-pane__pane split-pane__pane--end nd-inspector"
+            id="nd-work-end" aria-label="Inspector">
+            <div class="nd-inspector__head" id="nd-ins-head"></div>
+            <div class="tabs tabs--sm nd-inspector__tabs" id="nd-ins-tabs">
+              <div class="tabs__list" role="tablist"
+                aria-label="Parts of the entity">
+                <button type="button" class="tabs__tab" role="tab"
+                  id="tab-columns" aria-selected="true" tabindex="0"
+                  aria-controls="panel-columns">
+                  Columns<span class="count tabs__count" hidden></span>
+                </button>
+                <button type="button" class="tabs__tab" role="tab" id="tab-keys"
+                  aria-selected="false" tabindex="-1"
+                  aria-controls="panel-keys">
+                  Keys &amp; relations<span class="count tabs__count"
+                    hidden></span>
+                </button>
+                <button type="button" class="tabs__tab" role="tab"
+                  id="tab-settings" aria-selected="false" tabindex="-1"
+                  aria-controls="panel-settings">
+                  Settings<span class="count tabs__count" hidden></span>
+                </button>
+              </div>
+              <div class="tabs__panel nd-ins-panel" role="tabpanel"
+                id="panel-columns" aria-labelledby="tab-columns"
+                data-dropdown-clip></div>
+              <div class="tabs__panel nd-ins-panel" role="tabpanel"
+                id="panel-keys" aria-labelledby="tab-keys" data-dropdown-clip
+                hidden></div>
+              <div class="tabs__panel nd-ins-panel" role="tabpanel"
+                id="panel-settings" aria-labelledby="tab-settings"
+                data-dropdown-clip hidden></div>
+            </div>
+          </aside>
+        </div>
       </div>
     </div>
 
@@ -3699,7 +5964,7 @@ export function entityToShow(from, to, selected) {
         <div class="form-field">
           <label class="form-field__label"
             for="nd-import-file">Design file</label>
-          <div class="file-input" id="nd-import-field" data-file-input=""
+          <div class="file-input" data-file-input=""
             data-label-empty="No file chosen" data-label-files="{n} files"
             data-label-size-bytes="{n} B" data-label-size-kb="{n} KB"
             data-label-size-mb="{n} MB">
@@ -3756,28 +6021,6 @@ export function entityToShow(from, to, selected) {
       </div>
     </dialog>
 
-    <dialog class="sheet sheet--end sheet--md" id="nd-column-sheet"
-      aria-labelledby="nd-column-sheet-title" data-sheet="">
-      <div class="sheet__panel">
-        <span class="sheet__handle" aria-hidden="true"></span>
-        <div class="sheet__header">
-          <h2 class="sheet__title" id="nd-column-sheet-title">Column</h2>
-          <button type="button" class="sheet__close" data-sheet-close
-            aria-label="Close">
-            <svg width="16" height="16" aria-hidden="true">
-              <use href="/ui/icons.svg#icon-x"></use>
-            </svg>
-          </button>
-        </div>
-        <div class="sheet__body" data-dropdown-clip>
-          <div class="stack" id="nd-column-detail"></div>
-        </div>
-        <div class="sheet__footer">
-          <button type="button" class="btn" data-sheet-close="">Done</button>
-        </div>
-      </div>
-    </dialog>
-
     <dialog class="sheet sheet--end sheet--md" id="nd-problems-sheet"
       aria-labelledby="nd-problems-title" data-sheet="">
       <div class="sheet__panel">
@@ -3813,7 +6056,7 @@ export function entityToShow(from, to, selected) {
       <div class="modal__body" data-dropdown-clip>
         <p class="modal__text" id="confirm-dialog-text" data-confirm-text></p>
         <label class="modal__type" data-confirm-type-field hidden>
-          <span class="modal__type-label" data-confirm-type-label
+          <span class="modal__type-label"
             data-label-type="Type {value} to confirm."></span>
           <input class="input" type="text" autocomplete="off" spellcheck="false"
             data-confirm-type-input>
@@ -3827,14 +6070,15 @@ export function entityToShow(from, to, selected) {
           <span class="btn__hold" aria-hidden="true"
             data-confirm-ok-fill></span>
           <span class="sr-only" data-confirm-hold-hint
-            hidden>, press and hold to confirm</span>
+            hidden>. Press and hold to confirm</span>
         </button>
       </div>
     </dialog>
 
-    <div class="toast-region" id="toast-region" role="status" aria-live="polite"
+    <div class="toast-region toast-region--bottom-center" id="toast-region"
+      role="status" aria-live="polite"
       aria-atomic="false" aria-label="Notifications (Alt+T)"
-      data-toast-position="bottom-end" data-toast-hotkey="Alt+T"
+      data-toast-position="bottom-center" data-toast-hotkey="Alt+T"
       data-shortcut="Alt+T" data-shortcut-label="Go to the newest notification"
       aria-keyshortcuts="Alt+T"
       data-label-reach="Press {key} to reach it."></div>
@@ -4066,10 +6310,33 @@ export function button(label, opts = {}) {
   );
 }
 
+/** The native options of a \`select()\`; those naming the same \`group\` in a
+ * row share an \`<optgroup>\`. */
+function nativeOptions(options, value) {
+  const out = [];
+  let group;
+  for (const o of options) {
+    const node = el('option', {
+      value: o.value,
+      selected: o.value === value,
+      text: o.label,
+    });
+    if (o.group === undefined) out.push(node);
+    else {
+      if (group?.label !== o.group) {
+        group = el('optgroup', { label: o.group });
+        out.push(group);
+      }
+      group.append(node);
+    }
+  }
+  return out;
+}
+
 /**
  * A kit Select (\`components/select\`): a native \`<select>\` carrying the
  * value and the combobox UI the kit's script keeps in step with it.
- * \`onChange(value)\` runs on a pick.
+ * \`options\`: \`{ value, label, group? }\`. \`onChange(value)\` runs on a pick.
  */
 export function select(opts) {
   const { id, options } = opts;
@@ -4096,13 +6363,7 @@ export function select(opts) {
         text: opts.placeholder,
       })
       : null,
-    options.map((o) =>
-      el('option', {
-        value: o.value,
-        selected: o.value === value,
-        text: o.label,
-      })
-    ),
+    nativeOptions(options, value),
   );
   const placeholder = opts.placeholder;
   const text = picked?.label ?? placeholder ?? '';
@@ -4188,7 +6449,16 @@ export function select(opts) {
       id: \`\${id}-listbox\`,
       attrs: { role: 'listbox' },
     },
-    options.map((o, i) => optionRow(o, i)),
+    options.flatMap((o, i) => [
+      o.group !== undefined && o.group !== options[i - 1]?.group
+        ? el('div', {
+          class: 'combobox__group',
+          text: o.group,
+          attrs: { role: 'presentation' },
+        })
+        : null,
+      optionRow(o, i),
+    ]),
     el(
       'div',
       { class: 'combobox__hints' },
@@ -4260,15 +6530,30 @@ export function suggestInput(opts) {
       'data-path': opts.path,
     },
   });
+  // The kit puts back a text that is neither its value nor its new one, on
+  // the press that leaves the field, before focus moves. Naming the typed
+  // text as the new one keeps it for the commit that follows.
+  const twin = el('input', {
+    type: 'hidden',
+    value: '',
+    attrs: { 'data-combobox-new': true },
+  });
+  const keep = () => (twin.value = input.value.trim());
   const commit = () => {
+    TYPED.delete(input);
     if (!input.isConnected || input.value.trim() === opts.read()) return;
     opts.onCommit(input.value.trim());
+    keep();
   };
-  REPORTERS.set(input, commit);
+  FIELDS.set(input, { report: commit, read: opts.read });
+  input.addEventListener('input', () => {
+    TYPED.add(input);
+    setTimeout(keep, 0);
+  });
   const root = el(
     'div',
     {
-      class: 'combobox',
+      class: 'combobox combobox--sm',
       attrs: { 'data-combobox': true, 'data-combobox-creatable': true },
       on: {
         'combobox:pick': () => setTimeout(commit, 0),
@@ -4289,11 +6574,7 @@ export function suggestInput(opts) {
           value: input.value,
           attrs: { 'data-combobox-value': true },
         }),
-        el('input', {
-          type: 'hidden',
-          value: '',
-          attrs: { 'data-combobox-new': true },
-        }),
+        twin,
         input,
         el('span', { class: 'combobox__caret' }, icon('chevronDown', 15)),
       ),
@@ -4355,18 +6636,30 @@ export function suggestInput(opts) {
   return root;
 }
 
-/** A kit Switch. \`onChange(checked)\` runs on a toggle. */
+/** A kit Switch, with an optional \`hint\` under its label. \`onChange(checked)\`
+ * runs on a toggle. */
 export function switchControl(opts) {
+  const { id, hint } = opts;
+  const label = el('span', {
+    class: 'switch__label',
+    id: \`\${id}-text\`,
+    text: opts.label,
+  });
   return el(
     'label',
-    { class: 'switch', attrs: { title: opts.reason } },
+    { class: 'switch switch--sm' },
     el('input', {
       type: 'checkbox',
       class: 'switch__input',
-      id: opts.id,
+      id,
       checked: opts.checked === true,
       disabled: opts.disabled,
-      attrs: { 'data-path': opts.path },
+      attrs: {
+        role: 'switch',
+        'aria-labelledby': \`\${id}-text\`,
+        'aria-describedby': hint ? \`\${id}-switch-hint\` : undefined,
+        'data-path': opts.path,
+      },
       on: { change: (e) => opts.onChange(e.target.checked) },
     }),
     el(
@@ -4374,35 +6667,184 @@ export function switchControl(opts) {
       { class: 'switch__track' },
       el('span', { class: 'switch__thumb' }),
     ),
+    hint
+      ? el(
+        'span',
+        { class: 'switch__text' },
+        label,
+        el('span', {
+          class: 'switch__hint',
+          id: \`\${id}-switch-hint\`,
+          text: hint,
+        }),
+      )
+      : label,
+  );
+}
+
+/** A kit Toggle: a small button that is pressed or not. \`onChange(pressed)\`
+ * runs on a press; the caller sets \`aria-pressed\` to what became of it. */
+export function toggle(opts) {
+  return el(
+    'button',
+    {
+      type: 'button',
+      class: \`toggle toggle--sm \${opts.class ?? ''}\`,
+      id: opts.id,
+      attrs: {
+        'aria-pressed': String(opts.pressed === true),
+        'aria-label': opts.label,
+        'data-tip': opts.tip,
+        'data-path': opts.path,
+      },
+      on: {
+        click: (e) =>
+          opts.onChange(
+            e.currentTarget.getAttribute('aria-pressed') !== 'true',
+          ),
+      },
+    },
+    opts.icon
+      ? el(
+        'span',
+        { class: 'toggle__icon', attrs: { 'aria-hidden': 'true' } },
+        icon(opts.icon, 14),
+      )
+      : el('span', { attrs: { 'aria-hidden': 'true' }, text: opts.text }),
+  );
+}
+
+/** A kit Dropdown menu behind an icon button. \`items\`: \`{ id, label, icon,
+ * danger, attrs, onClick }\`. */
+export function menu(opts) {
+  const { id } = opts;
+  return el(
+    'div',
+    { class: 'dropdown', id },
     el(
-      'span',
-      { class: 'switch__text' },
-      el('span', { class: 'switch__label', text: opts.label }),
-      opts.hint ? el('span', { class: 'switch__hint', text: opts.hint }) : null,
+      'button',
+      {
+        type: 'button',
+        class: 'dropdown__trigger btn btn--ghost btn--sm btn--icon',
+        id: \`\${id}-trigger\`,
+        attrs: {
+          'data-toggle': \`#\${id}-panel\`,
+          'aria-expanded': 'false',
+          'aria-controls': \`\${id}-panel\`,
+          'aria-haspopup': 'menu',
+          'data-tip': opts.label,
+        },
+      },
+      icon(opts.icon, 16),
+      el('span', { class: 'sr-only', text: opts.label }),
+    ),
+    el(
+      'div',
+      {
+        class: 'dropdown__panel dropdown__panel--end',
+        id: \`\${id}-panel\`,
+        hidden: true,
+        attrs: { 'data-toggle-panel': true, 'data-dropdown-focus-first': true },
+      },
+      el(
+        'div',
+        {
+          class: 'dropdown__body',
+          attrs: { role: 'menu', 'aria-label': opts.label },
+        },
+        el(
+          'ul',
+          { class: 'menu__list menu__list--sm', attrs: { role: 'none' } },
+          opts.items.map((item) =>
+            el(
+              'li',
+              { attrs: { role: 'none' } },
+              el(
+                'button',
+                {
+                  type: 'button',
+                  class: \`menu__link\${
+                    item.danger ? ' menu__link--danger' : ''
+                  }\`,
+                  id: item.id,
+                  attrs: { role: 'menuitem', ...item.attrs },
+                  on: { click: item.onClick },
+                },
+                el('span', { class: 'menu__icon' }, icon(item.icon, 16)),
+                el('span', { class: 'menu__link-label', text: item.label }),
+              ),
+            )
+          ),
+        ),
+      ),
     ),
   );
 }
 
-/** Each field's report of its text (see \`commitOnLeave\`). */
-const REPORTERS = new WeakMap();
+/** A kit Collapsible. \`meta\` is a short text beside the title. */
+export function collapsible(opts, ...content) {
+  return el(
+    'details',
+    { class: 'collapsible nd-fold', id: opts.id, open: opts.open },
+    el(
+      'summary',
+      { class: 'collapsible__trigger' },
+      el('h3', { class: 'collapsible__heading', text: opts.title }),
+      opts.meta
+        ? el('span', { class: 'collapsible__meta', text: opts.meta })
+        : null,
+      el(
+        'span',
+        { class: 'collapsible__icon', attrs: { 'aria-hidden': 'true' } },
+        icon('chevronDown', 14),
+      ),
+    ),
+    el(
+      'div',
+      { class: 'collapsible__panel', id: \`\${opts.id}-panel\` },
+      el('div', { class: 'collapsible__inner' }, content),
+    ),
+  );
+}
+
+/** Each text field of the design: \`report\` its text (see \`commitOnLeave\`),
+ * and \`read\` the design's value as text. */
+const FIELDS = new WeakMap();
+/** Fields typed into since they last reported. */
+const TYPED = new WeakSet();
 /** Fields whose text was refused and is still shown. */
 const REFUSED = new Set();
+
+/**
+ * Whether undo belongs to the text in \`node\`, not to the design: a field
+ * of the design holding text it has not committed, or any other text
+ * field that is not empty.
+ */
+export function hasOwnUndo(node) {
+  if (!node?.matches?.(TEXTUAL)) return false;
+  const field = FIELDS.get(node);
+  return field === undefined ? node.value !== '' : node.value !== field.read();
+}
 
 /**
  * Commit the focused field's text, so an action that reads the design
  * (save, export, preview, another entity, the leave-page check) never
  * misses typing that has not left its field. False when a field holds
- * refused text: it keeps its text and error and takes focus, and the
- * action must stop.
+ * refused text: it keeps its text, says why again and takes focus, and
+ * the action must stop.
  */
 export function settleFields(active = globalThis.document?.activeElement) {
-  REPORTERS.get(active)?.();
+  FIELDS.get(active)?.report();
   for (const node of REFUSED) {
     if (!node.isConnected) {
       REFUSED.delete(node);
       continue;
     }
-    if (node !== active) node.focus({ preventScroll: false });
+    if (node !== active) {
+      FIELDS.get(node).report();
+      if (!REFUSED.has(node)) continue;
+      node.focus({ preventScroll: false });
+    }
     return false;
   }
   return true;
@@ -4433,15 +6875,18 @@ export function commitOnLeave(node, read, onCommit) {
     // A control a rebuild took away hands its text to its replacement.
     if (!node.isConnected) return;
     if (node.value === read()) {
+      TYPED.delete(node);
       if (node.hasAttribute('data-refused')) refused(false);
       return;
     }
     if (onCommit(node.value) === false) return refused(true);
+    TYPED.delete(node);
     refused(false);
     const now = read();
     if (node.value !== now) node.value = now;
   };
-  REPORTERS.set(node, report);
+  FIELDS.set(node, { report, read });
+  node.addEventListener('input', () => TYPED.add(node));
   node.addEventListener('blur', report);
   node.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;
@@ -4545,29 +6990,6 @@ export function segmented(opts) {
 export const badge = (text, tone = 'neutral') =>
   el('span', { class: \`badge badge--sm badge--\${tone}\`, text });
 
-/** A kit Card with a title and a body. */
-export function card(title, body, actions) {
-  return el(
-    'section',
-    { class: 'card nd-card' },
-    el(
-      'div',
-      { class: 'card__content' },
-      el(
-        'div',
-        { class: 'card__header' },
-        el(
-          'div',
-          { class: 'card__heading' },
-          el('h3', { class: 'card__title', text: title }),
-        ),
-        actions ? el('div', { class: 'cluster' }, actions) : null,
-      ),
-      el('div', { class: 'card__body' }, body),
-    ),
-  );
-}
-
 /** A kit CodeBlock (\`components/code\`) with copy and highlighting. */
 export function codeBlock(title, text, lang) {
   const lines = text.replace(/\\n$/, '').split('\\n');
@@ -4590,16 +7012,33 @@ export function codeBlock(title, text, lang) {
             attrs: {
               'data-copy': text,
               'data-copy-announce': 'Copied',
-              'aria-label': \`Copy \${title}\`,
+              'data-label-failed': 'Could not copy.',
+              'data-tip': \`Copy \${title}\`,
             },
           },
           el(
             'span',
             { class: 'btn__copy-icon', attrs: { 'aria-hidden': 'true' } },
             el('span', { class: 'btn__copy-glyph' }, icon('copy', 15)),
-            icon('check', 15),
+            svg(
+              'svg',
+              {
+                class: 'btn__tick',
+                width: 15,
+                height: 15,
+                viewBox: '0 0 24 24',
+                fill: 'none',
+                stroke: 'currentColor',
+                'stroke-width': 2.4,
+                'stroke-linecap': 'round',
+                'stroke-linejoin': 'round',
+                'aria-hidden': 'true',
+              },
+              svg('polyline', { points: '20 6 9 17 4 12', pathLength: 1 }),
+            ),
+            el('span', { class: 'btn__copy-cross' }, icon('x', 15)),
           ),
-          el('span', { class: 'sr-only', text: 'Copy code' }),
+          el('span', { class: 'sr-only', text: \`Copy \${title}\` }),
         ),
       ),
     ),
@@ -4626,15 +7065,27 @@ export function codeBlock(title, text, lang) {
   );
 }
 
-/** Show a kit Toast in \`#toast-region\`. */
-export function toast(message, variant = 'success', ms = 5000) {
-  document.getElementById('toast-region')?.append(
+const TOAST_ICONS = {
+  success: 'check',
+  info: 'info',
+  warning: 'warning',
+  danger: 'xCircle',
+};
+
+/** Show a kit Toast in \`#toast-region\`, in place of one that says the same. */
+export function toast(message, tone = 'success', ms = 5000) {
+  const region = document.getElementById('toast-region');
+  for (const shown of region?.querySelectorAll('.toast__body') ?? []) {
+    if (shown.textContent === message) shown.closest('.toast').remove();
+  }
+  region?.append(
     el(
       'div',
       {
-        class: \`toast toast--\${variant}\`,
+        class: \`toast toast--\${tone}\`,
         attrs: { 'data-dismissible': true, 'data-toast-autodismiss': ms },
       },
+      el('span', { class: 'toast__icon' }, icon(TOAST_ICONS[tone], 13)),
       el('div', { class: 'toast__body', text: message }),
       el(
         'button',
@@ -4650,14 +7101,16 @@ export function toast(message, variant = 'success', ms = 5000) {
 }
 
 /** A kit Empty state. */
-export function empty(title, text, actions) {
+export function empty(title, text, ...actions) {
   return el(
     'div',
     { class: 'empty' },
     el('span', { class: 'empty__icon' }, icon('table', 21)),
-    el('span', { class: 'empty__title', text: title }),
+    el('h2', { class: 'empty__title', text: title }),
     el('span', { class: 'empty__text', text }),
-    actions ? el('span', { class: 'empty__actions' }, actions) : null,
+    actions.length > 0
+      ? el('span', { class: 'empty__actions' }, actions)
+      : null,
   );
 }
 
@@ -4685,13 +7138,7 @@ export function setOptions(root, options, value) {
     ...(placeholder && !options.some((o) => o.value === value)
       ? [placeholder]
       : []),
-    ...options.map((o) =>
-      el('option', {
-        value: o.value,
-        selected: o.value === value,
-        text: o.label,
-      })
-    ),
+    ...nativeOptions(options, value),
   );
   native.value = value;
   native.dispatchEvent(new Event('select:refresh', { bubbles: true }));
@@ -4713,9 +7160,10 @@ const TEXTUAL =
 /**
  * Run \`change\`, which replaces \`scope\` or what is inside it, and hand the
  * control that had focus in \`scope\` to its replacement (the control with
- * the same id): with the text typed into it, the caret, and its list open
- * again if it was open. Every control has an id from its place in the
- * design (entity, section, item, field), so a replacement is always found.
+ * the same id): with the text typed into it (text it had committed gives
+ * way to the design's), the caret, and its list open again if it was open.
+ * Every control has an id from its place in the design (entity, section,
+ * item, field), so a replacement is always found.
  */
 export function keepFocus(scope, change) {
   const active = document.activeElement;
@@ -4725,10 +7173,12 @@ export function keepFocus(scope, change) {
     change();
     return;
   }
-  const open = active.closest('[data-combobox].combobox--open')
+  const open = active.closest('[data-combobox].is-open')
     ?.querySelector('[role="combobox"]')?.id;
   const id = open || active.id;
-  const text = active.matches(TEXTUAL) ? active.value : undefined;
+  const typed = active.matches(TEXTUAL) &&
+    (!FIELDS.has(active) || TYPED.has(active));
+  const text = typed ? active.value : undefined;
   let caret;
   try {
     caret = [active.selectionStart, active.selectionEnd];
@@ -4738,7 +7188,10 @@ export function keepFocus(scope, change) {
   change();
   const node = id ? document.getElementById(id) : null;
   if (node === null) return;
-  if (!open && text !== undefined && node.value !== text) node.value = text;
+  if (!open && typed) {
+    if (node.value !== text) node.value = text;
+    TYPED.add(node);
+  }
   node.focus({ preventScroll: true });
   if (open) node.click();
   else if (caret?.[0] != null) {
@@ -5524,9 +7977,6 @@ export function fitLine(left, right, room, keep = 10) {
 /** The sidebar group of entities without a database schema. */
 export const DEFAULT_GROUP = '';
 
-/** Diagram card geometry, shared with the diagram so layout and drawing agree. */
-export const CARD = { width: 240, header: 44, row: 22, gapX: 60, gapY: 40 };
-
 /** The keys each entity kind may hold besides the common ones. */
 const KIND_KEYS = {
   TABLE: [
@@ -5743,6 +8193,14 @@ export function addColumn(design, key, catalogue) {
 export function moveColumn(design, key, name, delta) {
   return editEntity(design, key, (e) => {
     move(e.columns, e.columns.findIndex((c) => c.name === name), delta);
+  });
+}
+
+/** Put column \`name\` of table \`key\` in its primary key (last), or out of it. */
+export function setPrimaryKey(design, key, name, on) {
+  return editEntity(design, key, (e) => {
+    const pk = Array.isArray(e.pk) ? e.pk : [];
+    e.pk = on ? appendName(pk, name) : pk.filter((n) => n !== name);
   });
 }
 
@@ -5964,6 +8422,104 @@ export function flagStates(catalogue, column, kind) {
 }
 
 /**
+ * How the page names and explains the flags. \`help(column)\` is one plain
+ * sentence; \`mark\` is the kit icon a column row shows while it is set.
+ */
+export const FLAGS = {
+  nullable: { label: 'Nullable' },
+  encrypt: {
+    label: 'Encrypt',
+    help: () =>
+      'Stored encrypted, read back as normal. It cannot be filtered without a search column.',
+    mark: 'lock',
+  },
+  hash: {
+    label: 'Search column',
+    help: (name) =>
+      \`Adds \${name}_hash, so the encrypted value can still be found by an exact match.\`,
+    mark: 'search',
+  },
+  insertOnly: {
+    label: 'Insert only',
+    help: () => 'Set once, on insert. Updates refuse it.',
+    mark: 'edit',
+  },
+  hidden: {
+    label: 'Hidden',
+    help: () => 'Left out of reads unless a query names it.',
+    mark: 'eyeOff',
+  },
+  unfilterable: {
+    label: 'Unfilterable',
+    help: () => 'Refused in filters and in ordering.',
+    mark: 'filter',
+  },
+  default: { label: 'Default', mark: 'star' },
+  defaultOnUpdate: { label: 'Update default', mark: 'refresh' },
+  guard: { label: 'Guard', mark: 'shield' },
+  beforeWrite: { label: 'Before write', mark: 'code' },
+  afterRead: { label: 'After read', mark: 'code' },
+  comment: { label: 'Comment', mark: 'quote' },
+  renamedFrom: { label: 'Renamed from', mark: 'tag' },
+};
+
+/**
+ * The marks of \`column\`'s row, \`{ icon, label }\`: its relations, then each
+ * flag set that the row has no control for, in the catalogue's order.
+ */
+export const columnMarks = (catalogue, entity, column) => [
+  ...(entity.fk ?? []).filter((fk) => column.name in (fk.on ?? {})).map(
+    (fk) => ({ icon: 'link', label: \`Relation to \${fk.model}\` }),
+  ),
+  ...catalogue.flags
+    .filter((f) => column[f.name] !== undefined && FLAGS[f.name]?.mark)
+    .map((f) => ({ icon: FLAGS[f.name].mark, label: FLAGS[f.name].label })),
+];
+
+/** A column's type as one word: \`varchar(255)\`, \`decimal(12,2)\`, \`enum(a, b)\`. */
+export function typeLabel(column) {
+  const args = [column.length, column.size, column.precision, column.scale]
+    .filter((v) => typeof v === 'number');
+  const inside = args.length > 0
+    ? args.join(',')
+    : valuesText(column.values) || column.algorithm || column.source;
+  return inside ? \`\${column.use}(\${inside})\` : column.use;
+}
+
+/** The type picker's groups: \`{ label, names }\`, every factory once. */
+export function typeGroups(catalogue) {
+  const groups = new Map();
+  for (const f of catalogue.factories) {
+    const label = f.params.some((p) => p.name === 'algorithm')
+      ? 'Digest only, cannot be read back'
+      : f.params.some((p) => p.kind === 'column')
+      ? 'Computed, never stored'
+      : f.presetDefault === true
+      ? 'Generated ids'
+      : TYPE_GROUPS[f.valueKind] ?? 'Other';
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(f.name);
+  }
+  return [...groups].map(([label, names]) => ({ label, names }));
+}
+
+const TYPE_GROUPS = {
+  string: 'Text',
+  number: 'Numbers',
+  bigint: 'Numbers',
+  date: 'Date and time',
+  time: 'Date and time',
+  binary: 'Binary',
+};
+
+/** Turn on \`encrypt\` and its search column (\`hash\`), together. */
+export const encryptWithHash = (design, key, name) =>
+  editColumn(design, key, name, (c) => {
+    c.encrypt = true;
+    c.hash = true;
+  });
+
+/**
  * Give column \`name\` the factory \`use\`: parameters the new factory shares
  * are kept, its other required ones prefilled from the catalogue's
  * example, and flags it refuses dropped.
@@ -6083,6 +8639,32 @@ export function schemasOf(design) {
   ].sort((a, b) => a.localeCompare(b));
 }
 
+/** Whether a table name says no more than the key: the same letters and
+ * digits, whatever the case and the separators. */
+export const sameName = (key, name) => {
+  const plain = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, '');
+  return plain(key) === plain(name);
+};
+
+/**
+ * The entities \`text\` finds, by key: in the key or the table name (value
+ * undefined), else by column (value: the first column name that holds
+ * it). Case is ignored; an empty text finds every entity.
+ */
+export function filterEntities(design, text) {
+  const wanted = text.trim().toLowerCase();
+  const holds = (v) => String(v).toLowerCase().includes(wanted);
+  const found = new Map();
+  for (const e of design.entities) {
+    if (holds(e.key) || holds(e.name)) found.set(e.key, undefined);
+    else {
+      const column = e.columns.find((c) => holds(c.name));
+      if (column !== undefined) found.set(e.key, column.name);
+    }
+  }
+  return found;
+}
+
 /** Entities grouped by database schema: named schemas sorted, then the
  * default group. Entity order within a group is the design's. */
 export function groupBySchema(design) {
@@ -6098,16 +8680,22 @@ export function groupBySchema(design) {
   ) => ({ schema, entities }));
 }
 
-/** A foreign key alias not used by \`entity\` yet, from the target's key. */
-export function addForeignKey(design, key, target) {
+/**
+ * Add a foreign key from \`key\` to \`target\`, named after the target (with a
+ * number when that alias is taken). It pairs \`pair\` (\`[local, remote]\`), or
+ * the first column with the target's primary key.
+ */
+export function addForeignKey(design, key, target, pair) {
   return editEntity(design, key, (e) => {
     const taken = (e.fk ?? []).map((fk) => fk.alias);
     const alias = taken.includes(target) ? freshName(target, taken) : target;
     const targetEntity = findEntity(design, target);
-    const local = e.columns[0]?.name ?? '';
-    const remote = Array.isArray(targetEntity?.pk)
-      ? targetEntity.pk[0]
-      : targetEntity?.columns[0]?.name ?? '';
+    const [local, remote] = pair ?? [
+      e.columns[0]?.name ?? '',
+      Array.isArray(targetEntity?.pk)
+        ? targetEntity.pk[0]
+        : targetEntity?.columns[0]?.name ?? '',
+    ];
     (e.fk ??= []).push({ alias, model: target, on: { [local]: remote } });
   });
 }
@@ -6124,51 +8712,6 @@ export function addIndex(design, key, list) {
   });
 }
 
-/** Store the diagram position of \`key\`. */
-export function setLayout(design, key, x, y) {
-  const next = copy(design);
-  next.layout = {
-    ...(next.layout ?? {}),
-    [key]: { x: Math.round(x), y: Math.round(y) },
-  };
-  return next;
-}
-
-/** The drawn height of an entity's card. */
-export const cardHeight = (entity) =>
-  CARD.header + CARD.row * entity.columns.length + 8;
-
-/**
- * Place every entity without a position (every entity, with \`reset\`): in
- * columns of cards, each new card under the shortest column, below
- * anything already placed.
- */
-export function autoArrange(design, { columns = 4, reset = false } = {}) {
-  const next = copy(design);
-  const layout = reset ? {} : { ...(next.layout ?? {}) };
-  const bottoms = new Array(columns).fill(CARD.gapY);
-  for (const e of next.entities) {
-    const at = layout[e.key];
-    if (at === undefined) continue;
-    const col = Math.max(
-      0,
-      Math.min(columns - 1, Math.floor(at.x / (CARD.width + CARD.gapX))),
-    );
-    bottoms[col] = Math.max(bottoms[col], at.y + cardHeight(e) + CARD.gapY);
-  }
-  for (const e of next.entities) {
-    if (layout[e.key] !== undefined) continue;
-    const col = bottoms.indexOf(Math.min(...bottoms));
-    layout[e.key] = {
-      x: CARD.gapX + col * (CARD.width + CARD.gapX),
-      y: bottoms[col],
-    };
-    bottoms[col] += cardHeight(e) + CARD.gapY;
-  }
-  if (Object.keys(layout).length > 0) next.layout = layout;
-  return next;
-}
-
 /**
  * Split an issue path into the entity it names (when it names one) and
  * the rest: \`entities.Users.columns.email.length\` gives
@@ -6181,15 +8724,21 @@ export function parseIssuePath(path) {
     : { entity: undefined, rest: parts };
 }
 
-/** The editor's sections, in page order. */
-export const SECTIONS = ['head', 'general', 'columns', 'keys', 'options'];
+/** The inspector tab an issue belongs to, from the rest of its path. */
+export function tabOfIssue([part]) {
+  if (part === 'columns') return 'columns';
+  return ['pk', 'fk', 'index', 'unique'].includes(part) ? 'keys' : 'settings';
+}
+
+/** The inspector's sections, in page order. */
+export const SECTIONS = ['head', 'columns', 'keys', 'general', 'options'];
 
 const NOTHING = Object.freeze({
   sidebar: false,
   diagram: false,
   sections: Object.freeze([]),
   row: undefined,
-  sheet: false,
+  detail: false,
   structural: false,
 });
 
@@ -6207,6 +8756,9 @@ const VALUE_CHANGES = {
   // names, types and their sizes.
   'column-name': { diagram: true, sections: ['keys', 'options'] },
   'column-value': { diagram: true, sections: ['keys', 'options'] },
+  'column-key': { diagram: true, sections: ['keys'] },
+  // Decides which defaults and flags the open column may have.
+  'column-param': { diagram: true, detail: true },
   'column-detail': {},
   'key-name': { diagram: true },
   'key-value': { diagram: true },
@@ -6214,7 +8766,12 @@ const VALUE_CHANGES = {
 
 const STRUCTURAL_CHANGES = {
   'column-type': { diagram: true, sections: ['keys', 'options'] },
-  'column-detail-form': { sheet: true },
+  'column-detail-form': { detail: true },
+  'column-flags': {
+    diagram: true,
+    sections: ['keys', 'options'],
+    detail: true,
+  },
   columns: { diagram: true, sections: ['columns', 'keys', 'options'] },
   keys: { diagram: true, sections: ['keys'] },
   options: { sections: ['options'] },
@@ -6228,8 +8785,8 @@ const STRUCTURAL_CHANGES = {
  * so the control being edited and its neighbours stay; the editor patches
  * what that section shows itself. A structural change (an explicit add,
  * remove, move, a type that reshapes a row, another entity) rebuilds the
- * sections listed, \`row\` (a column row by index) or the column \`sheet\`.
- * \`change.what\` names the change; \`change.i\` the column row.
+ * sections listed, \`row\` (a column row by index) or the \`detail\` of the
+ * open column row. \`change.what\` names the change; \`change.i\` the row.
  */
 export function regionsFor(change) {
   const value = VALUE_CHANGES[change.what];
@@ -6259,7 +8816,7 @@ export function mergeRegions(a, b) {
         ...(b.row === undefined ? [] : [b.row]),
       ]),
     ],
-    sheet: a.sheet || b.sheet,
+    detail: a.detail || b.detail,
     structural: a.structural || b.structural,
   };
 }
@@ -6270,7 +8827,7 @@ export const noRegions = () => ({
   diagram: false,
   sections: [],
   rows: [],
-  sheet: false,
+  detail: false,
   structural: false,
 });
 
