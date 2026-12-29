@@ -40,6 +40,7 @@ async function bump(
   file: string,
   re: RegExp,
   cache: Map<string, string | null>,
+  resolveVersion: (pkg: string) => Promise<string | null>,
 ): Promise<string[]> {
   if (!(await pathExists(file))) return [];
   const before = await readTextFile(file);
@@ -48,9 +49,12 @@ async function bump(
   let after = before;
   for (const m of matches) {
     const pkg = m[2]!;
-    if (!cache.has(pkg)) cache.set(pkg, await latestVersion(pkg));
+    if (!cache.has(pkg)) cache.set(pkg, await resolveVersion(pkg));
     const latest = cache.get(pkg);
-    if (latest && latest !== m[3]) {
+    // Never back to an older one: Deno waits a day before it installs a release.
+    if (
+      latest && latest.localeCompare(m[3]!, undefined, { numeric: true }) > 0
+    ) {
       after = after.replace(m[0], `${m[1]}${latest}`);
       changed.push(`${pkg} ${m[3]} → ${latest}`);
     }
@@ -60,7 +64,10 @@ async function bump(
 }
 
 /** The `upgrade` command. Returns the process exit code. */
-export async function upgradeCommand(dir = '.'): Promise<number> {
+export async function upgradeCommand(
+  dir = '.',
+  resolveVersion: (pkg: string) => Promise<string | null> = latestVersion,
+): Promise<number> {
   if (!(await dependsOnRapid(dir))) {
     console.error(
       `✗ '${dir}' is not a rapid project: neither deno.json nor package.json depends on @tundralibs/rapid`,
@@ -70,8 +77,8 @@ export async function upgradeCommand(dir = '.'): Promise<number> {
 
   const cache = new Map<string, string | null>();
   const changes = [
-    ...await bump(`${dir}/deno.json`, DENO_DEP, cache),
-    ...await bump(`${dir}/package.json`, NPM_DEP, cache),
+    ...await bump(`${dir}/deno.json`, DENO_DEP, cache, resolveVersion),
+    ...await bump(`${dir}/package.json`, NPM_DEP, cache, resolveVersion),
   ];
 
   // No answers object here — detect which optional layers this project has
@@ -79,7 +86,7 @@ export async function upgradeCommand(dir = '.'): Promise<number> {
   const [hasUi, hasNorm, rapidVersion] = await Promise.all([
     pathExists(`${dir}/views/mod.ts`),
     pathExists(`${dir}/configs/Norm.yaml`),
-    latestVersion('rapid'),
+    resolveVersion('rapid'),
   ]);
   const { files, reference, claude } = agentDocs(rapidVersion, {
     ui: hasUi,
