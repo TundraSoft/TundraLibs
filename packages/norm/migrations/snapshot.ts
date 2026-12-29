@@ -127,7 +127,9 @@ export function buildSnapshot(
     if (def.type === 'QUERY') continue;
 
     const columns: Record<string, SnapColumn> = {};
-    for (const col of sortedKeys(def.columns)) {
+    // As declared: a new table is created in this order. The hash sorts
+    // for itself, so the order alone is no change.
+    for (const col of Object.keys(def.columns)) {
       const spec = def.columns[col] as ColumnSpec;
       if (spec.masked !== undefined) continue; // virtual — no DDL
       columns[col] = snapColumn(spec);

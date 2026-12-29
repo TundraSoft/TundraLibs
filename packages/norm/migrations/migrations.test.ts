@@ -209,6 +209,43 @@ describe('norm.migrations (real SQLite end to end)', () => {
     }
   });
 
+  it('a new table lists its columns as declared, and their order alone is no change', () => {
+    const ts = '2026-01-01T00:00:00.000Z';
+    const id = Column.integer();
+    const zip = Column.varchar(10);
+    const email = Column.varchar(50).encrypt().hash();
+    const age = Column.integer().nullable();
+    const snap = (cols: Parameters<typeof Entity>[1]) =>
+      buildSnapshot({ People: Entity('people', cols, { pk: ['id'] }) }, ts);
+    const declared = snap({ id, zip, email, age });
+
+    const [create] = diffSnapshots(null, declared).actions;
+    asserts.assert(
+      create !== undefined && 'type' in create &&
+        create.type === 'CREATE_TABLE',
+    );
+    asserts.assertEquals(
+      Object.keys(create.columns).filter((c) => c !== 'email_hash'),
+      ['id', 'zip', 'email', 'age'],
+    );
+    asserts.assert('email_hash' in create.columns);
+
+    // Files written before the order was kept list the columns by name.
+    const byName = snap({ age, email, id, zip });
+    asserts.assertEquals(byName.hash, declared.hash);
+    asserts.assertEquals(diffSnapshots(byName, declared).actions, []);
+    asserts.assertEquals(diffSnapshots(declared, byName).actions, []);
+
+    const [alter] = diffSnapshots(
+      byName,
+      snap({ id, zip, city: age, email, area: age, age }),
+    ).actions;
+    asserts.assert(
+      alter !== undefined && 'type' in alter && alter.type === 'ALTER_TABLE',
+    );
+    asserts.assertEquals(Object.keys(alter.addColumns ?? {}), ['city', 'area']);
+  });
+
   it('a FK that points at a rebuilt table is dropped before the rebuild and added after', () => {
     const ts = '2026-01-01T00:00:00.000Z';
     const fk = { Parent: { model: 'Parents', on: { parentId: 'id' } } };
