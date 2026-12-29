@@ -622,7 +622,7 @@ describe('rapid Transport — app.onFinish', () => {
     })
       .onFinish(() => {
         ran.push('rejects');
-        return Promise.reject(new Error('async'));
+        return Promise.reject('async'); // not every rejection is an Error
       })
       .onFinish(() => {
         ran.push('hangs');
@@ -722,12 +722,20 @@ describe('rapid Transport — app.onFinish', () => {
       throw new Error('boom');
     });
     app.socket('unsendable', () => ({ content: { n: 1n } }));
+    app.socket('refusing', () => ({
+      content: {
+        toJSON: () => {
+          throw 'not an Error';
+        },
+      },
+    }));
     app.socket('early', () => ({ content: 'ok' }));
     const expected: [string, number, string | undefined][] = [
       ['ok', 200, undefined],
       ['refused', 422, undefined],
       ['boom', 500, 'RAPID_UNHANDLED'],
       ['unsendable', 500, 'RAPID_RESPONSE_INVALID'],
+      ['refusing', 500, 'RAPID_RESPONSE_INVALID'],
       ['early', 500, 'RAPID_RESPONSE_INVALID'],
     ];
     await withSocket(app, async (call) => {

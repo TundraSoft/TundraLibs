@@ -508,16 +508,14 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       } catch (error) {
         const code = 'RAPID_RESPONSE_INVALID';
         const message = 'socket reply cannot be serialised';
-        ctx._failure = new RapidError(code, {
-          message,
-          cause: error instanceof Error ? error : undefined,
-        });
+        const cause = error instanceof Error ? error : new Error(String(error));
+        ctx._failure = new RapidError(code, { message, cause });
         this._app.meter?.error(code, ctx.type);
         this._app.log.error(message, {
           requestId: ctx.requestId,
           command: ctx.command,
           code,
-          error: error instanceof Error ? error.message : String(error),
+          error: cause.message,
         });
         ctx.response = {
           status: 500,
