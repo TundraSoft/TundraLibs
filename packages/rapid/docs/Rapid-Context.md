@@ -252,6 +252,7 @@ body-inspecting middleware: `etag` skips them, `compress` pipes them.
 | `app.use(...middleware)`                                                                                              | Universal middleware, in order.                                                                                                                                             |
 | `app.mapError(mapper)`                                                                                                | [Turns your own errors into rapid's](./Rapid-Errors.md#your-own-error-classes), for every action; once, before start.                                                       |
 | `app.onError(handler)`                                                                                                | One hook, sync or async, that may replace an error envelope.                                                                                                                |
+| `app.onFinish(hook)`                                                                                                  | [Runs after every request and socket command](#when-a-request-has-finished), with the status that was sent; before start.                                                   |
 | `app.onStop(hook)`                                                                                                    | Awaited by `app.stop()` after the transports drain, last registered first.                                                                                                  |
 | `app.start()` · `app.stop()` · `app.fetch(request, info?)`                                                            | Listen; drain and stop (`shutdownTimeout` seconds); serve one request with no listener. `info` takes `remoteAddress` and a Worker's `waitUntil`.                            |
 | `await app.websocket()`                                                                                               | The socket handler for your own compat `WebServer`, beside `app.fetch()`; call it after registering.                                                                        |
@@ -264,9 +265,48 @@ body-inspecting middleware: `etag` skips them, `compress` pipes them.
 | `Application.requestIdGenerator`                                                                                      | Process-wide id factory; set once at startup.                                                                                                                               |
 
 Registration closes at `start()` or the first `fetch()` for routes,
-`app.use()` and `app.pubsub()`; `socket()` closes at `start()`
+`app.use()`, `app.onFinish()` and `app.pubsub()`; `socket()` closes at `start()`
 and at `app.websocket()`. Registering after that throws
 `RAPID_CONFIG` naming the call.
+
+### When a request has finished
+
+`app.onFinish(hook)` is the place to record latency and error rates. It runs
+once per HTTP request and once per call of an `app.socket()` command, when the
+reply is final: a refusal by `preAuth` or the auth binding, an
+unmatched URL, a thrown error and a reply that could not be sent all arrive
+with the status the client gets. A middleware's `finally` runs before that and
+still reads 200.
+
+```ts
+import { Application } from '@tundralibs/rapid';
+
+const app = await Application.initialize({ name: 'api' });
+const slowest = new Map<string, number>();
+
+app.onFinish(({ ctx, status, durationMs, error }) => {
+  // The action of an unmatched URL is its path: a scanner makes one per probe.
+  const unmatched = ctx.type === 'HTTP' && !ctx.matched;
+  const action = unmatched ? 'unmatched' : ctx.action;
+  if (status >= 500) console.error(action, error?.code);
+  slowest.set(action, Math.max(slowest.get(action) ?? 0, durationMs));
+});
+```
+
+- **`status`** is what was sent, after `app.onError`. On a socket it is the
+  outcome of the command.
+- **`durationMs`** runs from arrival until the reply was ready, with
+  fractions. A stream or a file is still being sent then.
+- **`error`** is the `RapidError` the request was answered for, also when
+  `app.onError` replaced the reply. It is `undefined` when a handler returned
+  the 4xx or 5xx itself.
+
+Hooks start in the order they were registered, in the request's ambient scope.
+They do not touch the reply: setting one throws, and a throw or a rejection is
+logged at `error`. A returned promise is not waited for, but synchronous work
+runs before the reply leaves, so keep it short. On Cloudflare Workers
+unfinished work can be cancelled once the response is out, so hand it to
+`waitUntil` from `cloudflare:workers`.
 
 ### Channels across replicas, and your own server
 

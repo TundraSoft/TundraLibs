@@ -129,6 +129,8 @@ export type {
   RapidErrorHandler,
   RapidErrorMapper,
   RapidErrorTemplates,
+  RapidFinishHook,
+  RapidFinishInfo,
   RapidHTTPHandler,
   RapidHTTPMiddleware,
   RapidHTTPRequestBody,

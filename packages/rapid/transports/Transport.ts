@@ -15,6 +15,7 @@ import type {
   RapidContext,
   RapidContextResponse,
   RapidContextState,
+  RapidFinishInfo,
 } from '../types/mod.ts';
 
 /** Representation headers a disclosure envelope must not inherit from the body it replaces. */
@@ -171,7 +172,7 @@ export abstract class Transport<
   private __access(
     ctx: Context<S, unknown>,
     started: number,
-    sent: unknown,
+    status: number,
     thrown: RapidError | undefined,
   ): void {
     const policy = this._app._accessLog;
@@ -187,7 +188,6 @@ export abstract class Transport<
         if (path.startsWith(prefixes[i]!)) return;
       }
     }
-    const status = sent instanceof Response ? sent.status : ctx.status;
     const ms = Math.round(performance.now() - started);
     const slow = policy.slowMs !== undefined && ms > policy.slowMs;
     const level = status >= 500
@@ -251,6 +251,7 @@ export abstract class Transport<
     error: unknown,
   ): RapidError | Promise<RapidError> {
     const err = RapidError.from(error);
+    ctx._failure = err;
     this._app.meter?.error(err.code, ctx.type);
     // A 5xx is the server's bug report: error level, stack, debug
     // context. A 4xx is the CLIENT's error — the access line records
@@ -446,7 +447,41 @@ export abstract class Transport<
     ctx.response = htmlError ?? { status: err.status, content };
   }
 
-  /** Run optional finalization and emit the access log line. */
+  /** The reply is final: write the access line, then run `app.onFinish`. */
+  private __report(
+    ctx: Context<S, unknown>,
+    started: number,
+    sent: unknown,
+    thrown: RapidError | undefined,
+  ): void {
+    // A Response or a socket frame's outcome; a transport may send neither.
+    const status = (sent as { status?: number } | undefined)?.status ??
+      ctx.status;
+    const hooks = this._app._finishHooks;
+    if (hooks.length === 0) return this.__access(ctx, started, status, thrown);
+    const info: RapidFinishInfo<S> = {
+      ctx: ctx as unknown as RapidContext<S>,
+      status,
+      durationMs: performance.now() - started,
+      error: ctx._failure,
+    };
+    this.__access(ctx, started, status, thrown);
+    const failed = (error: unknown): void =>
+      this._app.log.error('app.onFinish hook failed', {
+        requestId: ctx.requestId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    for (const hook of hooks) {
+      try {
+        const pending: unknown = hook(info);
+        if (isThenable(pending)) Promise.resolve(pending).catch(failed);
+      } catch (error) {
+        failed(error);
+      }
+    }
+  }
+
+  /** Run optional finalization, then {@link __report}. */
   private __finish<C extends Context<S, unknown>, R>(
     ctx: C,
     started: number,
@@ -458,11 +493,11 @@ export abstract class Transport<
       : (undefined as R);
     if (isThenable(out)) {
       return (out as Promise<R>).then((sent) => {
-        this.__access(ctx, started, sent, thrown);
+        this.__report(ctx, started, sent, thrown);
         return sent;
       });
     }
-    this.__access(ctx, started, out, thrown);
+    this.__report(ctx, started, out, thrown);
     return out;
   }
 

@@ -883,6 +883,20 @@ A signing feature used without a configured `secret` fails loudly with
   and uploads, UI representations and static hits, and the route cache — the object form
   (`server.metrics: { ui: false }`) turns a family off, and an off family
   declares nothing. Register your own metrics on `app.meter.registry`.
+- **Your own numbers go in `app.onFinish(hook)`.** It runs after every request
+  and socket command, with the status that was sent: a middleware unwinds
+  before an unmatched URL or a thrown error becomes a reply, and reads 200 for
+  both. The reply does not wait for a hook's promise
+  ([details](https://github.com/TundraSoft/TundraLibs/wiki/Rapid-Context#when-a-request-has-finished)):
+
+  ```ts
+  import { Application } from '@tundralibs/rapid';
+
+  const app = await Application.initialize({ name: 'api' });
+  app.onFinish(({ ctx, status, durationMs, error }) => {
+    console.log(ctx.action, status, durationMs, error?.code);
+  });
+  ```
 
 ## Graceful shutdown
 

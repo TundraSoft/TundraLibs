@@ -670,6 +670,12 @@ may replace the envelope (sync or async, one per app).
   requests, error codes, sockets, middleware decisions, bodies, ui, cache —
   \`server.metrics: { ui: false }\` turns one off; register app metrics on
   \`app.meter.registry\`.
+- \`app.onFinish(({ ctx, status, durationMs, error }) => …)\` runs after every
+  request and socket command with the status that was SENT. Record latency and
+  error rates there, never in a middleware's \`finally\`: that runs before a
+  404 or a thrown error becomes a reply and reads 200. Several hooks run in
+  order; none is awaited, and a failing one is logged. An unmatched URL has
+  \`ctx.matched === false\` and its raw path as \`ctx.action\`: group those.
 
 ## Endpoints (\`@tundralibs/rapid/endpoints\`)
 

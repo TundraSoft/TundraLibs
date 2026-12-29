@@ -533,3 +533,167 @@ describe('rapid Transport — logger.access', () => {
     }
   });
 });
+
+describe('rapid Transport — app.onFinish', () => {
+  const boot = () =>
+    Application.initialize({
+      name: 'finish',
+      mode: 'PRODUCTION',
+      secret: 'x'.repeat(32),
+      server: { port: 0, hostname: '127.0.0.1', requireResponse: false },
+      logger: { handlers: [] },
+    });
+  /** What each invocation finished as: action, status, error code. */
+  const record = (app: Application) => {
+    const seen: [string, number, string | undefined][] = [];
+    app.onFinish(({ ctx, status, durationMs, error }) => {
+      asserts.assert(durationMs >= 0);
+      asserts.assertEquals(ambient.get()?.requestId, ctx.requestId);
+      seen.push([ctx.action, status, error?.code]);
+    });
+    return seen;
+  };
+
+  it('reports the status that was sent, and the error, for every outcome of a request', async () => {
+    const app = await boot();
+    const seen = record(app);
+    app.auth({ authenticate: () => undefined, authorize: () => false });
+    app.preAuth((ctx, next) => {
+      if (ctx.action === 'GET /limited') {
+        throw new RapidError('RAPID_RATE_LIMITED');
+      }
+      return next();
+    });
+    app.get('/ok', () => ({ content: 'ok' }));
+    app.get('/async', () => Promise.resolve({ content: 'ok' }));
+    app.get('/signed', () => ({
+      content: 'ok',
+      cookies: [{ name: 'a', value: 'b', options: { signed: true } }],
+    }));
+    app.get('/moved', () => ({ content: '', redirect: '/ok' }));
+    app.get('/refused', () => ({ status: 422, content: 'no' }));
+    app.get('/limited', () => ({ content: 'ok' }));
+    app.get('/private', { access: 'admin' }, () => ({ content: 'ok' }));
+    app.get('/boom', () => {
+      throw new Error('boom');
+    });
+    app.get('/unsendable', () => ({ content: { n: 1n } }));
+    const expected: [string, number, string | undefined][] = [
+      ['GET /ok', 200, undefined],
+      ['GET /async', 200, undefined],
+      ['GET /signed', 200, undefined],
+      ['GET /moved', 302, undefined],
+      ['GET /refused', 422, undefined],
+      ['GET /limited', 429, 'RAPID_RATE_LIMITED'],
+      ['GET /private', 401, 'RAPID_UNAUTHENTICATED'],
+      ['GET /boom', 500, 'RAPID_UNHANDLED'],
+      ['GET /unsendable', 500, 'RAPID_RESPONSE_INVALID'],
+      ['GET /nowhere', 404, 'RAPID_NOT_FOUND'],
+    ];
+    const sent: number[] = [];
+    for (const [action] of expected) {
+      const res = await app.fetch(new Request(`http://app${action.slice(4)}`));
+      await res.body?.cancel();
+      sent.push(res.status);
+    }
+    asserts.assertEquals(seen, expected);
+    asserts.assertEquals(sent, expected.map(([, status]) => status));
+  });
+
+  it("reports an app.onError reply's status beside the error it replaced", async () => {
+    const app = await boot();
+    const seen = record(app);
+    app.onError(() => ({ status: 503, content: 'later' }));
+    app.get('/boom', () => {
+      throw new Error('boom');
+    });
+    const res = await app.fetch(new Request('http://app/boom'));
+    asserts.assertEquals(res.status, 503);
+    asserts.assertEquals(seen, [['GET /boom', 503, 'RAPID_UNHANDLED']]);
+  });
+
+  it('runs hooks in order; one that throws, rejects or never settles neither stops the next nor holds the reply', async () => {
+    const app = await boot();
+    const lines = captureLog(app);
+    const ran: string[] = [];
+    app.onFinish(() => {
+      ran.push('throws');
+      throw new Error('sync');
+    })
+      .onFinish(() => {
+        ran.push('rejects');
+        return Promise.reject(new Error('async'));
+      })
+      .onFinish(() => {
+        ran.push('hangs');
+        return new Promise(() => {});
+      })
+      .onFinish(() => {
+        ran.push('last');
+      });
+    app.get('/ok', () => ({ content: 'fine' }));
+    const res = app.fetch(new Request('http://app/ok'));
+    asserts.assert(res instanceof Response, 'the reply waited for a hook');
+    asserts.assertEquals([res.status, await res.text()], [200, 'fine']);
+    asserts.assertEquals(ran, ['throws', 'rejects', 'hangs', 'last']);
+    asserts.assertEquals(
+      lines.filter((l) => l.level === 'error').map((l) => l.meta['error']),
+      ['sync', 'async'],
+    );
+  });
+
+  it('cannot change the reply, on HTTP or on a socket', async () => {
+    const app = await boot();
+    const lines = captureLog(app);
+    app.onFinish(({ ctx }) => {
+      ctx.response = { status: 500, content: 'changed' };
+    });
+    app.get('/ok', () => ({ content: 'kept' }));
+    app.socket('ok', () => ({ content: 'kept' }));
+    const called = await withSocket(app, (call) => call('ok'));
+    asserts.assertEquals(called, { ok: true, content: 'kept' });
+    const again = await boot();
+    again.onFinish(({ ctx }) => {
+      ctx.response = { status: 500, content: 'changed' };
+    });
+    again.get('/ok', () => ({ content: 'kept' }));
+    const res = await again.fetch(new Request('http://app/ok'));
+    asserts.assertEquals([res.status, await res.text()], [200, 'kept']);
+    asserts.assertEquals(lines.filter((l) => l.level === 'error').length, 1);
+  });
+
+  it('reports the outcome of a socket command, a reply that could not be sent included', async () => {
+    const app = await boot();
+    const seen = record(app);
+    app.use((ctx, next) => {
+      if (ctx.action === 'early') ctx.respond();
+      return next();
+    });
+    app.socket('ok', () => ({ content: 'ok' }));
+    app.socket('refused', () => ({ status: 422, content: 'no' }));
+    app.socket('boom', () => {
+      throw new Error('boom');
+    });
+    app.socket('unsendable', () => ({ content: { n: 1n } }));
+    app.socket('early', () => ({ content: 'ok' }));
+    const expected: [string, number, string | undefined][] = [
+      ['ok', 200, undefined],
+      ['refused', 422, undefined],
+      ['boom', 500, 'RAPID_UNHANDLED'],
+      ['unsendable', 500, 'RAPID_RESPONSE_INVALID'],
+      ['early', 500, 'RAPID_RESPONSE_INVALID'],
+    ];
+    await withSocket(app, async (call) => {
+      for (const [command] of expected) await call(command);
+    });
+    asserts.assertEquals(seen, expected);
+  });
+
+  it('is refused once the app has served', async () => {
+    const app = await boot();
+    await app.fetch(new Request('http://app/'));
+    const err = asserts.assertThrows(() => app.onFinish(() => {}), RapidError);
+    asserts.assertEquals(err.code, 'RAPID_CONFIG');
+    asserts.assertStringIncludes(err.message, 'app.onFinish()');
+  });
+});

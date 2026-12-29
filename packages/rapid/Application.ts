@@ -108,6 +108,7 @@ import type {
   RapidContextState,
   RapidErrorHandler,
   RapidErrorMapper,
+  RapidFinishHook,
   RapidHTTPHandler,
   RapidHTTPMiddleware,
   RapidMiddleware,
@@ -435,6 +436,8 @@ export class Application<S extends RapidContextState = RapidContextState>
   /** The app's one error mapper (see {@link mapError}). */
   private __mapError?: RapidErrorMapper<S>;
   private readonly __stopHooks: (() => void | Promise<void>)[] = [];
+  /** The {@link onFinish} hooks, in order — run by the transports. */
+  public readonly _finishHooks: RapidFinishHook<S>[] = [];
   /** `server.static` normalized to ordered mounts (empty = none). */
   private __staticMounts: readonly StaticMount[] = [];
   /** `server.api`, normalised at construction; `undefined` = no api surface. */
@@ -1897,6 +1900,30 @@ export class Application<S extends RapidContextState = RapidContextState>
    */
   public onError(handler: RapidErrorHandler<S>): this {
     this.__onError = handler;
+    return this;
+  }
+
+  /**
+   * Run `hook` at the end of every HTTP request and socket command, with the
+   * status that was sent, the time it took and the error, if any: where to
+   * record latency and error rates. A middleware cannot: it unwinds before a
+   * thrown error or an unmatched URL becomes a reply, and still sees a 200.
+   *
+   * Hooks start in the order they were registered. A returned promise is not
+   * waited for, and a throw or a rejection is logged. See
+   * {@link RapidFinishHook}.
+   *
+   * @example
+   * ```ts ignore
+   * app.onFinish(({ ctx, status, durationMs }) => {
+   *   stats.record(ctx.action, status, durationMs);
+   * });
+   * ```
+   * @throws {RapidError} RAPID_CONFIG after the app started.
+   */
+  public onFinish(hook: RapidFinishHook<S>): this {
+    this.__assertRegistrable('app.onFinish()');
+    this._finishHooks.push(hook);
     return this;
   }
 

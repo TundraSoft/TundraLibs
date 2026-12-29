@@ -158,6 +158,8 @@ export abstract class Context<
   protected _content: RapidContextResponse['content'] | null = null;
   /** Set by {@link respond} — the point of no return. */
   protected _responded = false;
+  /** The error the invocation is answered for, set by the transport. @internal */
+  public _failure?: RapidError;
 
   /**
    * Whether the response has already been materialised — after this the
