@@ -42,7 +42,6 @@ const RUNTIME_ONLY: Record<string, string> = {
   'drivers/engines': 'engine barrel: loads every native driver binding',
   'drivers/sqlite': 'native SQLite binding (jsr:@db/sqlite / bun:sqlite)',
   'norm/engines/sqlite': 'native SQLite binding, via the drivers engine',
-  'modulator/cli': 'filesystem + process CLI entrypoint',
   'norm/cli': 'filesystem + process CLI entrypoint',
   'rapid/cli': 'filesystem + process CLI entrypoint',
 };

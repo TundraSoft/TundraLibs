@@ -8,8 +8,7 @@
  *
  * @module
  */
-import { argv } from '@tundralibs/compat/cli';
-import type { ParsedArgs } from '@tundralibs/compat/cli';
+import { argv, type ParsedArgs } from '@tundralibs/compat/cli';
 import { exit } from '@tundralibs/compat/runtime';
 import { addCommand } from './commands/add.ts';
 import { initCommand } from './commands/init.ts';
@@ -18,14 +17,18 @@ import { upgradeCommand } from './commands/upgrade.ts';
 const USAGE: Record<string, string> = {
   init:
     `init [name] [--norm] [--rapid] [--ui] [--worker] [--docker] [--runtime deno|bun|node] [--yes]
-      scaffold a modulator workspace (core/ + apps/*); interactive unless --yes.
-      --norm adds core/models/, configs/Norm.yaml, core/norm.design.json, and
-      db:design / db:generate tasks for NORM's visual schema designer`,
+      write a workspace: core/ and an app for each of --rapid, --ui and
+      --worker; asks for what is not given, unless --yes (an API only).
+      --norm keeps the data in a database, SQLite by default, with a schema
+      design file. --docker writes a Dockerfile, for the runtime given with
+      --runtime (default deno), and docker-compose.yml`,
   add: `add <app-name> [--type api|ui|worker] [--dir .]
-      scaffold an additional app shell under apps/<app-name>/ wired to core/`,
+      add an app: its files, its package in both manifests, its dev: task
+      and its service in docker-compose.yml, if there is one`,
   upgrade: `upgrade [--dir .]
       bump @tundralibs/* dependencies to their latest release and refresh
-      modulator.agent.md + AGENTS.md / CLAUDE.md / copilot pointers`,
+      modulator.agent.md and the sections that point to it in AGENTS.md,
+      CLAUDE.md and .github/copilot-instructions.md`,
 };
 
 const HELP = `modulator <command> [--help]

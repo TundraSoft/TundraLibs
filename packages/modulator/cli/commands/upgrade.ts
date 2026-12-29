@@ -6,14 +6,12 @@
  * @module
  */
 import {
-  makeDir,
   pathExists,
   readTextFile,
   writeTextFile,
 } from '@tundralibs/compat/file';
+import { writeAgentDocs } from '../files.ts';
 import { latestVersion } from '../latestVersion.ts';
-import { ensureSection } from '../markdown.ts';
-import { agentDocs, COPILOT_BODY } from '../templates.ts';
 
 const DENO_DEP = /(@tundralibs\/([a-z-]+)@\^?)(\d+\.\d+\.\d+)/g;
 const NPM_DEP = /(@jsr\/tundralibs__([a-z-]+)@\^?)(\d+\.\d+\.\d+)/g;
@@ -73,27 +71,10 @@ export async function upgradeCommand(
     ...await bump(`${dir}/package.json`, NPM_DEP, cache, resolveVersion),
   ];
 
-  const [hasNorm, hasRapid, hasWorker, modulatorVersion] = await Promise.all([
-    pathExists(`${dir}/core/norm.design.json`),
-    pathExists(`${dir}/apps/_shared/createApp.ts`),
-    pathExists(`${dir}/apps/worker/main.ts`),
-    cache.has('modulator')
-      ? Promise.resolve(cache.get('modulator') ?? null)
-      : resolveVersion('modulator'),
-  ]);
-
-  const { files, agents, claude } = agentDocs(modulatorVersion, {
-    norm: hasNorm,
-    rapid: hasRapid,
-    worker: hasWorker,
-  });
-  for (const [rel, content] of Object.entries(files)) {
-    await writeTextFile(`${dir}/${rel}`, content);
-  }
-  await ensureSection(`${dir}/AGENTS.md`, agents);
-  await ensureSection(`${dir}/CLAUDE.md`, claude);
-  await makeDir(`${dir}/.github`, { recursive: true });
-  await ensureSection(`${dir}/.github/copilot-instructions.md`, COPILOT_BODY);
+  await writeAgentDocs(
+    dir,
+    cache.get('modulator') ?? await resolveVersion('modulator'),
+  );
 
   if (changes.length === 0) {
     log('✓ already up to date');

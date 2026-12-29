@@ -1,32 +1,34 @@
 /**
- * @fileoverview `modulator init [name]` — scaffold a multi-app modulator
- * workspace (`core/` + optional `apps/api`, `apps/web`, `apps/worker`,
- * NORM schema + `norm.design.json`, and multi-stage Docker files).
+ * @fileoverview `modulator init [name]` — write a workspace with one shared
+ * `core/` and the apps asked for, with a database and Docker files on request.
  * @module
  */
-import { prompt } from '@tundralibs/compat/cli';
-import type { ParsedArgs } from '@tundralibs/compat/cli';
-import { makeDir, pathExists, writeTextFile } from '@tundralibs/compat/file';
+import { type ParsedArgs, prompt } from '@tundralibs/compat/cli';
+import { pathExists } from '@tundralibs/compat/file';
+import { join } from '@tundralibs/compat/path';
+import { isName, writeAgentDocs, writeFiles } from '../files.ts';
 import { latestVersion } from '../latestVersion.ts';
-import { ensureSection } from '../markdown.ts';
 import {
-  agentDocs,
-  COPILOT_BODY,
+  type App,
+  APP_PACKAGE,
   CORE_PACKAGES,
   type DockerRuntime,
-  OPTIONAL_PACKAGES,
+  FIRST_PORT,
   scaffoldWorkspace,
 } from '../templates.ts';
 
 const VALID_RUNTIMES: readonly DockerRuntime[] = ['deno', 'bun', 'node'];
 
 const asBool = (v: unknown): boolean | undefined =>
-  v === true ? true : v === false ? false : undefined;
+  typeof v === 'boolean' ? v : undefined;
 
+/** The answer, or `null` when stdin ends without one. */
 async function answer(question: string, def: string): Promise<string | null> {
   // deno-lint-ignore no-explicit-any
   const stdin = (globalThis as any).process?.stdin;
   if (stdin?.readableEnded) return null;
+  // `prompt` never settles once stdin ends. It subscribes first, so a line
+  // that arrives with the end still wins the race.
   const reply = prompt(question, { default: def });
   let onEnd = (): void => {};
   const ended = new Promise<null>((resolve) => {
@@ -49,10 +51,19 @@ const ask = async (q: string, def: boolean): Promise<boolean | null> => {
 
 const noAnswer = (): number => {
   console.error(
-    '✗ stdin is closed with a question unanswered. Pass --yes for the defaults, or pass explicit flags (--norm, --rapid, --ui, --worker, --docker)',
+    '✗ stdin is closed with a question unanswered. Pass --yes for the defaults, or give the name, --norm, --rapid, --ui, --worker and --docker',
   );
   return 1;
 };
+
+/** The questions, in the order they are asked, with their defaults. */
+const QUESTIONS = [
+  ['norm', 'Include a database (norm)?', false],
+  ['rapid', 'Include an HTTP API (apps/api)?', true],
+  ['ui', 'Include a web app (apps/web)?', false],
+  ['worker', 'Include a background worker (apps/worker)?', false],
+  ['docker', 'Include a Dockerfile and docker-compose.yml?', false],
+] as const;
 
 /** The `init` command. Returns the process exit code. */
 export async function initCommand(
@@ -62,6 +73,7 @@ export async function initCommand(
   log: (line: string) => void = console.log,
 ): Promise<number> {
   const yes = args.yes === true;
+  // The parser hands `--name 123` over as a number and a bare `--name` as true.
   const given = args._.length > 0 ? args._[0] : args.name;
   let name: string;
   if (given !== undefined) {
@@ -71,167 +83,86 @@ export async function initCommand(
   } else {
     const reply = await answer('Project name', 'my-modulator-app');
     if (reply === null) return noAnswer();
-    name = reply;
+    name = reply.trim() || 'my-modulator-app';
   }
-  name = name.trim();
-  if (!name || /[/\\]|\.\./.test(name)) {
-    console.error(`✗ invalid project name '${name}'`);
+  if (!isName(name)) {
+    console.error(
+      `✗ invalid project name '${name}' — letters, digits, '.', '_' and '-' only (must start with a letter or digit)`,
+    );
     return 1;
   }
 
-  let norm = asBool(args.norm);
-  if (norm === undefined) {
-    if (yes) norm = false;
-    else {
-      const reply = await ask(
-        'Include @tundralibs/norm models & visual schema designer (norm.design.json)?',
-        true,
-      );
-      if (reply === null) return noAnswer();
-      norm = reply;
-    }
+  const picked = {
+    norm: false,
+    rapid: false,
+    ui: false,
+    worker: false,
+    docker: false,
+  };
+  for (const [key, question, def] of QUESTIONS) {
+    const reply = asBool(args[key]) ?? (yes ? def : await ask(question, def));
+    if (reply === null) return noAnswer();
+    picked[key] = reply;
   }
-
-  let rapid = asBool(args.rapid);
-  if (rapid === undefined) {
-    if (yes) rapid = true;
-    else {
-      const reply = await ask(
-        'Include @tundralibs/rapid API app (apps/api)?',
-        true,
-      );
-      if (reply === null) return noAnswer();
-      rapid = reply;
-    }
-  }
-
-  let ui = asBool(args.ui);
-  if (ui === undefined) {
-    if (yes) ui = false;
-    else {
-      const reply = await ask(
-        'Include @tundralibs/rapid UI web app (apps/web)?',
-        false,
-      );
-      if (reply === null) return noAnswer();
-      ui = reply;
-    }
-  }
-
-  let worker = asBool(args.worker);
-  if (worker === undefined) {
-    if (yes) worker = false;
-    else {
-      const reply = await ask(
-        'Include @tundralibs/cronus background worker (apps/worker)?',
-        false,
-      );
-      if (reply === null) return noAnswer();
-      worker = reply;
-    }
-  }
-
-  let docker = asBool(args.docker);
-  if (docker === undefined) {
-    if (yes) docker = false;
-    else {
-      const reply = await ask(
-        'Include Dockerfile and docker-compose.yml?',
-        false,
-      );
-      if (reply === null) return noAnswer();
-      docker = reply;
-    }
-  }
+  const { norm, rapid, ui, worker, docker } = picked;
 
   let runtime: DockerRuntime = 'deno';
-  if (args.runtime !== undefined) {
-    const raw = String(args.runtime).toLowerCase() as DockerRuntime;
-    if (!VALID_RUNTIMES.includes(raw)) {
-      console.error(
-        `✗ unknown --runtime '${String(args.runtime)}' (expected ${
-          VALID_RUNTIMES.join('|')
-        })`,
-      );
-      return 1;
-    }
-    runtime = raw;
-  } else if (docker && !yes) {
-    const reply = await answer('Docker runtime (deno|bun|node)', 'deno');
+  if (args.runtime !== undefined && !docker) {
+    console.error('✗ --runtime needs --docker');
+    return 1;
+  }
+  if (docker && (args.runtime !== undefined || !yes)) {
+    const reply = args.runtime ??
+      await answer('Docker runtime (deno|bun|node)', runtime);
     if (reply === null) return noAnswer();
-    const raw = reply.trim().toLowerCase() as DockerRuntime;
-    if (!VALID_RUNTIMES.includes(raw)) {
+    runtime = (String(reply).trim().toLowerCase() || runtime) as DockerRuntime;
+    if (!VALID_RUNTIMES.includes(runtime)) {
       console.error(
-        `✗ unknown Docker runtime '${reply}' (expected ${
+        `✗ unknown --runtime '${runtime}' (expected ${
           VALID_RUNTIMES.join('|')
         })`,
       );
       return 1;
     }
-    runtime = raw;
   }
 
-  const target = `${base.replace(/\/+$/, '')}/${name}`;
+  const target = join(base, name);
   if (await pathExists(target)) {
     console.error(`✗ '${target}' already exists`);
     return 1;
   }
 
-  const pkgs = [
+  const apps: App[] = [];
+  if (rapid) apps.push({ name: 'api', kind: 'api', port: FIRST_PORT });
+  if (ui) {
+    apps.push({ name: 'web', kind: 'ui', port: FIRST_PORT + apps.length });
+  }
+  if (worker) apps.push({ name: 'worker', kind: 'worker' });
+
+  const packages = new Set([
     ...CORE_PACKAGES,
-    'compat',
-    ...(norm ? OPTIONAL_PACKAGES.norm! : []),
-    ...(rapid || ui ? OPTIONAL_PACKAGES.rapid! : []),
-    ...(worker ? OPTIONAL_PACKAGES.worker! : []),
-  ];
-  const resolved = await Promise.all(
-    pkgs.map(async (pkg) => [pkg, await resolveVersion(pkg)] as const),
+    ...(norm ? ['norm'] : []),
+    ...apps.map(({ kind }) => APP_PACKAGE[kind]),
+  ]);
+  const versions = Object.fromEntries(
+    await Promise.all(
+      [...packages].sort().map(async (pkg) =>
+        [pkg, await resolveVersion(pkg)] as const
+      ),
+    ),
   );
-  const versions: Record<string, string> = {};
-  for (const [pkg, v] of resolved) {
-    if (v !== null) versions[pkg] = v;
-  }
-
-  const files = scaffoldWorkspace({
-    name,
-    norm,
-    rapid,
-    ui,
-    worker,
-    docker,
-    runtime,
-    versions,
-  });
-
-  const { files: docFiles, agents, claude } = agentDocs(
-    versions.modulator ?? null,
-    { norm, rapid: rapid || ui, worker },
+  await writeFiles(
+    target,
+    scaffoldWorkspace({ name, norm, docker, runtime, apps, versions }),
   );
-  Object.assign(files, docFiles);
+  await writeAgentDocs(target, versions.modulator ?? null);
 
-  for (const [rel, content] of Object.entries(files)) {
-    const full = `${target}/${rel}`;
-    const dir = full.slice(0, full.lastIndexOf('/'));
-    await makeDir(dir, { recursive: true });
-    await writeTextFile(full, content);
+  log(`✓ created ${name}/`);
+  log(`\n  cd ${name}`);
+  log('  deno task test       (or: npm install && npm test)');
+  for (const app of apps) {
+    log(`  deno task dev:${app.name}`);
   }
-
-  await ensureSection(`${target}/AGENTS.md`, agents);
-  await ensureSection(`${target}/CLAUDE.md`, claude);
-  await makeDir(`${target}/.github`, { recursive: true });
-  await ensureSection(
-    `${target}/.github/copilot-instructions.md`,
-    COPILOT_BODY,
-  );
-
-  log(`✓ created modulator workspace '${name}'`);
-  if (norm) {
-    log('  design schema: deno task db:design');
-    log('  generate models: deno task db:generate');
-  }
-  if (rapid) log('  start API: deno task dev:api');
-  if (ui) log('  start web UI: deno task dev:web');
-  if (worker) log('  start worker: deno task dev:worker');
-  log('  run tests: deno task test');
+  if (norm) log('  deno task db:design  edit the schema in a browser');
   return 0;
 }
