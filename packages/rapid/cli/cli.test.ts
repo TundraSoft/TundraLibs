@@ -6,6 +6,7 @@
  */
 import * as asserts from '@std/asserts';
 import { type ChildProcess, spawn } from 'node:child_process';
+import { symlink } from 'node:fs/promises';
 import process from 'node:process';
 import { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -1443,6 +1444,9 @@ async function withProject(
   // With a space: the project finds its configs/ from any folder.
   const dir = await makeTempDir({ dir: REPO, prefix: '.rapid scaffold run-' });
   try {
+    // A plain install does not link the workspace's packages at the root.
+    await makeDir(`${dir}/node_modules`);
+    await symlink(`${REPO}packages`, `${dir}/node_modules/@tundralibs`);
     asserts.assertEquals(
       await initCommand(
         { _: ['shop'], yes: true, ...flags },
