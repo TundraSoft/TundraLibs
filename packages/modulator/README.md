@@ -23,6 +23,26 @@ bunx jsr add @tundralibs/modulator
 npx jsr add @tundralibs/modulator
 ```
 
+Or scaffold a multi-app workspace (`core/` + `apps/*`) with the CLI:
+
+```bash
+deno run -A jsr:@tundralibs/modulator/cli init my-product --norm --rapid --worker --docker
+```
+
+## CLI
+
+`@tundralibs/modulator/cli` scaffolds a workspace where one shared `core/`
+domain (zero transport imports) feeds multiple app shells (`apps/api`,
+`apps/web`, `apps/worker`, CLI scripts). The core entrypoints (`.`, `./errors`,
+`./testing`, `./types`) remain runtime-agnostic and zero-dependency; only
+`./cli` touches the filesystem and process.
+
+| Command                                                                                           | Does                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init [name] [--norm] [--rapid] [--ui] [--worker] [--docker] [--runtime deno\|bun\|node] [--yes]` | Scaffold a workspace (`core/` + optional `apps/*`, `norm.design.json` + `db:design`/`db:generate` tasks, multi-stage `Dockerfile`, and `modulator.agent.md`). |
+| `add <app-name> [--type api\|ui\|worker] [--dir .]`                                               | Add a new app shell under `apps/<app-name>/` wired to `core/` and register its `dev:<app-name>` task.                                                         |
+| `upgrade [--dir .]`                                                                               | Bump `@tundralibs/*` dependencies in `deno.json`/`package.json` and refresh `modulator.agent.md` + `AGENTS.md`/`CLAUDE.md` pointers.                          |
+
 ## Usage
 
 A module declares its name once, as `static module`, and

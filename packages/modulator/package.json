@@ -18,6 +18,7 @@
   "main": "mod.ts",
   "exports": {
     ".": "./mod.ts",
+    "./cli": "./cli/mod.ts",
     "./errors": "./errors/mod.ts",
     "./testing": "./testing/mod.ts",
     "./types": "./types/mod.ts"
