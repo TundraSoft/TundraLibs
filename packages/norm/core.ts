@@ -156,6 +156,7 @@ export {
   JsonColumnBuilder,
   MaskColumnBuilder,
   NumberColumnBuilder,
+  type OwnFilterOf,
   type PrimaryKeyOf,
   type ProjectedRowOf,
   type ProjectionInput,
