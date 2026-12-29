@@ -1956,6 +1956,9 @@ export class Application<S extends RapidContextState = RapidContextState>
    * record latency and error rates. A middleware cannot: it unwinds before a
    * thrown error or an unmatched URL becomes a reply, and still sees a 200.
    *
+   * The hook sees the reply as read-only: the compiler refuses an edit, and
+   * setting one throws. It is not a copy, see {@link RapidFinishReply}.
+   *
    * Hooks start in the order they were registered. The reply does not wait
    * for a returned promise; {@link stop} does, and so does the host whose
    * `waitUntil` {@link fetch} got. A throw or a rejection is logged. See

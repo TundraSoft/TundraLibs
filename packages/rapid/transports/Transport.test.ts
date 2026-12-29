@@ -16,7 +16,12 @@ import { Application } from '../Application.ts';
 import { withSocket } from '../fixtures/withSocket.ts';
 import { HTTPContext } from '../context/mod.ts';
 import { RapidError } from '../errors/mod.ts';
-import type { RapidContextState } from '../types/mod.ts';
+import type {
+  RapidContext,
+  RapidContextState,
+  RapidFinishHook,
+  RapidFinishInfo,
+} from '../types/mod.ts';
 import { Transport } from './Transport.ts';
 import { HTTPTransport } from './HTTPTransport.ts';
 
@@ -646,6 +651,7 @@ describe('rapid Transport — app.onFinish', () => {
     const app = await boot();
     const lines = captureLog(app);
     app.onFinish(({ ctx }) => {
+      // @ts-expect-error -- the reply is read-only
       ctx.response = { status: 500, content: 'changed' };
     });
     app.get('/ok', () => ({ content: 'kept' }));
@@ -654,12 +660,72 @@ describe('rapid Transport — app.onFinish', () => {
     asserts.assertEquals(called, { ok: true, content: 'kept' });
     const again = await boot();
     again.onFinish(({ ctx }) => {
+      // @ts-expect-error -- the reply is read-only
       ctx.response = { status: 500, content: 'changed' };
     });
     again.get('/ok', () => ({ content: 'kept' }));
     const res = await again.fetch(new Request('http://app/ok'));
     asserts.assertEquals([res.status, await res.text()], [200, 'kept']);
     asserts.assertEquals(lines.filter((l) => l.level === 'error').length, 1);
+  });
+
+  it('gives the reply as read-only, in a context that helpers still accept', async () => {
+    type Reply = NonNullable<RapidFinishInfo['ctx']['response']>;
+    /** The reply when its content is an object with keys. */
+    type Keyed = Exclude<
+      Reply['content'],
+      | string
+      | readonly unknown[]
+      | Uint8Array
+      | ReadableStream<Uint8Array>
+      | AsyncIterable<Uint8Array | string>
+    >;
+    // Compiled, never run. One edit each: an assignment narrows the reply for
+    // the lines after it. The reads show that a refusal is about the edit.
+    const _refused: RapidFinishHook[] = [
+      ({ ctx }) => {
+        // @ts-expect-error -- read-only
+        ctx.response = null;
+      },
+      ({ ctx }) => {
+        void ctx.response!.status;
+        // @ts-expect-error -- read-only
+        ctx.response!.status = 500;
+      },
+      ({ ctx }) => {
+        void ctx.response!.paging!.total;
+        // @ts-expect-error -- read-only
+        ctx.response!.paging!.total = 0;
+      },
+      ({ ctx }) => {
+        const headers = ctx.response!.headers;
+        if (headers === undefined || headers instanceof Headers) return;
+        void headers['x-a'];
+        // @ts-expect-error -- read-only
+        headers['x-a'] = 'b';
+      },
+      ({ ctx }) => {
+        const content = ctx.response!.content as Keyed;
+        void content['secret'];
+        // @ts-expect-error -- read-only
+        content['secret'] = 'edited';
+      },
+      ({ ctx }) => {
+        const content = ctx.response!.content as Keyed;
+        // @ts-expect-error -- read-only
+        delete content['secret'];
+      },
+    ];
+    const app = await boot();
+    const seen: unknown[] = [];
+    const helper = (ctx: RapidContext) => seen.push(ctx.action);
+    app.onFinish(({ ctx }) => {
+      helper(ctx);
+      if (ctx.type === 'HTTP') seen.push(ctx.matched, ctx.response?.content);
+    });
+    app.get('/ok', () => ({ content: 'fine' }));
+    await app.fetch(new Request('http://app/ok'));
+    asserts.assertEquals(seen, ['GET /ok', true, 'fine']);
   });
 
   it('reports the outcome of a socket command, a reply that could not be sent included', async () => {

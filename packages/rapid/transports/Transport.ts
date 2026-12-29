@@ -15,6 +15,7 @@ import type {
   RapidContext,
   RapidContextResponse,
   RapidContextState,
+  RapidFinishContext,
   RapidFinishInfo,
 } from '../types/mod.ts';
 
@@ -460,7 +461,7 @@ export abstract class Transport<
     const hooks = this._app._finishHooks;
     if (hooks.length === 0) return this.__access(ctx, started, status, thrown);
     const info: RapidFinishInfo<S> = {
-      ctx: ctx as unknown as RapidContext<S>,
+      ctx: ctx as unknown as RapidFinishContext<S>,
       status,
       durationMs: performance.now() - started,
       error: ctx._failure,

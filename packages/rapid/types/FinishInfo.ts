@@ -5,13 +5,17 @@
  */
 
 import type { RapidError } from '../errors/mod.ts';
-import type { RapidContext } from './Context.ts';
 import type { RapidContextState } from './context/State.ts';
+import type { RapidFinishContext } from './FinishContext.ts';
 
 /** How one HTTP request or socket command ended. */
 export type RapidFinishInfo<S extends RapidContextState = RapidContextState> = {
-  /** The invocation's context. Its reply is final: setting one throws. */
-  readonly ctx: RapidContext<S>;
+  /**
+   * The invocation's context, its reply read-only: the compiler refuses an
+   * edit, and setting one throws. The reply is not a copy, see
+   * {@link RapidFinishReply}.
+   */
+  readonly ctx: RapidFinishContext<S>;
   /** The status that was sent; on a socket, the outcome of the command. */
   readonly status: number;
   /**

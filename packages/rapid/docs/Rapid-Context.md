@@ -302,10 +302,16 @@ app.onFinish(({ ctx, status, durationMs, error }) => {
   the 4xx or 5xx itself.
 
 Hooks start in the order they were registered, in the request's ambient scope.
-The reply is final: setting one throws. `ctx.response.content` is the object
-being sent, so read it and do not edit it: on a socket an edit reaches the
-client. A throw or a rejection is logged at `error`. Synchronous work runs
-before the reply leaves, so keep it short.
+A throw or a rejection is logged at `error`. Synchronous work runs before the
+reply leaves, so keep it short.
+
+**The reply is read-only in a hook.** The compiler refuses an edit to
+`ctx.response`, and setting one throws. There is no copy: on a socket the
+content is the object that is about to be sent, so code that casts the type
+away does change what the client gets. The type covers the reply's own keys,
+and those of a plain `content`, `paging` and `headers`. Nested values are
+`unknown`, and a `Headers` object keeps its methods. `ctx` still goes to any
+helper that takes a `RapidContext`.
 
 The reply does not wait for a promise a hook returns, but the work is not
 dropped, so **return the promise** instead of starting it and walking away:

@@ -676,8 +676,9 @@ may replace the envelope (sync or async, one per app).
   404 or a thrown error becomes a reply and reads 200. Several hooks run in
   order, and a failing one is logged. RETURN the promise of async work: the
   reply does not wait for it, but \`app.stop()\` and a Worker's \`waitUntil\`
-  do. An unmatched URL has \`ctx.matched === false\` and its raw path as
-  \`ctx.action\`: group those.
+  do. \`ctx.response\` is read-only there; never cast that away, a socket
+  sends that very object. An unmatched URL has \`ctx.matched === false\` and
+  its raw path as \`ctx.action\`: group those.
 
 ## Endpoints (\`@tundralibs/rapid/endpoints\`)
 
