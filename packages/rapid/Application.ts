@@ -108,6 +108,7 @@ import type {
   RapidContextState,
   RapidErrorHandler,
   RapidErrorMapper,
+  RapidFinishHook,
   RapidHTTPHandler,
   RapidHTTPMiddleware,
   RapidMiddleware,
@@ -435,6 +436,10 @@ export class Application<S extends RapidContextState = RapidContextState>
   /** The app's one error mapper (see {@link mapError}). */
   private __mapError?: RapidErrorMapper<S>;
   private readonly __stopHooks: (() => void | Promise<void>)[] = [];
+  /** The {@link onFinish} hooks, in order — run by the transports. */
+  public readonly _finishHooks: RapidFinishHook<S>[] = [];
+  /** What {@link onFinish} hooks left running — {@link stop} waits for it. */
+  private readonly __finishWork: Set<Promise<void>> = new Set();
   /** `server.static` normalized to ordered mounts (empty = none). */
   private __staticMounts: readonly StaticMount[] = [];
   /** `server.api`, normalised at construction; `undefined` = no api surface. */
@@ -1789,6 +1794,51 @@ export class Application<S extends RapidContextState = RapidContextState>
     );
   }
 
+  /**
+   * Keep what an {@link onFinish} hook left running from being cut off:
+   * {@link stop} waits for it, and so does the host whose `waitUntil` came
+   * with the request. `work` must not reject. @internal
+   */
+  public _keepFinishWork(
+    work: Promise<void>,
+    waitUntil: RapidApplicationFetchInfo['waitUntil'],
+  ): void {
+    // Work a Worker cancels never settles, and would stay in the set.
+    if (!isWorkers) {
+      const kept = work.then(() => {
+        this.__finishWork.delete(kept);
+      });
+      this.__finishWork.add(kept);
+    }
+    if (waitUntil !== undefined) waitUntil(work);
+    else this.__warnNoWaitUntil('app.onFinish work');
+  }
+
+  /** Wait up to `ms` for the {@link onFinish} work still running. */
+  private async __settleFinishWork(ms: number): Promise<void> {
+    const work = this.__finishWork;
+    if (work.size === 0) return;
+    let expired = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const window = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        expired = true;
+        resolve();
+      }, Math.max(0, ms));
+    });
+    // Again while a request that is still open adds to it.
+    while (work.size > 0 && !expired) {
+      await Promise.race([Promise.all(work), window]);
+    }
+    clearTimeout(timer);
+    if (work.size === 0) return;
+    this.log.warn(
+      'stop() went on without app.onFinish work that was still running after shutdownTimeout',
+      { pending: work.size },
+    );
+    work.clear(); // a later stop() does not wait for it again
+  }
+
   /** Run the {@link onStop} hooks, last registered first; once. */
   private async __runStopHooks(): Promise<void> {
     const hooks = this.__stopHooks.splice(0).reverse();
@@ -1901,8 +1951,37 @@ export class Application<S extends RapidContextState = RapidContextState>
   }
 
   /**
-   * Run `hook` when the app stops: after every transport has drained, last
-   * registered first, awaited by {@link stop}. A hook that throws does not
+   * Run `hook` at the end of every HTTP request and socket command, with the
+   * status that was sent, the time it took and the error, if any: where to
+   * record latency and error rates. A middleware cannot: it unwinds before a
+   * thrown error or an unmatched URL becomes a reply, and still sees a 200.
+   *
+   * The hook sees the reply as read-only: the compiler refuses an edit, and
+   * setting one throws. It is not a copy, see {@link RapidFinishReply}.
+   *
+   * Hooks start in the order they were registered. The reply does not wait
+   * for a returned promise; {@link stop} does, and so does the host whose
+   * `waitUntil` {@link fetch} got. A throw or a rejection is logged. See
+   * {@link RapidFinishHook}.
+   *
+   * @example
+   * ```ts ignore
+   * app.onFinish(({ ctx, status, durationMs }) => {
+   *   stats.record(ctx.action, status, durationMs);
+   * });
+   * ```
+   * @throws {RapidError} RAPID_CONFIG after the app started.
+   */
+  public onFinish(hook: RapidFinishHook<S>): this {
+    this.__assertRegistrable('app.onFinish()');
+    this._finishHooks.push(hook);
+    return this;
+  }
+
+  /**
+   * Run `hook` when the app stops: after every transport has drained and the
+   * {@link onFinish} work has ended, last registered first, awaited by
+   * {@link stop}. A hook that throws does not
    * stop the others; `stop()` rejects with the first error. An app
    * that ran hooks cannot be started again.
    */
@@ -2567,7 +2646,11 @@ export class Application<S extends RapidContextState = RapidContextState>
       });
     }
     const http = this.__http ?? this.__prepareFetch();
-    const response = http.handle(request, info?.remoteAddress ?? null);
+    const response = http.handle(
+      request,
+      info?.remoteAddress ?? null,
+      info?.waitUntil,
+    );
     if (this.__exporter !== undefined) {
       this.__flushSpans(response, info?.waitUntil);
     }
@@ -2582,15 +2665,7 @@ export class Application<S extends RapidContextState = RapidContextState>
     response: Response | Promise<Response>,
     waitUntil: RapidApplicationFetchInfo['waitUntil'],
   ): void {
-    if (waitUntil === undefined) {
-      if (isWorkers && !this.__warnedNoWaitUntil) {
-        this.__warnedNoWaitUntil = true;
-        this.log.warn(
-          'spans can be lost: app.fetch() got no waitUntil, so the tracer exporter cannot flush after the response — pass { waitUntil: ctx.waitUntil.bind(ctx) }',
-        );
-      }
-      return;
-    }
+    if (waitUntil === undefined) return this.__warnNoWaitUntil('spans');
     waitUntil((async () => {
       try {
         await response;
@@ -2601,6 +2676,15 @@ export class Application<S extends RapidContextState = RapidContextState>
         // failed export must not fail the host's background work.
       }
     })());
+  }
+
+  /** On Workers, warn once that `what` is cut off for want of a `waitUntil`. */
+  private __warnNoWaitUntil(what: string): void {
+    if (!isWorkers || this.__warnedNoWaitUntil) return;
+    this.__warnedNoWaitUntil = true;
+    this.log.warn(
+      `${what} can be lost: app.fetch() got no waitUntil, so a Worker may end it with the response — pass { waitUntil: ctx.waitUntil.bind(ctx) }`,
+    );
   }
 
   /**
@@ -2721,7 +2805,8 @@ export class Application<S extends RapidContextState = RapidContextState>
    * Stop the server. `shutdownTimeout` is the graceful-drain window:
    * the HTTP server drains in-flight requests for up to that long, then
    * force-closes the rest on Bun and Node. Deno has no force-close: a
-   * handler still running then carries on beside the hooks. The
+   * handler still running then carries on beside the hooks. What is left of
+   * the window goes to the {@link onFinish} work still running. The
    * {@link onStop} hooks then have a `shutdownTimeout` of their own, shared
    * by all of them. A nuclear process-exit backstop is armed for each of the
    * two — `shutdownTimeout` plus a 10% grace, unref'd so it cannot hold the
@@ -2769,12 +2854,14 @@ export class Application<S extends RapidContextState = RapidContextState>
   /** The single-flight body of {@link stop}; `boot` is the start() in flight. */
   private async __stop(boot?: Promise<this>): Promise<this> {
     if (boot !== undefined) await boot.catch(() => {});
+    const drainMs = this.option('shutdownTimeout')! * 1000; // configured in seconds
     for (const detach of this.__signalDetach.splice(0)) detach();
     // `__stopped` is set when teardown COMPLETES, on both paths below — not
     // at entry: during the drain the app must keep answering (ready()
     // reports 503 there), and only a request after the drain is served
     // by a torn-down app.
     if (!this.__started) {
+      await this.__settleFinishWork(drainMs);
       // The upload temp dir is created at CONSTRUCTION, not start() — an
       // instance that never started still owns one (e.g. a validation
       // probe in tests). Idempotent: a second stop() finds nothing.
@@ -2790,10 +2877,9 @@ export class Application<S extends RapidContextState = RapidContextState>
       }
       return this;
     }
-    // The graceful-drain window handed to the HTTP transport; the nuclear
-    // exit is armed a 10% grace beyond it so the drain's force-close settles
-    // first, and the exit only fires when teardown is genuinely wedged.
-    const drainMs = this.option('shutdownTimeout')! * 1000; // configured in seconds
+    // `drainMs` is the graceful-drain window handed to the HTTP transport; the
+    // nuclear exit is armed a 10% grace beyond it so the drain's force-close
+    // settles first, and the exit only fires when teardown is genuinely wedged.
     // Nuclear exit via compat (never a raw runtime global — golden rule);
     // unref'd so it can't itself keep the process alive when teardown wins.
     const armExit = () => {
@@ -2809,11 +2895,14 @@ export class Application<S extends RapidContextState = RapidContextState>
       // A failed drain must not skip the hooks: the first failure
       // resurfaces after everything below has run.
       const failures: unknown[] = [];
+      const began = performance.now();
       try {
         await http?.stop(drainMs);
       } catch (error) {
         failures.push(error);
       }
+      // Before the hooks: they close what this work may be writing to.
+      await this.__settleFinishWork(drainMs - (performance.now() - began));
       // The owned upload dir goes only AFTER the drain — a request
       // mid-multipart-parse is still writing temp files into it, and
       // removing it first would 500 the very requests the drain exists

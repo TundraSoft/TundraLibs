@@ -2146,6 +2146,160 @@ console.log(JSON.stringify({
     });
   });
 
+  describe('rapid.Application app.onFinish work', () => {
+    const boot = async (shutdownTimeout = 5) => {
+      const app = await Application.initialize({
+        name: 'finish-work',
+        server: { port: 0, hostname: '127.0.0.1' },
+        logger: { handlers: [] },
+        shutdownTimeout,
+      });
+      const lines: string[] = [];
+      app.log.warn = app.log.error = (message, meta) => {
+        lines.push(`${message} ${JSON.stringify(meta)}`);
+      };
+      return { app, lines };
+    };
+    const later = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+    it('is handed to waitUntil, one promise per hook that returned one, without holding the reply', async () => {
+      const { app } = await boot();
+      let finish = () => {};
+      const gate = new Promise<void>((resolve) => finish = resolve);
+      let stored = false;
+      app.onFinish(() => {})
+        .onFinish(async () => {
+          await gate;
+          stored = true;
+        })
+        .onFinish(() => Promise.reject(new Error('down')));
+      app.get('/hi', () => ({ content: 'hi' }));
+      const handed: Promise<unknown>[] = [];
+      const reply = app.fetch(new Request('http://app/hi'), {
+        waitUntil: (promise) => handed.push(promise),
+      });
+      asserts.assert(reply instanceof Response, 'the reply waited for a hook');
+      asserts.assertEquals(handed.length, 2);
+      finish();
+      await Promise.all(handed);
+      asserts.assertEquals(stored, true);
+      await app.stop();
+    });
+
+    it('a waitUntil that throws does not cost the reply', async () => {
+      const { app, lines } = await boot();
+      app.onFinish(() => Promise.resolve());
+      app.get('/hi', () => ({ content: 'hi' }));
+      const reply = await app.fetch(new Request('http://app/hi'), {
+        waitUntil: () => {
+          throw new TypeError('Illegal invocation');
+        },
+      });
+      asserts.assertEquals(await reply.text(), 'hi');
+      asserts.assertEquals(
+        lines.filter((line) => line.includes('Illegal invocation')).length,
+        1,
+      );
+      await app.stop();
+    });
+
+    it('finishes before the onStop hooks run, whether the app listened or was served through fetch()', async () => {
+      for (const listens of [true, false]) {
+        const { app } = await boot();
+        const order: string[] = [];
+        let entered = () => {};
+        const inHandler = new Promise<void>((resolve) => entered = resolve);
+        app.onFinish(async ({ ctx }) => {
+          await later(60);
+          order.push(ctx.action);
+        });
+        app.onStop(() => {
+          order.push('stop');
+        });
+        app.get('/done', () => ({ content: 'x' }));
+        app.get('/open', async () => {
+          entered();
+          await later(60);
+          return { content: 'x' };
+        });
+        if (listens) await app.start();
+        const ask = (path: string) =>
+          listens
+            ? fetch(`http://127.0.0.1:${app.port}${path}`)
+            : app.fetch(new Request(`http://app${path}`));
+        const replies = [await ask('/done')];
+        // Only a listener knows which requests are still open.
+        const open = listens ? ask('/open') : undefined;
+        if (open !== undefined) await inHandler;
+        await app.stop();
+        if (open !== undefined) replies.push(await open);
+        for (const reply of replies) await reply.text();
+        asserts.assertEquals(order, [
+          'GET /done',
+          ...(listens ? ['GET /open'] : []),
+          'stop',
+        ]);
+      }
+    });
+
+    it('that never settles is given up when the shutdownTimeout window ends', async () => {
+      for (const listens of [true, false]) {
+        const { app, lines } = await boot(1);
+        let stopped = false;
+        app.onFinish(() => new Promise(() => {}));
+        app.onStop(() => {
+          stopped = true;
+        });
+        app.get('/hi', () => ({ content: 'hi' }));
+        if (listens) await app.start();
+        await (await app.fetch(new Request('http://app/hi'))).text();
+        const began = performance.now();
+        await app.stop();
+        const took = performance.now() - began;
+        asserts.assert(took >= 900 && took < 2500, `stop() took ${took}ms`);
+        asserts.assertEquals(stopped, true);
+        asserts.assertEquals(
+          lines.filter((line) => line.includes('app.onFinish')).length,
+          1,
+        );
+      }
+    });
+
+    it({
+      name: 'is warned about once on Workers when fetch() got no waitUntil',
+      bun: false,
+      node: false,
+      fn: async () => {
+        const result = await onWorkers(`
+const lines = [];
+const boot = async (hook) => {
+  const app = await Application.initialize({
+    name: 'w',
+    logger: { handlers: [] },
+    server: { requireResponse: false },
+  });
+  app.log.warn = (message) => lines.push(message);
+  app.onFinish(hook);
+  app.get('/', () => ({ content: 'x' }));
+  return app;
+};
+const ask = (app, info) => app.fetch(new Request('http://app/'), info);
+await ask(await boot(() => {}));
+await ask(await boot(async () => {}), { waitUntil() {} });
+const quiet = lines.length;
+const app = await boot(async () => {});
+await ask(app);
+await ask(app);
+console.log(JSON.stringify({ quiet, lines }));
+`);
+        asserts.assertEquals(result.quiet, 0);
+        asserts.assertEquals(result.lines.length, 1);
+        asserts.assertStringIncludes(result.lines[0], 'app.onFinish');
+        asserts.assertStringIncludes(result.lines[0], 'waitUntil');
+      },
+    });
+  });
+
   describe('rapid.Application.fetch', () => {
     it('serves routes, middleware and 404s from a Request — no port, no start()', async () => {
       const app = await make('fetch-basic');

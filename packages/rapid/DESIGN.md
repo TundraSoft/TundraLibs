@@ -120,7 +120,11 @@ One spine, `Transport._invoke`, shared by both transports:
    of no return), stamps the request id, echo headers and `x-response-time`;
    SOCKET returns the frame envelope.
 8. **Access line** written after finalize (`logger.access`), so it reports
-   the status actually sent.
+   the status actually sent, then the `app.onFinish` hooks with the same
+   status. A hook gets the reply read-only: by type, and setting one throws.
+   There is no copy, and rpc encodes a socket frame after the hooks ran, so
+   code that casts the type away changes that frame. The reply never waits
+   for a hook; `stop()` and the host's `waitUntil` do.
 
 What is **core, not middleware**, and why: the correlation id, response-time
 header and access log (every deployment wants them and they must be present

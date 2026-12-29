@@ -252,7 +252,8 @@ body-inspecting middleware: `etag` skips them, `compress` pipes them.
 | `app.use(...middleware)`                                                                                              | Universal middleware, in order.                                                                                                                                             |
 | `app.mapError(mapper)`                                                                                                | [Turns your own errors into rapid's](./Rapid-Errors.md#your-own-error-classes), for every action; once, before start.                                                       |
 | `app.onError(handler)`                                                                                                | One hook, sync or async, that may replace an error envelope.                                                                                                                |
-| `app.onStop(hook)`                                                                                                    | Awaited by `app.stop()` after the transports drain, last registered first.                                                                                                  |
+| `app.onFinish(hook)`                                                                                                  | [Runs after every request and socket command](#when-a-request-has-finished), with the status that was sent; before start.                                                   |
+| `app.onStop(hook)`                                                                                                    | Awaited by `app.stop()` after the transports drain and `app.onFinish` work ends, last registered first.                                                                     |
 | `app.start()` · `app.stop()` · `app.fetch(request, info?)`                                                            | Listen; drain and stop (`shutdownTimeout` seconds); serve one request with no listener. `info` takes `remoteAddress` and a Worker's `waitUntil`.                            |
 | `await app.websocket()`                                                                                               | The socket handler for your own compat `WebServer`, beside `app.fetch()`; call it after registering.                                                                        |
 | `app.address` · `app.port` · `app.running`                                                                            | Listener facts after `start()`.                                                                                                                                             |
@@ -264,9 +265,66 @@ body-inspecting middleware: `etag` skips them, `compress` pipes them.
 | `Application.requestIdGenerator`                                                                                      | Process-wide id factory; set once at startup.                                                                                                                               |
 
 Registration closes at `start()` or the first `fetch()` for routes,
-`app.use()` and `app.pubsub()`; `socket()` closes at `start()`
+`app.use()`, `app.onFinish()` and `app.pubsub()`; `socket()` closes at `start()`
 and at `app.websocket()`. Registering after that throws
 `RAPID_CONFIG` naming the call.
+
+### When a request has finished
+
+`app.onFinish(hook)` is the place to record latency and error rates. It runs
+once per HTTP request and once per call of an `app.socket()` command, when the
+reply is final: a refusal by `preAuth` or the auth binding, an
+unmatched URL, a thrown error and a reply that could not be sent all arrive
+with the status the client gets. A middleware's `finally` runs before that and
+still reads 200.
+
+```ts
+import { Application } from '@tundralibs/rapid';
+
+const app = await Application.initialize({ name: 'api' });
+const slowest = new Map<string, number>();
+
+app.onFinish(({ ctx, status, durationMs, error }) => {
+  // The action of an unmatched URL is its path: a scanner makes one per probe.
+  const unmatched = ctx.type === 'HTTP' && !ctx.matched;
+  const action = unmatched ? 'unmatched' : ctx.action;
+  if (status >= 500) console.error(action, error?.code);
+  slowest.set(action, Math.max(slowest.get(action) ?? 0, durationMs));
+});
+```
+
+- **`status`** is what was sent, after `app.onError`. On a socket it is the
+  outcome of the command.
+- **`durationMs`** runs from arrival until the reply was ready, with
+  fractions. A stream or a file is still being sent then.
+- **`error`** is the `RapidError` the request was answered for, also when
+  `app.onError` replaced the reply. It is `undefined` when a handler returned
+  the 4xx or 5xx itself.
+
+Hooks start in the order they were registered, in the request's ambient scope.
+A throw or a rejection is logged at `error`. Synchronous work runs before the
+reply leaves, so keep it short.
+
+**The reply is read-only in a hook.** The compiler refuses an edit to
+`ctx.response`, and setting one throws. There is no copy: on a socket the
+content is the object that is about to be sent, so code that casts the type
+away does change what the client gets. The type covers the reply's own keys,
+and those of a plain `content`, `paging` and `headers`. Nested values are
+`unknown`, and a `Headers` object keeps its methods. `ctx` still goes to any
+helper that takes a `RapidContext`.
+
+The reply does not wait for a promise a hook returns, but the work is not
+dropped, so **return the promise** instead of starting it and walking away:
+
+- `app.stop()` waits for it before the `app.onStop` hooks close anything, for
+  as long as `shutdownTimeout` has left after the drain. Work still running
+  then is given up with a warning.
+  A socket command that is still running when the app stops is not drained, so
+  neither is its hook.
+- `app.fetch(request, { waitUntil })` hands it to the host, one promise per
+  hook that returned one. A Worker cancels what is still running after the
+  response unless it was handed over; rapid warns once when `waitUntil` is
+  missing.
 
 ### Channels across replicas, and your own server
 

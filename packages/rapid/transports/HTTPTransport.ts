@@ -47,6 +47,7 @@ import {
   responseFor,
 } from '../utils/routeResponse.ts';
 import type {
+  RapidApplicationFetchInfo,
   RapidApplicationServerOptions,
   RapidApplicationSocketData,
   RapidChannelOptions,
@@ -125,6 +126,14 @@ type ComposedSocketChain<S extends RapidContextState> = (
   ctx: SOCKETContext<S>,
   next: () => void | Promise<void>,
 ) => void | Promise<void>;
+
+/** What a socket command's frame answers, and the paging window it was asked for. */
+type FrameReply = {
+  status: StatusCode;
+  content: unknown;
+  paging?: RapidContextResponse['paging'];
+  window?: { page: number; size: number };
+};
 
 /** Per-connection websocket data — see {@link RapidApplicationSocketData}. */
 type SocketData = RapidApplicationSocketData;
@@ -447,7 +456,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
           payload: c.payload,
           frameId: c.id,
         });
-        await this._invoke<SOCKETContext<S>>(
+        const outcome = await this._invoke<SOCKETContext<S>, FrameReply>(
           ctx,
           chain,
           async () => {
@@ -462,60 +471,8 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
           },
           undefined,
           undefined,
-          // rpc drops a frame it cannot encode and the client waits out its
-          // timeout; checked here so the access line reports the 500.
-          () => {
-            if (ctx.responded) return;
-            try {
-              JSON.stringify(ctx.response?.content);
-            } catch (error) {
-              const code = 'RAPID_RESPONSE_INVALID';
-              this._app.meter?.error(code, ctx.type);
-              this._app.log.error('socket reply cannot be serialised', {
-                requestId: ctx.requestId,
-                command: entry.command,
-                code,
-                error: error instanceof Error ? error.message : String(error),
-              });
-              ctx.response = {
-                status: 500,
-                content: {
-                  code,
-                  message: 'Internal server error',
-                  requestId: ctx.requestId,
-                },
-              };
-            }
-          },
+          () => this.__finalizeFrame(ctx),
         );
-        let outcome: {
-          status: StatusCode;
-          content: unknown;
-          paging?: RapidContextResponse['paging'];
-        };
-        // The request window for the frame's paging meta — resolved INSIDE
-        // the guarded block, because ctx.args validates the frame payload
-        // on first read and a short-circuiting middleware may have left
-        // that unvalidated; a throw here must become the same envelope.
-        let window: { page: number; size: number } | undefined;
-        try {
-          outcome = ctx.respond();
-          if (outcome.paging !== undefined) window = ctx.args.paging;
-        } catch (error) {
-          // Parity with HTTP __finalize: an early
-          // respond() (a middleware breaking the contract) becomes a
-          // uniform disclosure envelope, never a raw throw into rpc.
-          const err = RapidError.from(error);
-          this._app.log.error('socket finalization failed', {
-            requestId: ctx.requestId,
-            command: entry.command,
-            code: err.code,
-          });
-          outcome = {
-            status: err.status,
-            content: { code: err.code, message: 'Internal server error' },
-          };
-        }
         if (outcome.status >= 400) {
           // Ride rpc's error envelope. A FRAMEWORK failure carries its
           // own code/message; a HANDLER-authored one (a 422 with field
@@ -532,6 +489,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
         // has no equivalent of. Page and size fall back to the resolved
         // request window exactly as the HTTP side does, so a
         // multi-transport handler reports the same thing either way.
+        const { window } = outcome;
         if (outcome.paging !== undefined && window !== undefined) {
           c.meta = {
             paging: {
@@ -554,6 +512,62 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     }
     this.__rpc = rpc;
     return rpc.handlers();
+  }
+
+  /** The reply a command's frame carries; from here on setting one throws. */
+  private __finalizeFrame(ctx: SOCKETContext<S>): FrameReply {
+    if (!ctx.responded) {
+      // rpc drops a frame it cannot encode and the client waits out its
+      // timeout; checked here so the access line reports the 500.
+      try {
+        JSON.stringify(ctx.response?.content);
+      } catch (error) {
+        const code = 'RAPID_RESPONSE_INVALID';
+        const message = 'socket reply cannot be serialised';
+        const cause = error instanceof Error ? error : new Error(String(error));
+        ctx._failure = new RapidError(code, { message, cause });
+        this._app.meter?.error(code, ctx.type);
+        this._app.log.error(message, {
+          requestId: ctx.requestId,
+          command: ctx.command,
+          code,
+          error: cause.message,
+        });
+        ctx.response = {
+          status: 500,
+          content: {
+            code,
+            message: 'Internal server error',
+            requestId: ctx.requestId,
+          },
+        };
+      }
+    }
+    try {
+      const outcome: FrameReply = ctx.respond();
+      // The request window for the frame's paging meta — resolved INSIDE
+      // the guarded block, because ctx.args validates the frame payload
+      // on first read and a short-circuiting middleware may have left
+      // that unvalidated; a throw here must become the same envelope.
+      return outcome.paging === undefined
+        ? outcome
+        : { ...outcome, window: ctx.args.paging };
+    } catch (error) {
+      // Parity with HTTP __finalize: an early
+      // respond() (a middleware breaking the contract) becomes a
+      // uniform disclosure envelope, never a raw throw into rpc.
+      const err = RapidError.from(error);
+      ctx._failure = err;
+      this._app.log.error('socket finalization failed', {
+        requestId: ctx.requestId,
+        command: ctx.command,
+        code: err.code,
+      });
+      return {
+        status: err.status,
+        content: { code: err.code, message: 'Internal server error' },
+      };
+    }
   }
 
   /**
@@ -640,6 +654,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
   public handle(
     request: Request,
     remoteAddress: string | null,
+    waitUntil?: RapidApplicationFetchInfo['waitUntil'],
   ): Response | Promise<Response> {
     if (!this.__prepared) {
       throw new RapidError('RAPID_CONFIG', {
@@ -748,6 +763,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
       // The transport knows WHERE to look; the app owns the POLICY.
       requestId: this._app.newRequestId(request.headers.get(requestIdHeader)),
     });
+    ctx._waitUntil = waitUntil;
 
     // Correlation echo at cycle START — every response carries it,
     // including 404s and errors (framework-owned, no middleware needed).
@@ -1273,6 +1289,7 @@ export class HTTPTransport<S extends RapidContextState = RapidContextState>
     started: number,
   ): Response {
     const err = RapidError.from(error);
+    ctx._failure = err;
     this._app.log.error('response finalization failed', {
       requestId: ctx.requestId,
       code: err.code,
