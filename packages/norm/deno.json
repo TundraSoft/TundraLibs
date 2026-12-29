@@ -23,7 +23,8 @@
   "imports": {},
   "publish": {
     "exclude": [
-      "cli/designer/client/"
+      "cli/designer/client/",
+      "docs/images/"
     ]
   }
 }

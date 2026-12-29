@@ -7,6 +7,7 @@
  */
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
+import { assertExpressions } from '@tundralibs/oql/asserts';
 import {
   makeTempDir,
   pathExists,
@@ -208,6 +209,9 @@ describe('startDesigner', () => {
       asserts.assertEquals(body.literalDefaults.bigint, { form: 'bigint' });
       asserts.assertEquals(body.literalDefaults.number.form, 'value');
       asserts.assertEquals(body.literalDefaults.binary, null);
+      for (const name of body.expressions) {
+        assertExpressions({ $$_expression: name });
+      }
     });
   });
 

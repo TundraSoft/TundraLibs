@@ -195,6 +195,8 @@ deno run -A jsr:@tundralibs/norm/cli design ./norm.design.json
 deno run -A jsr:@tundralibs/norm/cli generate ./norm.design.json --out ./models
 ```
 
+![The designer: schemas, tables and columns on the left, the diagram, and the columns of the selected table](https://raw.githubusercontent.com/TundraSoft/TundraLibs/main/packages/norm/docs/images/designer.png)
+
 `norm design` binds to `127.0.0.1` with a per-launch token (a local development
 aid, not for deployment). It checks every change with norm's real schema
 builders and lists the problems, and it can save a design that still has some.

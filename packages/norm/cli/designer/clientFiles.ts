@@ -105,7 +105,7 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
 
 .nd-body {
   display: grid;
-  grid-template-columns: 13.5rem minmax(0, 1fr);
+  grid-template-columns: 17rem minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -166,27 +166,11 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   padding: var(--space-2);
 }
 
-.nd-group ul,
 .nd-problems,
 .nd-refused ul {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.nd-group__title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: var(--space-3) var(--space-2) var(--space-1);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-normal);
-  letter-spacing: normal;
-}
-
-.nd-group:first-child .nd-group__title {
-  margin-top: var(--space-1);
 }
 
 .nd-swatch {
@@ -196,69 +180,160 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   background: var(--nd-tint);
 }
 
-.nd-entity {
+/* The tree: schemas, tables, columns. */
+.nd-tree-head {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  min-height: calc(var(--control-height-sm) - var(--border-width));
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--color-text);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  text-align: start;
-  cursor: pointer;
+  justify-content: space-between;
+  padding: 0 var(--space-2) 0 var(--space-4);
 }
 
-.nd-entity:hover {
+.nd-tree-head__title {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-normal);
+}
+
+.nd-new-schema:not([hidden]) {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3) var(--space-3);
+}
+
+.nd-new-schema :is(.form-field__help, .form-field__error) {
+  margin: 0;
+}
+
+.nd-new-schema__end {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+.nd-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: calc(var(--control-height-sm) - var(--space-1));
+  padding-inline: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  user-select: none;
+}
+
+.nd-row:hover {
   background: var(--color-hover, var(--color-surface-sunken));
 }
 
-.nd-entity:focus-visible {
+.nd-row:focus-visible {
+  outline: var(--ring-width) solid var(--ring-color);
   outline-offset: var(--ring-offset-inset);
 }
 
-.nd-entity[aria-current="true"] {
+.nd-row--schema {
+  padding-inline-end: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.nd-row--schema:not(:first-child) {
+  margin-top: var(--space-2);
+}
+
+.nd-row--schema .nd-swatch {
+  flex-shrink: 0;
+  margin-inline-end: var(--space-1);
+}
+
+.nd-row--entity {
+  padding-inline-start: var(--space-3);
+}
+
+.nd-row--column {
+  min-height: 1.5rem;
+  padding-inline-start: calc(var(--space-3) + 1.5rem);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.nd-row[aria-selected="true"] {
   background: var(--color-surface-sunken);
+  color: var(--color-text);
   font-weight: var(--font-weight-semibold);
 }
 
-.nd-entity__name,
-.nd-entity__sub {
+.nd-row__fold {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-inline-start: calc(var(--space-1) * -1);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-subtle);
+}
+
+.nd-row__fold:hover {
+  color: var(--color-text);
+}
+
+.nd-row__fold svg {
+  transition: rotate var(--transition-fast);
+}
+
+.nd-row[aria-expanded="true"] .nd-row__fold svg {
+  rotate: 90deg;
+}
+
+.nd-row__name,
+.nd-row__sub,
+.nd-row__type {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.nd-entity__sub,
-.nd-entity__end {
+.nd-row__sub,
+.nd-row__end,
+.nd-row__type {
   color: var(--color-text-subtle);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-2xs);
   font-weight: var(--font-weight-normal);
 }
 
-.nd-entity__sub {
+.nd-row__sub {
   flex: 0 100 auto;
 }
 
-.nd-entity__end {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-  max-width: 55%;
+.nd-row__end,
+.nd-row__type {
   margin-inline-start: auto;
 }
 
-.nd-entity__end svg {
+/* The name comes first: the type gives way. */
+.nd-row--column .nd-row__name {
   flex-shrink: 0;
+  max-width: calc(100% - 1rem - var(--space-1));
 }
 
-.nd-entity__problem {
+.nd-row__type {
+  padding-inline-start: var(--space-2);
+  font-family: var(--font-family-mono);
+}
+
+.nd-row__key {
   display: inline-flex;
+  flex-shrink: 0;
+  width: 1rem;
+  color: var(--color-text-subtle);
+}
+
+.nd-row__problem {
+  display: inline-flex;
+  flex-shrink: 0;
   color: var(--color-danger);
 }
 
@@ -596,6 +671,17 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   pointer-events: none;
 }
 
+.dg-link__text {
+  fill: var(--color-text);
+  stroke: var(--color-surface);
+  stroke-width: 6;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  pointer-events: none;
+}
+
 /* One tint per database schema, from the kit's palette. */
 .nd-tint-0 {
   --nd-tint: var(--color-text-subtle);
@@ -667,7 +753,18 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   padding: var(--space-2) var(--space-3) var(--space-5);
   overflow-y: auto;
   scrollbar-gutter: stable;
-  scroll-padding-block: var(--space-6) calc(var(--space-8) + var(--space-2));
+  scroll-padding-block: var(--space-6);
+}
+
+/* The rows scroll in it, not the panel. */
+#panel-columns {
+  padding: 0;
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+#panel-columns > * {
+  height: 100%;
 }
 
 .nd-ins-panel:is(#panel-keys, #panel-settings) {
@@ -680,6 +777,19 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
 
 .nd-inspector .select {
   min-width: 0;
+}
+
+.nd-issue {
+  margin: var(--space-1) 0 0;
+}
+
+.nd-col__row + .nd-issue {
+  padding: 0 var(--space-2) var(--space-2) 2.25rem;
+}
+
+/* The kit's own ground is too faint to see on the inspector's. */
+.nd-inspector .switch__input:not(:checked) ~ .switch__track {
+  background: var(--color-border-control);
 }
 
 .nd-note,
@@ -891,6 +1001,29 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   padding: 1px var(--space-1);
 }
 
+.nd-cols__pane {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Its columns line up with the rows, whose scrollbar has room kept. */
+.nd-cols__top {
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  overflow-y: hidden;
+  scrollbar-gutter: stable;
+  border-bottom: var(--border-width) solid var(--color-border-subtle);
+}
+
+.nd-cols__scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-1) var(--space-3) var(--space-5);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scroll-padding-block: var(--space-2) var(--space-6);
+}
+
 .nd-cols__head {
   color: var(--color-text-subtle);
   font-size: var(--font-size-2xs);
@@ -923,6 +1056,18 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   margin-block: var(--space-1);
 }
 
+/* The column just chosen in the tree. */
+.nd-col.is-found > .nd-col__row {
+  border-radius: var(--radius-sm);
+  animation: nd-found 1.2s var(--ease-out, ease-out);
+}
+
+@keyframes nd-found {
+  from {
+    background: var(--color-warning-soft);
+  }
+}
+
 .nd-col__handle {
   display: inline-flex;
   align-items: center;
@@ -937,7 +1082,7 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
 }
 
 .nd-col:not(:hover) .nd-col__handle:not(:focus-visible, [aria-pressed="true"]) {
-  color: var(--color-border-strong);
+  color: var(--color-border-control);
 }
 
 .nd-col__name {
@@ -1007,7 +1152,7 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   display: none;
 }
 
-.nd-col__row .combobox__field:has([aria-invalid="true"]) {
+.nd-inspector .combobox__field:has([aria-invalid="true"]) {
   border-color: var(--color-danger);
 }
 
@@ -1015,7 +1160,7 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   width: 1.75rem;
   height: 1.5rem;
   padding: 0;
-  color: var(--color-border-control);
+  color: var(--color-text-subtle);
   font-family: var(--font-family-mono);
   font-size: var(--font-size-2xs);
   font-weight: var(--font-weight-bold);
@@ -1116,17 +1261,22 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
 }
 
 #cd-remove {
-  margin-inline-start: auto;
+  align-self: flex-end;
+  margin-block: calc(var(--space-2) * -1);
+  margin-inline-end: calc(var(--space-2) * -1);
   color: var(--color-danger);
 }
 
-/* In reach however long the table is. */
 .nd-addbar {
-  position: sticky;
-  bottom: calc(var(--space-5) * -1);
-  margin-top: var(--space-1);
-  padding: var(--space-2) var(--space-1) var(--space-3);
-  background: var(--color-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-1) var(--space-2);
+}
+
+.nd-addbar__count {
+  color: var(--color-text-subtle);
+  font-size: var(--font-size-xs);
 }
 
 /* --------------------------------------------------------------- chips */
@@ -1312,7 +1462,7 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
   }
 
   .nd-body {
-    grid-template-columns: 12rem minmax(0, 1fr);
+    grid-template-columns: 14rem minmax(0, 1fr);
   }
 
   /* Save itself still shows whether there is something to save. */
@@ -1354,8 +1504,13 @@ export const CLIENT_FILES: Readonly<Record<string, string>> = {
 @media (prefers-reduced-motion: reduce) {
   .dg-card,
   .dg-edge,
-  .nd-col__more svg {
+  .nd-col__more svg,
+  .nd-row__fold svg {
     transition: none;
+  }
+
+  .nd-col.is-found > .nd-col__row {
+    animation: none;
   }
 }
 `,
@@ -1409,10 +1564,10 @@ import {
   addEntity,
   addForeignKey,
   emptyDesign,
-  filterEntities,
   findEntity,
-  groupBySchema,
   isRenderable,
+  issueText,
+  keysOf,
   kindOf,
   mergeRegions,
   noRegions,
@@ -1424,6 +1579,8 @@ import {
   schemasOf,
   SECTIONS,
   tabOfIssue,
+  treeRows,
+  typeLabel,
 } from './model.js';
 
 const TOKEN_KEY = 'norm-design-token';
@@ -1445,6 +1602,10 @@ const state = {
   dirty: false,
   issues: [],
   selected: undefined,
+  /** The entities whose columns the sidebar shows, by key. */
+  opened: new Set(),
+  /** The schemas folded in the sidebar. */
+  closed: new Set(),
   view: 'diagram',
   /** \`closed\`, \`open\` beside the main view, or \`wide\` over it. */
   inspector: 'closed',
@@ -1514,7 +1675,7 @@ let showCard;
 /** The entity the inspector was last built for. */
 let inspected;
 
-const SCROLLED = '.nd-ins-panel, .nd-entities, .sheet__body';
+const SCROLLED = '.nd-ins-panel, .nd-cols__scroll, .nd-entities, .sheet__body';
 
 /** Show \`regions\` (from \`regionsFor\`); \`focus\`: \`{ id, select }\`. */
 function show(regions, focus) {
@@ -1539,9 +1700,10 @@ function flush() {
   inspected = state.selected;
   const scrolls = [...document.querySelectorAll(SCROLLED)].map((n) => [
     n,
-    other && n.classList.contains('nd-ins-panel') ? 0 : n.scrollTop,
+    other && n.closest('.nd-ins-panel') ? 0 : n.scrollTop,
   ]);
   if (r.sidebar) renderSidebar();
+  if (other) showInTree();
   if (r.diagram) renderDiagram();
   if (r.sections.length === SECTIONS.length) renderInspector(inspector);
   else {
@@ -1553,7 +1715,10 @@ function flush() {
   }
   patchRows(inspector);
   renderMarkers();
-  for (const [n, top] of scrolls) n.scrollTop = top;
+  for (const [n, top] of scrolls) {
+    // The one in a section that was rebuilt is another element now.
+    (n.isConnected ? n : $(n.id))?.scrollTo(0, top);
+  }
   if (state.view === 'json') fillJson();
   if (showCard !== undefined) diagram.show(showCard);
   showCard = undefined;
@@ -1625,73 +1790,203 @@ const errorsByEntity = () => {
 
 // ----------------------------------------------------------------- sidebar
 
+// A tree of schemas, tables and columns. Its rows are flat in the document
+// and carry their level; one of them at a time is in the tab order, and the
+// arrow keys go from row to row (wireSidebar).
+
+/** What each kind of row does when it is chosen. */
+const CHOOSE = {
+  schema: (row) => foldRow(row),
+  // The one already shown shows its columns: a double click does both.
+  entity: (row) => {
+    if (row.entity.key === state.selected && state.inspector !== 'closed') {
+      foldRow(row);
+    } else pickEntity(row.entity.key);
+  },
+  column: ({ entity, column }) => pickColumn(entity.key, column.name),
+};
+
+/** The rows of the tree as shown, by the id of their element. */
+let treeShown = new Map();
+
+const rowId = ({ kind, schema, entity, column }) =>
+  kind === 'schema'
+    ? \`nd-schema-\${schema}\`
+    : kind === 'entity'
+    ? \`nd-entity-\${entity.key}\`
+    : \`nd-column-\${entity.key}-\${column.name}\`;
+
 function renderSidebar() {
   const list = $('nd-entity-list');
   keepFocus(list, () => fillSidebar(list));
 }
 
 function fillSidebar(list) {
-  const found = filterEntities(state.design, $('nd-filter').value);
-  const say = (text) =>
-    list.replaceChildren(el('p', { class: 'nd-note', text }));
-  if (state.design.entities.length === 0) return say('No tables yet.');
-  if (found.size === 0) return say('Nothing matches.');
-  list.replaceChildren(
-    ...groupBySchema(state.design).map(({ schema, entities }) => {
-      const rows = entities.filter((e) => found.has(e.key));
-      return rows.length === 0 ? '' : el(
-        'section',
-        { class: \`nd-group nd-tint-\${tintOf(schema)}\` },
-        el(
-          'h2',
-          { class: 'nd-group__title' },
-          el('span', { class: 'nd-swatch', attrs: { 'aria-hidden': 'true' } }),
-          el('span', { text: schema === '' ? 'Default schema' : schema }),
-        ),
-        el(
-          'ul',
-          { attrs: { role: 'list' } },
-          rows.map((e) => el('li', {}, entityRow(e, found.get(e.key)))),
-        ),
-      );
+  const text = $('nd-filter').value;
+  const rows = treeRows(state.design, {
+    text,
+    opened: state.opened,
+    closed: state.closed,
+  });
+  treeShown = new Map(rows.map((row) => [rowId(row), row]));
+  if (rows.length === 0) {
+    list.replaceChildren(
+      el('p', {
+        class: 'nd-note',
+        text: state.design.entities.length === 0
+          ? 'No tables yet.'
+          : 'Nothing matches.',
+      }),
+    );
+    return;
+  }
+  const at = list.querySelector('[tabindex="0"]')?.id;
+  const build = { schema: schemaRow, entity: entityRow, column: columnRow };
+  list.replaceChildren(el(
+    'div',
+    { class: 'nd-tree', attrs: { role: 'tree', 'aria-label': 'Tables' } },
+    rows.map((row) => build[row.kind](row)),
+  ));
+  markColumn();
+  ($(treeShown.has(at) ? at : \`nd-entity-\${state.selected}\`) ??
+    list.querySelector('[role="treeitem"]')).setAttribute('tabindex', '0');
+}
+
+/** One row; \`open\` is undefined when there is nothing to fold. */
+function treeRow(row, level, label, props, ...content) {
+  return el(
+    'div',
+    {
+      class: \`nd-row nd-row--\${row.kind} \${props.class ?? ''}\`,
+      id: rowId(row),
+      attrs: {
+        role: 'treeitem',
+        tabindex: '-1',
+        'aria-level': level,
+        'aria-label': label,
+        // The whole of what may not fit.
+        title: row.kind === 'schema' ? undefined : label,
+        'aria-expanded': row.open === undefined ? undefined : String(row.open),
+        'aria-selected': props.selected === undefined
+          ? undefined
+          : String(props.selected),
+      },
+      on: {
+        click: (e) =>
+          e.target.closest('.nd-row__fold') === null
+            ? CHOOSE[row.kind](row)
+            : foldRow(row),
+      },
+    },
+    row.kind === 'column' ? null : el(
+      'span',
+      { class: 'nd-row__fold', attrs: { 'aria-hidden': 'true' } },
+      row.open === undefined ? null : icon('chevronRight', 14),
+    ),
+    ...content,
+  );
+}
+
+const plural = (n, one) => \`\${n} \${one}\${n === 1 ? '' : 's'}\`;
+
+function schemaRow(row) {
+  const name = row.schema === '' ? 'Default schema' : row.schema;
+  return treeRow(
+    row,
+    1,
+    \`\${name}, \${plural(row.count, 'table')}\`,
+    { class: \`nd-tint-\${tintOf(row.schema)}\` },
+    el('span', { class: 'nd-swatch', attrs: { 'aria-hidden': 'true' } }),
+    el('span', { class: 'nd-row__name', text: name }),
+    el('span', { class: 'nd-row__end', text: String(row.count) }),
+    button(\`Add a table to \${name}\`, {
+      variant: 'ghost',
+      size: 'sm',
+      iconOnly: true,
+      icon: 'plus',
+      id: \`nd-add-in-\${row.schema}\`,
+      onClick: (e) => {
+        e.stopPropagation();
+        add('TABLE', row.schema);
+      },
     }),
   );
 }
 
-/** One entity of the sidebar; \`column\` is the one the filter found it by. */
-function entityRow(entity, column) {
+function entityRow(row) {
+  const { entity } = row;
   const kind = kindOf(entity);
-  return el(
-    'button',
-    {
-      type: 'button',
-      class: 'nd-entity',
-      id: \`nd-entity-\${entity.key}\`,
-      attrs: {
-        'aria-current': entity.key === state.selected ? 'true' : undefined,
-      },
-      on: { click: () => pickEntity(entity.key) },
-    },
-    el('span', { class: 'nd-entity__name', text: entity.key }),
-    sameName(entity.key, entity.name)
-      ? null
-      : el('span', { class: 'nd-entity__sub', text: entity.name }),
+  const named = sameName(entity.key, entity.name) ? '' : entity.name;
+  const type = kind === 'TABLE' ? '' : kind.toLowerCase();
+  return treeRow(
+    row,
+    2,
+    [entity.key, named, type].filter(Boolean).join(', '),
+    { selected: entity.key === state.selected },
+    el('span', { class: 'nd-row__name', text: entity.key }),
+    named === '' ? null : el('span', { class: 'nd-row__sub', text: named }),
+    type === '' ? null : el('span', { class: 'nd-row__end', text: type }),
     el(
       'span',
-      { class: 'nd-entity__end' },
-      column === undefined ? kind === 'TABLE' ? null : kind.toLowerCase() : [
-        el('span', { class: 'sr-only', text: 'column ' }),
-        icon('columns', 12),
-        el('span', { class: 'text-truncate', text: column }),
-      ],
-    ),
-    el(
-      'span',
-      { class: 'nd-entity__problem', hidden: true },
+      { class: 'nd-row__problem', hidden: true },
       icon('warning', 13),
-      el('span', { class: 'sr-only', text: 'has problems' }),
     ),
   );
+}
+
+const KEY_NAMES = { pk: 'primary key', fk: 'foreign key' };
+
+function columnRow(row) {
+  const { entity, column } = row;
+  const keys = keysOf(entity, column.name);
+  // The values of an enum are too long for a row.
+  const type = column.values === undefined ? typeLabel(column) : column.use;
+  return treeRow(
+    row,
+    3,
+    [column.name, typeLabel(column), ...keys.map((k) => KEY_NAMES[k])]
+      .join(', '),
+    { selected: false },
+    el(
+      'span',
+      { class: 'nd-row__key' },
+      keys.length === 0 ? null : icon(keys.includes('pk') ? 'key' : 'link', 12),
+    ),
+    el('span', { class: 'nd-row__name', text: column.name }),
+    el('span', { class: 'nd-row__type', text: type }),
+  );
+}
+
+/** Show or hide what is under a schema or an entity. */
+function foldRow({ kind, schema, entity, open }) {
+  if (open === undefined) return;
+  const [set, key] = kind === 'schema'
+    ? [state.closed, schema]
+    : [state.opened, entity.key];
+  if (!set.delete(key)) set.add(key);
+  renderSidebar();
+  renderMarkers();
+}
+
+/** Mark the column whose details are open. */
+function markColumn() {
+  for (const node of document.querySelectorAll('.nd-row--column')) {
+    const { entity, column } = treeShown.get(node.id);
+    node.setAttribute(
+      'aria-selected',
+      String(
+        entity.key === state.selected && column.name === inspector.column,
+      ),
+    );
+  }
+}
+
+/** Bring the selected entity's row into view, in an open schema. */
+function showInTree() {
+  const entity = findEntity(state.design, state.selected);
+  if (entity === undefined) return;
+  if (state.closed.delete(entity.dbSchema ?? '')) renderSidebar();
+  $(rowId({ kind: 'entity', entity }))?.scrollIntoView({ block: 'nearest' });
 }
 
 // ----------------------------------------------------------------- diagram
@@ -1797,8 +2092,22 @@ const inspector = {
   },
   column: undefined,
   revealed: new Set(),
+  /** Runs when another column's details open, or none. */
+  onColumn: () => markColumn(),
   commit,
+  /** The design as it is in the file. */
+  get saved() {
+    return state.saved;
+  },
+  /** Undo the last change, then focus \`id\`. */
+  takeBack: (id) => {
+    step(undo);
+    show(regionsFor({ what: 'entity-field' }), { id });
+  },
   note: (message) => toast(message, 'info'),
+  /** Say something that \`label\` does more about. */
+  suggest: (message, label, run) =>
+    toast(message, 'info', 15_000, { label, run }),
   fail: (message) => toast(message, 'danger'),
   windowActions: () => [
     button(BACK[state.view] ?? BACK.diagram, {
@@ -1870,6 +2179,22 @@ const pickEntity = settled((key) => {
   showCard = key;
   show(regionsFor({ what: 'entity' }));
   if (state.view === 'code') showCode();
+});
+
+/** Open the details of a column, and go to them in the inspector. */
+const pickColumn = settled((key, name) => {
+  pickEntity(key);
+  $('tab-columns').click();
+  openColumn(inspector, name);
+  renderMarkers();
+  const at = findEntity(state.design, key).columns
+    .findIndex((c) => c.name === name);
+  const row = $(\`ed-col-\${at}\`);
+  row.scrollIntoView({ block: 'nearest' });
+  row.classList.remove('is-found');
+  // Read the layout, so that the animation starts again.
+  row.getBoundingClientRect();
+  row.classList.add('is-found');
 });
 
 // ---------------------------------------------------------------- problems
@@ -1965,7 +2290,7 @@ function renderMarkers() {
   if (state.view === 'json') renderJsonProblems();
   const errors = errorsByEntity();
   for (const e of state.design.entities) {
-    const mark = $(\`nd-entity-\${e.key}\`)?.querySelector('.nd-entity__problem');
+    const mark = $(\`nd-entity-\${e.key}\`)?.querySelector('.nd-row__problem');
     if (mark) mark.hidden = !errors.has(e.key);
   }
   for (const card of document.querySelectorAll('#nd-diagram .dg-card')) {
@@ -1985,16 +2310,24 @@ function renderMarkers() {
   for (const [tab, found] of Object.entries(tabs)) {
     const count = $(\`tab-\${tab}\`).querySelector('.count');
     count.hidden = found.length === 0;
-    count.textContent = String(found.length);
+    if (count.textContent !== String(found.length)) {
+      count.textContent = String(found.length);
+      // The line under the tab is as wide as its text.
+      count.dispatchEvent(new CustomEvent('tabs:refresh', { bubbles: true }));
+    }
     count.classList.toggle('count--danger', found.includes('error'));
   }
   for (const mark of document.querySelectorAll('.nd-col__problem')) {
     const row = mark.closest('.nd-col');
     mark.hidden = !columns.has(row.getAttribute('data-sortable-label'));
   }
-  const paths = new Set(
-    state.issues.filter((i) => i.severity === 'error').map((i) => i.path),
-  );
+  const wrong = new Map();
+  for (const i of state.issues) {
+    if (i.severity !== 'error') continue;
+    const said = wrong.get(i.path) ?? [];
+    wrong.set(i.path, [...said, i.message]);
+  }
+  for (const note of document.querySelectorAll('.nd-issue')) note.remove();
   for (
     const node of document.querySelectorAll(
       '#nd-work-end [data-path], #nd-settings [data-path]',
@@ -2002,10 +2335,30 @@ function renderMarkers() {
   ) {
     // A refused text keeps its own mark until it is fixed (kit.js).
     if (node.hasAttribute('data-refused')) continue;
-    if (paths.has(node.getAttribute('data-path'))) {
+    const path = node.getAttribute('data-path');
+    if (wrong.has(path)) {
       node.setAttribute('aria-invalid', 'true');
+      explain(node, wrong.get(path));
+      // One field says it, where several stand for the same path.
+      wrong.set(path, []);
     } else node.removeAttribute('aria-invalid');
   }
+}
+
+/** Say what is wrong with \`node\` under it. */
+function explain(node, messages) {
+  if (messages.length === 0) return;
+  const id = \`\${node.id}-issue\`;
+  const note = el('p', {
+    class: 'form-field__error nd-issue',
+    id,
+    text: messages.join(' '),
+  });
+  node.setAttribute('aria-errormessage', id);
+  const box = node.closest('.form-field');
+  if (box !== null) return box.append(note);
+  (node.closest('.nd-col__row, .nd-item__head, .nd-pairs, .select, .switch') ??
+    node).after(note);
 }
 
 /** Go to what an issue path names: the entity, and the field if shown. */
@@ -2082,6 +2435,7 @@ function setDesign(design, raw) {
  * (\`{ id, select }\`) names the control to focus.
  */
 function commit(design, change) {
+  inspector.fresh = undefined;
   if (state.raw !== undefined || !sameDesign(design, state.design)) {
     state.history = record(state.history, snapshot());
   }
@@ -2093,6 +2447,7 @@ function commit(design, change) {
     if (at !== undefined) {
       state.places = { ...state.places, [change.select]: at };
     }
+    if (state.opened.delete(state.selected)) state.opened.add(change.select);
     state.selected = change.select;
   } else if (change.select !== undefined) {
     setSelected(change.select ?? undefined);
@@ -2111,6 +2466,13 @@ function recheck() {
   if (state.view === 'code') showCode(CODE_DELAY_MS);
 }
 
+/** \`issues\` as the page words them, while the design they are about is
+ * still here. */
+const inWords = (issues, design = state.design) =>
+  design == null
+    ? issues
+    : issues.map((i) => ({ ...i, message: issueText(design, i) }));
+
 /** Ask norm what is wrong with the design. False when a newer check ran. */
 async function check() {
   const turn = ++checkTurn;
@@ -2121,7 +2483,7 @@ async function check() {
   });
   if (turn !== checkTurn) return false;
   if (status === 200) {
-    state.issues = data.issues;
+    state.issues = inWords(data.issues);
     renderMarkers();
   }
   return true;
@@ -2178,14 +2540,26 @@ function changeable() {
   return false;
 }
 
-const add = settled((type) => {
+/** Add an entity to \`schema\`: by default, the one of the selected entity. */
+const add = settled((
+  type,
+  schema = findEntity(state.design, state.selected)?.dbSchema,
+) => {
   if (!changeable()) return;
   if (state.view === 'json') $('tab-diagram').click();
-  const { design, key } = addEntity(state.design, type, state.catalogue);
+  // A filter would hide the new row.
+  $('nd-filter').value = '';
+  const { design, key } = addEntity(
+    state.design,
+    type,
+    state.catalogue,
+    schema,
+  );
   const at = freePlace(
     state.design,
     currentPlaces(),
-    cardHeight(1),
+    // Room for the columns it is about to get.
+    cardHeight(8),
     diagram.middle(),
   );
   setInspector(state.inspector === 'closed' ? 'open' : state.inspector);
@@ -2205,7 +2579,7 @@ const add = settled((type) => {
 function loaded(data) {
   state.etag = data.etag;
   state.saved = data.design;
-  state.issues = data.issues ?? [];
+  state.issues = inWords(data.issues ?? [], data.design);
   state.history = emptyHistory();
   state.places = {};
   state.jsonEdited = false;
@@ -2258,7 +2632,7 @@ async function saveNow(previous) {
     state.etag = data.etag;
     state.saved = sent;
     state.dirty = !sameDesign(state.design, sent);
-    if (!state.dirty) state.issues = data.issues;
+    if (!state.dirty) state.issues = inWords(data.issues);
     const refused = data.issues.some((i) => i.severity === 'error');
     toast(
       refused
@@ -2272,7 +2646,7 @@ async function saveNow(previous) {
   } else if (status === 409) {
     openDialog($('nd-conflict'), $('nd-save'));
   } else if (status === 422) {
-    state.issues = data.issues;
+    state.issues = inWords(data.issues);
     toast(
       'Not saved: the design breaks the file format. See Problems.',
       'danger',
@@ -2335,11 +2709,13 @@ const openImport = settled((opener) => openDialog($('nd-import'), opener));
 
 /** What is wrong with a chosen file, for the import dialog. */
 const importAlert = (issues) =>
-  alertBox(
-    \`\${issues[0].path ? \`\${issues[0].path}: \` : ''}\${issues[0].message}\${
-      issues.length > 1 ? \` (and \${issues.length - 1} more)\` : ''
-    }\`,
-  );
+  issues[0].path === 'format'
+    ? alertBox('This is not a norm design file.')
+    : alertBox(
+      \`\${issues[0].path ? \`\${issues[0].path}: \` : ''}\${issues[0].message}\${
+        issues.length > 1 ? \` (and \${issues.length - 1} more)\` : ''
+      }\`,
+    );
 
 // --------------------------------------------------------------- code view
 
@@ -2566,31 +2942,103 @@ function wireKeys() {
   });
 }
 
+/** The keys of the tree: what each does at \`row\`, whose element is
+ * \`rows[i]\`. */
+const TREE_KEYS = {
+  ArrowDown: ({ rows, i }) => rows[i + 1]?.focus(),
+  ArrowUp: ({ rows, i }) => (rows[i - 1] ?? $('nd-filter')).focus(),
+  Home: ({ rows }) => rows[0].focus(),
+  End: ({ rows }) => rows.at(-1).focus(),
+  ArrowRight: ({ row, rows, i }) => {
+    if (row.open === false) foldRow(row);
+    else if (row.open) rows[i + 1]?.focus();
+  },
+  ArrowLeft: ({ row, rows, i }) => {
+    if (row.open) return foldRow(row);
+    const level = (n) => Number(n.getAttribute('aria-level'));
+    rows.slice(0, i).findLast((n) => level(n) < level(rows[i]))?.focus();
+  },
+  Enter: ({ row }) => CHOOSE[row.kind](row),
+  ' ': ({ row }) => CHOOSE[row.kind](row),
+};
+
 function wireSidebar() {
   const filter = $('nd-filter');
-  const rows = () => [...document.querySelectorAll('.nd-entity')];
-  filter.addEventListener('input', () => {
+  const list = $('nd-entity-list');
+  const rows = () => [...list.querySelectorAll('[role="treeitem"]')];
+  const refilter = () => {
     renderSidebar();
     renderMarkers();
-  });
+  };
+  filter.addEventListener('input', refilter);
   filter.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
-    if (e.key === 'Enter') rows()[0]?.click();
-    else if (e.key === 'ArrowDown') rows()[0]?.focus();
+    if (e.key === 'Enter') {
+      // The first table found, or its column when that is what matched.
+      const [first, next] = [...treeShown.values()].filter((r) =>
+        r.kind !== 'schema'
+      );
+      const row = first?.open === undefined ? next ?? first : first;
+      if (row !== undefined) CHOOSE[row.kind](row);
+    } else if (e.key === 'ArrowDown') rows()[0]?.focus();
     else if (e.key === 'Escape' && filter.value !== '') {
       filter.value = '';
-      renderSidebar();
-      renderMarkers();
+      refilter();
     } else return;
     e.preventDefault();
   });
-  $('nd-entity-list').addEventListener('keydown', (e) => {
-    const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-    if (by === undefined) return;
-    const all = rows();
-    const next = all.indexOf(document.activeElement) + by;
-    (next < 0 ? filter : all[next])?.focus();
+  list.addEventListener('keydown', (e) => {
+    const row = treeShown.get(e.target.id);
+    const act = TREE_KEYS[e.key];
+    if (row === undefined || act === undefined) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     e.preventDefault();
+    const all = rows();
+    act({ row, rows: all, i: all.indexOf(e.target) });
+  });
+  list.addEventListener('focusin', (e) => {
+    if (!treeShown.has(e.target.id)) return;
+    list.querySelector('[role="treeitem"][tabindex="0"]')
+      ?.setAttribute('tabindex', '-1');
+    e.target.setAttribute('tabindex', '0');
+  });
+  wireNewSchema();
+}
+
+/** The form that asks for the name of a new schema. The design file knows a
+ * schema only by its tables, so a new one starts with a table. */
+function wireNewSchema() {
+  const form = $('nd-new-schema');
+  const name = $('nd-new-schema-name');
+  const error = $('nd-new-schema-error');
+  const open = $('nd-new-schema-open');
+  const show = (on) => {
+    form.hidden = !on;
+    open.setAttribute('aria-expanded', String(on));
+    say('');
+    name.value = '';
+    (on ? name : open).focus();
+  };
+  const say = (text) => {
+    error.textContent = text;
+    error.hidden = text === '';
+    name.setAttribute('aria-invalid', String(text !== ''));
+  };
+  open.addEventListener('click', () => show(form.hidden));
+  $('nd-new-schema-cancel').addEventListener('click', () => show(false));
+  form.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') show(false);
+  });
+  name.addEventListener('input', () => say(''));
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const schema = name.value.trim();
+    if (schema === '') return say('Give the schema a name.');
+    if (schemasOf(state.design).includes(schema)) {
+      return say(\`There is a schema \${schema} already.\`);
+    }
+    show(false);
+    add('TABLE', schema);
   });
 }
 
@@ -2630,7 +3078,7 @@ function wireFiles() {
     $('nd-import-error').replaceChildren(
       ...(issues === undefined ? [] : [importAlert(issues)]),
     );
-    $('nd-import-go').disabled = issues !== undefined;
+    $('nd-import-go').disabled = file === undefined || issues !== undefined;
   });
   $('nd-import-go').addEventListener('click', async () => {
     const file = $('nd-import-file').files?.[0];
@@ -2911,7 +3359,7 @@ function drawCard(entity, columns, at, opts) {
               CARD.header + CARD.row * i + CARD.row / 2
             })\`,
           },
-          titled('Drag to a column or a table to relate them'),
+          titled('Drag to the column, or the table, that this one refers to'),
           svg('circle', { class: 'dg-handle__hit', r: 10 }),
           svg('circle', { class: 'dg-handle__dot', r: 4 }),
         )
@@ -2942,6 +3390,7 @@ export function createDiagram(container, on) {
   const edges = svg('g');
   const cards = svg('g');
   const link = svg('path', { class: 'dg-link' });
+  const linkText = text('dg-link__text', 0, 0, '');
   const viewport = svg('g', {}, edges, cards, link);
   const root = svg(
     'svg',
@@ -2956,6 +3405,7 @@ export function createDiagram(container, on) {
     svg('defs', {}, dots),
     svg('rect', { width: '100%', height: '100%', fill: 'url(#dg-dots)' }),
     viewport,
+    linkText,
   );
   const percent = el('button', {
     type: 'button',
@@ -3186,7 +3636,18 @@ export function createDiagram(container, on) {
       const y = drag.at.y + CARD.header + CARD.row * i + CARD.row / 2;
       const to = toDesign(view, pointOf(ev));
       link.setAttribute('d', \`M\${x},\${y} L\${to.x},\${to.y}\`);
-      markTarget(targetAt(ev)?.node);
+      const target = targetAt(ev);
+      markTarget(target?.node);
+      // Which side holds the foreign key is easy to get backwards.
+      linkText.textContent = target === undefined
+        ? ''
+        : \`\${drag.key}.\${drag.column} refers to \${target.key}\${
+          target.column === undefined ? '' : \`.\${target.column}\`
+        }\`;
+      // Beside the pointer, as large at any zoom.
+      const at = pointOf(ev);
+      linkText.setAttribute('x', String(at.x + 14));
+      linkText.setAttribute('y', String(at.y - 12));
     }
   }
 
@@ -3202,6 +3663,7 @@ export function createDiagram(container, on) {
     drag = undefined;
     root.classList.remove('is-pan', 'is-card', 'is-link');
     link.removeAttribute('d');
+    linkText.textContent = '';
     markTarget();
     return done;
   }
@@ -3353,6 +3815,7 @@ import {
   literalFromText,
   moveColumn,
   moveName,
+  paramToFill,
   parseValues,
   remainingChoices,
   removeColumn,
@@ -3365,6 +3828,7 @@ import {
   setPrimaryKey,
   typeGroups,
   typeLabel,
+  usesOf,
   valuesText,
 } from './model.js';
 
@@ -3575,6 +4039,9 @@ export function patchRows(ctx) {
     if (type.textContent !== typeLabel(col)) {
       setOptions(type.closest('.select'), typeOptions(ctx, col), col.use);
     }
+    // The whole of what may not fit.
+    pick('name').title = col.name;
+    type.title = typeLabel(col);
     for (const n of [type, pick('use-native')]) {
       n.setAttribute('aria-label', \`\${col.name} type\`);
     }
@@ -3599,8 +4066,7 @@ export function patchRows(ctx) {
     const flags = document.getElementById('cd-flags');
     if (flags !== null && row.contains(flags)) {
       patchFlags(ctx, i, flags);
-      document.getElementById('cd-remove')
-        .setAttribute('data-confirm', removeQuestion(col.name));
+      askToRemove(ctx, document.getElementById('cd-remove'), col.name);
     }
   });
 }
@@ -3617,6 +4083,7 @@ export function openColumn(ctx, name) {
     if (k.startsWith('column:')) ctx.revealed.delete(k);
   }
   for (const i of new Set([was, at(name)])) if (i >= 0) showDetail(ctx, i);
+  ctx.onColumn();
 }
 
 /** Show or hide the details under row \`i\`, as \`ctx.column\` says. */
@@ -3626,8 +4093,10 @@ function showDetail(ctx, i) {
   if (row === null || col === undefined) return;
   const open = col.name === ctx.column;
   row.classList.toggle('is-open', open);
-  document.getElementById(\`ed-col-\${i}-more\`)
-    .setAttribute('aria-expanded', String(open));
+  const more = document.getElementById(\`ed-col-\${i}-more\`);
+  more.setAttribute('aria-expanded', String(open));
+  if (open) more.setAttribute('aria-controls', \`ed-col-\${i}-detail\`);
+  else more.removeAttribute('aria-controls');
   row.querySelector('.nd-col__detail')?.remove();
   if (open) row.append(columnDetail(ctx, live(ctx), i));
 }
@@ -3640,13 +4109,16 @@ export function rebuildDetail(ctx) {
   keepFocus(old, () => old.replaceWith(columnDetail(ctx, live(ctx), i)));
 }
 
-function appendColumn(ctx) {
+/** Add a column at the end; \`run\`: Enter in the last one asked for it. */
+function appendColumn(ctx, run = false) {
   const n = live(ctx).columns.length;
   const { design } = addColumn(ctx.design, ctx.entityKey, ctx.catalogue);
   ctx.commit(design, {
     what: 'columns',
     focus: { id: \`ed-col-\${n}-name\`, select: true },
   });
+  // Until the next change, which clears it.
+  ctx.fresh = { run };
 }
 
 function columnRow(ctx, entity, i) {
@@ -3675,15 +4147,24 @@ function columnRow(ctx, entity, i) {
         what: 'column-name',
         rename: [at + from, at + to],
       });
+      keepColumnData(ctx, i, from, to);
     },
   });
   // After the field's own Enter, which commits the name.
   name.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing || e.repeat) return;
     if (i !== live(ctx).columns.length - 1) return;
-    if (name.value.trim() !== '' && !name.hasAttribute('data-refused')) {
-      appendColumn(ctx);
+    if (ctx.fresh !== undefined) {
+      // Enter once more, with nothing typed, ends the run.
+      if (ctx.fresh.run) ctx.takeBack(\`ed-col-\${i - 1}-name\`);
+    } else if (name.value.trim() !== '' && !name.hasAttribute('data-refused')) {
+      appendColumn(ctx, true);
     }
+  });
+  name.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.isComposing || ctx.fresh === undefined) return;
+    if (i !== live(ctx).columns.length - 1) return;
+    ctx.takeBack(i > 0 ? \`ed-col-\${i - 1}-name\` : 'ed-add-column');
   });
   const row = el(
     'li',
@@ -3701,7 +4182,10 @@ function columnRow(ctx, entity, i) {
           type: 'button',
           class: 'nd-col__handle',
           id: \`\${id}-handle\`,
-          attrs: { 'data-sortable-handle': true },
+          attrs: {
+            'data-sortable-handle': true,
+            'data-tip': 'Drag to reorder',
+          },
         },
         icon('grip', 14),
       ),
@@ -3723,7 +4207,10 @@ function columnRow(ctx, entity, i) {
         value: col.use,
         path: \`\${base}.use\`,
         options: typeOptions(ctx, col),
-        onChange: (v) =>
+        onChange: (v) => {
+          // An example stands in for what the type needs: ask for it.
+          const asks = paramToFill(ctx.catalogue, liveColumn(ctx, i), v);
+          if (asks !== undefined) openColumn(ctx, nameNow());
           ctx.commit(
             setColumnType(
               ctx.design,
@@ -3732,8 +4219,15 @@ function columnRow(ctx, entity, i) {
               v,
               ctx.catalogue,
             ),
-            { what: 'column-type', i, focus: { id: \`\${id}-use\` } },
-          ),
+            {
+              what: 'column-type',
+              i,
+              focus: asks === undefined
+                ? { id: \`\${id}-use\` }
+                : { id: \`cd-p-\${asks}\`, select: true },
+            },
+          );
+        },
       }),
       kindOf(entity) === 'TABLE'
         ? toggle({
@@ -3771,7 +4265,7 @@ function columnRow(ctx, entity, i) {
           type: 'button',
           class: 'btn btn--ghost btn--sm btn--icon nd-col__more',
           id: \`\${id}-more\`,
-          attrs: { 'aria-expanded': 'false', 'aria-controls': \`\${id}-detail\` },
+          attrs: { 'aria-expanded': 'false' },
           on: {
             click: () =>
               openColumn(
@@ -3819,24 +4313,41 @@ function columnsSection(ctx, entity) {
     },
     entity.columns.map((_, i) => columnRow(ctx, entity, i)),
   );
+  const count = entity.columns.length;
   return el(
     'div',
-    {},
+    { class: 'nd-cols__pane' },
     el(
       'div',
-      { class: 'nd-col__row nd-cols__head', attrs: { 'aria-hidden': 'true' } },
-      el('span'),
-      el('span', { text: 'Name' }),
-      el('span', { text: 'Type' }),
-      el('span', { text: kindOf(entity) === 'TABLE' ? 'Key' : '' }),
-      el('span', { text: 'Null' }),
+      { class: 'nd-cols__top' },
+      el(
+        'div',
+        { class: 'nd-addbar' },
+        offer('Add column', 'ed-add-column', () => appendColumn(ctx)),
+        el('span', {
+          class: 'nd-addbar__count',
+          text: \`\${count} column\${count === 1 ? '' : 's'}\`,
+        }),
+      ),
+      el(
+        'div',
+        {
+          class: 'nd-col__row nd-cols__head',
+          attrs: { 'aria-hidden': 'true' },
+        },
+        el('span'),
+        el('span', { text: 'Name' }),
+        el('span', { text: 'Type' }),
+        el('span', { text: kindOf(entity) === 'TABLE' ? 'Key' : '' }),
+        el('span', { text: 'Null' }),
+      ),
     ),
-    list,
-    el(
-      'div',
-      { class: 'nd-addbar' },
-      offer('Add column', 'ed-add-column', () => appendColumn(ctx)),
-    ),
+    // Only the rows scroll: what is above them stays in reach.
+    el('div', {
+      class: 'nd-cols__scroll',
+      id: 'ed-cols-scroll',
+      attrs: { 'data-dropdown-clip': '' },
+    }, list),
   );
 }
 
@@ -4201,11 +4712,18 @@ function defaultValue(ctx, i, slot, edit) {
   }
   if (form === 'expression') {
     return pair(
-      text(
-        'expression',
+      field(
         label,
-        (x) => shown(x.expression),
-        (v) => set((c) => (c[slot].expression = v.trim())),
+        \`\${id}-expression\`,
+        suggestInput({
+          id: \`\${id}-expression\`,
+          value: shown(d.expression),
+          read: () => shown(now().expression),
+          ariaLabel: 'Database expressions',
+          path: \`\${base}.expression\`,
+          suggestions: ctx.catalogue.expressions,
+          onCommit: (v) => set((c) => (c[slot].expression = v)),
+        }),
       ),
       text(
         'args',
@@ -4248,8 +4766,55 @@ function defaultValue(ctx, i, slot, edit) {
   );
 }
 
-const removeQuestion = (name) =>
-  \`Remove column \${name} and the keys, indexes and foreign-key pairs that use it?\`;
+/** Ask before \`node\` removes column \`name\` when more changes with it. */
+function askToRemove(ctx, node, name) {
+  const uses = usesOf(ctx.design, ctx.entityKey, name);
+  if (uses.length === 0) return node.removeAttribute('data-confirm');
+  node.setAttribute(
+    'data-confirm',
+    \`Remove column \${name}? It also changes \${
+      new Intl.ListFormat('en').format(uses)
+    }.\`,
+  );
+}
+
+/**
+ * Column \`from\` of the saved file is now \`to\`: to a migration that is a
+ * column to drop, data and all, unless \`renamedFrom\` says otherwise.
+ */
+function keepColumnData(ctx, i, from, to) {
+  const key = ctx.entityKey;
+  const known = findEntity(ctx.saved ?? { entities: [] }, key)?.columns
+    .some((c) => c.name === from);
+  if (!known || kindOf(live(ctx)) !== 'TABLE') return;
+  if (liveColumn(ctx, i).renamedFrom !== undefined) return;
+  ctx.suggest(
+    \`If a database has this table, its next migration would drop column \${from} and its data.\`,
+    'Rename it instead',
+    () =>
+      ctx.commit(
+        editColumn(ctx.design, key, to, (c) => (c.renamedFrom = from)),
+        { what: 'column-flags', i },
+      ),
+  );
+}
+
+/** The same for the table's name in the database. */
+function keepTableData(ctx, from) {
+  const key = ctx.entityKey;
+  const known = (ctx.saved?.entities ?? []).some((e) => e.name === from);
+  const { type = 'TABLE', renamedFrom } = live(ctx);
+  if (!known || type !== 'TABLE' || renamedFrom !== undefined) return;
+  ctx.suggest(
+    \`If a database has \${from}, its next migration would drop it and its data.\`,
+    'Rename it instead',
+    () =>
+      ctx.commit(
+        editEntity(ctx.design, key, (e) => (e.renamedFrom = from)),
+        { what: 'options' },
+      ),
+  );
+}
 
 /** Parts of a column that are offered until it has them. */
 const COLUMN_EXTRAS = [
@@ -4326,6 +4891,26 @@ function columnDetail(ctx, entity, i) {
     col[flag] !== undefined ||
     (states[flag].allowed && ctx.revealed.has(\`column:\${flag}\`));
   const last = entity.columns.length - 1;
+  const remove = button('Remove column', {
+    size: 'sm',
+    variant: 'ghost',
+    icon: 'trash',
+    id: 'cd-remove',
+    attrs: { 'data-confirm-label': 'Remove', 'data-confirm-tone': 'danger' },
+    onClick: () => {
+      const name = nameOf(ctx, i);
+      ctx.column = undefined;
+      ctx.commit(removeColumn(ctx.design, ctx.entityKey, name), {
+        what: 'columns',
+        focus: {
+          id: last > 0
+            ? \`ed-col-\${Math.min(i, last - 1)}-name\`
+            : 'ed-add-column',
+        },
+      });
+    },
+  });
+  askToRemove(ctx, remove, col.name);
   return el(
     'div',
     {
@@ -4333,6 +4918,7 @@ function columnDetail(ctx, entity, i) {
       id: \`ed-col-\${i}-detail\`,
       attrs: { role: 'group', 'aria-label': 'Column details' },
     },
+    remove,
     params.some((p) => p.name === 'algorithm')
       ? el('p', {
         class: 'nd-note',
@@ -4363,28 +4949,6 @@ function columnDetail(ctx, entity, i) {
           'ghost',
         )
       ),
-      button('Remove', {
-        size: 'sm',
-        variant: 'ghost',
-        id: 'cd-remove',
-        attrs: {
-          'data-confirm': removeQuestion(col.name),
-          'data-confirm-label': 'Remove',
-          'data-confirm-tone': 'danger',
-        },
-        onClick: () => {
-          const name = nameOf(ctx, i);
-          ctx.column = undefined;
-          ctx.commit(removeColumn(ctx.design, ctx.entityKey, name), {
-            what: 'columns',
-            focus: {
-              id: last > 0
-                ? \`ed-col-\${Math.min(i, last - 1)}-name\`
-                : 'ed-add-column',
-            },
-          });
-        },
-      }),
     ),
   );
 }
@@ -4440,7 +5004,7 @@ function relationBlock(ctx, entity, fk, i) {
   const setPairs = (next, change) =>
     edit((f) => (f.on = Object.fromEntries(next)), change);
   const pairCount = Object.keys(fk.on ?? {}).length;
-  const pick = (k, label, options) =>
+  const pick = (k, label, options, none) =>
     field(
       label,
       \`\${id}-\${k}\`,
@@ -4449,7 +5013,7 @@ function relationBlock(ctx, entity, fk, i) {
         size: 'sm',
         value: fk[k] ?? '',
         path: \`\${base}.\${k}\`,
-        options: [{ value: '', label: 'Default' }, ...options],
+        options: [{ value: '', label: \`Default (\${none})\` }, ...options],
         onChange: (v) => edit((f) => assign(f, k, v)),
       }),
     );
@@ -4464,6 +5028,9 @@ function relationBlock(ctx, entity, fk, i) {
       onChange: (on) => edit((f) => assign(f, k, on ? true : undefined)),
     });
   const open = \`relation:\${fk.alias}\`;
+  const pairsText = Object.entries(fk.on ?? {}).map(([l, r]) =>
+    \`\${l} → \${fk.model}.\${r}\`
+  ).join(', ');
   const more = collapsible(
     {
       id: \`\${id}-more\`,
@@ -4566,7 +5133,7 @@ function relationBlock(ctx, entity, fk, i) {
       ),
     ),
     pair(
-      table ? pick('onUpdate', 'When updated', actions) : null,
+      table ? pick('onUpdate', 'When updated', actions, 'no action') : null,
       pick(
         'reverseCardinality',
         \`\${entity.key} per \${fk.model}\`,
@@ -4574,6 +5141,11 @@ function relationBlock(ctx, entity, fk, i) {
           { value: 'hasOne', label: 'One' },
           { value: 'hasMany', label: 'Many' },
         ],
+        // norm's rule: one when the pairs use the whole primary key.
+        [...(entity.pk ?? [])].sort().join() ===
+            Object.keys(fk.on ?? {}).sort().join()
+          ? 'one'
+          : 'many',
       ),
     ),
     flag(
@@ -4629,9 +5201,8 @@ function relationBlock(ctx, entity, fk, i) {
       }),
       el('span', {
         class: 'nd-item__text',
-        text: Object.entries(fk.on ?? {}).map(([l, r]) =>
-          \`\${l} → \${fk.model}.\${r}\`
-        ).join(', '),
+        text: pairsText,
+        title: pairsText,
       }),
       button(\`Remove relation \${fk.alias}\`, {
         variant: 'ghost',
@@ -4650,7 +5221,7 @@ function relationBlock(ctx, entity, fk, i) {
       }),
     ),
     pair(
-      table ? pick('onDelete', 'When deleted', actions) : null,
+      table ? pick('onDelete', 'When deleted', actions, 'no action') : null,
       field(
         \`Name on \${fk.model}\`,
         \`\${id}-reverseAs\`,
@@ -4805,7 +5376,7 @@ function keysSection(ctx, entity) {
           ctx.revealed.add(\`relation:\${alias}\`);
           ctx.commit(next, {
             what: 'keys',
-            focus: { id: \`ed-fk-\${n}-alias\`, select: true },
+            focus: { id: \`ed-fk-\${n}-pair-0-local\` },
           });
         },
       }),
@@ -4879,7 +5450,11 @@ function generalSection(ctx, entity) {
           value: entity.name,
           read: read('name'),
           path: \`\${base}.name\`,
-          onCommit: set('name', 'entity-name'),
+          onCommit: (v) => {
+            const from = live(ctx).name;
+            set('name', 'entity-name')(v);
+            if (live(ctx).name !== from) keepTableData(ctx, from);
+          },
         }),
       ),
       kind === 'QUERY' ? null : field(
@@ -5834,6 +6409,34 @@ export function entityToShow(from, to, selected) {
             <kbd class="nd-find__key" id="nd-filter-key"
               aria-hidden="true"></kbd>
           </div>
+          <div class="nd-tree-head">
+            <h2 class="nd-tree-head__title">Schemas</h2>
+            <button type="button" class="btn btn--ghost btn--sm btn--icon"
+              id="nd-new-schema-open" data-tip="New schema"
+              aria-expanded="false" aria-controls="nd-new-schema">
+              <svg width="14" height="14" aria-hidden="true">
+                <use href="/ui/icons.svg#icon-plus"></use>
+              </svg>
+              <span class="sr-only">New schema</span>
+            </button>
+          </div>
+          <form class="nd-new-schema" id="nd-new-schema" hidden novalidate>
+            <label class="form-field__label"
+              for="nd-new-schema-name">New schema</label>
+            <input type="text" class="input input--sm"
+              id="nd-new-schema-name" placeholder="billing"
+              autocomplete="off" spellcheck="false"
+              aria-describedby="nd-new-schema-error nd-new-schema-help">
+            <p class="form-field__error" id="nd-new-schema-error"
+              role="alert" hidden></p>
+            <p class="form-field__help"
+              id="nd-new-schema-help">It starts with one table.</p>
+            <div class="nd-new-schema__end">
+              <button type="button" class="btn btn--ghost btn--sm"
+                id="nd-new-schema-cancel">Cancel</button>
+              <button type="submit" class="btn btn--sm">Create</button>
+            </div>
+          </form>
           <div class="nd-entities" id="nd-entity-list"></div>
         </nav>
 
@@ -6002,6 +6605,7 @@ export function entityToShow(from, to, selected) {
         <button type="button" class="btn btn--ghost"
           data-modal-close>Cancel</button>
         <button type="button" class="btn btn--danger" id="nd-import-go"
+          disabled
           data-confirm="Replace the design open here with the chosen file?"
           data-confirm-label="Replace">Replace design</button>
       </div>
@@ -7090,7 +7694,7 @@ const TOAST_ICONS = {
 };
 
 /** Show a kit Toast in \`#toast-region\`, in place of one that says the same. */
-export function toast(message, tone = 'success', ms = 5000) {
+export function toast(message, tone = 'success', ms = 5000, action) {
   const region = document.getElementById('toast-region');
   for (const shown of region?.querySelectorAll('.toast__body') ?? []) {
     if (shown.textContent === message) shown.closest('.toast').remove();
@@ -7104,6 +7708,13 @@ export function toast(message, tone = 'success', ms = 5000) {
       },
       el('span', { class: 'toast__icon' }, icon(TOAST_ICONS[tone], 13)),
       el('div', { class: 'toast__body', text: message }),
+      action === undefined ? null : el('button', {
+        type: 'button',
+        class: 'toast__action',
+        text: action.label,
+        attrs: { 'data-dismiss': true },
+        on: { click: action.run },
+      }),
       el(
         'button',
         {
@@ -8095,10 +8706,11 @@ function newColumn(catalogue, name, use) {
 }
 
 /**
- * Add an entity of \`type\` with one column. TABLE takes that column as
- * its primary key; VIEW and QUERY get an empty OQL SELECT to fill in.
+ * Add an entity of \`type\` with one column, in the database schema \`schema\`
+ * (none: the default one). TABLE takes that column as its primary key; VIEW
+ * and QUERY get an empty OQL SELECT to fill in.
  */
-export function addEntity(design, type, catalogue) {
+export function addEntity(design, type, catalogue, schema) {
   const next = copy(design);
   const base = { TABLE: 'Table', VIEW: 'View', QUERY: 'Query' }[type];
   const key = freshName(base, next.entities.map((e) => e.key));
@@ -8110,6 +8722,7 @@ export function addEntity(design, type, catalogue) {
     key,
     name: key.toLowerCase(),
     ...(type === 'TABLE' ? {} : { type }),
+    ...(schema ? { dbSchema: schema } : {}),
     columns: [newColumn(catalogue, 'id', firstFactory)],
   };
   if (type === 'TABLE') entity.pk = ['id'];
@@ -8428,6 +9041,36 @@ export function removeColumn(design, key, name) {
   return next;
 }
 
+/** What else changes when column \`name\` of entity \`key\` is removed, in
+ * words: the keys, relations and indexes that use it. */
+export function usesOf(design, key, name) {
+  const after = removeColumn(design, key, name);
+  const uses = [];
+  for (const e of design.entities) {
+    const left = findEntity(after, e.key);
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const lists = [['fk', 'relation', 'alias']];
+    if (e.key === key) {
+      if (!same(e.pk, left.pk)) uses.push('the primary key');
+      lists.push(['index', 'index', 'name'], ['unique', 'unique key', 'name']);
+    }
+    for (const [list, noun, id] of lists) {
+      for (const item of e[list] ?? []) {
+        const now = left[list]?.find((x) => x[id] === item[id]);
+        if (same(item, now)) continue;
+        uses.push(
+          \`\${noun} \${item[id]}\${e.key === key ? '' : \` of \${e.key}\`}\`,
+        );
+      }
+    }
+    if (!same(e.temporal, left.temporal)) uses.push('the temporal key');
+    if (!same([e.insert, e.update], [left.insert, left.update])) {
+      uses.push('the columns set on insert or update');
+    }
+  }
+  return uses;
+}
+
 /** The refusals of \`factory\` for \`column\`, with its forms applied. */
 function refusalsOf(factory, column) {
   const refuses = { ...factory.refuses };
@@ -8555,6 +9198,12 @@ export const encryptWithHash = (design, key, name) =>
     c.encrypt = true;
     c.hash = true;
   });
+
+/** The first parameter \`setColumnType\` would fill with an example, as
+ * \`column\` has none that carries over: \`values\` for an enum, say. */
+export const paramToFill = (catalogue, column, use) =>
+  catalogueFactory(catalogue, use)?.params
+    .find((p) => p.required && column[p.name] === undefined)?.name;
 
 /**
  * Give column \`name\` the factory \`use\`: parameters the new factory shares
@@ -8685,7 +9334,7 @@ export const sameName = (key, name) => {
 
 /**
  * The entities \`text\` finds, by key: in the key or the table name (value
- * undefined), else by column (value: the first column name that holds
+ * undefined), else by column (value: the names of the columns that hold
  * it). Case is ignored; an empty text finds every entity.
  */
 export function filterEntities(design, text) {
@@ -8695,8 +9344,8 @@ export function filterEntities(design, text) {
   for (const e of design.entities) {
     if (holds(e.key) || holds(e.name)) found.set(e.key, undefined);
     else {
-      const column = e.columns.find((c) => holds(c.name));
-      if (column !== undefined) found.set(e.key, column.name);
+      const names = e.columns.map((c) => c.name).filter(holds);
+      if (names.length > 0) found.set(e.key, names);
     }
   }
   return found;
@@ -8718,26 +9367,87 @@ export function groupBySchema(design) {
 }
 
 /**
+ * The rows of the sidebar's tree, top to bottom: each schema, its entities,
+ * and the columns of the entities in \`opened\` (keys). The schemas in
+ * \`closed\` show nothing under them. With a filter \`text\` only what it finds
+ * is left, every schema is open, and an entity found by its columns shows
+ * those (\`open: undefined\`, as it cannot be folded).
+ */
+export function treeRows(design, { text = '', opened, closed }) {
+  const found = filterEntities(design, text);
+  return groupBySchema(design).flatMap(({ schema, entities }) => {
+    const shown = entities.filter((e) => found.has(e.key));
+    if (shown.length === 0) return [];
+    const open = text.trim() !== '' || !closed.has(schema);
+    const head = { kind: 'schema', schema, count: shown.length, open };
+    return !open ? [head] : [
+      head,
+      ...shown.flatMap((entity) => {
+        const names = found.get(entity.key);
+        const unfolded = names === undefined
+          ? opened.has(entity.key)
+          : undefined;
+        const columns = names !== undefined
+          ? entity.columns.filter((c) => names.includes(c.name))
+          : unfolded
+          ? entity.columns
+          : [];
+        return [
+          { kind: 'entity', entity, open: unfolded },
+          ...columns.map((column) => ({ kind: 'column', entity, column })),
+        ];
+      }),
+    ];
+  });
+}
+
+/** The keys column \`name\` is part of: \`pk\`, \`fk\`, both or none. */
+export const keysOf = (entity, name) => [
+  ...(Array.isArray(entity.pk) && entity.pk.includes(name) ? ['pk'] : []),
+  ...((entity.fk ?? []).some((fk) => name in (fk.on ?? {})) ? ['fk'] : []),
+];
+
+/** The column of \`entity\` to pair with \`remote\`, the key of \`target\`: one
+ * in no relation yet that is named after it (\`customerId\`, \`customer_id\`,
+ * \`billingCustomerId\`), else the first outside the primary key. */
+function columnFor(entity, target, remote) {
+  const plain = (v) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const many = plain(target.key);
+  const ends = [
+    many,
+    many.replace(/ies$/, 'y'),
+    many.replace(/es$/, ''),
+    many.replace(/s$/, ''),
+  ].map((n) => n + plain(remote));
+  const free = entity.columns.filter((c) =>
+    !keysOf(entity, c.name).includes('fk')
+  );
+  const named = (test) => free.find((c) => ends.some((n) => test(c.name, n)));
+  return named((name, n) => plain(name) === n) ??
+    named((name, n) => plain(name).endsWith(n)) ??
+    free.find((c) => !keysOf(entity, c.name).includes('pk')) ??
+    entity.columns[0];
+}
+
+/**
  * Add a foreign key from \`key\` to \`target\`, named after the target (with a
  * number when that alias is taken). It pairs \`pair\` (\`[local, remote]\`), or
- * the first column with the target's primary key.
+ * the target's primary key with the column that looks made for it.
  */
 export function addForeignKey(design, key, target, pair) {
   return editEntity(design, key, (e) => {
     const taken = (e.fk ?? []).map((fk) => fk.alias);
     const alias = taken.includes(target) ? freshName(target, taken) : target;
     const targetEntity = findEntity(design, target);
-    const [local, remote] = pair ?? [
-      e.columns[0]?.name ?? '',
-      Array.isArray(targetEntity?.pk)
-        ? targetEntity.pk[0]
-        : targetEntity?.columns[0]?.name ?? '',
-    ];
+    const key = targetEntity?.pk?.[0] ?? targetEntity?.columns[0]?.name ?? '';
+    const [local, remote] = pair ??
+      [columnFor(e, targetEntity, key)?.name ?? '', key];
     (e.fk ??= []).push({ alias, model: target, on: { [local]: remote } });
   });
 }
 
-/** Add an index or unique constraint (\`list\`) on the first column. */
+/** Add an index or unique constraint (\`list\`) on the first column outside
+ * the primary key, which has an index already. */
 export function addIndex(design, key, list) {
   return editEntity(design, key, (e) => {
     const taken = (e[list] ?? []).map((i) => i.name);
@@ -8745,7 +9455,9 @@ export function addIndex(design, key, list) {
       \`\${e.name}_\${list === 'index' ? 'idx' : 'uq'}\`,
       taken,
     );
-    (e[list] ??= []).push({ name, columns: [e.columns[0]?.name ?? ''] });
+    const first = e.columns.find((c) => !keysOf(e, c.name).includes('pk')) ??
+      e.columns[0];
+    (e[list] ??= []).push({ name, columns: [first?.name ?? ''] });
   });
 }
 
@@ -8759,6 +9471,28 @@ export function parseIssuePath(path) {
   return parts[0] === 'entities' && parts.length > 1
     ? { entity: parts[1], rest: parts.slice(2) }
     : { entity: undefined, rest: parts };
+}
+
+/**
+ * What an issue says, in the words of the page where norm's name parts of
+ * its own API.
+ *
+ * @param {any} design
+ * @param {{ path: string, message: string, code?: string }} issue
+ */
+export function issueText(design, { path, code, message }) {
+  const { entity: key, rest } = parseIssuePath(path);
+  const entity = key === undefined ? undefined : findEntity(design, key);
+  const fk = entity?.fk?.find((f) => f.alias === rest[1]);
+  if (code === 'REVERSE_COLLISION' && fk !== undefined) {
+    return \`\${fk.model} has a column or relation named \${
+      fk.reverseAs ?? key
+    } already. Give relation \${fk.alias} another “Name on \${fk.model}”.\`;
+  }
+  if (rest.join() === 'pk' && entity?.pk?.length === 0) {
+    return 'A table needs a primary key: pick at least one column.';
+  }
+  return message.replace(/^use\\(\\): /, '');
 }
 
 /** The inspector tab an issue belongs to, from the rest of its path. */
@@ -8783,34 +9517,46 @@ const VALUE_CHANGES = {
   // The diagram's position, or the arrangement.
   layout: { diagram: true },
   'design-name': {},
-  // The sidebar lists keys and names by schema; the head shows the key and
-  // foreign keys choose among keys.
+  // The sidebar lists keys and names by schema, and columns with their type
+  // and keys; the head shows the key and foreign keys choose among keys.
   'entity-key': { sidebar: true, diagram: true, sections: ['head', 'keys'] },
   'entity-name': { sidebar: true, diagram: true },
   'entity-schema': { sidebar: true, diagram: true },
   'entity-field': {},
   // Keys and options choose among column names; the diagram prints
   // names, types and their sizes.
-  'column-name': { diagram: true, sections: ['keys', 'options'] },
+  'column-name': {
+    sidebar: true,
+    diagram: true,
+    sections: ['keys', 'options'],
+  },
   'column-value': { diagram: true, sections: ['keys', 'options'] },
-  'column-key': { diagram: true, sections: ['keys'] },
+  'column-key': { sidebar: true, diagram: true, sections: ['keys'] },
   // Decides which defaults and flags the open column may have.
-  'column-param': { diagram: true, detail: true },
+  'column-param': { sidebar: true, diagram: true, detail: true },
   'column-detail': {},
   'key-name': { diagram: true },
-  'key-value': { diagram: true },
+  'key-value': { sidebar: true, diagram: true },
 };
 
 const STRUCTURAL_CHANGES = {
-  'column-type': { diagram: true, sections: ['keys', 'options'] },
+  'column-type': {
+    sidebar: true,
+    diagram: true,
+    sections: ['keys', 'options'],
+  },
   'column-detail-form': { detail: true },
   'column-flags': {
     diagram: true,
     sections: ['keys', 'options'],
     detail: true,
   },
-  columns: { diagram: true, sections: ['columns', 'keys', 'options'] },
-  keys: { diagram: true, sections: ['keys'] },
+  columns: {
+    sidebar: true,
+    diagram: true,
+    sections: ['columns', 'keys', 'options'],
+  },
+  keys: { sidebar: true, diagram: true, sections: ['keys'] },
   options: { sections: ['options'] },
   'entity-type': { sidebar: true, diagram: true, sections: SECTIONS },
   entity: { sidebar: true, diagram: true, sections: SECTIONS },

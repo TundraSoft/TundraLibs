@@ -185,6 +185,34 @@
             <kbd class="nd-find__key" id="nd-filter-key"
               aria-hidden="true"></kbd>
           </div>
+          <div class="nd-tree-head">
+            <h2 class="nd-tree-head__title">Schemas</h2>
+            <button type="button" class="btn btn--ghost btn--sm btn--icon"
+              id="nd-new-schema-open" data-tip="New schema"
+              aria-expanded="false" aria-controls="nd-new-schema">
+              <svg width="14" height="14" aria-hidden="true">
+                <use href="/ui/icons.svg#icon-plus"></use>
+              </svg>
+              <span class="sr-only">New schema</span>
+            </button>
+          </div>
+          <form class="nd-new-schema" id="nd-new-schema" hidden novalidate>
+            <label class="form-field__label"
+              for="nd-new-schema-name">New schema</label>
+            <input type="text" class="input input--sm"
+              id="nd-new-schema-name" placeholder="billing"
+              autocomplete="off" spellcheck="false"
+              aria-describedby="nd-new-schema-error nd-new-schema-help">
+            <p class="form-field__error" id="nd-new-schema-error"
+              role="alert" hidden></p>
+            <p class="form-field__help"
+              id="nd-new-schema-help">It starts with one table.</p>
+            <div class="nd-new-schema__end">
+              <button type="button" class="btn btn--ghost btn--sm"
+                id="nd-new-schema-cancel">Cancel</button>
+              <button type="submit" class="btn btn--sm">Create</button>
+            </div>
+          </form>
           <div class="nd-entities" id="nd-entity-list"></div>
         </nav>
 
@@ -353,6 +381,7 @@
         <button type="button" class="btn btn--ghost"
           data-modal-close>Cancel</button>
         <button type="button" class="btn btn--danger" id="nd-import-go"
+          disabled
           data-confirm="Replace the design open here with the chosen file?"
           data-confirm-label="Replace">Replace design</button>
       </div>

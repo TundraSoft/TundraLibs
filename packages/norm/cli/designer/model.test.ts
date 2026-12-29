@@ -465,18 +465,149 @@ describe('model: what a column row shows', () => {
 });
 
 describe('model: the sidebar', () => {
-  it('finds entities by key and table, else by the column that holds the text', () => {
+  it('finds entities by key and table, else by the columns that hold the text', () => {
     const d = m.editEntity(SHOP, 'Orders', (e: Any) => (e.name = 'sales'));
     const found = (text: string) => [...m.filterEntities(d, text)];
     asserts.assertEquals(found('ORD'), [['Orders', undefined]]);
     asserts.assertEquals(found('Sales'), [['Orders', undefined]]);
-    asserts.assertEquals(found(' last '), [['Users', 'last4']]);
+    asserts.assertEquals(found(' last '), [['Users', ['last4']]]);
     asserts.assertEquals(
       found('user'),
-      [['Users', undefined], ['Orders', 'userId']],
+      [['Users', undefined], ['Orders', ['userId']]],
     );
     asserts.assertEquals(found('nothing'), []);
     asserts.assertEquals(found('').length, 2);
+  });
+
+  /** The tree as text: one row a line, indented by its level. */
+  const tree = (d: Any, opts: Any = {}) =>
+    m.treeRows(d, { opened: new Set(), closed: new Set(), ...opts }).map((
+      r: Any,
+    ) =>
+      r.kind === 'schema'
+        ? `${r.schema || '(default)'} ${r.count} ${r.open}`
+        : r.kind === 'entity'
+        ? `  ${r.entity.key} ${r.open}`
+        : `    ${r.column.name}`
+    );
+  const SPLIT = m.editEntity(
+    SHOP,
+    'Orders',
+    (e: Any) => (e.dbSchema = 'sales'),
+  );
+
+  it('lists schemas, their entities, and the columns of the open ones', () => {
+    asserts.assertEquals(tree(SPLIT, { opened: new Set(['Orders']) }), [
+      'sales 1 true',
+      '  Orders true',
+      ...entity(SPLIT, 'Orders').columns.map((c: Any) => `    ${c.name}`),
+      '(default) 1 true',
+      '  Users false',
+    ]);
+    asserts.assertEquals(tree(SPLIT, { closed: new Set(['sales']) }), [
+      'sales 1 false',
+      '(default) 1 true',
+      '  Users false',
+    ]);
+  });
+
+  it('shows what a filter finds, in a folded schema too', () => {
+    const closed = new Set(['sales']);
+    asserts.assertEquals(tree(SPLIT, { closed, text: 'userid' }), [
+      'sales 1 true',
+      '  Orders undefined',
+      '    userId',
+    ]);
+    asserts.assertEquals(tree(SPLIT, { text: 'nothing' }), []);
+  });
+
+  it('adds an entity to the schema given, which makes a new one', () => {
+    const { design } = m.addEntity(SHOP, 'TABLE', CATALOGUE, 'billing');
+    asserts.assertEquals(m.schemasOf(design), ['billing']);
+    asserts.assert(parseDesign(design));
+    const plain = m.addEntity(SHOP, 'TABLE', CATALOGUE).design;
+    asserts.assert(!('dbSchema' in plain.entities.at(-1)));
+  });
+
+  it('names the keys a column is part of', () => {
+    const orders = {
+      ...entity(SHOP, 'Orders'),
+      pk: ['id', 'userId'],
+    };
+    asserts.assertEquals(m.keysOf(orders, 'id'), ['pk']);
+    asserts.assertEquals(m.keysOf(orders, 'userId'), ['pk', 'fk']);
+    asserts.assertEquals(m.keysOf(orders, 'total'), []);
+  });
+
+  it('pairs a new relation with the column that looks made for it', () => {
+    const columns = ['id', 'note', 'billing_address_id', 'customerId']
+      .map((name) => ({ name, use: 'integer' }));
+    const table = (key: string, cols: Any[], more = {}) => ({
+      key,
+      name: key.toLowerCase(),
+      columns: cols,
+      pk: ['id'],
+      ...more,
+    });
+    const d = {
+      format: 1,
+      name: 'Shop',
+      entities: [
+        table('Orders', columns),
+        ...['Customers', 'Addresses', 'Brands'].map((k) =>
+          table(k, columns.slice(0, 1))
+        ),
+      ],
+    };
+    const pairOf = (target: string, from: Any = d) =>
+      entity(m.addForeignKey(from, 'Orders', target), 'Orders').fk.at(-1).on;
+    asserts.assertEquals(pairOf('Customers'), { customerId: 'id' });
+    asserts.assertEquals(pairOf('Addresses'), { billing_address_id: 'id' });
+    // None is named after it: not the primary key, at least.
+    asserts.assertEquals(pairOf('Brands'), { note: 'id' });
+    // One that is in a relation already is not taken again.
+    const once = m.addForeignKey(d, 'Orders', 'Customers');
+    asserts.assertEquals(pairOf('Customers', once), { note: 'id' });
+  });
+
+  it('starts an index outside the primary key', () => {
+    const d = m.addIndex(SHOP, 'Users', 'index');
+    asserts.assertEquals(entity(d, 'Users').index.at(-1).columns, ['email']);
+  });
+
+  it('names what changes with a column that is removed', () => {
+    const uses = m.usesOf(SHOP, 'Users', 'id');
+    asserts.assert(uses.includes('the primary key'), String(uses));
+    asserts.assert(uses.includes('relation user of Orders'), String(uses));
+    const d = m.addColumn(SHOP, 'Users', CATALOGUE).design;
+    const added = entity(d, 'Users').columns.at(-1).name;
+    asserts.assertEquals(m.usesOf(d, 'Users', added), []);
+  });
+
+  it('asks for the parameter a type needs and the column has not', () => {
+    const asks = (col: Any, use: string) => m.paramToFill(CATALOGUE, col, use);
+    asserts.assertEquals(asks({ use: 'text' }, 'enum'), 'values');
+    asserts.assertEquals(
+      asks({ use: 'enum', values: ['a'] }, 'enum'),
+      undefined,
+    );
+    asserts.assertEquals(asks({ use: 'text' }, 'integer'), undefined);
+  });
+
+  it('says an issue in the words of the page', () => {
+    const say = (path: string, message: string, code?: string) =>
+      m.issueText(SHOP, { path, message, code });
+    asserts.assertMatch(
+      say('entities.Orders.fk.user.reverseAs', 'x', 'REVERSE_COLLISION'),
+      /^Users has a column or relation named Orders already.*“Name on Users”/,
+    );
+    asserts.assertEquals(say('entities.Users.name', 'use(): wrong'), 'wrong');
+    asserts.assertEquals(say('name', 'is required'), 'is required');
+    const bare = m.editEntity(SHOP, 'Users', (e: Any) => (e.pk = []));
+    asserts.assertMatch(
+      m.issueText(bare, { path: 'entities.Users.pk', message: 'x' }),
+      /primary key: pick at least one/,
+    );
   });
 
   it('counts a table name as the same whatever its case and separators', () => {
@@ -575,7 +706,7 @@ describe('model: keys, groups, paths', () => {
     asserts.assertEquals(entity(d, 'Orders').fk[1], {
       alias: 'Users',
       model: 'Users',
-      on: { id: 'id' },
+      on: { note: 'id' },
     });
     d = m.addForeignKey(d, 'Orders', 'Users');
     asserts.assertEquals(entity(d, 'Orders').fk[2].alias, 'Users1');
@@ -612,11 +743,11 @@ describe('model: keys, groups, paths', () => {
     d = m.addIndex(d, 'Orders', 'unique');
     asserts.assertEquals(entity(d, 'Orders').index, [{
       name: 'orders_idx1',
-      columns: ['id'],
+      columns: ['userId'],
     }]);
     asserts.assertEquals(entity(d, 'Orders').unique, [{
       name: 'orders_uq1',
-      columns: ['id'],
+      columns: ['userId'],
     }]);
   });
 
@@ -811,7 +942,7 @@ describe('model: regions a change touches', () => {
     asserts.assertEquals(key.sections, ['head', 'keys']);
     const col = m.regionsFor({ what: 'column-name', i: 2 });
     asserts.assertEquals(col.sections, ['keys', 'options']);
-    asserts.assertEquals([col.sidebar, col.diagram], [false, true]);
+    asserts.assertEquals([col.sidebar, col.diagram], [true, true]);
   });
 
   it('a structural change rebuilds what it reshaped, at once', () => {

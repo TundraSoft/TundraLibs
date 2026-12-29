@@ -11,7 +11,7 @@ import {
   Guardian,
   GuardianError,
 } from '@tundralibs/guardian';
-import { assertQuery } from '@tundralibs/oql/asserts';
+import { assertExpressions, assertQuery } from '@tundralibs/oql/asserts';
 import {
   type AnyColumnBuilder,
   type AnyDefinition,
@@ -178,6 +178,15 @@ function buildColumn(
       : [
         flag.name === 'guard' ? GUARD_STAND_INS[factory.valueKind]() : identity,
       ];
+    if (flag.kind === 'default' && 'expression' in (v as DesignDefault)) {
+      // norm passes it on, and oql would refuse it at the first insert.
+      try {
+        assertExpressions(arg[0]);
+      } catch (e) {
+        c.error(`${path}.${flag.name}.expression`, messageOf(e));
+        return undefined;
+      }
+    }
     const method = (builder as Record<string, unknown>)[flag.name];
     if (typeof method !== 'function') {
       c.error(

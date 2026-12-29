@@ -151,7 +151,7 @@ function drawCard(entity, columns, at, opts) {
               CARD.header + CARD.row * i + CARD.row / 2
             })`,
           },
-          titled('Drag to a column or a table to relate them'),
+          titled('Drag to the column, or the table, that this one refers to'),
           svg('circle', { class: 'dg-handle__hit', r: 10 }),
           svg('circle', { class: 'dg-handle__dot', r: 4 }),
         )
@@ -182,6 +182,7 @@ export function createDiagram(container, on) {
   const edges = svg('g');
   const cards = svg('g');
   const link = svg('path', { class: 'dg-link' });
+  const linkText = text('dg-link__text', 0, 0, '');
   const viewport = svg('g', {}, edges, cards, link);
   const root = svg(
     'svg',
@@ -196,6 +197,7 @@ export function createDiagram(container, on) {
     svg('defs', {}, dots),
     svg('rect', { width: '100%', height: '100%', fill: 'url(#dg-dots)' }),
     viewport,
+    linkText,
   );
   const percent = el('button', {
     type: 'button',
@@ -426,7 +428,18 @@ export function createDiagram(container, on) {
       const y = drag.at.y + CARD.header + CARD.row * i + CARD.row / 2;
       const to = toDesign(view, pointOf(ev));
       link.setAttribute('d', `M${x},${y} L${to.x},${to.y}`);
-      markTarget(targetAt(ev)?.node);
+      const target = targetAt(ev);
+      markTarget(target?.node);
+      // Which side holds the foreign key is easy to get backwards.
+      linkText.textContent = target === undefined
+        ? ''
+        : `${drag.key}.${drag.column} refers to ${target.key}${
+          target.column === undefined ? '' : `.${target.column}`
+        }`;
+      // Beside the pointer, as large at any zoom.
+      const at = pointOf(ev);
+      linkText.setAttribute('x', String(at.x + 14));
+      linkText.setAttribute('y', String(at.y - 12));
     }
   }
 
@@ -442,6 +455,7 @@ export function createDiagram(container, on) {
     drag = undefined;
     root.classList.remove('is-pan', 'is-card', 'is-link');
     link.removeAttribute('d');
+    linkText.textContent = '';
     markTarget();
     return done;
   }
