@@ -43,7 +43,10 @@ async function bump(
     const pkg = m[2]!;
     if (!cache.has(pkg)) cache.set(pkg, await resolveVersion(pkg));
     const latest = cache.get(pkg);
-    if (latest && latest !== m[3]) {
+    // Never back to an older one: Deno waits a day before it installs a release.
+    if (
+      latest && latest.localeCompare(m[3]!, undefined, { numeric: true }) > 0
+    ) {
       after = after.replace(m[0], `${m[1]}${latest}`);
       changed.push(`${pkg} ${m[3]} → ${latest}`);
     }
