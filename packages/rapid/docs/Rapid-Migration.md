@@ -64,7 +64,7 @@ const modules = ModuleManager.from([Users]);
 const app = await Application.initialize({ name: 'api' });
 
 app.mapError((error) =>
-  error instanceof ModuleError
+  error instanceof ModuleError && error.code === 'NOT_FOUND'
     ? new RapidError('RAPID_NOT_FOUND', { message: error.message })
     : error
 );
