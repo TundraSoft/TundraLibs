@@ -155,6 +155,8 @@ deno run -A jsr:@tundralibs/norm/cli init
 | `generate <design.json> [--out ./models] [--force]` | Check a [design file](https://github.com/TundraSoft/TundraLibs/wiki/NORM-Design) against norm and write its model files; any error writes nothing.                          |
 | `design [design.json] [--port <n>]`                 | Serve a schema designer page on `127.0.0.1` for a design file (default `./norm.design.json`, created on the first save). Needs network access at launch; a development aid. |
 
+`--help` or `-h` after a command prints its options and does nothing else.
+
 `init` has no dialect or runtime prompt: `Entity`/`Schema` never touch a
 dialect, so it lives as DATA in `configs/Norm.yaml` instead: a `NORM_DB`
 block of `name`, `url` and `options`, which the scaffolded `db.ts` passes to
