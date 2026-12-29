@@ -5,10 +5,12 @@
  * @module
  */
 import * as asserts from '@std/asserts';
+import { type ChildProcess, spawn } from 'node:child_process';
 import process from 'node:process';
 import { Readable, Writable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { describe, it } from '@tundralibs/compat/test';
-import { isDeno } from '@tundralibs/compat/runtime';
+import { isBun, isDeno } from '@tundralibs/compat/runtime';
 import {
   makeDir,
   makeTempDir,
@@ -18,6 +20,7 @@ import {
   removeDir,
   writeTextFile,
 } from '@tundralibs/compat/file';
+import { getFreePort } from '@tundralibs/utils';
 import { Application } from '../Application.ts';
 import * as bindersBarrel from '../binders/mod.ts';
 import * as endpointsBarrel from '../endpoints/mod.ts';
@@ -850,7 +853,14 @@ const SCAFFOLD_VARIANTS = [
   { name: 'withui', norm: false, ui: true },
   { name: 'withpico', norm: false, ui: true, vendorCss: 'pico.min.css' },
   { name: 'withmod', norm: true, modulator: true, docker: true },
-  { name: 'everything', norm: true, ui: true, vendorCss: 'pico.min.css' },
+  {
+    name: 'everything',
+    norm: true,
+    ui: true,
+    vendorCss: 'pico.min.css',
+    modulator: true,
+    docker: true,
+  },
 ];
 
 /** Write a scaffold as `init` does, a stand-in for the download included. */
@@ -1284,12 +1294,30 @@ describe('rapid.cli help and missing answers', () => {
     asserts.assertStringIncludes(bare.err, "invalid project name ''");
   });
 
-  it('init exits 1 when stdin closes before an answer it needs', async () => {
-    for (const tokens of [['init'], ['init', 'demo']]) {
-      const run = await withStdin([], () => rapid(...tokens));
-      asserts.assertEquals(run.code, 1);
-      asserts.assertStringIncludes(run.err, 'stdin is closed');
+  it('init exits 1 and writes nothing when stdin closes before any of its answers', async () => {
+    const tmp = await makeTempDir({ prefix: 'rapid-init-closed-' });
+    try {
+      // The name, four layers and the runtime.
+      const answers = ['demo\n', 'y\n', 'n\n', 'y\n', 'y\n', 'bun\n'];
+      const typed = (count: number) =>
+        withStdin(
+          answers.slice(0, count),
+          () => initCommand({ _: [] }, tmp, pinned, quiet),
+        );
+      for (let count = 0; count < answers.length; count++) {
+        asserts.assertEquals(await typed(count), 1, `${count} answers`);
+        asserts.assertFalse(
+          await pathExists(`${tmp}/demo`),
+          `${count} answers`,
+        );
+      }
+      asserts.assertEquals(await typed(answers.length), 0);
+    } finally {
+      await removeDir(tmp, { recursive: true });
     }
+    const run = await withStdin([], () => rapid('init', 'demo'));
+    asserts.assertEquals(run.code, 1);
+    asserts.assertStringIncludes(run.err, 'stdin is closed');
   });
 
   it('init still reads an answer piped in before stdin closes', async () => {
@@ -1342,50 +1370,231 @@ describe('rapid.cli help and missing answers', () => {
     }
   });
 
-  it('init --norm --modulator --docker --runtime wires design tasks, modules, and Dockerfile', async () => {
-    const tmp = await makeTempDir({ prefix: 'rapid-init-extras-' });
+  it('init refuses an unknown --runtime, and a --runtime without --docker', async () => {
+    const tmp = await makeTempDir({ prefix: 'rapid-init-runtime-' });
     try {
-      asserts.assertEquals(
-        await initCommand(
-          { _: ['badrt'], yes: true, docker: true, runtime: 'ruby' },
-          tmp,
-          pinned,
-          quiet,
-        ),
-        1,
-      );
-      const code = await initCommand(
-        {
-          _: ['combo'],
-          yes: true,
-          norm: true,
-          modulator: true,
-          docker: true,
-          runtime: 'node',
-        },
-        tmp,
-        pinned,
-        quiet,
-      );
-      asserts.assertEquals(code, 0);
-      const root = `${tmp}/combo`;
-      const deno = JSON.parse(await readTextFile(`${root}/deno.json`)) as {
-        tasks: Record<string, string>;
-        imports: Record<string, string>;
-      };
-      asserts.assertStringIncludes(deno.tasks['db:design']!, 'norm/cli design');
-      asserts.assertStringIncludes(
-        deno.tasks['db:generate']!,
-        'norm/cli generate',
-      );
-      asserts.assert('@tundralibs/modulator' in deno.imports);
-      const dockerfile = await readTextFile(`${root}/Dockerfile`);
-      asserts.assertStringIncludes(dockerfile, 'node:22-slim');
-      const main = await readTextFile(`${root}/main.ts`);
-      asserts.assertStringIncludes(main, 'app.mapError(');
-      asserts.assertStringIncludes(main, 'modules.idle(');
+      for (const docker of [true, false]) {
+        const runtime = docker ? 'ruby' : 'bun';
+        const args = { _: ['app'], yes: true, docker, runtime };
+        asserts.assertEquals(await initCommand(args, tmp, pinned, quiet), 1);
+      }
+      asserts.assertFalse(await pathExists(`${tmp}/app`));
     } finally {
       await removeDir(tmp, { recursive: true });
+    }
+  });
+});
+
+const REPO = fileURLToPath(new URL('../../../', import.meta.url));
+
+/** How this runtime runs a file and a project's tests. */
+const CONFIG = ['--config', `${REPO}deno.json`];
+const RUN = isDeno ? ['run', '-A', ...CONFIG] : isBun ? ['run'] : [
+  '--import',
+  'tsx',
+];
+const TEST = isDeno
+  ? ['test', '-A', ...CONFIG]
+  : isBun
+  ? ['test']
+  : ['--import', 'tsx', '--test', '**/*.test.ts'];
+
+/** Start this runtime in `cwd`, outside the test run it is started from. */
+function start(
+  cwd: string,
+  args: string[],
+  env = {},
+): {
+  child: ChildProcess;
+  closed: Promise<number | null>;
+  output: () => string;
+} {
+  const {
+    NODE_TEST_CONTEXT: _context,
+    NODE_V8_COVERAGE: _node,
+    DENO_COVERAGE_DIR: _deno,
+    ...inherited
+  } = process.env;
+  const child = spawn(process.execPath, args, {
+    cwd,
+    env: { ...inherited, NO_COLOR: '1', ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout!.on('data', (chunk) => output += chunk);
+  child.stderr!.on('data', (chunk) => output += chunk);
+  const closed = new Promise<number | null>((resolve) =>
+    child.once('close', resolve)
+  );
+  return { child, closed, output: () => output };
+}
+
+/** Run a command to its end, which has to be a good one. */
+async function succeeds(cwd: string, ...args: string[]): Promise<void> {
+  const { closed, output } = start(cwd, args);
+  asserts.assertEquals(await closed, 0, `${args.join(' ')}\n${output()}`);
+}
+
+/** Run `work` on a project that `init` wrote where `@tundralibs/*` resolves to the packages here. */
+async function withProject(
+  flags: object,
+  work: (root: string) => Promise<void>,
+): Promise<void> {
+  const dir = await makeTempDir({ dir: REPO, prefix: '.rapid-scaffold-run-' });
+  try {
+    asserts.assertEquals(
+      await initCommand(
+        { _: ['shop'], yes: true, ...flags },
+        dir,
+        pinned,
+        quiet,
+      ),
+      0,
+    );
+    await work(`${dir}/shop`);
+  } finally {
+    await removeDir(dir, { recursive: true });
+  }
+}
+
+/**
+ * Give the project's own config a free port, start it as the README says, run
+ * `work`, then send SIGTERM. The app has to end by itself with code 0.
+ */
+async function withServer(
+  root: string,
+  work: (url: string) => Promise<void>,
+  host = 'localhost',
+): Promise<void> {
+  const yaml = `${root}/configs/Application.yaml`;
+  const port = await getFreePort();
+  await writeTextFile(
+    yaml,
+    (await readTextFile(yaml)).replace(/port: \d+/, `port: ${port}`),
+  );
+  const { child, closed, output } = start(
+    root,
+    [...RUN, 'main.ts'],
+    host === 'localhost' ? {} : { APP_HOST: host },
+  );
+  try {
+    let running = true;
+    closed.then(() => running = false);
+    const ready = `listening on ${host}:${port}`;
+    const deadline = Date.now() + 30_000;
+    while (!output().includes(ready)) {
+      asserts.assert(running && Date.now() < deadline, output());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await work(`http://localhost:${port}`);
+    child.kill('SIGTERM');
+    asserts.assertEquals(await closed, 0, output());
+  } finally {
+    child.kill('SIGKILL');
+    await closed;
+  }
+}
+
+describe('rapid.cli init scaffold — run as written', () => {
+  for (
+    const flags of [
+      {},
+      { modulator: true, docker: true },
+      { norm: true, ui: true, modulator: true, docker: true },
+    ]
+  ) {
+    const given = Object.keys(flags).map((flag) => ` --${flag}`).join('');
+    it(`init${given}: passes its own tests and serves on its own port`, async () => {
+      await withProject(flags, async (root) => {
+        if (isDeno) await succeeds(root, 'check', ...CONFIG, '.');
+        await succeeds(root, ...TEST);
+        await withServer(root, async (url) => {
+          const status = async (path: string) => {
+            const res = await fetch(url + path);
+            await res.body?.cancel();
+            return res.status;
+          };
+          asserts.assertEquals(await status('/'), 200);
+          asserts.assertEquals(await status('/healthz'), 200);
+          if (!('modulator' in flags)) return;
+          const created = await fetch(`${url}/items`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{"title":"a chair"}',
+          });
+          asserts.assertEquals(created.status, 201);
+          const item = await created.json();
+          asserts.assertEquals(item.title, 'a chair');
+          const read = await fetch(`${url}/items/${item.id}`);
+          asserts.assertEquals(await read.json(), item);
+          // AppError NOT_FOUND, through app.mapError().
+          asserts.assertEquals(await status('/items/none'), 404);
+        }, 'docker' in flags ? '0.0.0.0' : undefined); // as the image starts it
+      });
+    });
+  }
+
+  it('--docker without the image listens on localhost, with --ui too', async () => {
+    await withProject({ ui: true, docker: true }, async (root) => {
+      await withServer(root, async (url) => {
+        const res = await fetch(url);
+        asserts.assertStringIncludes(await res.text(), 'shop');
+      });
+    });
+  });
+
+  it('--norm: `norm generate` accepts the design file, before and after an edit', async () => {
+    await withProject({ norm: true }, async (root) => {
+      const generate = async () => {
+        // What db:generate runs, with the norm here in place of the published one.
+        const { tasks } = JSON.parse(await readTextFile(`${root}/deno.json`));
+        const args = tasks['db:generate'].split('/norm/cli ')[1].split(' ');
+        await succeeds(
+          root,
+          ...RUN,
+          `${REPO}packages/norm/cli/mod.ts`,
+          ...args,
+        );
+        return {
+          users: await readTextFile(`${root}/models/Users.ts`),
+          barrel: await readTextFile(`${root}/models/mod.ts`),
+        };
+      };
+      const written = {
+        users: await readTextFile(`${root}/models/Users.ts`),
+        barrel: await readTextFile(`${root}/models/mod.ts`),
+      };
+      asserts.assertEquals(await generate(), written);
+
+      const path = `${root}/norm.design.json`;
+      const design = JSON.parse(await readTextFile(path));
+      design.entities[0].columns.push({ name: 'age', use: 'integer' });
+      await writeTextFile(path, JSON.stringify(design));
+      asserts.assertStringIncludes((await generate()).users, 'age: ');
+    });
+  });
+
+  it('--docker: every copied file exists, and the image exposes the port of the config', async () => {
+    for (const runtime of ['deno', 'bun', 'node'] as const) {
+      const files = scaffold(
+        { name: 'shop', norm: true, docker: true, runtime },
+        '1.0.0',
+      );
+      const dockerfile = files['Dockerfile']!;
+      const copied = [...dockerfile.matchAll(/^COPY (.+) \S+$/gm)]
+        .flatMap(([, paths]) => paths!.split(' '))
+        // A lock file is there after the first install.
+        .filter((path) => !path.startsWith('--') && !path.endsWith('*'));
+      asserts.assertEquals(copied.at(-1), '.');
+      for (const path of copied.slice(0, -1)) {
+        asserts.assert(path in files, path);
+      }
+      asserts.assertEquals(
+        /^EXPOSE (\d+)$/m.exec(dockerfile)![1],
+        /^ {2}port: (\d+)/m.exec(files['configs/Application.yaml']!)![1],
+      );
+      // The app listens on localhost unless this is set.
+      asserts.assertStringIncludes(dockerfile, 'APP_HOST=0.0.0.0');
     }
   });
 });

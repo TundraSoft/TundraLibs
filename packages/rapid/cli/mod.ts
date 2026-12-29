@@ -18,10 +18,6 @@ import { healthCommand } from './commands/health.ts';
 import { accessCommand } from './commands/access.ts';
 import { sdkCommand } from './commands/sdk.ts';
 
-// Re-exported so companion CLIs (e.g. `@tundralibs/modulator/cli`) can embed
-// rapid's own AI guide directly without duplicating prose.
-export { agentDocs } from './templates.ts';
-
 // One entry per command: `<command> --help` prints its own.
 const USAGE: Record<string, string> = {
   init:
@@ -29,8 +25,9 @@ const USAGE: Record<string, string> = {
       scaffold a new project (interactive unless --yes); both deno.json
       and package.json are always written (no runtime prompt unless --docker);
       --norm adds models/, norm.design.json, and db:design/db:generate tasks;
-      --modulator wires @tundralibs/modulator modules + app.mapError();
-      --docker writes Dockerfile + .dockerignore; always writes AGENTS.md +
+      --modulator adds a @tundralibs/modulator module and its routes;
+      --docker writes a Dockerfile, for --runtime (default deno), and
+      .dockerignore; always writes AGENTS.md +
       CLAUDE.md (pointers) and rapid.agent.md + rapid-pact.agent.md (the AI
       guide), plus rapid-ui.agent.md / norm.agent.md when those layers are included`,
   upgrade: `upgrade [--dir .]

@@ -47,7 +47,7 @@ const ask = async (q: string, def: boolean): Promise<boolean | null> => {
 
 const noAnswer = (): number => {
   console.error(
-    '✗ stdin is closed with a question unanswered. Pass --yes for the defaults, or give the name, --norm and --ui',
+    '✗ stdin is closed with a question unanswered. Pass --yes for the defaults, or give the name, --norm, --ui, --modulator and --docker',
   );
   return 1;
 };
@@ -174,31 +174,24 @@ export async function initCommand(
     false,
   );
   if (docker === null) return noAnswer();
+  if (args.runtime !== undefined && !docker) {
+    console.error('✗ --runtime needs --docker');
+    return 1;
+  }
   let runtime: DockerRuntime = 'deno';
-  if (args.runtime !== undefined) {
-    const raw = String(args.runtime).toLowerCase() as DockerRuntime;
-    if (!VALID_RUNTIMES.includes(raw)) {
-      console.error(
-        `✗ unknown --runtime '${String(args.runtime)}' (expected ${
-          VALID_RUNTIMES.join('|')
-        })`,
-      );
-      return 1;
-    }
-    runtime = raw;
-  } else if (docker && !yes) {
-    const reply = await answer('Docker runtime (deno|bun|node)', 'deno');
+  if (docker && (args.runtime !== undefined || !yes)) {
+    const reply = args.runtime ??
+      await answer('Docker runtime (deno|bun|node)', runtime);
     if (reply === null) return noAnswer();
-    const raw = (reply.trim().toLowerCase() || 'deno') as DockerRuntime;
-    if (!VALID_RUNTIMES.includes(raw)) {
+    runtime = (String(reply).trim().toLowerCase() || runtime) as DockerRuntime;
+    if (!VALID_RUNTIMES.includes(runtime)) {
       console.error(
-        `✗ unknown Docker runtime '${reply}' (expected ${
+        `✗ unknown --runtime '${runtime}' (expected ${
           VALID_RUNTIMES.join('|')
         })`,
       );
       return 1;
     }
-    runtime = raw;
   }
   const vendor = await resolveVendorCss(args, ui);
   if (vendor.error !== undefined) {

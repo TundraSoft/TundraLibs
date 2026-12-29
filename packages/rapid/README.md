@@ -67,8 +67,7 @@ stdin closes before it has an answer it needs.
 
 `init` has **no runtime prompt** — both `deno.json` and `package.json` are
 always written (every package in this monorepo ships both), so the scaffold
-runs on Deno, Bun, or Node unmodified; there's no Docker or CI-workflow
-generation in this pass. Node must be 22.18 or later in the 22 line, or 24.2 or
+runs on Deno, Bun, or Node unmodified. It has no CI workflow. Node must be 22.18 or later in the 22 line, or 24.2 or
 later, because the entry file starts the app under `import.meta.main`. The `deno.json` sets `"nodeModulesDir": "none"`:
 Deno resolves npm packages from its own cache and never writes
 `node_modules`, which stays with `npm install` or `bun install`.
@@ -79,20 +78,23 @@ runtimes' test commands run.
 framework under `public/vendor/`; `--yes` accepts every default
 non-interactively. A `.gitignore` is written; `git init` is left to you.
 
-`--norm` adds a `norm` schema (`models/Users.ts` + `models/mod.ts`), a
-starter `norm.design.json` with `db:design` (`norm design`) and `db:generate`
-(`norm generate`) tasks for NORM's visual schema designer, and a
-dialect-agnostic `db.ts` — the dialect itself is DATA, not code: it lives in
-`configs/Norm.yaml` (every dialect norm supports is shown there, one active
+`--norm` adds a schema design file, `norm.design.json`, the `norm` models that
+`norm generate` writes from it (`models/`), and a dialect-agnostic `db.ts` —
+the dialect itself is DATA, not code: it lives in `configs/Norm.yaml` (every dialect norm supports is shown there, one active
 at a time) next to `configs/Application.yaml`, loaded the same way. `db.ts`
-never changes when you switch dialects.
+never changes when you switch dialects. The `db:design` task edits the design
+file in a browser and `db:generate` writes the models again. It refuses to
+replace a model you edited or reformatted.
 
-`--modulator` adds `@tundralibs/modulator` domain modules (`modules/`) wired
-into `main.ts` via `app.mapError()` and `app.onStop(() => modules.idle(...))`
-(for a multi-app workspace sharing one `core/`, use
-`jsr:@tundralibs/modulator/cli init`). `--docker` writes a `Dockerfile` and
-`.dockerignore` (defaulting to Deno; pass `--runtime deno|bun|node` to pick
-another).
+`--modulator` adds a `@tundralibs/modulator` module (`modules/Items.ts`) and
+the routes that serve it (`routes/items.ts`). `main.ts` maps its errors with
+`app.mapError()` and waits for its events in `app.onStop()`. For several apps
+over one `core/`, use `@tundralibs/modulator/cli` instead.
+
+`--docker` writes a `Dockerfile` and a `.dockerignore`, for Deno unless
+`--runtime` names `bun` or `node`. The image runs as the user its base image
+provides. It sets `APP_HOST` to `0.0.0.0`, which `configs/Application.yaml`
+reads as `server.hostname`. Outside the image the app listens on `localhost`.
 
 Every scaffold also writes the project's AI guide: one entry point,
 `AGENTS.md` (with a checklist of what rapid already provides, for agents
