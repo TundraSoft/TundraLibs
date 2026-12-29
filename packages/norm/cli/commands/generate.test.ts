@@ -178,9 +178,9 @@ describe('norm.cli generate', () => {
         'export {};\n',
       );
 
-      // --force: replaced. `--force design.json` parses as force: path.
+      // --force: replaced.
       const forced = await generateCommand(
-        { _: [], force: design, out: `${dir}/models` },
+        { _: [design], force: true, out: `${dir}/models` },
         () => {},
         () => {},
       );
@@ -223,7 +223,6 @@ describe('norm.cli generate', () => {
           { out: true },
           { out: '' },
           { _: [`${dir}/design.json`, `${dir}/other.json`] },
-          { force: `${dir}/other.json` },
         ]
       ) {
         const r = await run(args);

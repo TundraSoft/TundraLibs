@@ -44,6 +44,9 @@ export const UserList = template<Users>((data) =>
 - `raw(string)` is the ONLY unescaped path — one greppable audit point. The
   representer never calls it; `htmlDocument` uses it on constant markup only,
   every interpolated value is still escaped.
+- `Html` composes across two copies of rapid in one app, such as a component
+  library that resolved to its own version. Copies at 0.21.0 or older do not
+  take part: their markup renders as `[object Object]`, so upgrade them.
 - Templates are pure and synchronous — async work belongs in the handler.
   Unit-test with `render(UserList.render(data, view))`; no server needed. The
   route option cannot statically prove the handler's `content` matches the

@@ -335,6 +335,10 @@ await db.transaction(async (tx) => {
 
 Nesting (\`tx.transaction(sp => ...)\`) opens a SAVEPOINT on SQL engines —
 only the inner block rolls back on throw; the outer transaction survives.
+Inside a transaction, \`tx.repo('Accounts').findAndLock({ '@id': id })\` reads
+and locks matching rows until commit/rollback (\`FOR UPDATE\` on Postgres/MariaDB,
+whole-database write lock on SQLite; own-table columns only, defaults to PK
+ascending order to reduce deadlocks).
 A fetch-only dialect (\`neon\`/\`turso\`/\`d1\`) or MongoDB sends one request
 per statement, so \`db.transaction()\` throws \`NormUnsupportedError\`
 there — check the URL scheme in \`configs/Norm.yaml\` before relying on it.
@@ -438,8 +442,10 @@ no raw SQL (\`db.query()\` with OQL IR only); Neon/Turso/D1 have no
 transactions either (fetch-only, one request per statement), and only
 Postgres/MariaDB take a server-side migration lock.
 
-CLI: \`norm ping\` checks the connection; \`norm upgrade\` bumps norm and
-regenerates this guide. Full reference (relations, migrations, aggregates,
+CLI: \`norm design [design.json]\` opens the local visual schema designer;
+\`norm generate <design.json> --out ./models\` writes typed model files from a
+design file; \`norm ping\` checks the connection; \`norm upgrade\` bumps norm
+and regenerates this guide. Full reference (relations, migrations, aggregates,
 pagination, crypto overrides): https://jsr.io/@tundralibs/norm.
 `;
 

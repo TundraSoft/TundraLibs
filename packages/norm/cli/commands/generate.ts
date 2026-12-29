@@ -53,12 +53,8 @@ export async function generateCommand(
   log: (message: string) => void = console.log,
   logError: (message: string) => void = console.error,
 ): Promise<number> {
-  // `--force design.json` parses as force: 'design.json'.
-  const positional = [
-    ...args._,
-    ...(typeof args.force === 'string' ? [args.force] : []),
-  ].map(String);
-  const force = args.force !== undefined && args.force !== false;
+  const positional = args._.map(String);
+  const force = args.force === true;
   // A numeric directory name arrives as a number.
   const out = args.out === undefined
     ? DEFAULT_OUT

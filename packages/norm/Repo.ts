@@ -27,6 +27,7 @@
  * @since 1.0.0
  */
 
+import { assertSelect } from '@tundralibs/oql/asserts';
 import type { Query, QueryFilter } from '@tundralibs/oql/types';
 import type {
   ColumnSpec,
@@ -49,7 +50,7 @@ import type {
   ValidProjection,
 } from './definition/mod.ts';
 import type { _MaskedKeysOf } from './definition/projected.ts';
-import type { FilterOf } from './definition/filter.ts';
+import type { FilterOf, OwnFilterOf } from './definition/filter.ts';
 import type { CacheSlot } from './cache.ts';
 import {
   type CompiledEntity,
@@ -1245,7 +1246,10 @@ export class ReadRepo<
 
     // 4. Execute (tx-bound when this repo is tx-scoped). SQLite has no
     //    row locks: the transaction takes the database's write lock first,
-    //    so the read sees what no other connection can change.
+    //    so the read sees what no other connection can change. Validate
+    //    the SELECT before taking that lock so an invalid query fails
+    //    without upgrading the transaction to a database-wide write lock.
+    if (lock && wholeDatabase) assertSelect(q);
     const held = lock && wholeDatabase
       ? await this._executor.execute(lockDatabaseQuery(c))
       : undefined;
@@ -3830,7 +3834,7 @@ export class Repo<
    * @since 1.19.0
    */
   public findAndLock(
-    filter: FilterOf<R, Self>,
+    filter: OwnFilterOf<D>,
     options?: FindAndLockOptions<D> & { project?: never },
   ): Promise<NormResult<ReadRowOf<D>[]>>;
   /** Explicit projection of own columns and masks: the row type is
@@ -3838,16 +3842,16 @@ export class Repo<
   public findAndLock<
     const P extends ProjectionInput & ValidOwnProjection<D, P>,
   >(
-    filter: FilterOf<R, Self>,
+    filter: OwnFilterOf<D>,
     options: FindAndLockOptions<D> & { project: P },
   ): Promise<NormResult<ProjectedRowOf<R, Self, P>[]>>;
   /** A projection whose keys are only known at run time, typed loosely. */
   public findAndLock<P extends ProjectionInput & RuntimeProjection<P>>(
-    filter: FilterOf<R, Self>,
+    filter: OwnFilterOf<D>,
     options: FindAndLockOptions<D> & { project: P },
   ): Promise<NormResult<Record<string, unknown>[]>>;
   public async findAndLock(
-    filter: FilterOf<R, Self>,
+    filter: OwnFilterOf<D>,
     options: FindAndLockOptions<D> = {},
   ): Promise<NormResult<Row[]>> {
     const c = this._compiled;
@@ -3904,7 +3908,11 @@ export class Repo<
       const name = key.slice(1);
       if (relations.includes(name)) throw ownOnly(name, 'INVALID_PROJECTION');
     }
-    return await this._read(filter, options as FindOptions, true);
+    return await this._read(
+      filter as FilterOf<R, Self>,
+      options as FindOptions,
+      true,
+    );
   }
 
   /**

@@ -91,4 +91,4 @@ export type {
   ValidOwnProjection,
   ValidProjection,
 } from './projected.ts';
-export type { FilterOf, FilterShapeOf } from './filter.ts';
+export type { FilterOf, FilterShapeOf, OwnFilterOf } from './filter.ts';
