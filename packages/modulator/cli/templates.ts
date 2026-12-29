@@ -289,7 +289,7 @@ export function mapAppError(error: unknown): unknown {
     case 'NOT_FOUND':
       return new RapidError('RAPID_NOT_FOUND', { message: error.message });
     case 'FORBIDDEN':
-      return new RapidError('RAPID_FORBIDDEN', { message: error.message });
+      return new RapidError('RAPID_ACCESS_DENIED', { message: error.message });
     case 'CONFLICT':
       return new RapidError('RAPID_CONFLICT', { message: error.message });
     case 'VALIDATION':
@@ -699,7 +699,9 @@ import { AppError } from '../errors/AppError.ts';
 import { CoreConfigToken } from '../services/tokens.ts';
 
 /** Shared base class for all domain modules in this product. */
-export abstract class ProductModule extends BaseModule {
+export abstract class ProductModule<
+  E extends object = Record<never, never>,
+> extends BaseModule<E> {
   protected readonly _config = inject(CoreConfigToken);
 
   protected get _caller(): Caller | undefined {
@@ -722,7 +724,7 @@ export interface Item {
   readonly title: string;
 }
 
-export class Items extends ProductModule {
+export class Items extends ProductModule<{ created: Item }> {
   public static readonly module = 'app:Items';
   public static readonly events = {
     created: 'Emitted after a new item is created',
