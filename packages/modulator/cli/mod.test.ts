@@ -7,11 +7,13 @@
  */
 import * as asserts from '@std/asserts';
 import { type ChildProcess, spawn } from 'node:child_process';
+import { symlink } from 'node:fs/promises';
 import process from 'node:process';
 import { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { ParsedArgs } from '@tundralibs/compat/cli';
 import {
+  makeDir,
   makeTempDir,
   pathExists,
   readDir,
@@ -77,6 +79,9 @@ const withWorkspace = (
   work: (root: string) => Promise<void>,
 ): Promise<void> =>
   withDir(async (dir) => {
+    // A plain install does not link the workspace's packages at the root.
+    await makeDir(`${dir}/node_modules`);
+    await symlink(`${REPO}packages`, `${dir}/node_modules/@tundralibs`);
     asserts.assertEquals(await init('shop', flags, dir), 0);
     await work(`${dir}/shop`);
   }, REPO);
