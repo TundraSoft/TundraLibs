@@ -1842,6 +1842,10 @@ export const PACKAGE_DOCS: readonly (readonly [file: string, title: string])[] =
     ],
     ['docs/Rapid-Database.md', 'Database access & connection pooling'],
     [
+      'docs/Rapid-FullStack.md',
+      'Full-stack architecture — wiring thin rAPId apps over modulator and norm, and using rAPId built-ins',
+    ],
+    [
       'examples/README.md',
       'Examples — four runnable apps (blog, kanban, dashboard, htmx) and where to start',
     ],
