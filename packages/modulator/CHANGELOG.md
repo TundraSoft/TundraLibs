@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/TundraSoft/TundraLibs/compare/modulator-v0.2.0...modulator-v0.2.1) (2026-12-29)
+
+
+### Documentation
+
+* **modulator:** add Modulator-Architecture full-stack wiki guide ([#1354](https://github.com/TundraSoft/TundraLibs/issues/1354)) ([2507cb0](https://github.com/TundraSoft/TundraLibs/commit/2507cb0f971f1b320d3ae9d8b0da2f4f755e7736))
+
 ## [0.2.0](https://github.com/TundraSoft/TundraLibs/compare/modulator-v0.1.0...modulator-v0.2.0) (2026-12-29)
 
 

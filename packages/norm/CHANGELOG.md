@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.20.1](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.20.0...norm-v1.20.1) (2026-12-29)
+
+
+### Documentation
+
+* **norm:** add NORM-OQL wiki guide on repos, OQL IR, locking, and Workers ([#1356](https://github.com/TundraSoft/TundraLibs/issues/1356)) ([787ef13](https://github.com/TundraSoft/TundraLibs/commit/787ef1373150ba2f01bb6e21ae98460b7f138211))
+
 ## [1.20.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.19.0...norm-v1.20.0) (2026-12-29)
 
 

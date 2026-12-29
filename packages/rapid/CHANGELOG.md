@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.1](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.22.0...rapid-v0.22.1) (2026-12-29)
+
+
+### Documentation
+
+* **rapid:** add Rapid-FullStack wiki guide ([#1355](https://github.com/TundraSoft/TundraLibs/issues/1355)) ([4d16c9b](https://github.com/TundraSoft/TundraLibs/commit/4d16c9b0cdc18abd30be1b009b07cda0134a2126))
+
 ## [0.22.0](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.21.0...rapid-v0.22.0) (2026-12-29)
 
 
