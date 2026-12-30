@@ -462,14 +462,16 @@ or failed under a statement, as when `KILL` ends a running query, and
 `ER_CONNECTION_KILLED` and `ER_SERVER_SHUTDOWN` mean the server ended the
 session: in all of these the statement may have run.
 
-One cause is a server that closed an idle pooled connection. Which
-engines report that as `CONNECTION_LOST`, and which do not, is in
+A server that closed an idle pooled connection is rarely the cause: the pool
+replaces that connection before the next command. The cases where a command
+still fails are in
 [BaseEngine → When the server closes an idle connection](Drivers-BaseEngine.md#when-the-server-closes-an-idle-connection).
 
 On Postgres, `context.sqlState` names the server's reason when it sent one
 before closing the connection, on every runtime. `57P05` is
-`idle_session_timeout` closing an idle connection outside a transaction: the
-failed statement never ran. `25P03` is `idle_in_transaction_session_timeout`
+`idle_session_timeout` closing an idle connection outside a transaction. Only
+a statement sent just as the connection closed fails with it, and it never
+ran. `25P03` is `idle_in_transaction_session_timeout`
 ending a session that sat idle inside a transaction: the server rolled the
 transaction back, so retrying the failed statement is wrong. Rerun the whole
 transaction. `57P04` is a hot standby ending sessions on a database the

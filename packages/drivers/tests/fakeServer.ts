@@ -16,6 +16,8 @@ export type FakeServer = {
   accepted(): number;
   /** Connections the client has closed so far. */
   hungUp(): number;
+  /** Send `last` on every connection and close it, but keep listening. */
+  hangUp(last?: Uint8Array): Promise<void>;
   /** Close the listener and every connection. */
   close(): void;
 };
@@ -49,6 +51,12 @@ export async function fakeServer(
     port,
     accepted: () => conns.length,
     hungUp: () => hungUp,
+    async hangUp(last) {
+      for (const conn of conns) {
+        if (last) await conn.write(last);
+        conn.close();
+      }
+    },
     close() {
       for (const conn of conns) {
         try {

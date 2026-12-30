@@ -258,23 +258,27 @@ const pooled = new MyEngine('many', {
 ### When the server closes an idle connection
 
 A server can close a pooled connection while it sits idle: an admin kill
-(`pg_terminate_backend`, `KILL`, `CLIENT KILL`), a server-side idle timeout,
-a restart or a failover. No engine crashes the process. What the next caller
-sees depends on how the engine learns of the close:
+(`pg_terminate_backend`, `KILL`, `CLIENT KILL`), a server-side idle timeout
+(`idle_session_timeout`, `wait_timeout`), a restart or a failover. No engine
+crashes the process, and the next caller is not handed that connection:
 
-| Engine                     | Next command outside a transaction                                                                                                                                                          |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Postgres, Redis, Memcached | Fails with [`CONNECTION_LOST`](Drivers-Errors.md#connection_lost). The pool destroys that connection, and the command after it runs on a new one. Each closed connection fails one command. |
-| MariaDB                    | Succeeds. The connector reports the close when it happens and the engine removes the connection from the pool at once, so the next query opens a new one.                                   |
-| MongoDB                    | The official `mongodb` driver owns its sockets and its pool; `drivers` does not see them. See that driver's documentation.                                                                  |
+| Engine                     | Next command outside a transaction                                                                                                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Postgres, Redis, Memcached | Succeeds. The engine keeps a read waiting on each connection, so it knows of the close when it arrives. The pool destroys that connection at checkout and hands out another, or opens a new one. |
+| MariaDB                    | Succeeds. The connector reports the close when it happens and the engine removes the connection from the pool at once, so the next query opens a new one.                                        |
+| MongoDB                    | The official `mongodb` driver owns its sockets and its pool; `drivers` does not see them. See that driver's documentation.                                                                       |
 
-Postgres, Redis and Memcached validate a connection on checkout by a local
-flag, with no round trip to the server, so a close is noticed only when the
-connection is next used.
+A replacement is a new session: a `SET`, a temporary table or a session-level
+advisory lock made on the closed connection is gone, and no error says so.
 
-A Postgres connection closed by `idle_session_timeout` is discarded the same
-way, and the failed statement carries `CONNECTION_LOST` with
-`context.sqlState` `57P05` on Deno, Bun and Node.
+On Postgres, Redis and Memcached two cases still reach the caller:
+
+- **A close that arrives just as a command is being sent.** That command fails
+  with [`CONNECTION_LOST`](Drivers-Errors.md#connection_lost), and the one
+  after it runs on another connection. The engine never sends a command a
+  second time: it cannot tell whether the server ran it.
+- **A connection cut without a close**, as when a firewall or a NAT gateway
+  drops it. Nothing arrives, so it is not noticed until a command uses it.
 
 A transaction whose connection the server closes fails on its next statement
 and rejects, and its pool slot is free for other callers. The code is

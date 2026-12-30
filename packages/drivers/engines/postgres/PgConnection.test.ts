@@ -286,8 +286,8 @@ describe('drivers.postgres.PgConnection.connect (SCRAM mutual auth)', () => {
 
 // =============================================================================
 // Round-3 finding #1: a transport error (rejected read/write) must mark the
-// connection closed, so the pool's `_validateResource` (`!conn.closed`)
-// rejects it and destroys it rather than recycling a dead socket.
+// connection closed, so the pool's `_validateResource` rejects it and
+// destroys it rather than recycling a dead socket.
 // =============================================================================
 
 /** A {@link Connection} whose read (or write) rejects with a socket error. */

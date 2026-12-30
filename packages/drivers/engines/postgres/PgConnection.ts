@@ -11,6 +11,7 @@
 import type { Connection } from '@tundralibs/compat/net';
 import { EngineError } from '../../errors/mod.ts';
 import { withDeadline } from '../../deadline.ts';
+import { ReadAheadConnection } from '../../ReadAheadConnection.ts';
 import { PgServerError } from './PgServerError.ts';
 import {
   type AuthRequest,
@@ -132,6 +133,16 @@ export class PgConnection {
   /** Whether this connection has been closed or poisoned. */
   get closed(): boolean {
     return this.__closed;
+  }
+
+  /**
+   * Whether the socket has ended, known before a statement uses it. Always
+   * `false` on a socket that is not a `ReadAheadConnection`.
+   *
+   * @internal
+   */
+  get ended(): boolean {
+    return this.__conn instanceof ReadAheadConnection && this.__conn.ended;
   }
 
   /**
@@ -625,11 +636,8 @@ export class PgConnection {
       await this.__conn.write(bytes);
     } catch (e) {
       // A rejected socket write (ECONNRESET, EPIPE, broken TLS) leaves this
-      // connection unusable. Mark it closed so `_validateResource`
-      // (`!conn.closed`) rejects it and the pool destroys it instead of
-      // recycling a poisoned socket — otherwise the flag only ever flips on a
-      // clean EOF (null read below) and a transport error would silently
-      // permanently poison the pool.
+      // connection unusable. Mark it closed so `_validateResource` rejects it
+      // and the pool destroys it instead of recycling a poisoned socket.
       this.__closed = true;
       if (!this.__ready) {
         this.__release();

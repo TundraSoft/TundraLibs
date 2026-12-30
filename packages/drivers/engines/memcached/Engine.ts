@@ -43,6 +43,7 @@ import {
   withDeadline,
 } from '../../deadline.ts';
 import { EngineError } from '../../errors/mod.ts';
+import { ReadAheadConnection } from '../../ReadAheadConnection.ts';
 import type {
   EngineCapabilities,
   EngineQueryResult,
@@ -193,7 +194,7 @@ export class MemcachedEngine extends BaseEngine<
     return withConnectTimeout(
       this.instanceId,
       this._getOption('connectTimeoutMs') ?? CONNECT_TIMEOUT_MS,
-      (signal) => this.__open(signal),
+      async (signal) => new ReadAheadConnection(await this.__open(signal)),
     );
   }
 
@@ -307,15 +308,14 @@ export class MemcachedEngine extends BaseEngine<
   }
 
   /**
-   * Reject a connection a failed operation flagged as broken. Memcached uses
-   * the raw compat {@link Connection} (no `closed` flag of its own), so a dead
-   * or mid-reply socket would otherwise pass the base `_validateResource`
-   * (always `true`) and be re-served with zero checks. Every socket call goes
-   * through {@link __write} / {@link __read}, so a transport rejection flags
-   * the connection just like a clean EOF or a desynced frame does.
+   * Reject a connection a failed operation flagged as broken, or whose socket
+   * has ended while it sat idle. Every socket call goes through
+   * {@link __write} / {@link __read}, so a transport rejection flags the
+   * connection just like a clean EOF or a desynced frame does.
    */
   protected override _validateResource(conn: Connection): boolean {
-    return !this.__broken.has(conn);
+    return !this.__broken.has(conn) &&
+      !(conn instanceof ReadAheadConnection && conn.ended);
   }
 
   //#endregion BaseEngine hooks
@@ -951,12 +951,10 @@ export class MemcachedEngine extends BaseEngine<
    *
    * A rejected write (ECONNRESET, EPIPE, broken TLS) leaves the socket
    * unusable — and on Node/Bun permanently so: compat's `wrapNodeSocket`
-   * stores the socket error and rejects every later read *and* write. The
-   * raw error would otherwise escape {@link __request} / {@link __readValue}
-   * with the connection un-flagged, so {@link __release} would push the
-   * corpse straight back to the idle list, where {@link _validateResource}
-   * (`!__broken.has`) waves it through forever. Poisoning covers the whole
-   * failure surface, not just the clean-EOF (`read()` → `null`) half.
+   * stores the socket error and rejects every later read *and* write.
+   * Flagged, {@link __release} destroys it instead of returning it to the
+   * idle list. Poisoning covers the whole failure surface, not just the
+   * clean-EOF (`read()` → `null`) half.
    *
    * @throws {EngineError} `CONNECTION_LOST`, with the transport's error as
    *   its cause.

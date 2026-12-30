@@ -1,12 +1,12 @@
 import * as asserts from '@std/asserts';
 import { describe, it } from '@tundralibs/compat/test';
 import type { Connection } from '@tundralibs/compat';
-import { connect } from '@tundralibs/compat/net';
 import { envArgs } from '@tundralibs/utils';
 import { MemcachedEngine } from './Engine.ts';
 import { liveAvailable } from '../../tests/liveAvailable.ts';
 import { fakeServer, until, within } from '../../tests/fakeServer.ts';
 import { EngineError } from '../../errors/mod.ts';
+import type { ReadAheadConnection } from '../../ReadAheadConnection.ts';
 
 // Wave-note: emission/option accessors are protected now — tests reach
 // them through deliberate casts.
@@ -1570,46 +1570,43 @@ describe('drivers.MemcachedEngine - connect and command deadlines (offline)', ()
   });
 });
 
-describe({
-  name: 'drivers.MemcachedEngine server-closed connection',
-  ignore: !memcachedAvailable,
-  fn: () => {
-    it('a connection whose server end closed fails the next command with CONNECTION_LOST, and the one after runs', async () => {
-      // Stands between the engine and the server, so the test can end the
-      // server side of a pooled connection the way a restart does.
-      const conns: Connection[] = [];
-      const proxy = await fakeServer(async (client) => {
-        const upstream = await connect({
-          hostname: TEST_CONFIG.host,
-          port: TEST_CONFIG.port,
-        });
-        conns.push(client, upstream);
-        const pipe = async (from: Connection, to: Connection) => {
-          for (let c; (c = await from.read()) !== null;) await to.write(c);
-        };
-        await Promise.race([pipe(client, upstream), pipe(upstream, client)]);
-      });
-      const engine = new MemcachedEngine('mc-server-closed', {
-        host: '127.0.0.1',
-        port: proxy.port,
-        pool: { min: 0, max: 1 },
-      });
-      try {
-        const key = k('server-closed');
-        await engine.set(key, 'v', 30);
-        for (const conn of conns.splice(0)) conn.close();
-        await new Promise((r) => setTimeout(r, 50));
-        const e = await asserts.assertRejects(
-          () => engine.get(key),
-          EngineError,
-        );
-        asserts.assertEquals(e.code, 'CONNECTION_LOST');
-        asserts.assertEquals(await engine.get(key), 'v');
-      } finally {
-        await engine.disconnect();
-        for (const conn of conns) conn.close();
-        proxy.close();
+describe('drivers.MemcachedEngine - connections the server closed while idle (offline)', () => {
+  /** Keeps every connection it opens, so a test can wait for one to end. */
+  class WatchedMemcachedEngine extends MemcachedEngine {
+    public readonly opened: ReadAheadConnection[] = [];
+    protected override async _createResource(): Promise<Connection> {
+      const conn = await super._createResource();
+      this.opened.push(conn as ReadAheadConnection);
+      return conn;
+    }
+  }
+
+  it('are replaced and no command fails', async () => {
+    let gets = 0;
+    const server = await fakeServer(async (conn) => {
+      while (await conn.read() !== null) {
+        gets++;
+        await conn.write('VALUE k 0 1\r\nv\r\nEND\r\n');
       }
     });
-  },
+    const engine = new WatchedMemcachedEngine('mc-idle-close', {
+      host: '127.0.0.1',
+      port: server.port,
+      pool: { min: 0, max: 3 },
+    });
+    try {
+      await Promise.all([1, 2, 3].map(() => engine.get('k')));
+      asserts.assertEquals(engine.poolStats.idle, 3);
+      await server.hangUp();
+      await until(() => engine.opened.every((conn) => conn.ended));
+      for (let i = 0; i < 4; i++) {
+        asserts.assertEquals(await within(2000, engine.get('k')), 'v');
+      }
+      asserts.assertEquals(gets, 7);
+      asserts.assertEquals(engine.poolStats.total, 1);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
 });
