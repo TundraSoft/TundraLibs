@@ -273,6 +273,11 @@ export function buildWriteGuardians(
   };
 }
 
+/** The text of a failed rule. A default message can quote the value it
+ * was given; an encrypted column's gets that value redacted. */
+const issueMessage = (error: GuardianError, encrypted: boolean): string =>
+  encrypted ? error.toJSON().message : error.message;
+
 /**
  * Validate one or more row payloads against `guardian`, translating
  * failures into a {@link NormValidationError} with structured
@@ -280,15 +285,18 @@ export function buildWriteGuardians(
  * defaults included.
  *
  * For batched inserts the leaf path is prefixed `[<i>].` so callers
- * can locate the bad row.
+ * can locate the bad row. A failure on one of the `encrypted` columns
+ * leaves the `GuardianError` off as the cause, since it holds the value.
  */
 export function validateRows(
   guardian: ObjectGuardian<Record<string, unknown>>,
   rows: ReadonlyArray<Record<string, unknown>>,
   meta: { model: string; op: 'insert' | 'update' | 'upsert' },
   isBatch: boolean,
+  encrypted: ReadonlySet<string> = new Set(),
 ): Record<string, unknown>[] {
   const issues: ValidationIssue[] = [];
+  let holdsPlaintext = false;
   let firstError: GuardianError | undefined;
   const parsed: Record<string, unknown>[] = [];
   for (let i = 0; i < rows.length; i++) {
@@ -299,17 +307,22 @@ export function validateRows(
       firstError ??= e;
       const prefix = isBatch ? `[${i}].` : '';
       for (const { path, error } of e.leafErrors()) {
+        const isEncrypted = encrypted.has(String(path[0]));
+        holdsPlaintext ||= isEncrypted;
         issues.push({
           model: meta.model,
           op: meta.op,
           path: prefix + path.join('.'),
-          message: error.message,
+          message: issueMessage(error, isEncrypted),
         });
       }
     }
   }
   if (issues.length > 0) {
-    throw new NormValidationError({ issues }, firstError);
+    throw new NormValidationError(
+      { issues },
+      holdsPlaintext ? undefined : firstError,
+    );
   }
   return parsed;
 }
@@ -329,6 +342,7 @@ export function parseDefault(
   meta: { model: string; op: 'insert' | 'update' | 'upsert' },
   path: string,
   issues: ValidationIssue[],
+  encrypted: boolean,
 ): unknown {
   try {
     return guard.parse(value);
@@ -338,7 +352,7 @@ export function parseDefault(
       issues.push({
         ...meta,
         path: [path, ...leaf].join('.'),
-        message: error.message,
+        message: issueMessage(error, encrypted),
       });
     }
     return value;

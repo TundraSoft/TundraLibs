@@ -127,7 +127,9 @@ means unbounded and emits a `warning` event on every such read.
 
 `decrypt: false` leaves encrypted columns as their stored ciphertext,
 touches no secret, and skips `afterRead` transforms on those columns.
-Use it for bulk exports that never need plaintext.
+Use it for bulk exports that never need plaintext. A row read this way
+cannot be written back: `insert` and `update` refuse ciphertext in an
+encrypted column.
 
 ### findOne(filter?, options?)
 

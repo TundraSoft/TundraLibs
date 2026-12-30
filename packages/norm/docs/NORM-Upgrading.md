@@ -6,6 +6,9 @@ changelog has those.
 
 ## Table of Contents
 
+- [1.21.0](#1210)
+  - [An encrypted column refuses its own ciphertext](#an-encrypted-column-refuses-its-own-ciphertext)
+  - [An error on an encrypted column does not quote the value](#an-error-on-an-encrypted-column-does-not-quote-the-value)
 - [1.19.0](#1190)
   - [The audit replica's version key is `_auditId`](#the-audit-replicas-version-key-is-_auditid)
 - [1.17.0](#1170)
@@ -58,6 +61,24 @@ changelog has those.
   - [A relation projection without the primary key keeps rows apart](#a-relation-projection-without-the-primary-key-keeps-rows-apart)
   - [A to-one relation that can match several rows returns each row once](#a-to-one-relation-that-can-match-several-rows-returns-each-row-once)
   - [A matched relation row whose projected columns are all NULL is kept](#a-matched-relation-row-whose-projected-columns-are-all-null-is-kept)
+
+## 1.21.0
+
+### An encrypted column refuses its own ciphertext
+
+Writing back a row that was read with `decrypt: false` used to encrypt the
+ciphertext a second time, and the column then read back as ciphertext.
+`insert`, `update` and `upsert` now throw a `NormValidationError` when the
+text carries the key-id of the instance's `secret`. Read the row decrypted
+before you write it back. Rows stored this way earlier are not changed.
+
+### An error on an encrypted column does not quote the value
+
+A `NormValidationError` on an encrypted column used to repeat text of the
+wrong type, as in `Cannot coerce "4111..." to number`. It now reads
+`Cannot coerce "[redacted string, length 16]" to number`, and `error.cause`
+is `undefined`. Code that reads the `GuardianError` from `cause` keeps it
+for a payload whose failures are all on other columns.
 
 ## 1.19.0
 
