@@ -107,6 +107,7 @@ Instead, create a dedicated `Doctor.createContainer()` per `ModuleManager` and
 bind it in a `WeakMap`:
 
 ```ts
+// Needs a separate install: deno add @tundralibs/doctor
 import {
   Doctor,
   type DoctorContainer,
@@ -169,6 +170,7 @@ store `caller`, `requestId`, or a DB transaction on `this` fields — read them
 through getters backed by `@tundralibs/ambient`:
 
 ```ts
+// Needs a separate install: deno add @tundralibs/ambient
 import { ambient } from '@tundralibs/ambient';
 import { BaseModule, ModuleError } from '@tundralibs/modulator';
 

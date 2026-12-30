@@ -76,6 +76,8 @@ const DOC_PEERS: Record<string, string[]> = {
   tracer: ['norm', 'slogger', 'drivers', 'restler', 'radrouter'],
   // doctor's async container-provider recipe wires ambient's createContext.
   doctor: ['ambient'],
+  // Injection, settings and request-context recipes.
+  modulator: ['ambient', 'doctor', 'utils'],
   // Servers/routers demonstrate the compat webserver they run on.
   rpc: ['compat', 'guardian'],
   radrouter: ['compat', 'guardian'],
