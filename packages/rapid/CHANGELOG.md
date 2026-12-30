@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.2](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.22.1...rapid-v0.22.2) (2026-12-30)
+
+
+### Documentation
+
+* **rapid:** examples name every package they need ([#1363](https://github.com/TundraSoft/TundraLibs/issues/1363)) ([eb31baa](https://github.com/TundraSoft/TundraLibs/commit/eb31baa1bab42a81df3f42c9bc4a8b2b905c8170))
+
 ## [0.22.1](https://github.com/TundraSoft/TundraLibs/compare/rapid-v0.22.0...rapid-v0.22.1) (2026-12-29)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.0](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.9.0...oql-v1.10.0) (2026-12-30)
+
+
+### Features
+
+* **oql:** a JSON column can hold a list ([#1365](https://github.com/TundraSoft/TundraLibs/issues/1365)) ([ca35c12](https://github.com/TundraSoft/TundraLibs/commit/ca35c12848d0e10f9c2bed11e78a8cddabb891fe))
+
 ## [1.9.0](https://github.com/TundraSoft/TundraLibs/compare/oql-v1.8.0...oql-v1.9.0) (2026-12-28)
 
 

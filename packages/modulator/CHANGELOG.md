@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/TundraSoft/TundraLibs/compare/modulator-v0.2.1...modulator-v0.2.2) (2026-12-30)
+
+
+### Documentation
+
+* **modulator:** examples name every package they need ([#1362](https://github.com/TundraSoft/TundraLibs/issues/1362)) ([27c32cf](https://github.com/TundraSoft/TundraLibs/commit/27c32cf8e8ce196139a93b13c1884743e22a7576))
+
 ## [0.2.1](https://github.com/TundraSoft/TundraLibs/compare/modulator-v0.2.0...modulator-v0.2.1) (2026-12-29)
 
 
