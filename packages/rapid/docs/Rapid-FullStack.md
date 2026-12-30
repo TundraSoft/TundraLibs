@@ -15,6 +15,7 @@ ambient context, domain error mapping, graceful shutdown, and health probes
 directly onto `Application`:
 
 ```ts
+// also: deno add @tundralibs/ambient @tundralibs/modulator
 import { ambient } from '@tundralibs/ambient';
 import { ModuleError } from '@tundralibs/modulator';
 import {
