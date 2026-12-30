@@ -10,7 +10,7 @@ import type { ColumnTypes } from './ColumnTypes.ts';
  * - `Date` → `DATE | TIME | DATETIME | TIMESTAMP`
  * - `boolean` → `BOOLEAN | BIT`
  * - `Uint8Array` → `BINARY | VARBINARY | BLOB`
- * - `Record<string, unknown>` → `JSON | JSONB`
+ * - `Record<string, unknown>` and arrays → `JSON | JSONB`
  * - fallback → `TEXT`
  *
  * @template T - TypeScript column type.
@@ -32,5 +32,5 @@ export type SQLTypes<T extends ColumnTypes> = T extends string
   : T extends Date ? 'DATE' | 'TIME' | 'DATETIME' | 'TIMESTAMP' | 'TIMESTAMPTZ'
   : T extends boolean ? 'BOOLEAN' | 'BIT'
   : T extends Uint8Array ? 'BINARY' | 'VARBINARY' | 'BLOB'
-  : T extends Record<string, unknown> ? 'JSON' | 'JSONB'
+  : T extends Record<string, unknown> | readonly unknown[] ? 'JSON' | 'JSONB'
   : 'TEXT';

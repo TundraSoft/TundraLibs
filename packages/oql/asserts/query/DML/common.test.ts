@@ -239,6 +239,11 @@ describe('oql.asserts.Query.DML.Common', () => {
         validateDataEntry('big', 9007199254740993n, ['big'], 'test');
       });
 
+      it('should accept an array as a literal payload', () => {
+        validateDataEntry('tags', ['a', { b: 1 }], ['tags'], 'test');
+        validateDataEntry('tags', [], ['tags'], 'test');
+      });
+
       it('should accept expression value with column references', () => {
         validateDataEntry(
           'count',
@@ -351,20 +356,6 @@ describe('oql.asserts.Query.DML.Common', () => {
             ),
           TypeError,
           'has invalid expression',
-        );
-      });
-
-      it('should throw for unsupported value type (plain array)', () => {
-        // Plain arrays without expression type are not valid
-        asserts.assertThrows(
-          () =>
-            validateDataEntry(
-              'name',
-              ['not', 'an', 'expression'],
-              TEST_COLUMNS,
-              'test',
-            ),
-          TypeError,
         );
       });
 

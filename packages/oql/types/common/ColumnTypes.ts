@@ -10,4 +10,5 @@ export type ColumnTypes =
   | boolean
   | Uint8Array
   | Record<string, unknown>
+  | readonly unknown[]
   | null;
