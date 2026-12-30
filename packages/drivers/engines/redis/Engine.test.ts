@@ -1314,7 +1314,7 @@ class RstSocket implements Connection {
 
 // Round-4 finding #1, Redis sibling: `RedisConnection` only flipped `closed`
 // on a clean EOF (`read()` → `null`) and on the max-buffer overflow. A
-// *rejected* read/write left `closed === false`, and `_validateResource` is
+// *rejected* read/write left `closed === false`, and `_validateResource` was
 // exactly `!conn.closed` — so any path that releases instead of destroying
 // (notably `BaseEngine.ping()`, which always `_release`s) put a dead socket
 // back in the pool where it validated true forever.
@@ -1493,23 +1493,22 @@ describe({
   name: 'drivers.RedisEngine server-closed connection',
   ignore: !redisAvailable,
   fn: () => {
-    it('CLIENT KILL fails the next command with CONNECTION_LOST, and the one after runs', async () => {
+    it('CLIENT KILL on an idle connection fails nothing: the next command runs on a new one', async () => {
       const engine = new RedisEngine('redis-killed', {
         ...TEST_CONFIG,
         pool: { min: 0, max: 1 },
       });
       const killer = new RedisEngine('redis-killer', TEST_CONFIG);
-      try {
+      const clientId = async () => {
         const [id] = await engine.multi([['CLIENT', 'ID']]);
-        await killer.multi([['CLIENT', 'KILL', 'ID', String(id!.value)]]);
-        // Let the close arrive, so on Bun and Node the next write fails.
+        return String(id!.value);
+      };
+      try {
+        const first = await clientId();
+        await killer.multi([['CLIENT', 'KILL', 'ID', first]]);
+        // Let the close arrive.
         await new Promise((r) => setTimeout(r, 100));
-        const e = await asserts.assertRejects(
-          () => engine.get('tundra-test:killed'),
-          EngineError,
-        );
-        asserts.assertEquals(e.code, 'CONNECTION_LOST');
-        asserts.assertEquals(await engine.get('tundra-test:killed'), null);
+        asserts.assertNotEquals(await clientId(), first);
       } finally {
         await engine.disconnect();
         await killer.disconnect();
@@ -1975,6 +1974,48 @@ describe('drivers.RedisEngine - releases a socket the server closed (offline)', 
       asserts.assertEquals(error.code, 'CONNECTION_LOST');
       asserts.assertEquals(server.ended(), 1);
       await until(() => server.released() === 1);
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  });
+});
+
+describe('drivers.RedisEngine - connections the server closed while idle (offline)', () => {
+  /** Keeps every connection it opens, so a test can wait for one to end. */
+  class WatchedRedisEngine extends RedisEngine {
+    public readonly opened: RedisConnection[] = [];
+    protected override async _createResource(): Promise<RedisConnection> {
+      const conn = await super._createResource();
+      this.opened.push(conn);
+      return conn;
+    }
+  }
+
+  it('are replaced and no command fails', async () => {
+    let gets = 0;
+    const server = await fakeServer(async (conn) => {
+      for (let chunk; (chunk = await conn.read()) !== null;) {
+        const hello = new TextDecoder().decode(chunk).includes('HELLO');
+        if (!hello) gets++;
+        await conn.write(hello ? '+OK\r\n' : '$1\r\nv\r\n');
+      }
+    });
+    const engine = new WatchedRedisEngine('redis-idle-close', {
+      host: '127.0.0.1',
+      port: server.port,
+      pool: { min: 0, max: 3 },
+    });
+    try {
+      await Promise.all(['a', 'b', 'c'].map((key) => engine.get(key)));
+      asserts.assertEquals(engine.poolStats.idle, 3);
+      await server.hangUp();
+      await until(() => engine.opened.every((conn) => conn.ended));
+      for (let i = 0; i < 4; i++) {
+        asserts.assertEquals(await within(2000, engine.get('a')), 'v');
+      }
+      asserts.assertEquals(gets, 7);
+      asserts.assertEquals(engine.poolStats.total, 1);
     } finally {
       await engine.disconnect();
       server.close();

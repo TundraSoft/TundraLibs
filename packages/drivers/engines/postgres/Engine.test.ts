@@ -6,6 +6,7 @@ import { PostgresEngine } from './Engine.ts';
 import { liveAvailable } from '../../tests/liveAvailable.ts';
 import { fakeServer, until, within } from '../../tests/fakeServer.ts';
 import { halfClosingServer } from '../../tests/halfClosingServer.ts';
+import type { PgConnection } from './PgConnection.ts';
 import { PgServerError } from './PgServerError.ts';
 import { EngineError } from '../../errors/mod.ts';
 import type { EngineQuery, TransactionScope } from '../../types/mod.ts';
@@ -219,19 +220,20 @@ describe('drivers.PostgresEngine.error-mapping (no DB)', () => {
   });
 });
 
+/** One backend message, for the servers below. */
+const frame = (type: string, body: string): Uint8Array => {
+  const payload = new TextEncoder().encode(body);
+  const out = new Uint8Array(5 + payload.length);
+  out[0] = type.charCodeAt(0);
+  new DataView(out.buffer).setUint32(1, payload.length + 4);
+  out.set(payload, 5);
+  return out;
+};
+
 describe('drivers.PostgresEngine session time zone (no DB)', () => {
   // Connects to a server that reports `zone` whatever the startup message
   // asked for, as a pooler that drops the parameter would.
   const connectTo = async (zone: string, options: Record<string, unknown>) => {
-    const enc = new TextEncoder();
-    const frame = (type: string, body: string): Uint8Array => {
-      const payload = enc.encode(body);
-      const out = new Uint8Array(5 + payload.length);
-      out[0] = type.charCodeAt(0);
-      new DataView(out.buffer).setUint32(1, payload.length + 4);
-      out.set(payload, 5);
-      return out;
-    };
     const port = await getFreePort();
     const listener = await listen({ port, hostname: '127.0.0.1' });
     const served = listener.accept().then(async (conn) => {
@@ -1563,24 +1565,22 @@ describe({
   name: 'drivers.PostgresEngine session ended by a server timeout',
   ignore: !pgAvailable,
   fn: () => {
-    it('idle_session_timeout fails the next statement with CONNECTION_LOST and the one after runs', async () => {
+    it('idle_session_timeout closes an idle connection and the next statement runs on a new one', async () => {
       const engine = new PostgresEngine('pg-idle-session', {
         ...TEST_CONFIG,
         pool: { min: 0, max: 1 },
       });
+      const backend = async () => {
+        const r = await engine.execute<{ pid: number }>({
+          sql: 'SELECT pg_backend_pid() AS pid',
+        });
+        return r.data[0]!.pid;
+      };
       try {
         await engine.execute({ sql: `SET idle_session_timeout = '1s'` });
+        const first = await backend();
         await new Promise((r) => setTimeout(r, 2000));
-        const e = await asserts.assertRejects(
-          () => engine.execute({ sql: 'SELECT 1 AS v' }),
-          EngineError,
-        );
-        asserts.assertEquals(
-          [e.code, e.context.sqlState],
-          ['CONNECTION_LOST', '57P05'],
-        );
-        const r = await engine.execute({ sql: 'SELECT 1 AS v' });
-        asserts.assertEquals(r.data.length, 1);
+        asserts.assertNotEquals(await backend(), first);
       } finally {
         await engine.disconnect();
       }
@@ -1734,5 +1734,117 @@ describe('drivers.PostgresEngine releases a socket the server closed (no DB)', (
       await engine.disconnect();
       server.close();
     }
+  });
+});
+
+describe('drivers.PostgresEngine on a connection the server closed (no DB)', () => {
+  const killed = frame(
+    'E',
+    'SFATAL\0VFATAL\0C57P01\0Mterminating connection due to administrator ' +
+      'command\0\0',
+  );
+
+  /** Keeps every connection it opens, so a test can wait for one to end. */
+  class WatchedPgEngine extends PostgresEngine {
+    public readonly opened: PgConnection[] = [];
+    protected override async _createResource(): Promise<PgConnection> {
+      const conn = await super._createResource();
+      this.opened.push(conn);
+      return conn;
+    }
+  }
+
+  /**
+   * Accepts every login, answers every statement but `DIE`, on which it
+   * closes, and lists the statements it received.
+   */
+  const withServer = async (
+    test: (
+      engine: WatchedPgEngine,
+      statements: string[],
+      kill: () => Promise<void>,
+    ) => Promise<void>,
+  ) => {
+    const statements: string[] = [];
+    const server = await fakeServer(async (conn) => {
+      await conn.read(); // the startup message
+      // AuthenticationOk, ReadyForQuery.
+      await conn.write(frame('R', '\0\0\0\0'));
+      await conn.write(frame('Z', 'I'));
+      for (let chunk; (chunk = await conn.read()) !== null;) {
+        // The SQL is the first text of a Query or, after its empty
+        // statement name, of a Parse. A Terminate has none.
+        const sql = new TextDecoder().decode(chunk).slice(5).split('\0')
+          .find((part) => part !== '');
+        if (sql === undefined) continue;
+        statements.push(sql);
+        if (sql.includes('DIE')) return conn.close();
+        await conn.write(frame('C', 'SELECT 0\0'));
+        await conn.write(frame('Z', 'I'));
+      }
+    });
+    const engine = new WatchedPgEngine('pg-closed', {
+      host: '127.0.0.1',
+      port: server.port,
+      database: 'app',
+      username: 'app',
+      pool: { min: 0, max: 3 },
+    });
+    try {
+      await within(
+        5000,
+        test(engine, statements, async () => {
+          await server.hangUp(killed);
+          await until(() => engine.opened.every((conn) => conn.ended));
+        }),
+      );
+    } finally {
+      await engine.disconnect();
+      server.close();
+    }
+  };
+
+  it('closed while idle, it is replaced and no statement fails', async () => {
+    await withServer(async (engine, statements, kill) => {
+      const run = () => engine.execute({ sql: 'SELECT 1' });
+      await Promise.all([run(), run(), run()]);
+      asserts.assertEquals(engine.poolStats.idle, 3);
+      await kill();
+      for (let i = 0; i < 4; i++) await run();
+      asserts.assertEquals(statements.length, 7);
+      asserts.assertEquals(engine.poolStats.total, 1);
+    });
+  });
+
+  it('closed after a statement was sent, the statement fails with CONNECTION_LOST and is not sent again', async () => {
+    await withServer(async (engine, statements) => {
+      const error = await asserts.assertRejects(
+        () => engine.execute({ sql: 'DIE' }),
+        EngineError,
+      );
+      asserts.assertEquals(error.code, 'CONNECTION_LOST');
+      await engine.execute({ sql: 'SELECT 1' });
+      asserts.assertEquals(statements, ['DIE;', 'SELECT 1;']);
+    });
+  });
+
+  it('closed between two statements of a transaction, the transaction fails with the reason the server gave', async () => {
+    await withServer(async (engine, statements, kill) => {
+      const error = await asserts.assertRejects(
+        () =>
+          engine.transaction(async (tx) => {
+            await tx.execute({ sql: 'SELECT 1' });
+            await kill();
+            await tx.execute({ sql: 'SELECT 2' });
+          }),
+        EngineError,
+      );
+      asserts.assertEquals(
+        [error.code, error.context.sqlState],
+        ['CONNECTION_LOST', '57P01'],
+      );
+      asserts.assertEquals(statements, ['BEGIN', 'SELECT 1;']);
+      asserts.assertEquals(engine.poolStats.total, 0);
+    });
   });
 });

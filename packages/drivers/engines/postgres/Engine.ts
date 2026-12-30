@@ -50,6 +50,7 @@ import {
 } from '@tundralibs/compat/net';
 import type { EventOptionKeys } from '@tundralibs/utils';
 import { PostgresTranslator } from '@tundralibs/oql/translator';
+import { ReadAheadConnection } from '../../ReadAheadConnection.ts';
 import { SQLEngine } from '../../SQLEngine.ts';
 import {
   closeOnAbort,
@@ -207,7 +208,7 @@ export class PostgresEngine
       tlsActive = false;
     }
 
-    const pg = new PgConnection(conn, (msg) => {
+    const pg = new PgConnection(new ReadAheadConnection(conn), (msg) => {
       this._emit('notice', this.instanceId, msg);
     }, this.instanceId);
     try {
@@ -245,9 +246,13 @@ export class PostgresEngine
           `WARNING: TLS handshake failed during startup (${reason}); falling back to plaintext per ssl.enforce=false`,
         );
         const plain = await dial({ hostname, port }, signal);
-        const pgPlain = new PgConnection(plain, (msg) => {
-          this._emit('notice', this.instanceId, msg);
-        }, this.instanceId);
+        const pgPlain = new PgConnection(
+          new ReadAheadConnection(plain),
+          (msg) => {
+            this._emit('notice', this.instanceId, msg);
+          },
+          this.instanceId,
+        );
         try {
           await pgPlain.connect({
             user: this._getOption('username')!,
@@ -364,7 +369,7 @@ export class PostgresEngine
 
   /** Cheap liveness check on pool checkout — socket state only, no round trip. */
   protected override _validateResource(conn: PgConnection): boolean {
-    return !conn.closed;
+    return !conn.closed && !conn.ended;
   }
 
   /** Round-trips `SELECT 1`; any failure reports dead rather than throwing. */

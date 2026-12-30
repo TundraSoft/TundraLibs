@@ -12,6 +12,7 @@
 import type { Connection } from '@tundralibs/compat/net';
 import { withDeadline } from '../../deadline.ts';
 import { EngineError } from '../../errors/mod.ts';
+import { ReadAheadConnection } from '../../ReadAheadConnection.ts';
 import { encodeCommand, parseReply } from './resp.ts';
 import type { RespValue } from './types/mod.ts';
 
@@ -43,6 +44,16 @@ export class RedisConnection {
 
   get closed(): boolean {
     return this.__closed;
+  }
+
+  /**
+   * Whether the socket has ended, known before a command uses it. Always
+   * `false` on a socket that is not a `ReadAheadConnection`.
+   *
+   * @internal
+   */
+  get ended(): boolean {
+    return this.conn instanceof ReadAheadConnection && this.conn.ended;
   }
 
   /**
@@ -91,11 +102,9 @@ export class RedisConnection {
       // A rejected write (ECONNRESET, EPIPE, broken TLS) leaves this socket
       // unusable — on Node/Bun permanently so, since compat's
       // `wrapNodeSocket` stores the error and rejects every later call. Close
-      // it so `_validateResource` (`!conn.closed`) rejects it and the
-      // pool destroys it. Without this the flag only ever flipped on a clean
-      // EOF or a buffer overflow, so any caller that releases rather than
-      // destroys — `BaseEngine.ping()` always does — would put the corpse
-      // back in the idle list, where it validates true forever.
+      // it so `_validateResource` rejects it and the pool destroys it, also
+      // for a caller that releases rather than destroys, as
+      // `BaseEngine.ping()` always does.
       this.close();
       throw this.__lost(e);
     }
@@ -148,8 +157,8 @@ export class RedisConnection {
         // fully buffered but unconsumable) and the tail is still streaming in,
         // so this socket is permanently desynced — there is no buffer-reset
         // path. Close it BEFORE throwing so `closed` reflects reality: the
-        // pool's `_validateResource` (`!conn.closed`) then rejects it and it
-        // is destroyed instead of being recycled mid-frame, which would hand
+        // pool's `_validateResource` then rejects it and it is destroyed
+        // instead of being recycled mid-frame, which would hand
         // the leftover bytes to the next command as its own reply (silent
         // cross-request data leakage).
         this.close();

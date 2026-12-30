@@ -38,6 +38,7 @@ import {
   withConnectTimeout,
 } from '../../deadline.ts';
 import { EngineError } from '../../errors/mod.ts';
+import { ReadAheadConnection } from '../../ReadAheadConnection.ts';
 import type {
   EngineCapabilities,
   EngineQueryResult,
@@ -173,7 +174,7 @@ export class RedisEngine
     const enforceTls = _resolveEnforceTls(ssl);
     const wrap = (tcp: Connection) =>
       new RedisConnection(
-        tcp,
+        new ReadAheadConnection(tcp),
         this._getOption('maxBufferSize')! * 1024 * 1024,
         this.instanceId,
         this._getOption('commandTimeoutMs'),
@@ -259,7 +260,7 @@ export class RedisEngine
 
   /** Cheap liveness check on pool checkout — socket state only, no round trip. */
   protected override _validateResource(conn: RedisConnection): boolean {
-    return !conn.closed;
+    return !conn.closed && !conn.ended;
   }
 
   /** Round-trips `PING` and checks for `PONG`; any failure reports dead. */
