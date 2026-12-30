@@ -430,6 +430,19 @@ const filters: QueryFilter<Doc> = {
 };
 ```
 
+**A JSON column that holds a list needs `$eq`.** A bare array is always
+the `$in` shorthand, "any of these values", so it never means "equals this
+list":
+
+```typescript ignore
+'@tags': { $eq: ['a', 'b'] }           // the list is exactly ["a","b"]
+'@tags': { $in: [['a', 'b'], ['c']] }  // it is one of these two lists
+'@tags': ['a', 'b']                    // wrong: tags = 'a' OR tags = 'b'
+```
+
+Postgres refuses the last one as invalid JSON, MariaDB and SQLite match no
+list, and MongoDB matches a list that contains `'a'` or `'b'`.
+
 **Operator vs. literal-record ambiguity.** Because a JSON payload may
 itself contain `$`-prefixed keys, `'@payload': { $eq: 1 }` could
 _structurally_ mean "match payload column against the record
@@ -465,7 +478,7 @@ dotted path. JSON-path keys take a **restricted operator set** — `$eq`,
 comparisons (`$gt`, `$lt`, `$between`, …) are rejected because extraction
 yields dialect-dependent value types. A join alias with the same name as
 a column always wins the dotted syntax, and only identifier-shaped JSON
-keys are expressible. See the
+keys are expressible, so a path does not reach the items of a list. See the
 [translator guide](https://github.com/TundraSoft/TundraLibs/wiki/OQL-Translator#json-path-filtering) for
 the emitted SQL, precedence rules, and the full v1 limitation list.
 
@@ -776,7 +789,10 @@ const query: Query<'INSERT', Order> = {
 A `data` value is interpreted as an **Expression** when it's a non-Date
 object with a top-level `$$_expression` field. Any other object — i.e.
 one _without_ that discriminator — is passed through as a **literal
-payload** (typical case: JSON / JSONB column values).
+payload** (typical case: JSON / JSONB column values). So is an array: it
+is one JSON value, bound as its JSON text on the SQL dialects and kept as
+an array on MongoDB. OQL does not know a column's type, so an array sent
+to a text column is stored as that text.
 
 ```typescript
 import type { Query } from '@tundralibs/oql';

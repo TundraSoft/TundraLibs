@@ -67,13 +67,19 @@ export class Parameters {
    * no later `add` returns. A written value needs that on Postgres, which
    * gives one placeholder one type, so one string bound to a TIME and a
    * VARCHAR column fails as "inconsistent types deduced for parameter".
+   *
+   * An array is one JSON value and binds as its JSON text: the MariaDB
+   * driver writes a bound array as a comma-separated list.
    */
   public add(value: unknown, share = true): string {
     const key = share ? this.__dedupKey(value) : Symbol();
     const existing = this.__params.get(key);
     if (existing !== undefined) return existing.name;
     const name = `${this.__prefix}${this.__params.size}`;
-    this.__params.set(key, { name, value });
+    this.__params.set(key, {
+      name,
+      value: Array.isArray(value) ? JSON.stringify(value) : value,
+    });
     return name;
   }
 

@@ -122,7 +122,7 @@ export const validateDataEntry = (
     typeof value !== 'boolean' && typeof value !== 'bigint'
   ) {
     throw new TypeError(
-      `Invalid ${context}: ${key} must be a primitive value, Date, Expression, or literal object`,
+      `Invalid ${context}: ${key} must be a primitive value, Date, Expression, or literal object or array`,
     );
   }
 };
@@ -141,16 +141,10 @@ const validateObjectDataValue = (
   context: string,
   options?: { allowColumnReferences?: boolean },
 ): void => {
-  if (Array.isArray(value)) {
-    throw new TypeError(
-      `Invalid ${context}: ${key} cannot be an array; expected a primitive, Date, Expression, or literal object payload`,
-    );
-  }
-
   // Expression vs literal: only validate as Expression when the value
   // carries a `$$_expression` discriminator (mirrors the translator's check).
-  // Objects without `$$_expression` are passed through as literal payloads
-  // (typical case: JSON / JSONB column values).
+  // Objects and arrays without `$$_expression` are passed through as literal
+  // payloads (typical case: JSON / JSONB column values).
   if (!('$$_expression' in value)) return;
 
   const allowColumnReferences = options?.allowColumnReferences ?? true;

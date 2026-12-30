@@ -34,6 +34,10 @@ import type { Expressions } from '../expressions/Expressions.ts';
  * value as an operator; to exact-match a JSON document that
  * contains operator-shaped keys, wrap it explicitly in `$eq`.
  *
+ * **A JSON column that holds a list** (`T extends readonly unknown[]`)
+ * takes the same operators, but no direct value: a bare array is always
+ * the implicit `$in`, so `{ $eq: ['a', 'b'] }` is how to match a list.
+ *
  * **Column references.** A direct value, `$eq`, `$ne` and the
  * comparison operators also accept another column of the SAME value
  * type, as `'@col'` — `{ '@updatedAt': { $gt: '@createdAt' } }`. The
@@ -47,7 +51,7 @@ export type Operators<
   FPT extends FlattenEntity<PT, '', '@'> = FlattenEntity<PT, '', '@'>,
 > =
   | null
-  | FilterValue<T>
+  | (T extends readonly unknown[] ? never : FilterValue<T>)
   | ColumnRefOf<FPT, T>
   | ReadonlyArray<NonNullable<FilterValue<T>>>
   | {

@@ -32,6 +32,18 @@ describe('oql.translator.Parameters', () => {
     });
   });
 
+  it('binds an array as its JSON text, apart from an equal string', () => {
+    const p = new Parameters();
+    asserts.assertEquals(p.add('["a"]'), 'p_0');
+    asserts.assertEquals(p.add(['a']), 'p_1');
+    asserts.assertEquals(p.add([]), 'p_2');
+    asserts.assertEquals(p.asRecord(), {
+      p_0: '["a"]',
+      p_1: '["a"]',
+      p_2: '[]',
+    });
+  });
+
   it('dedupes equal Date instances by epoch ms', () => {
     const p = new Parameters();
     asserts.assertEquals(p.add(new Date(0)), 'p_0');
