@@ -321,6 +321,16 @@ export function readKeyId(ciphertext: string): string | null {
   return readEnvelope(ciphertext)?.keyId ?? null;
 }
 
+/** Whether `value` is ciphertext stamped with the key-id of `secret`. An
+ * un-stamped value, or one under another key, reads as `false`. */
+export async function isStampedWith(
+  value: string,
+  secret: string,
+): Promise<boolean> {
+  const keyId = readKeyId(value);
+  return keyId !== null && keyId === await keyFingerprint(secret);
+}
+
 /** A cipher callback; the default ones take the key derivation as a
  * fourth argument (BYO overrides ignore it). */
 type CipherFn = (

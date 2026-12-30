@@ -85,6 +85,7 @@ import type { ObjectGuardian } from '@tundralibs/guardian';
 import {
   canonicalizePlain,
   type HashAlgorithm,
+  isStampedWith,
   SIBLING_HASH_ALGORITHM,
 } from './crypto.ts';
 import {
@@ -6198,6 +6199,7 @@ export class Repo<
       views,
       { model: c.key, op },
       isBatch,
+      c.localEncrypted,
     );
 
     // Merge markers back + post-validation defaults (expression
@@ -6218,6 +6220,7 @@ export class Repo<
       )
       : [];
     const required = op === 'update' ? [] : this.__requiredOutsidePickList();
+    const secret = this._runtime.crypto.secret;
     // Every row is checked before one error is thrown, as the entity
     // guardian checks every row of a batch.
     const issues: ValidationIssue[] = [];
@@ -6242,6 +6245,7 @@ export class Repo<
               { model: c.key, op },
               (isBatch ? `[${i}].` : '') + col,
               issues,
+              c.localEncrypted.has(col),
             )
             : v;
       }
@@ -6253,6 +6257,18 @@ export class Repo<
           path: (isBatch ? `[${i}].` : '') + col,
           message: `is NOT NULL and has no value: it is outside the insert ` +
             `pick-list, and no default or scope value fills it`,
+        });
+      }
+      for (const col of c.localEncrypted) {
+        const v = row[col];
+        if (typeof v !== 'string' || secret === undefined) continue;
+        if (!await isStampedWith(v, secret)) continue;
+        issues.push({
+          model: c.key,
+          op,
+          path: (isBatch ? `[${i}].` : '') + col,
+          message: `is already encrypted with this database's key: write the ` +
+            `plaintext, which a read with 'decrypt: false' does not return`,
         });
       }
       if (issues.length > 0) continue;

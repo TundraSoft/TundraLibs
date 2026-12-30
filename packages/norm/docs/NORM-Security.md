@@ -144,6 +144,19 @@ const prof = await db.repo('Profiles').getByPK({ userId });
 prof.data?.birthday instanceof Date; // true — decrypted and decoded on read
 ```
 
+A write takes the plaintext. Text that already carries the key-id of the
+instance's `secret`, which is what a read with `decrypt: false` returns,
+fails with a `NormValidationError`: encrypting it again would store a
+value that reads back as ciphertext. Ciphertext under another key, or
+written before norm stamped key-ids, is not recognised and is encrypted
+as text.
+
+A validation error never quotes the value of an encrypted column. Text of
+the wrong type reads
+`Cannot coerce "[redacted string, length 12]" to number`, and the error has
+no `cause`, since the `GuardianError` holds the value. A message you wrote
+yourself is kept as it is.
+
 ### The plaintext codec
 
 Encryption operates on strings, but the column keeps its declared type.
