@@ -463,6 +463,7 @@ any other throws `EVENT_NOT_FOUND`.
 To replace a shared item, stock it in a child container for the test.
 
 ```ts
+// Needs a separate install: deno add @tundralibs/doctor
 import { Doctor, label, setContainerProvider } from '@tundralibs/doctor';
 import type { BaseModule } from '@tundralibs/modulator';
 import { harness } from '@tundralibs/modulator/testing';
