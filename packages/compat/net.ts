@@ -261,6 +261,18 @@ export type Connection = {
   close(): void;
 
   /**
+   * Lets the process exit while this connection is open and a `read()` is
+   * waiting. Until then a waiting `read()` keeps a Deno process running;
+   * on Node.js and Bun the open connection does, with or without a `read()`.
+   * Undo it with {@link ref}. Absent on Cloudflare Workers, where nothing
+   * exits.
+   */
+  unref?(): void;
+
+  /** Undoes {@link unref}. Absent on Cloudflare Workers. */
+  ref?(): void;
+
+  /**
    * The remote address information.
    */
   readonly remoteAddr?: {
@@ -444,6 +456,8 @@ function wrapNodeSocket(socket: any): Connection {
         // Ignore errors from closing an already-closed connection
       }
     },
+    ref: () => socket.ref(),
+    unref: () => socket.unref(),
     remoteAddr: socket.remoteAddress && socket.remotePort
       ? { hostname: socket.remoteAddress, port: socket.remotePort }
       : undefined,
@@ -858,6 +872,8 @@ export async function listen(options: ListenOptions): Promise<Listener> {
                 // Ignore errors from closing an already-closed connection
               }
             },
+            ref: () => conn.ref(),
+            unref: () => conn.unref(),
             remoteAddr: undefined,
             localAddr: undefined,
           };
@@ -933,6 +949,8 @@ export async function listen(options: ListenOptions): Promise<Listener> {
                 // Ignore errors from closing an already-closed connection
               }
             },
+            ref: () => conn.ref(),
+            unref: () => conn.unref(),
             remoteAddr: {
               hostname: conn.remoteAddr.hostname,
               port: conn.remoteAddr.port,
@@ -975,6 +993,8 @@ export async function listen(options: ListenOptions): Promise<Listener> {
               // Ignore errors from closing an already-closed connection
             }
           },
+          ref: () => conn.ref(),
+          unref: () => conn.unref(),
           remoteAddr: {
             hostname: conn.remoteAddr.hostname,
             port: conn.remoteAddr.port,
@@ -1486,6 +1506,8 @@ export async function connect(options: ConnectOptions): Promise<Connection> {
             // Ignore errors from closing an already-closed connection
           }
         },
+        ref: () => conn.ref(),
+        unref: () => conn.unref(),
         remoteAddr: undefined,
         localAddr: undefined,
         _raw: conn,
@@ -1562,6 +1584,8 @@ export async function connect(options: ConnectOptions): Promise<Connection> {
               // Ignore errors from closing an already-closed connection
             }
           },
+          ref: () => conn.ref(),
+          unref: () => conn.unref(),
           remoteAddr: {
             hostname: conn.remoteAddr.hostname,
             port: conn.remoteAddr.port,
@@ -1610,6 +1634,8 @@ export async function connect(options: ConnectOptions): Promise<Connection> {
             // Ignore errors from closing an already-closed connection
           }
         },
+        ref: () => conn.ref(),
+        unref: () => conn.unref(),
         remoteAddr: {
           hostname: conn.remoteAddr.hostname,
           port: conn.remoteAddr.port,
@@ -1928,6 +1954,8 @@ export async function upgradeTls(
           // already closed
         }
       },
+      ref: () => tlsConn.ref(),
+      unref: () => tlsConn.unref(),
       remoteAddr: {
         hostname: tlsConn.remoteAddr.hostname,
         port: tlsConn.remoteAddr.port,
