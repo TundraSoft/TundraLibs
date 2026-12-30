@@ -54,6 +54,7 @@
 import { cuid, cuid2, nanoID, ObjectID, simpleID, ulid } from '@tundralibs/id';
 import { Guardian } from '@tundralibs/guardian';
 import type {
+  ArrayGuardian,
   BaseGuardian,
   BigIntGuardian,
   BooleanGuardian,
@@ -212,7 +213,9 @@ export interface ColumnSpec<
    * validation are the SAME source of truth, rather than the bare
    * `Column.json<Shape>()` phantom. Not serializable — excluded from
    * snapshot/docs exactly like `masked`/`transforms`. */
-  readonly jsonSchema?: ObjectGuardian<Record<string, unknown>>;
+  readonly jsonSchema?:
+    | ObjectGuardian<Record<string, unknown>>
+    | ArrayGuardian<unknown>;
   /** The column's real runtime validator, set by `.guard(g)` — an
    * already-built Guardian, transforms and validators composed in
    * whatever order the caller chose. Not serializable — excluded from
@@ -822,12 +825,15 @@ export class MaskColumnBuilder<
 
 /**
  * JSON/JSONB builder produced when `Column.json(schema)` is given a
- * `Guardian.object({...})` — the one column kind whose declared TS
+ * `Guardian.object({...})` or `Guardian.array(...)` — the one column kind whose declared TS
  * `Shape` and runtime validation are the SAME source of truth, instead
  * of the bare `Column.json<Shape>()` phantom (see {@linkcode Column.json}).
  */
 export class JsonColumnBuilder<
-  T extends Record<string, unknown> | null = Record<string, unknown>,
+  T extends Record<string, unknown> | readonly unknown[] | null = Record<
+    string,
+    unknown
+  >,
   Opt extends boolean = false,
 > extends ColumnBuilder<T, Opt> {
   /** As {@linkcode ColumnBuilder.nullable}, keeping the schema-backed
@@ -855,7 +861,7 @@ export class JsonColumnBuilder<
 
   /**
    * Unavailable here — unlike every other column kind, a JSON schema
-   * is already a full, directly configurable {@link ObjectGuardian}
+   * is already a full, directly configurable Guardian
    * BEFORE it reaches `Column.json(schema)`: call `.strict()` /
    * `.passthrough()` / `.catchall()` / `.refine()` on the schema
    * itself (`Guardian.object({...}).strict()`), not through `.guard()`
@@ -966,8 +972,15 @@ function columnJson<
   TIn extends Record<string, unknown>,
   TOut extends Record<string, unknown> = TIn,
 >(schema: ObjectGuardian<TIn, TOut>): JsonColumnBuilder<TOut>;
+/** `Column.json(Guardian.array(...))` — a list, each item validated by
+ * the element guardian. */
+function columnJson<Item>(
+  schema: ArrayGuardian<Item>,
+): JsonColumnBuilder<Item[]>;
 function columnJson(
-  schema?: ObjectGuardian<Record<string, unknown>, Record<string, unknown>>,
+  schema?:
+    | ObjectGuardian<Record<string, unknown>, Record<string, unknown>>
+    | ArrayGuardian<unknown>,
 ): unknown {
   return schema !== undefined
     ? new JsonColumnBuilder({ type: 'JSONB', jsonSchema: schema })
@@ -1163,7 +1176,8 @@ export const Column = {
    * runtime only checks "non-array object". `Column.json(Guardian
    * .object({...}))` — `Shape` is INFERRED from the schema, which
    * becomes the column's real runtime validator (per-key, not just
-   * "is an object"). See [Validators](../docs/NORM-Schema.md#validators).
+   * "is an object"). `Column.json(Guardian.array(...))` holds a list; only
+   * a schema can say so. See [Validators](../docs/NORM-Schema.md#validators).
    */
   json: columnJson,
   /**

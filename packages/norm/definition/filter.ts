@@ -75,11 +75,13 @@ export type FilterShapeOf<R, Self extends keyof R> =
   & _RevNest<R, Self>;
 
 /** `[key, value type]` for each column of `S` declared with a JSON
- * shape, the key prefixed with `P`. Flattening splits such a column
- * into its `@col.@key` paths and leaves no key for the column itself. */
+ * shape or as a list, the key prefixed with `P`. Flattening splits a
+ * shape, and a list of shapes, into its `@col.@key` paths and leaves no
+ * key for the column itself. */
 type _ShapedPairs<S, P extends string> = {
   [K in keyof S & string]: S[K] extends Record<string, unknown>
     ? string extends keyof S[K] ? never : [`${P}${K}`, S[K]]
+    : S[K] extends readonly unknown[] ? [`${P}${K}`, S[K]]
     : never;
 }[keyof S & string];
 
@@ -107,7 +109,8 @@ type _ShapedJson<R, Self extends keyof R> = (
  * value, joined refs as `@Alias.@col` (via FlattenEntity). A JSON
  * column declared with a shape also takes a whole value of that shape:
  * directly, under `$eq` / `$ne`, in an `$in` / `$nin` list, and
- * `$null`. Falls back to the untyped `QueryFilter` only if the derived
+ * `$null`. A list column takes the same, except directly: a bare array
+ * is always "any of these values". Falls back to the untyped `QueryFilter` only if the derived
  * shape cannot satisfy OQL's `TableType` constraint (erased/generic
  * registries).
  */
