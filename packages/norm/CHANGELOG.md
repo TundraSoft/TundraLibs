@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.21.0](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.20.1...norm-v1.21.0) (2026-12-30)
+
+
+### Features
+
+* **norm:** a JSON column can hold a list ([#1367](https://github.com/TundraSoft/TundraLibs/issues/1367)) ([4e5b5a1](https://github.com/TundraSoft/TundraLibs/commit/4e5b5a13612b4e763ea1c3ecbb7057b3b03e4180)), refs [#1283](https://github.com/TundraSoft/TundraLibs/issues/1283)
+
+
+### Bug Fixes
+
+* **norm:** an encrypted column refuses its own ciphertext, and its errors never quote the value ([#1366](https://github.com/TundraSoft/TundraLibs/issues/1366)) ([2e7645f](https://github.com/TundraSoft/TundraLibs/commit/2e7645fc93475e27b12cb03a7ade7ba2cb50f0c7)), refs [#1307](https://github.com/TundraSoft/TundraLibs/issues/1307)
+
+
+### Documentation
+
+* **norm:** how a lost migration lock shows with one connection ([#1360](https://github.com/TundraSoft/TundraLibs/issues/1360)) ([692e76a](https://github.com/TundraSoft/TundraLibs/commit/692e76ab63e6f76d3b2c08d50998d82deb325c21))
+
 ## [1.20.1](https://github.com/TundraSoft/TundraLibs/compare/norm-v1.20.0...norm-v1.20.1) (2026-12-29)
 
 

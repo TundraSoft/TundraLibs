@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.1](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.14.0...drivers-v1.14.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **drivers:** a connection the server closed while idle is replaced before the next command ([#1361](https://github.com/TundraSoft/TundraLibs/issues/1361)) ([bd5af3a](https://github.com/TundraSoft/TundraLibs/commit/bd5af3a180832bdf3c0133eb1b0ac7ca79b066ac)), refs [#1358](https://github.com/TundraSoft/TundraLibs/issues/1358)
+
 ## [1.14.0](https://github.com/TundraSoft/TundraLibs/compare/drivers-v1.13.0...drivers-v1.14.0) (2026-12-29)
 
 

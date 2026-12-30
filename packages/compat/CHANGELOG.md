@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.10.0](https://github.com/TundraSoft/TundraLibs/compare/compat-v2.9.0...compat-v2.10.0) (2026-12-30)
+
+
+### Features
+
+* **compat:** a TCP connection has ref and unref ([#1359](https://github.com/TundraSoft/TundraLibs/issues/1359)) ([b7783b7](https://github.com/TundraSoft/TundraLibs/commit/b7783b734fe777daacf0894f6528846c117a06fe))
+
 ## [2.9.0](https://github.com/TundraSoft/TundraLibs/compare/compat-v2.8.5...compat-v2.9.0) (2026-12-28)
 
 

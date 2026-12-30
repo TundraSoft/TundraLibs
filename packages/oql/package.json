@@ -1,6 +1,6 @@
 {
   "name": "@tundralibs/oql",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "Object Query Language — type-safe, database-agnostic query definitions",
   "keywords": [
     "typescript",
