@@ -197,6 +197,10 @@ typed to your columns. norm's `FilterOf` type is OQL's own
 key is equality shorthand, an operator bag applies one of the operators
 below, and `$and` / `$or` compose sub-filters.
 
+> **WARNING: a bare list never means "equals this list".** `['a', 'b']`
+> always means "any of these values". On a column that holds a list, write
+> `{ $eq: ['a', 'b'] }`. See [A column that holds a list](#a-column-that-holds-a-list).
+
 ### Equality shorthand
 
 ```typescript ignore
@@ -243,6 +247,30 @@ await db.repo('Users').find({
   $or: [{ '@email': 'ada@shortly.dev' }, { '@role': 'admin' }],
 });
 ```
+
+### A column that holds a list
+
+A [`Column.json(Guardian.array(...))`](NORM-Schema.md#lists) column is
+compared as one value, and the list always goes under an operator:
+
+```typescript ignore
+const pages = db.repo('Pages');
+await pages.find({ '@tags': { $eq: ['a', 'b'] } }); // exactly ["a","b"], in this order
+await pages.find({ '@tags': { $eq: [] } }); // the empty list
+await pages.find({ '@tags': { $in: [['a'], ['a', 'b']] } }); // one of these two lists
+
+await pages.find({ '@tags': ['a', 'b'] }); // WRONG: does not compile
+```
+
+The last line asks for `tags = 'a' OR tags = 'b'`. TypeScript refuses it. If
+it runs anyway, from a computed key or untyped code, it does not match the
+list: Postgres fails with `invalid input syntax for type json`, MariaDB and
+SQLite find nothing, and MongoDB finds every list that contains `'a'` or
+`'b'`.
+
+**There is no "contains this item" filter.** Neither a filter operator nor a
+JSON path looks inside a list. To find rows by one item, keep the items in a
+table of their own and filter through the relation.
 
 ### A string value that names a column
 
@@ -501,7 +529,9 @@ but throws `NormQueryError` (`UNKNOWN_RELATION`) at runtime, reporting
 whole value (`$eq`, `$ne`, `$in`, `$nin`, `$null`). For path-level
 filtering, model a VIEW with the extraction baked into its stored
 `SELECT`, or drop to `db.query()` with a hand-built IR (see
-[Escape hatches](#escape-hatches)).
+[Escape hatches](#escape-hatches)), where OQL's
+`'@payload.@kind': { $eq: 'invoice' }` runs on every engine. A path names
+the keys of an object; it does not reach the items of a list.
 
 **A JSON column is filtered as a whole value.** An object given for a
 JSON column is the value to compare with, under `$eq`, `$ne`, `$in`,
@@ -528,7 +558,8 @@ and each engine compares in its own way:
 
 On a column declared with a shape, `Column.json<Shape>()` or
 `Column.json(schema)`, the filter type checks each value against that
-shape.
+shape. A bare list is not a value here: see
+[A column that holds a list](#a-column-that-holds-a-list).
 
 ### A column picked at run time
 
