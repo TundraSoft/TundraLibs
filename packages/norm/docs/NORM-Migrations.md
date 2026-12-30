@@ -722,14 +722,15 @@ so the usual causes are idle timeouts:
 With a `pool.max` of 1 the lock is on the migration's own connection,
 which is idle only while the process itself pauses. If the server closes
 it then (`idle_session_timeout` on PostgreSQL, `wait_timeout` on
-MariaDB), the next statement fails.
+MariaDB), the pool replaces it, and the check below finds that the new
+connection does not hold the lock.
 
 `apply()` and `rollback()` ask the lock's connection whether it still
 holds the lock before each version starts, before each statement, after
 each rebuild chunk, and before the version is recorded (or, on
 rollback, un-recorded). If it does not, they throw a `NormMigrationError` with
-code `LOCK_LOST`; its `cause` is the server's error when the connection
-is gone. Each check also uses the connection, which restarts the
+code `LOCK_LOST`; its `cause` is the server's error when the check itself
+failed. Each check also uses the connection, which restarts the
 server's idle timer, so the lock is lost only when one statement runs
 longer than the timeout.
 
