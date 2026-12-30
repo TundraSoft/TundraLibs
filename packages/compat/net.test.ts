@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import process from 'node:process';
 import { describe, it } from './test.ts';
 import * as asserts from '@std/asserts';
 import {
@@ -1400,6 +1402,64 @@ describe('compat.net', () => {
   // ===========================================================================
   // Cloudflare Workers (simulated workerd)
   // ===========================================================================
+
+  describe('ref and unref', () => {
+    /**
+     * Runs a child that waits in `read()` after making `calls`, on a server
+     * that answers after `answerMs`. Resolves to what the child printed
+     * before it exited.
+     */
+    const run = async (port: number, calls: string, answerMs: number) => {
+      const listener = await listen({ port, hostname: '127.0.0.1' });
+      const answered = listener.accept().then(async (conn) => {
+        const timer = setTimeout(() => {
+          conn.write('late').catch(() => {});
+        }, answerMs);
+        // Settles once the child is gone.
+        await conn.read().catch(() => null);
+        clearTimeout(timer);
+        conn.close();
+      });
+      const child = `
+        import { connect } from '${new URL('./net.ts', import.meta.url)}';
+        const conn = await connect({ hostname: '127.0.0.1', port: ${port} });
+        conn.read().then((chunk) => {
+          console.log(new TextDecoder().decode(chunk));
+          conn.close();
+        });
+        ${calls}
+      `;
+      const args = RUNTIME === 'DENO'
+        ? ['eval', child]
+        : RUNTIME === 'NODE'
+        ? ['--import', 'tsx', '--input-type=module', '-e', child]
+        : ['-e', child];
+      try {
+        return await new Promise<string>((resolve, reject) => {
+          execFile(
+            process.execPath,
+            args,
+            { timeout: 20_000 },
+            (error, stdout) => error ? reject(error) : resolve(stdout.trim()),
+          );
+        });
+      } finally {
+        await answered;
+        listener.close();
+      }
+    };
+
+    it('unref lets the process exit while a read waits', async () => {
+      asserts.assertEquals(await run(9921, 'conn.unref();', 30_000), '');
+    });
+
+    it('ref keeps the process running until the read settles', async () => {
+      asserts.assertEquals(
+        await run(9922, 'conn.unref(); conn.ref();', 500),
+        'late',
+      );
+    });
+  });
 
   describe('Cloudflare Workers outbound TCP', () => {
     // The workerd shape can't be built in-process: `runtime.ts` reads its
